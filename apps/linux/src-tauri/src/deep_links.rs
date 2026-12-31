@@ -1253,11 +1253,23 @@ fn walk_applications(
                     continue;
                 }
                 let path = item.path();
-                let Ok(metadata) = path.metadata() else {
-                    if path.is_symlink() && visit(&root, &path, DesktopItem::UnresolvedLink)? {
-                        return Ok(true);
+                let metadata = match path.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        // Reconnecting a volume can restore a missing target.
+                        // A cycle or an invalid path needs a different link.
+                        let invalid = matches!(
+                            error.raw_os_error(),
+                            Some(libc::ELOOP | libc::ENOTDIR | libc::ENAMETOOLONG)
+                        );
+                        if !invalid
+                            && path.is_symlink()
+                            && visit(&root, &path, DesktopItem::UnresolvedLink)?
+                        {
+                            return Ok(true);
+                        }
+                        continue;
                     }
-                    continue;
                 };
                 if metadata.is_dir() {
                     directories.push(path);
