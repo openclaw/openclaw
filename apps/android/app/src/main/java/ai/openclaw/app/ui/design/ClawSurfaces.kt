@@ -15,6 +15,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,7 +48,7 @@ internal fun ClawPanel(
     contentColor = ClawTheme.colors.text,
   ) {
     Column(modifier = Modifier.padding(contentPadding), verticalArrangement = verticalArrangement) {
-      content()
+      CompositionLocalProvider(LocalClawFieldOutlined provides (color == ClawTheme.colors.surface), content = content)
     }
   }
 }
@@ -122,6 +123,7 @@ internal fun ClawStatusStrip(
   actionLabel: String? = null,
   onAction: () -> Unit = {},
   inline: Boolean = false,
+  actionPadding: Dp = 12.dp,
 ) {
   Surface(
     modifier = (if (inline) modifier else modifier.fillMaxWidth()).semantics { liveRegion = LiveRegionMode.Polite },
@@ -143,7 +145,7 @@ internal fun ClawStatusStrip(
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.statusColors(status, neutral = ClawTheme.colors.text).first)
       }
       Text(text, Modifier.weight(1f, fill = !inline).padding(vertical = 8.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
-      actionLabel?.let { ClawTextButton(it, onAction) }
+      actionLabel?.let { ClawTextButton(it, onAction, contentPadding = PaddingValues(horizontal = actionPadding, vertical = 8.dp)) }
     }
   }
 }

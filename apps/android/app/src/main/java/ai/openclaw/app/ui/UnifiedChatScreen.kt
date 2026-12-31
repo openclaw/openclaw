@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
@@ -28,7 +27,6 @@ internal fun UnifiedChatShellScreen(
   offlineNotice: ChatOfflineNoticeKind,
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
-  LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
 
   ClawScaffold(
     contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
