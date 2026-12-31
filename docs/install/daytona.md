@@ -16,7 +16,7 @@ This page is for Daytona CLI 2.20 or later. If you created your sandbox with CLI
 
 - [Daytona account](https://app.daytona.com)
 - Daytona API key from the [Daytona dashboard](https://app.daytona.com/dashboard/keys), with
-  write and delete permissions for sandboxes and secrets
+  read, write, and delete permissions for sandboxes and secrets
 - API key for your model provider (Anthropic, OpenAI, etc.)
 
 ## Install the Daytona CLI
@@ -86,21 +86,26 @@ For another provider, use its values in these commands and the ones below:
 
 ```bash
 daytona sandbox create --name openclaw --secret ANTHROPIC_API_KEY --cpu 1 --memory 4096 --persistent --lifecycle-timeout 24h --on-lifecycle-timeout stop
-daytona sandbox update openclaw --idle-timeout off
 ```
 
-| Flag                          | Why                                                                                            |
-| ----------------------------- | ---------------------------------------------------------------------------------------------- |
-| `--secret ANTHROPIC_API_KEY`  | Gives OpenClaw the placeholder for your key                                                    |
-| `--cpu 1 --memory 4096`       | Provides enough memory headroom to run the Gateway                                             |
-| `--persistent`                | Keeps your data when the sandbox stops                                                         |
-| `--lifecycle-timeout 24h`     | Runs the sandbox for 24 hours. The default is 5 minutes                                        |
-| `--on-lifecycle-timeout stop` | Then stops it, so you can start it again                                                       |
-| `--idle-timeout off`          | Removes an idle timeout that your Daytona project may set. It could stop or delete the sandbox |
+| Flag                          | Why                                                     |
+| ----------------------------- | ------------------------------------------------------- |
+| `--secret ANTHROPIC_API_KEY`  | Gives OpenClaw the placeholder for your key             |
+| `--cpu 1 --memory 4096`       | Provides enough memory headroom to run the Gateway      |
+| `--persistent`                | Keeps your data when the sandbox stops                  |
+| `--lifecycle-timeout 24h`     | Runs the sandbox for 24 hours. The default is 5 minutes |
+| `--on-lifecycle-timeout stop` | Then stops it, so you can start it again                |
 
 A Daytona sandbox always has a time limit. The maximum depends on your plan and is usually
 24 hours. If yours is lower, use it instead of `24h` here and when you restart the countdown.
 To keep the Gateway online, [restart the countdown](#stop-and-resume-the-sandbox) before it ends.
+
+After Daytona creates the sandbox, turn off its idle timeout. Your Daytona project may set one that
+stops or deletes the sandbox while OpenClaw waits for messages:
+
+```bash
+daytona sandbox update openclaw --idle-timeout off
+```
 
 ## Connect via SSH
 
@@ -319,7 +324,8 @@ bills CPU and memory only while the sandbox runs.
 Avoid `daytona sandbox pause`. After a resume, model requests can fail with
 `SELF_SIGNED_CERT_IN_CHAIN` until you restart the Gateway.
 
-To delete the sandbox with all its data:
+Deleting the sandbox removes all its data. [Back up](/install/backups) what you want to keep, then
+delete it:
 
 ```bash
 daytona sandbox delete openclaw
