@@ -47,6 +47,7 @@ import {
   bindTelegramTransportAuthority,
   findTelegramRequestAuthorityError,
   getTelegramRequestAuthority,
+  markTelegramRequestAmbiguousAttempt,
 } from "./request-authority.js";
 
 export { normalizeTelegramApiRoot as resolveTelegramApiBase } from "./api-root.js";
@@ -612,6 +613,7 @@ export function createTelegramTransport(
         !findTelegramRequestAuthorityError(error)
       ) {
         ambiguousAttemptError = error;
+        markTelegramRequestAmbiguousAttempt();
       }
     };
     const resolveTerminalError = (error: unknown) =>

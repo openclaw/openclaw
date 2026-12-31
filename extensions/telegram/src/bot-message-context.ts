@@ -408,6 +408,7 @@ export const buildTelegramMessageContext = async ({
     requestOptions?: {
       signal?: AbortSignal;
       abortBeforeWriteSignal?: AbortSignal;
+      onAmbiguousAttempt?: () => void;
     },
   ): Promise<boolean> => {
     const signal = requestOptions?.signal;
@@ -485,18 +486,21 @@ export const buildTelegramMessageContext = async ({
           }
         : undefined;
     try {
-      await runAuthorizedTelegramRequest(assertBeforeWrite, () =>
-        signal
-          ? bot.api.setMessageReaction(
-              chatId,
-              msg.message_id,
-              [{ type: "emoji", emoji: resolvedEmoji }],
-              undefined,
-              signal,
-            )
-          : bot.api.setMessageReaction(chatId, msg.message_id, [
-              { type: "emoji", emoji: resolvedEmoji },
-            ]),
+      await runAuthorizedTelegramRequest(
+        assertBeforeWrite,
+        () =>
+          signal
+            ? bot.api.setMessageReaction(
+                chatId,
+                msg.message_id,
+                [{ type: "emoji", emoji: resolvedEmoji }],
+                undefined,
+                signal,
+              )
+            : bot.api.setMessageReaction(chatId, msg.message_id, [
+                { type: "emoji", emoji: resolvedEmoji },
+              ]),
+        { onAmbiguousAttempt: requestOptions?.onAmbiguousAttempt },
       );
     } catch (err) {
       if (hasAdmissionRejection) {
@@ -762,14 +766,22 @@ export const buildTelegramMessageContext = async ({
                 return;
               }
               const isActivityEmoji = !isQueuedEmoji && !isRestoreEmoji;
+              let hadAmbiguousAttempt = false;
               let sent: boolean;
               try {
                 sent = await sendStatusReaction(emoji, {
                   abortBeforeWriteSignal: allowAfterAbort ? undefined : abortSignal,
+                  onAmbiguousAttempt: isActivityEmoji
+                    ? () => {
+                        hadAmbiguousAttempt = true;
+                        displayedPostContextStatus = true;
+                      }
+                    : undefined,
                 });
               } catch (err) {
                 const definitelyRejected =
-                  isSafeToRetrySendError(err) || isTelegramClientRejection(err);
+                  !hadAmbiguousAttempt &&
+                  (isSafeToRetrySendError(err) || isTelegramClientRejection(err));
                 if (isActivityEmoji && !definitelyRejected) {
                   displayedPostContextStatus = true;
                   logVerbose(`telegram status-reaction error for chat ${chatId}: ${String(err)}`);
@@ -781,6 +793,8 @@ export const buildTelegramMessageContext = async ({
                 displayedPostContextStatus = true;
               } else if (sent && isRestoreEmoji) {
                 displayedPostContextStatus = false;
+              } else if (!sent && hadAmbiguousAttempt && isActivityEmoji) {
+                displayedPostContextStatus = true;
               }
             },
           },

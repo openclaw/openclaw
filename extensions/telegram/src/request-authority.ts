@@ -4,8 +4,12 @@ import { collectErrorGraphCandidates, toErrorObject } from "openclaw/plugin-sdk/
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import type { Dispatcher } from "undici";
 
+type TelegramRequestAuthorityScope = {
+  assertCurrent?: () => void;
+  onAmbiguousAttempt?: () => void;
+};
 const requestAuthority = Symbol("telegram.requestAuthority");
-const scopedRequestAuthority = new AsyncLocalStorage<() => void>();
+const scopedRequestAuthority = new AsyncLocalStorage<TelegramRequestAuthorityScope>();
 type RequestAuthority = { [requestAuthority]?: () => void };
 type TelegramClientFetch = NonNullable<ApiClientOptions["fetch"]>;
 type RequestInitWithDispatcher = RequestInit & { dispatcher?: Dispatcher };
@@ -108,21 +112,39 @@ export function bindTelegramRequestAuthority(
   return Object.assign(guardedFetch, fetchImpl);
 }
 
+export function markTelegramRequestAmbiguousAttempt(): void {
+  scopedRequestAuthority.getStore()?.onAmbiguousAttempt?.();
+}
+
 export function runWithTelegramRequestAuthority<T>(
   assertCurrent: (() => void) | undefined,
   run: () => Promise<T>,
+  options?: { onAmbiguousAttempt?: () => void },
 ): Promise<T> {
-  if (!assertCurrent) {
+  const onAmbiguousAttempt = options?.onAmbiguousAttempt;
+  if (!assertCurrent && !onAmbiguousAttempt) {
     return run();
   }
   const outer = scopedRequestAuthority.getStore();
-  return scopedRequestAuthority.run(
-    outer
+  const combinedAssert =
+    outer?.assertCurrent && assertCurrent
       ? () => {
-          outer();
+          outer.assertCurrent?.();
           assertCurrent();
         }
-      : assertCurrent,
+      : (assertCurrent ?? outer?.assertCurrent);
+  const combinedOnAmbiguous =
+    outer?.onAmbiguousAttempt && onAmbiguousAttempt
+      ? () => {
+          outer.onAmbiguousAttempt?.();
+          onAmbiguousAttempt();
+        }
+      : (onAmbiguousAttempt ?? outer?.onAmbiguousAttempt);
+  return scopedRequestAuthority.run(
+    {
+      ...(combinedAssert ? { assertCurrent: combinedAssert } : {}),
+      ...(combinedOnAmbiguous ? { onAmbiguousAttempt: combinedOnAmbiguous } : {}),
+    },
     run,
   );
 }
@@ -130,7 +152,7 @@ export function runWithTelegramRequestAuthority<T>(
 export function getTelegramRequestAuthority(init: object | undefined): (() => void) | undefined {
   // SAFETY: Only bindTelegramRequestAuthority writes this module-private symbol.
   const initAuthority = (init as RequestAuthority | undefined)?.[requestAuthority];
-  const scopedAuthority = scopedRequestAuthority.getStore();
+  const scopedAuthority = scopedRequestAuthority.getStore()?.assertCurrent;
   if (initAuthority && scopedAuthority && initAuthority !== scopedAuthority) {
     return () => {
       initAuthority();

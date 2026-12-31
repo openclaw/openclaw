@@ -90,8 +90,9 @@ export function runReplaceableTelegramRequest<T>(
 export function runAuthorizedTelegramRequest<T>(
   assertCurrent: (() => void) | undefined,
   run: () => Promise<T>,
+  options?: { onAmbiguousAttempt?: () => void },
 ): Promise<T> {
-  return runWithTelegramRequestAuthority(assertCurrent, run);
+  return runWithTelegramRequestAuthority(assertCurrent, run, options);
 }
 
 const unsentFloodResponses = new WeakSet<object>();

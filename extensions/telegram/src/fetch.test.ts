@@ -931,4 +931,59 @@ describe("resolveTelegramTransport request authority before fallback retry", () 
       await transport.close();
     }
   });
+
+  it("reports ambiguous attempts only when an earlier transport attempt may have reached Telegram", async () => {
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const http400 = new Response(JSON.stringify({ ok: false, error_code: 400 }), { status: 400 });
+
+      let ambiguousAfterDrop = 0;
+      undiciFetch
+        .mockRejectedValueOnce(buildFetchFallbackError("UND_ERR_SOCKET"))
+        .mockResolvedValueOnce(http400);
+      const resAfterDrop = await runWithTelegramRequestAuthority(
+        undefined,
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+        {
+          onAmbiguousAttempt: () => {
+            ambiguousAfterDrop += 1;
+          },
+        },
+      );
+      expect(resAfterDrop).toBe(http400);
+      expect(ambiguousAfterDrop).toBe(1);
+
+      let ambiguousDirect400 = 0;
+      undiciFetch.mockResolvedValueOnce(http400);
+      const resDirect = await runWithTelegramRequestAuthority(
+        undefined,
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+        {
+          onAmbiguousAttempt: () => {
+            ambiguousDirect400 += 1;
+          },
+        },
+      );
+      expect(resDirect).toBe(http400);
+      expect(ambiguousDirect400).toBe(0);
+
+      let ambiguousPreConnect = 0;
+      const preConnect = buildFetchFallbackError("ECONNREFUSED");
+      undiciFetch.mockRejectedValueOnce(preConnect);
+      await expect(
+        runWithTelegramRequestAuthority(
+          undefined,
+          () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+          {
+            onAmbiguousAttempt: () => {
+              ambiguousPreConnect += 1;
+            },
+          },
+        ),
+      ).rejects.toBe(preConnect);
+      expect(ambiguousPreConnect).toBe(0);
+    } finally {
+      await transport.close();
+    }
+  });
 });
