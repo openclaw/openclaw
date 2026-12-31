@@ -577,8 +577,10 @@ internal fun chatComposerSendEnabled(
   sendInFlight: Boolean = false,
   dictationActive: Boolean = false,
   modelUnavailable: Boolean = false,
+  workspaceBlocked: Boolean = false,
 ): Boolean =
   !talkActive &&
+    !workspaceBlocked &&
     !shareStaging &&
     !sendInFlight &&
     !dictationActive &&

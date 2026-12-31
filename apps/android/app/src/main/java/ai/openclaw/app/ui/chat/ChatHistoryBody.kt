@@ -15,6 +15,7 @@ import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -101,6 +102,7 @@ internal fun ChatMessageList(
   activeRunOutputTokens: Long?,
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
+  onReviewConflict: (ChatWorkspaceConflict) -> Unit,
   streamingAssistant: ChatController.StreamingAssistant?,
   refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
@@ -349,6 +351,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.ToolActivity -> {
                       key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
+                    }
+
+                    is ChatTimelineItem.WorkspaceConflict -> {
+                      ChatWorkspaceConflictRow(item.conflict) { onReviewConflict(item.conflict) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {

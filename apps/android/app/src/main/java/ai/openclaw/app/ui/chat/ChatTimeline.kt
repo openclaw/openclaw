@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
@@ -62,6 +63,11 @@ internal sealed class ChatTimelineItem {
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
+  ) : ChatTimelineItem()
+
+  data class WorkspaceConflict(
+    val key: String,
+    val conflict: ChatWorkspaceConflict,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -507,6 +513,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.WorkspaceConflict -> item.key
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
     is ChatTimelineItem.SystemNotice -> item.key
@@ -547,6 +554,10 @@ private fun classifyTranscriptMessage(
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
         )
+      }
+
+      "workspace-conflict" -> {
+        marker.conflict?.let { ChatTimelineItem.WorkspaceConflict("workspace-conflict:$keySuffix", it) }
       }
 
       "project-move" -> {

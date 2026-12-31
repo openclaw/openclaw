@@ -14,12 +14,14 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.chatPlacementBlocksSend
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
@@ -350,6 +352,10 @@ internal fun ChatScreen(
       approval.kind == GatewayApprovalKind.Exec &&
         sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
     }
+  var reviewedConflict by remember(composerOwner) { mutableStateOf<ChatWorkspaceConflict?>(null) }
+  val dismissedConflicts by viewModel.dismissedWorkspaceConflicts.collectAsState()
+  val workspaceStarts by viewModel.chatWorkspaceStarts.collectAsState()
+  val workspaceBlocksSend = chatPlacementBlocksSend(activeSession?.placement, activeSession?.sessionId?.let(workspaceStarts::get))
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
@@ -854,6 +860,23 @@ internal fun ChatScreen(
       },
     )
   }
+  reviewedConflict?.let { conflict ->
+    val warned = conflict.stagedResultRef == activeSession?.placement?.conflict?.stagedResultRef && conflict.stagedResultRef !in dismissedConflicts
+    ChatWorkspaceConflictSheet(
+      conflict = conflict,
+      chatTitle = activeSessionTitle,
+      onDismissWarning =
+        if (warned) {
+          {
+            viewModel.dismissWorkspaceConflict(conflict.stagedResultRef)
+            reviewedConflict = null
+          }
+        } else {
+          null
+        },
+      onDismiss = { reviewedConflict = null },
+    )
+  }
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
@@ -941,6 +964,7 @@ internal fun ChatScreen(
     activeRunOutputTokens = selectedActiveRun.outputTokens,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
+    onReviewConflict = { reviewedConflict = it },
     streamingAssistant = streamingAssistant,
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
@@ -1016,6 +1040,7 @@ internal fun ChatScreen(
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
       composerNotices = {
         if (!tabletop) conversationStatus()
+        ChatWorkspaceNotice(viewModel, activeSession, activeSessionTitle, gatewayConnectionDisplay.isConnected, canWriteSessionSettings) { reviewedConflict = it }
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
@@ -1025,6 +1050,7 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      workspaceBlocksSend = workspaceBlocksSend,
       focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
       onFocusHandled = { composerFocus = null },
       onFocusEnd = { focusComposer(ComposerFocus.End) },
