@@ -152,6 +152,7 @@ export type EmbeddedRunAttemptInternalParams<
     compactionCountOwner?: "subscription" | "caller";
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
+    allowThinkLevelClamp?: boolean;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

@@ -455,5 +455,43 @@ describe("agent-runner-utils", () => {
       explicit: true,
       turnExplicit: false,
     });
+
+    const retargetedOverride = buildRunEntryThinking(
+      makeRun({
+        provider: "acp-antigravity",
+        model: "selected",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "gpt-4.1" },
+        thinkingExplicit: true,
+      }),
+      "medium",
+    );
+    expect(retargetedOverride.selected).toMatchObject({
+      provider: "acp-antigravity",
+      model: "selected",
+      level: "off",
+      explicit: true,
+      turnExplicit: false,
+    });
+
+    const matchingTargetOverride = buildRunEntryThinking(
+      makeRun({
+        provider: "OpenAI",
+        model: "gpt-4.1",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "gpt-4.1" },
+        thinkingExplicit: true,
+      }),
+      "medium",
+    );
+    expect(matchingTargetOverride.selected).toMatchObject({
+      provider: "OpenAI",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: true,
+    });
   });
 });

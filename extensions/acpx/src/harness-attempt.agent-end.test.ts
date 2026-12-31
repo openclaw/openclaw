@@ -249,6 +249,7 @@ async function runAttempt(
   command = ["fixture"],
   agent = "fixture",
   promptTextLimitBytes?: number,
+  allowThinkLevelClamp?: boolean,
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
@@ -260,6 +261,7 @@ async function runAttempt(
       command,
       generationSignal: new AbortController().signal,
       ...(promptTextLimitBytes ? { promptTextLimitBytes } : {}),
+      ...(allowThinkLevelClamp !== undefined ? { allowThinkLevelClamp } : {}),
     }),
   );
 }
@@ -3022,8 +3024,18 @@ describe("runAcpHarnessAttempt thinking level", () => {
     ["off", ["low", "medium", "high", "xhigh"], "medium", "low"],
     ["minimal", ["low", "medium", "high", "xhigh"], "medium", "low"],
     ["minimal", ["off", "low"], "off", "low"],
-    ["max", ["low", "medium", "high", "xhigh"], "medium", "xhigh"],
+    ["low", ["low", "high"], "high", "low"],
     ["medium", ["low", "high"], "high", "low"],
+    ["high", ["low", "high"], "low", "high"],
+    ["xhigh", ["low", "high"], "low", "high"],
+    ["max", ["low", "medium", "high", "xhigh"], "medium", "xhigh"],
+    ["ultra", ["low", "medium", "high", "xhigh"], "medium", "xhigh"],
+    ["adaptive", ["low", "high"], "high", "high"],
+    ["adaptive", ["off", "low", "high"], "off", "low"],
+    ["persistent", ["low", "high"], "high", "high"],
+    ["persistent", ["off", "low"], "", "off"],
+    ["persistent", ["low", "high"], "", "low"],
+    ["off", ["none", "low"], "low", "none"],
   ] as const)(
     "clamps unsupported thinking level %s to %s when clamping is allowed",
     async (requestedThinkLevel, values, currentValue, expected) => {
@@ -3044,13 +3056,21 @@ describe("runAcpHarnessAttempt thinking level", () => {
         },
       });
       const result = await runAttempt(
-        makeInput({ requestedThinkLevel, allowThinkLevelClamp: true }),
+        makeInput({ requestedThinkLevel }),
         runtime,
+        ["fixture"],
+        "fixture",
+        undefined,
+        true,
       );
       expect(result.terminal).toEqual({ kind: "ok" });
-      expect(runtime.setConfigOption).toHaveBeenCalledWith(
-        expect.objectContaining({ key: "effort", value: expected }),
-      );
+      if (currentValue === expected) {
+        expect(runtime.setConfigOption).not.toHaveBeenCalled();
+      } else {
+        expect(runtime.setConfigOption).toHaveBeenCalledWith(
+          expect.objectContaining({ key: "effort", value: expected }),
+        );
+      }
     },
   );
 
@@ -3060,7 +3080,6 @@ describe("runAcpHarnessAttempt thinking level", () => {
     const result = await runAttempt(
       makeInput({
         requestedThinkLevel: "off",
-        allowThinkLevelClamp: true,
         model: {
           api: "acp",
           id: "test-model",
@@ -3068,6 +3087,10 @@ describe("runAcpHarnessAttempt thinking level", () => {
         },
       }),
       runtime,
+      ["fixture"],
+      "fixture",
+      undefined,
+      true,
     );
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(runtime.setConfigOption).not.toHaveBeenCalled();
