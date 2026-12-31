@@ -60,6 +60,7 @@ import {
 } from "./computer-context.js";
 import {
   type ManagedComputerDeclaration,
+  prepareCodexComputerTarget,
   retainManagedComputerDeclaration,
 } from "./computer-tool-catalog.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
@@ -223,8 +224,6 @@ export function createCodexDynamicToolBridge(params: {
     .map((entry) =>
       finalized.preparedNames.has(entry.name) ? (toolMap.get(entry.name) ?? entry) : entry,
     );
-  const registeredToolNames =
-    inheritedNames ?? new Set(registeredSpecTools.map((entry) => entry.name));
   const quarantinedTools = dedupeQuarantinedDynamicTools([
     ...availableProjection.quarantinedTools,
     ...registeredProjection.quarantinedTools,
@@ -291,8 +290,11 @@ export function createCodexDynamicToolBridge(params: {
           proposedSpecs,
           toolMap.get("computer"),
           params.managedComputer,
+          params.hookContext?.config,
         )
       : proposedSpecs;
+  const registeredToolNames =
+    inheritedNames ?? new Set(flattenCodexDynamicToolFunctions(specs).map((spec) => spec.name));
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
@@ -393,6 +395,9 @@ export function createCodexDynamicToolBridge(params: {
         initialArguments: args,
         prepareArguments: (toolArgs, nativeArgumentsPrepared) => {
           const toolArgsRecord = nativeArgumentsPrepared ? toolArgs : args;
+          if (toolName === "computer") {
+            return prepareCodexComputerTarget(toolEntry, toolArgsRecord);
+          }
           if (toolName === "message" && isRecord(toolArgsRecord)) {
             return prepareCodexRemoteWorkspaceMessageMedia({
               args: toolArgsRecord,

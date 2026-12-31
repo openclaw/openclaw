@@ -81,31 +81,37 @@ export async function loadCodexAttemptNativeToolCatalog(
   try {
     params.signal.throwIfAborted();
     params.assertCurrent();
-    if (!retained) {
-      return undefined;
-    }
-    const { client } = retained;
-    if (hasProtectedManagedCatalog(binding, client)) {
-      return await loadCodexNativeToolCatalog({ ...params, binding, client });
+    if (retained && hasProtectedManagedCatalog(binding, retained.client)) {
+      return await loadCodexNativeToolCatalog({ ...params, binding, client: retained.client });
     }
     if (
       params.onManagedComputer &&
       !binding.pendingSupervisionBranch &&
       binding.connectionScope !== "supervision" &&
-      binding.clientId === client.getInstanceId() &&
       binding.rolloutPath &&
       binding.dynamicToolsFingerprint
     ) {
-      const catalog = await readBoundCatalog({ ...params, binding, client }).catch(() => {
-        params.signal.throwIfAborted();
-        params.assertCurrent();
-        return undefined;
-      });
-      const declaration = flattenCodexDynamicToolFunctions(catalog).find(
-        (tool) => tool.name === "computer",
-      );
-      if (declaration) {
-        params.onManagedComputer({ declaration, fingerprint: binding.dynamicToolsFingerprint });
+      const client = retained?.client ?? (await params.acquireClient());
+      try {
+        const catalog = await readBoundCatalog({ ...params, binding, client }).catch(() => {
+          params.signal.throwIfAborted();
+          params.assertCurrent();
+          return undefined;
+        });
+        const declaration = flattenCodexDynamicToolFunctions(catalog).find(
+          (tool) => tool.name === "computer",
+        );
+        if (catalog && declaration) {
+          params.onManagedComputer({
+            declaration,
+            fingerprint: binding.dynamicToolsFingerprint,
+            catalog,
+          });
+        }
+      } finally {
+        if (!retained) {
+          await params.releaseClient(client);
+        }
       }
     }
     return undefined;

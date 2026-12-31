@@ -121,7 +121,13 @@ function desktopContract(schema: JsonValue) {
   if (actions.includes("run_steps")) {
     delete properties.steps;
   }
-  return { actions, targets, steps: schema.properties.steps, shape: { ...schema, properties } };
+  return {
+    actions,
+    targets,
+    target,
+    steps: schema.properties.steps,
+    shape: { ...schema, properties },
+  };
 }
 
 export function retainedComputerSchema(
@@ -134,12 +140,7 @@ export function retainedComputerSchema(
   }
   const live = desktopContract(schema);
   const prior = desktopContract(saved.inputSchema);
-  if (
-    !live ||
-    !prior ||
-    !live.targets.every((target) => prior.targets.includes(target)) ||
-    !isDeepStrictEqual(live.shape, prior.shape)
-  ) {
+  if (!live || !prior || !isDeepStrictEqual(live.shape, prior.shape)) {
     return undefined;
   }
   const actions = live.actions.filter((action) => prior.actions.includes(action));
@@ -152,6 +153,10 @@ export function retainedComputerSchema(
   }
   return {
     ...schema,
-    properties: { ...properties, action: { ...properties.action, enum: actions } },
+    properties: {
+      ...properties,
+      action: { ...properties.action, enum: actions },
+      target: prior.targets.includes("gateway") ? live.target : prior.target,
+    },
   };
 }

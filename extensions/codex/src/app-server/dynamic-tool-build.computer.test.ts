@@ -244,13 +244,15 @@ async function buildDesktop(runId: string) {
 }
 
 it.each([
-  { kind: "protected", gatewayRemoved: false, policy: false },
-  { kind: "ordinary", gatewayRemoved: false, policy: false },
-  { kind: "protected", gatewayRemoved: true, policy: false },
-  { kind: "ordinary", gatewayRemoved: false, policy: true },
+  { kind: "protected", change: "none", policy: false },
+  { kind: "ordinary", change: "none", policy: false },
+  { kind: "protected", change: "removed", policy: false },
+  { kind: "ordinary", change: "none", policy: true },
+  { kind: "protected", change: "added", policy: false },
+  { kind: "ordinary", change: "added", policy: false },
 ])(
-  "keeps $kind thread screenshots after disconnect (Gateway removed: $gatewayRemoved, policy: $policy)",
-  async ({ kind, gatewayRemoved, policy }) => {
+  "keeps $kind thread screenshots after disconnect (Gateway: $change, policy: $policy)",
+  async ({ kind, change, policy }) => {
     params.model = createCodexTestModel("codex", ["text", "image"]);
     params.config = {
       gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
@@ -267,7 +269,7 @@ it.each([
           : {}),
       },
     };
-    if (gatewayRemoved) {
+    if (change === "removed") {
       gateway = { configured: true, available: false, computerUse };
     }
     const desktop = { connected: true, commands: ["computer.act", "screen.snapshot"] };
@@ -292,9 +294,16 @@ it.each([
     if (!declaration) {
       throw new Error("Missing initial computer definition");
     }
-    if (gatewayRemoved) {
+    if (change === "removed") {
       expect(declaration.inputSchema).toHaveProperty("properties.target.enum", ["gateway", "node"]);
       gateway = { configured: false, available: false };
+    }
+    if (change === "added") {
+      gateway = {
+        configured: true,
+        available: false,
+        computerUse: { ...computerUse, actions: ["screenshot"] },
+      };
     }
     nodes = [survivor];
     const desktopTools = await buildDesktop("next");
@@ -304,7 +313,10 @@ it.each([
         loading: "direct",
         ...(kind === "protected"
           ? { registeredSpecs: saved, requireExactRegisteredDefinitions: true }
-          : { registeredTools: tools, managedComputer: { declaration, fingerprint } }),
+          : {
+              registeredTools: tools,
+              managedComputer: { declaration, fingerprint, catalog: saved },
+            }),
       });
     };
     const resumed = resume(createTool("lookup"));
@@ -330,7 +342,7 @@ it.each([
     } else {
       expect(changed.availableTools.some((tool) => tool.name === "lookup")).toBe(false);
     }
-    if (gatewayRemoved) {
+    if (change !== "none") {
       expect(current?.inputSchema).toHaveProperty("properties.target.enum", ["node"]);
       await expect(
         resumed.handleToolCall({
@@ -348,10 +360,62 @@ it.each([
         turnId: "next",
         callId: action,
         tool: "computer",
-        arguments: { action, node: "survivor" },
+        arguments: change === "added" ? { action } : { action, node: "survivor" },
       });
     expect((await call("screenshot")).success).toBe(true);
     expect((await call("list_windows")).success).toBe(false);
     expect(invocations).toEqual([{ nodeId: "survivor", command: "screen.snapshot" }]);
   },
 );
+
+it("keeps a verified declaration but no executor when the only allowed action goes offline", async () => {
+  params.model = createCodexTestModel("codex", ["text", "image"]);
+  params.config = {
+    gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
+    tools: {
+      codeMode: false,
+      toolSearch: false,
+      gatewayPolicy: {
+        allow: ["computer"],
+        actions: { computer: ["list_windows"] },
+      },
+    },
+  };
+  nodes = [
+    {
+      nodeId: "window-host",
+      connected: true,
+      commands: ["computer.act", "screen.snapshot"],
+      computerUse,
+    },
+  ];
+  const { specs } = createBridge(await buildDesktop("online"), { loading: "direct" });
+  const fingerprint = codexDynamicToolsFingerprint(specs);
+  const [declaration] = flattenCodexDynamicToolFunctions(specs);
+  if (!declaration) {
+    throw new Error("Expected the online action");
+  }
+  expect(declaration.inputSchema).toHaveProperty("properties.action.enum", ["list_windows"]);
+  nodes = [];
+  const tools = await buildDesktop("offline");
+  const managedComputer = { catalog: specs, declaration, fingerprint };
+  const offline = createBridge(tools, { loading: "direct", managedComputer });
+  expect(offline.specs).toEqual(specs);
+  expect(offline.availableSpecs).toEqual([]);
+  await expect(
+    offline.handleToolCall({
+      threadId: "fixture",
+      turnId: "offline",
+      callId: "offline",
+      tool: "computer",
+      arguments: { action: "list_windows" },
+    }),
+  ).resolves.toMatchObject({ success: false, executionStarted: false });
+  expect(invocations).toEqual([]);
+  const revoked = createBridge(tools, {
+    loading: "direct",
+    managedComputer,
+    hookContext: { config: { tools: { gatewayPolicy: { allow: [] } } } },
+  });
+  expect(revoked.specs).toEqual([]);
+});

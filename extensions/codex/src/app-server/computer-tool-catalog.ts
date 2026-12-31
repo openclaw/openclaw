@@ -1,13 +1,22 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isCodexHostComputer, retainedComputerSchema } from "./dynamic-tool-availability.js";
 import type { ProjectedCodexDynamicTool } from "./dynamic-tool-catalog.js";
-import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec } from "./protocol.js";
+import {
+  isJsonObject,
+  type CodexDynamicToolFunctionSpec,
+  type CodexDynamicToolSpec,
+} from "./protocol.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
 type ComputerEntry = ProjectedCodexDynamicTool<AnyAgentTool>;
 export type ManagedComputerDeclaration = {
   fingerprint: string;
   declaration: CodexDynamicToolFunctionSpec;
+  catalog: CodexDynamicToolSpec[];
 };
 
 export function registerCodexComputerTool(tools: AnyAgentTool[], registered: AnyAgentTool[]) {
@@ -27,13 +36,30 @@ export function retainManagedComputerDeclaration(
   specs: CodexDynamicToolSpec[],
   entry: ComputerEntry | undefined,
   saved: ManagedComputerDeclaration,
+  config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
 ) {
-  if (
-    !entry ||
-    !isCodexHostComputer(entry.tool) ||
-    codexDynamicToolsFingerprint(specs) === saved.fingerprint
-  ) {
+  if (codexDynamicToolsFingerprint(specs) === saved.fingerprint) {
     return specs;
+  }
+  if (!entry) {
+    if (!config?.tools?.gatewayPolicy) {
+      return specs;
+    }
+    const parameters = saved.declaration.inputSchema;
+    const [allowed] = applyGatewayToolPolicy([{ name: "computer", parameters }], config);
+    if (!allowed || !isDeepStrictEqual(allowed.parameters, parameters)) {
+      return specs;
+    }
+    const remaining = saved.catalog.flatMap<CodexDynamicToolSpec>((spec) => {
+      if (spec.type === "function") {
+        return spec.name === "computer" ? [] : [spec];
+      }
+      const tools = spec.tools.filter((tool) => tool.name !== "computer");
+      return tools.length ? [{ ...spec, tools }] : [];
+    });
+    return codexDynamicToolsFingerprint(remaining) === codexDynamicToolsFingerprint(specs)
+      ? saved.catalog
+      : specs;
   }
   const schema = retainedComputerSchema(entry, saved.declaration);
   if (!schema) {
@@ -55,4 +81,31 @@ export function retainManagedComputerDeclaration(
   }
   entry.inputSchema = schema;
   return restored;
+}
+
+function hostTargets(schema: unknown) {
+  if (!isJsonObject(schema) || !isJsonObject(schema.properties)) {
+    return undefined;
+  }
+  const target = schema.properties.target;
+  return isJsonObject(target) && Array.isArray(target.enum) ? target.enum : undefined;
+}
+
+export function prepareCodexComputerTarget(entry: ComputerEntry, args: unknown) {
+  if (!isCodexHostComputer(entry.tool) || !isJsonObject(args)) {
+    return args;
+  }
+  const accepted = hostTargets(entry.inputSchema);
+  if (accepted?.length !== 1 || accepted[0] !== "node") {
+    return args;
+  }
+  if (args.target === "gateway") {
+    throw new Error("The Gateway desktop is unavailable for this thread. Select a paired node.");
+  }
+  return args.target === undefined &&
+    args.node === undefined &&
+    args.environmentId === undefined &&
+    hostTargets(entry.tool.parameters)?.includes("gateway")
+    ? { ...args, target: "node" }
+    : args;
 }
