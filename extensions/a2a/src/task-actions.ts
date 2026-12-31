@@ -8,7 +8,12 @@ import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { z } from "zod";
-import { A2aPeerReadError, requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
+import {
+  A2A_OUTBOUND_TIMEOUT_MS,
+  A2aPeerReadError,
+  requestA2aPeer,
+  resolveA2aOutboundPeer,
+} from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
 import { getTaskReceipt, settlePeerReports } from "./task-receipts.js";
 
@@ -34,6 +39,18 @@ function taskText(parts: unknown[]): string {
   return extractA2aMessageText(textParts) ?? "";
 }
 
+function readFailure(error: unknown, abortSignal: AbortSignal | undefined): Error {
+  abortSignal?.throwIfAborted();
+  const retryable =
+    error instanceof A2aPeerReadError ? error.retryable : isTransientNetworkError(error);
+  const hint = retryable
+    ? "Retry the same read; do not resend the task."
+    : "Ask an operator to reconcile the task; do not resend it.";
+  return new Error(`${error instanceof Error ? error.message : "A2A task read failed"}. ${hint}`, {
+    cause: error,
+  });
+}
+
 export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   const to =
     readStringParam(ctx.params, "to") ?? readStringParam(ctx.params, "target", { required: true });
@@ -49,10 +66,19 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   }
   const assertAuthority = captureChannelReadAuthority();
   const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
-  const timeoutMs = clampPositiveTimerTimeoutMs(readPositiveIntegerParam(ctx.params, "timeoutMs"));
+  const timeoutMs =
+    clampPositiveTimerTimeoutMs(readPositiveIntegerParam(ctx.params, "timeoutMs")) ??
+    A2A_OUTBOUND_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
-  await settlePeerReports(peer.scope);
-  ctx.abortSignal?.throwIfAborted();
+  if (!directOperator) {
+    try {
+      await settlePeerReports(peer.scope, signal);
+    } catch (error) {
+      throw readFailure(error, ctx.abortSignal);
+    }
+  }
   assertAuthority?.();
   ctx.assertDirectAdapterHandoff?.();
   const issued = getTaskReceipt(messageId);
@@ -60,7 +86,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     issued?.peerScope === peer.scope && issued.agentId === ctx.agentId ? issued : undefined;
   if (!directOperator && (!assertAuthority || !receipt)) {
     throw new Error(
-      "A2A task read requires the readId from the result of the send. It ends after 24 hours, when the Gateway restarts or when the peer settings change. Ask an operator to check the task; do not resend it.",
+      "A2A task read requires the readId from the result of the send. It ends after 24 hours, when the Gateway restarts, when the peer settings change or when an answer from the peer breaks off. Ask an operator to check the task; do not resend it.",
     );
   }
   const taskId = receipt?.taskId ?? messageId;
@@ -74,18 +100,10 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       method: "GetTask",
       rpcParams: { id: taskId, historyLength: 0 },
       timeoutMs,
-      signal: ctx.abortSignal,
+      signal,
     });
   } catch (error) {
-    ctx.abortSignal?.throwIfAborted();
-    const retryable =
-      error instanceof A2aPeerReadError ? error.retryable : isTransientNetworkError(error);
-    const hint = retryable
-      ? "Retry the same read; do not resend the task."
-      : "Ask an operator to reconcile the task; do not resend it.";
-    throw new Error(`${error instanceof Error ? error.message : "A2A task read failed"}. ${hint}`, {
-      cause: error,
-    });
+    throw readFailure(error, ctx.abortSignal);
   }
   const task = TaskSchema.safeParse(response.result);
   if (

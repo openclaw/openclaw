@@ -3,12 +3,14 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import {
   readProviderJsonResponse,
+  readProviderTextResponse,
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import { z } from "zod";
 import { resolveA2aChannelAccount } from "./accounts.js";
 import {
@@ -16,13 +18,13 @@ import {
   currentReceiptGeneration,
   isStorablePeerId,
   issueTaskReadId,
+  revokePeerReceipts,
   revokeTaskReceipts,
   trackPeerReport,
 } from "./task-receipts.js";
 
-const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
+export const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 const A2A_TASK_READ_MAX_BYTES = 1024 * 1024;
-const A2A_ERROR_REPORT_TIMEOUT_MS = 2_000;
 
 const A2aOutboundResponseSchema = z.object({
   id: z.unknown().optional(),
@@ -100,26 +102,31 @@ function reportedResult(body: unknown): unknown {
   return z.object({ result: z.unknown() }).safeParse(body).data?.result;
 }
 
+type RejectedSendReport = {
+  /** The peer answered in full. The answer may still name a task. */
+  onRejectedResult: (result: unknown) => void;
+  /** The peer answered, but the body can't be read, so any task may have changed hands. */
+  onUnreadResult: () => void;
+};
+
 /** Reads an HTTP error's body for a task it names, after the caller already has the error. */
 async function reconcileHttpError(params: {
   response: Response;
   release: () => Promise<void>;
-  onRejectedResult: (result: unknown) => void;
+  timeoutMs: number;
+  report: RejectedSendReport;
 }): Promise<void> {
-  let released: Promise<void> | undefined;
-  const release = () => (released ??= params.release().catch(() => undefined));
-  const deadline = setTimeout(() => void release(), A2A_ERROR_REPORT_TIMEOUT_MS);
+  const { report } = params;
   try {
-    const body = await readProviderJsonResponse(params.response, "A2A error response", {
-      chunkTimeoutMs: A2A_ERROR_REPORT_TIMEOUT_MS,
+    const text = await readProviderTextResponse(params.response, "A2A error response", {
+      chunkTimeoutMs: params.timeoutMs,
       maxBytes: A2A_TASK_READ_MAX_BYTES,
     });
-    params.onRejectedResult(reportedResult(body));
+    report.onRejectedResult(reportedResult(safeParseJson(text)));
   } catch {
-    // Most HTTP errors carry a proxy's page or nothing, so they name no task.
+    report.onUnreadResult();
   } finally {
-    clearTimeout(deadline);
-    await release();
+    await params.release().catch(() => undefined);
   }
 }
 
@@ -128,9 +135,10 @@ export async function requestA2aPeer(params: {
   method: "SendMessage" | "GetTask";
   rpcParams: unknown;
   beforeRequest?: () => void;
-  onRejectedResult?: (result: unknown) => void;
-  timeoutMs?: number;
+  report?: RejectedSendReport;
+  /** Carries the caller's deadline. Without it the request gets its own. */
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{ result: unknown; correlated: boolean }> {
   const { peer } = params;
   const reading = params.method === "GetTask";
@@ -148,8 +156,7 @@ export async function requestA2aPeer(params: {
     params: params.rpcParams,
   };
   const timeoutMs = params.timeoutMs ?? A2A_OUTBOUND_TIMEOUT_MS;
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+  const signal = params.signal ?? AbortSignal.timeout(timeoutMs);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const { response, release } = await fetchWithSsrFGuard({
@@ -169,11 +176,11 @@ export async function requestA2aPeer(params: {
     let releaseInBackground = false;
     try {
       if (!response.ok) {
-        if (params.onRejectedResult) {
+        if (params.report) {
           releaseInBackground = true;
           trackPeerReport(
             peer.scope,
-            reconcileHttpError({ response, release, onRejectedResult: params.onRejectedResult }),
+            reconcileHttpError({ response, release, timeoutMs, report: params.report }),
           );
         }
         const message = `outbound A2A request to peer ${peer.name} failed (HTTP ${response.status})`;
@@ -186,10 +193,13 @@ export async function requestA2aPeer(params: {
         requestHeaders: headers,
         chunkTimeoutMs: timeoutMs,
         ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
+      }).catch((error: unknown) => {
+        params.report?.onUnreadResult();
+        throw error;
       });
       const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
-        params.onRejectedResult?.(reportedResult(body));
+        params.report?.onRejectedResult(reportedResult(body));
         throw new Error(`peer ${peer.name} returned an invalid A2A JSON-RPC response`);
       }
 
@@ -211,7 +221,7 @@ export async function requestA2aPeer(params: {
         if (reading) {
           throw taskReadRejection(error);
         }
-        params.onRejectedResult?.(result);
+        params.report?.onRejectedResult(result);
         const detail = redactProviderResponseErrorText(error.message, headers);
         throw new Error(`outbound A2A request to peer ${peer.name} failed: ${detail}`);
       }
@@ -262,11 +272,14 @@ export async function sendA2aChannelText(params: {
       configuration: { returnImmediately: true },
     },
     beforeRequest: params.assertDirectAdapterHandoff,
-    onRejectedResult: (rejected) => {
-      const taskId = A2aSendResultSchema.safeParse(rejected).data?.task?.id;
-      if (taskId) {
-        revokeTaskReceipts(peer.scope, taskId);
-      }
+    report: {
+      onRejectedResult: (rejected) => {
+        const taskId = A2aSendResultSchema.safeParse(rejected).data?.task?.id;
+        if (taskId) {
+          revokeTaskReceipts(peer.scope, taskId);
+        }
+      },
+      onUnreadResult: () => revokePeerReceipts(peer.scope),
     },
   });
   const accepted = A2aSendResultSchema.safeParse(result);

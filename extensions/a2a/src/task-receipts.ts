@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 type TaskReceipt = {
   peerScope: string;
@@ -69,6 +70,14 @@ export function revokeTaskReceipts(peerScope: string, taskId: string): void {
   }
 }
 
+export function revokePeerReceipts(peerScope: string): void {
+  for (const [readId, receipt] of receipts) {
+    if (receipt.peerScope === peerScope) {
+      receipts.delete(readId);
+    }
+  }
+}
+
 /** Holds back reads from a peer until its rejected send is checked for a reassigned task. */
 export function trackPeerReport(peerScope: string, report: Promise<void>): void {
   const reports = pendingReports.get(peerScope) ?? new Set();
@@ -81,10 +90,10 @@ export function trackPeerReport(peerScope: string, report: Promise<void>): void 
   });
 }
 
-export async function settlePeerReports(peerScope: string): Promise<void> {
+export async function settlePeerReports(peerScope: string, signal: AbortSignal): Promise<void> {
   const reports = pendingReports.get(peerScope);
   if (reports) {
-    await Promise.all(reports);
+    await racePromiseWithAbortSignal(Promise.all(reports), signal);
   }
 }
 

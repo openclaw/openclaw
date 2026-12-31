@@ -832,13 +832,49 @@ describe("A2A task reads", () => {
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("reads again after an HTTP error's stalled page runs out of time", async () => {
+  it("keeps the read ID when a proxy's complete error page names no task", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
-    f.fetchMock.mockResolvedValueOnce(new Response(new ReadableStream(), { status: 502 }));
+    f.fetchMock.mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }));
     await expect(handleA2aTaskAction(f.context)).rejects.toThrow("HTTP 502");
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
-  }, 10_000);
+  });
+
+  it.each([200, 500])(
+    "ends the read IDs of a peer whose HTTP %i body breaks off",
+    async (status) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      const body = new ReadableStream({ start: (stream) => stream.error(new Error("cut")) });
+      f.fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+      await expect(handleA2aTaskAction(f.context)).rejects.toThrow();
+      f.fetchMock.mockClear();
+      await expect(f.read()).rejects.toThrow("requires the readId");
+      expect(f.fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops waiting for an unfinished HTTP error at the read's deadline or cancellation", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    let page: ReadableStreamDefaultController | undefined;
+    const body = new ReadableStream({ start: (stream) => void (page = stream) });
+    f.fetchMock.mockResolvedValueOnce(new Response(body, { status: 502 }));
+    await expect(handleA2aTaskAction(f.context)).rejects.toThrow("HTTP 502");
+    f.fetchMock.mockClear();
+    await expect(f.read("task-1", { params: { timeoutMs: 20 } })).rejects.toThrow(
+      /Retry the same read/,
+    );
+    const caller = new AbortController();
+    const cancelled = f.read("task-1", { abortSignal: caller.signal });
+    caller.abort(new Error("caller cancelled"));
+    await expect(cancelled).rejects.toThrow("caller cancelled");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+    const operator = await f.read("task-1", { conversationReadOrigin: "direct-operator" });
+    expect(operator.details).toMatchObject({ taskId: "task-1" });
+    page!.close();
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+  });
 
   it("gives the peer the read's own deadline and keeps the default for sends", async () => {
     const f = fixture();

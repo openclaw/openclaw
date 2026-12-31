@@ -255,13 +255,18 @@ describe("A2A outbound channel delivery", () => {
       new Response(stalled, { status: 502, headers: { "content-type": "text/html" } }),
     );
 
-    await expect(send()).rejects.toThrow("HTTP 502");
-    expect(fetchMock).toHaveBeenCalledOnce();
-    // The page is given two seconds in the background, then the connection is closed.
-    const { release } = releases[0]!;
-    expect(release).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(completedReleases).toBe(1), { timeout: 4_000 });
-  }, 8_000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await expect(send()).rejects.toThrow("HTTP 502");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(completedReleases).toBe(0);
+      // The page keeps the send's own time limit in the background, then the connection closes.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(completedReleases).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("returns its generated message ID when the peer omits a task ID", async () => {
     fetchMock.mockResolvedValue(Response.json({ jsonrpc: "2.0", result: {} }));
