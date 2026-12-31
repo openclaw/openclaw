@@ -117,10 +117,12 @@ type PreparedSlot = {
   writing?: SummarizedPrefix;
 };
 
-type SummaryNotesOwed = {
-  sessionId: string;
-  replacedUserExcerpt: (excerpt: string) => string | undefined;
+export type SummarizedHistory = {
+  checkpointId: string;
+  findUserExcerpt: (excerpt: string) => string | undefined;
 };
+
+type SummaryNotesOwed = { sessionId: string; history?: SummarizedHistory };
 
 export function owesSummaryNotes(
   agentId: string,

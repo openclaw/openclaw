@@ -120,17 +120,14 @@ it("gives the notes owed after an idle summary the user quotes it replaced", () 
   withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
     const { scope, schedule } = await setup(env, "maintenance-owed-notes");
     const key = promptCacheKeepWarmCandidateKey("main", scope.sessionKey);
-    const replacedUserExcerpt = (excerpt: string) => excerpt;
-    promptCacheKeepWarmState.notesOwed.set(key, {
-      sessionId: scope.sessionId,
-      replacedUserExcerpt,
-    });
+    const history = { checkpointId: "summary", findUserExcerpt: (excerpt: string) => excerpt };
+    promptCacheKeepWarmState.notesOwed.set(key, { sessionId: scope.sessionId, history });
     try {
       schedule();
       await waitForSessionMaintenance(scope.sessionKey);
       expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
         compactionPending: true,
-        replacedUserExcerpt,
+        summarizedHistory: history,
       });
       expect(promptCacheKeepWarmState.notesOwed.has(key)).toBe(false);
     } finally {

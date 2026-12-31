@@ -317,7 +317,8 @@ export function createRequestBoundaryCompaction(params: {
       promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
     }
     const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
-    let replacedUserExcerpt: ReturnType<typeof captureUserMessageExcerptResolver> | undefined;
+    const manager = params.session.sessionManager;
+    let findUserExcerpt: ReturnType<typeof captureUserMessageExcerptResolver> | undefined;
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle: PromptCacheIdleCompaction | undefined,
@@ -326,10 +327,15 @@ export function createRequestBoundaryCompaction(params: {
       if (idle) {
         if (idleKey) {
           promptCacheKeepWarmState.held.discard(idleKey, idle);
-          if (!active && replacedUserExcerpt) {
+          if (!active && idle.notesDue === "return") {
+            const checkpoint = manager[sessionManagerReadTranscriptBranch]().findLast(
+              (entry) => entry.type === "compaction",
+            );
             promptCacheKeepWarmState.notesOwed.set(idleKey, {
               sessionId: params.session.sessionId,
-              replacedUserExcerpt,
+              ...(checkpoint && findUserExcerpt
+                ? { history: { checkpointId: checkpoint.id, findUserExcerpt } }
+                : {}),
             });
           }
         }
@@ -400,12 +406,8 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       if (idle?.notesDue === "return") {
-        replacedUserExcerpt = captureUserMessageExcerptResolver(
-          Array.from(
-            iterateSessionContextMessages(
-              params.session.sessionManager[sessionManagerReadTranscriptBranch](),
-            ),
-          ),
+        findUserExcerpt = captureUserMessageExcerptResolver(
+          Array.from(iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]())),
         );
       }
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
@@ -445,7 +447,6 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
     };
-    const manager = params.session.sessionManager;
     const settleRunningSummary = async (): Promise<AnnouncedCompaction | undefined> => {
       const running = idleKey ? promptCacheKeepWarmState.summaries.get(idleKey) : undefined;
       if (

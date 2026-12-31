@@ -78,7 +78,7 @@ describe("shared memory idle gateway (400k)", () => {
       requests.length = 0;
       const provider = vi
         .spyOn(memoryState, "getMemoryProviderRuntime")
-        .mockReturnValue({} as never);
+        .mockReturnValue({ open: async () => ({ provider: null }) });
       const { idle } = await runIdleSummary(key);
       await idle;
       await until(() => expect(stored(key)?.idleSummary).toBeDefined());

@@ -3751,8 +3751,9 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     const [owed] = promptCacheKeepWarmState.notesOwed.values();
     expect(owed?.sessionId).toBe(f.manager.getSessionId());
-    expect(owed?.replacedUserExcerpt("remember copper")).toBe("remember copper");
-    expect(owed?.replacedUserExcerpt("Old detail.")).toBeUndefined();
+    expect(owed?.history?.checkpointId).toBe(compactionEntries(f.manager)[0]?.id);
+    expect(owed?.history?.findUserExcerpt("remember copper")).toBe("remember copper");
+    expect(owed?.history?.findUserExcerpt("Old detail.")).toBeUndefined();
     expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
   });
 

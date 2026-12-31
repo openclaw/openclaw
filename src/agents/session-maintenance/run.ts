@@ -465,9 +465,7 @@ export function scheduleSessionMaintenance(
                                 followupRun,
                                 promptForEstimate: "",
                                 ...(compactionPending ? { compactionPending } : {}),
-                                ...(notesOwed
-                                  ? { replacedUserExcerpt: notesOwed.replacedUserExcerpt }
-                                  : {}),
+                                summarizedHistory: notesOwed?.history,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

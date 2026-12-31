@@ -232,6 +232,45 @@ describe("provider-owned memory flush", () => {
     });
   });
 
+  it.each([
+    { chat: "still holds the summary", rewound: false },
+    { chat: "was rewound past the summary", rewound: true },
+  ])("quotes a summarized user message only while the chat $chat", async ({ rewound }) => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const scope = { ...overrides, agentId: "main", sessionId: entry.sessionId };
+    const transcript = SessionManager.fromEntries([
+      createSessionTranscriptHeader({ cwd: rootDir, sessionId: entry.sessionId }),
+    ]);
+    const summarized = "Ship the Cedar project on Friday.";
+    const recent = "Rename it tomorrow.";
+    await transcript.appendMessageAsync({ role: "user", content: summarized, timestamp: 1 });
+    const recentId = await transcript.appendMessageAsync({
+      role: "user",
+      content: recent,
+      timestamp: 2,
+    });
+    const checkpointId = await transcript.appendCompactionAsync("Summary", recentId, 100);
+    await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
+    await waitForSessionTranscriptProjection(scope);
+    runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      const find = params.memoryFlushTools?.resolveUserMessageExcerpt;
+      expect(find?.(recent)).toBe(recent);
+      expect(find?.(summarized)).toBe(rewound ? undefined : summarized);
+      return await persist(params);
+    });
+
+    const result = await runDefaultMemoryFlush(entry, {
+      ...overrides,
+      compactionPending: true,
+      summarizedHistory: {
+        checkpointId: rewound ? "discarded" : checkpointId,
+        findUserExcerpt: (excerpt) => (excerpt === summarized ? excerpt : undefined),
+      },
+    });
+
+    expect(result.outcome).toBe("completed");
+  });
+
   it("does not flush empty history for a large pending input with fresh usage", async () => {
     const { entry, overrides } = await createToolsFlushFixture({
       totalTokens: 0,
@@ -281,7 +320,6 @@ describe("provider-owned memory flush", () => {
     };
     const retained = "Keep the Cedar project receipt.";
     const pending = "Waiting to change the project name.";
-    const replaced = "Ship the Cedar project on Friday.";
     await createUserTurnTranscriptRecorder({
       input: { text: retained },
       target: { ...target, sessionEntry: entry },
@@ -316,7 +354,6 @@ describe("provider-owned memory flush", () => {
       const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
       expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
       expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
-      expect(context.resolveUserMessageExcerpt?.(replaced)).toBe(replaced);
       const manager = params.sessionManager;
       const source = manager?.[sessionManagerReadTranscriptBranch]().find(
         (item) => item.type === "message" && item.message.role === "user",
@@ -343,7 +380,6 @@ describe("provider-owned memory flush", () => {
 
     const result = await runDefaultMemoryFlush(entry, {
       ...overrides,
-      replacedUserExcerpt: (excerpt) => (excerpt === replaced ? replaced : undefined),
       preflightAdmission: waiting.getAdmissionReceipt(),
       cfg: {
         agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "ro" } } },
