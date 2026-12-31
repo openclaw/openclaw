@@ -1,8 +1,9 @@
+import type { ReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
-import { readGeminiCliNativeHistory } from "./cli-native-history.js";
+import { captureGeminiCliNativeTurn, readGeminiCliNativeHistory } from "./cli-native-history.js";
 
 it("reads full responses from the selected native JSONL turns", async () =>
   withTempDir("gemini-native-history-", async (homeDir) => {
@@ -213,6 +214,157 @@ it("checks full JSONL identities during discovery without an unrelated-entry cut
           maxChars: 64,
         }),
       ).toEqual({ terminalMessageId: "reply", toolResults: [] });
+    } finally {
+      spy.mockRestore();
+    }
+  }));
+
+it("applies native amendments without losing or duplicating response batches", async () =>
+  withTempDir("gemini-native-history-", async (homeDir) => {
+    const chats = path.join(homeDir, ".gemini", "tmp", "project", "chats");
+    await fs.mkdir(chats, { recursive: true });
+    const cliSessionId = "12345678-1234-4234-8234-123456789abc";
+    const timestamp = "2026-12-31T12:00:00.000Z";
+    const response = (id: string, output: string) => ({
+      functionResponse: { id, name: "read_file", response: { output } },
+    });
+    const calls = {
+      id: "calls",
+      type: "gemini",
+      toolCalls: [
+        { id: "a", name: "read_file", result: [response("a", "OLD-A")] },
+        { id: "b", name: "read_file", result: [response("b", "OLD-B")] },
+      ],
+    };
+    const file = path.join(chats, "session-2026-12-31T12-00-12345678.jsonl");
+    const append = async (...rows: unknown[]) =>
+      fs.appendFile(file, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    await append(
+      { sessionId: cliSessionId, projectHash: "project" },
+      { id: "user", type: "user", content: "Read both files." },
+      calls,
+      {
+        id: "responses",
+        type: "user",
+        content: [{ text: "Tool responses" }, response("a", "OLD-A"), response("b", "OLD-B")],
+      },
+      { id: "reply", type: "gemini", content: "Recorded.", timestamp },
+    );
+    const request = {
+      homeDir,
+      cliSessionId,
+      terminalText: "Recorded.",
+      startedAt: Date.parse(timestamp),
+      replyIds: ["reply"],
+      maxChars: 1024,
+    };
+    const recovered = async () =>
+      (await readGeminiCliNativeHistory(request))?.toolResults.map((result) => [
+        result.toolCallId,
+        result.text,
+      ]);
+    const original = [
+      ["a", '{"output":"OLD-A"}'],
+      ["b", '{"output":"OLD-B"}'],
+    ];
+    expect(await recovered()).toEqual(original);
+    const batch = [response("a", "NEW-A"), { text: "Tool responses" }, response("b", "NEW-B")];
+    await append({
+      $patch: {
+        updates: [
+          {
+            id: "calls",
+            toolCalls: [
+              { id: "a", result: batch },
+              { id: "b", result: batch },
+              { id: "absent", result: [response("absent", "UNRELATED")] },
+            ],
+          },
+          { id: "responses", content: batch },
+          { id: "reply", content: "Revised." },
+        ],
+      },
+    });
+    expect(await recovered()).toEqual([
+      ["a", '{"output":"NEW-A"}'],
+      ["b", '{"output":"NEW-B"}'],
+    ]);
+    expect((await readGeminiCliNativeHistory(request))?.terminalMessageId).toBeUndefined();
+    expect(
+      (await readGeminiCliNativeHistory({ ...request, terminalText: "Revised." }))
+        ?.terminalMessageId,
+    ).toBe("reply");
+    await append({ $patch: { id: "calls", toolCalls: [{ id: "a", result: null }] } });
+    expect(await recovered()).toEqual([["b", '{"output":"NEW-B"}']]);
+    await append(calls);
+    expect(await recovered()).toEqual(original);
+    await append({ $patch: { id: "responses", content: "A new user request." } });
+    expect(await recovered()).toEqual([]);
+    await append({ $patch: { orderIds: ["user", "responses", "calls", "reply"] } });
+    expect(await recovered()).toEqual(original);
+    await append({ $patch: { removeIds: ["calls"] } });
+    expect(await recovered()).toEqual([]);
+  }));
+
+it("links a resumed reply without reading the old recording body", async () =>
+  withTempDir("gemini-native-history-", async (homeDir) => {
+    const chats = path.join(homeDir, ".gemini", "tmp", "project", "chats");
+    await fs.mkdir(chats, { recursive: true });
+    const cliSessionId = "12345678-1234-4234-8234-123456789abc";
+    const file = path.join(chats, "session-2026-12-31T12-00-12345678.jsonl");
+    const header = { sessionId: cliSessionId, projectHash: "project" };
+    await fs.writeFile(
+      file,
+      [header, { id: "old", type: "gemini", content: "x".repeat(2 * 1024 * 1024) }]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n",
+    );
+    const previousSize = (await fs.stat(file)).size;
+    const streams: ReadStream[] = [];
+    const open = fs.open.bind(fs);
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const createReadStream = handle.createReadStream.bind(handle);
+      vi.spyOn(handle, "createReadStream").mockImplementation((options) => {
+        const stream = createReadStream(options);
+        streams.push(stream);
+        return stream;
+      });
+      return handle;
+    });
+    try {
+      const startOffsets = await captureGeminiCliNativeTurn({ homeDir, cliSessionId });
+      expect(streams).toHaveLength(0);
+      const timestamp = "2026-12-31T12:00:00.000Z";
+      await fs.appendFile(
+        file,
+        [
+          { $set: { sessionId: cliSessionId } },
+          { id: "user", type: "user", content: "Read the file." },
+          { id: "reply", type: "gemini", content: "Recorded.", timestamp },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+      );
+      const request = {
+        homeDir,
+        cliSessionId,
+        startOffsets,
+        terminalText: "Recorded.",
+        startedAt: Date.parse(timestamp),
+        maxChars: 1024,
+      };
+      expect(await readGeminiCliNativeHistory(request)).toEqual({
+        terminalMessageId: "reply",
+        toolResults: [],
+      });
+      expect(streams.length).toBeGreaterThan(0);
+      expect(streams.reduce((bytes, stream) => bytes + stream.bytesRead, 0)).toBeLessThan(
+        previousSize,
+      );
+      await fs.writeFile(file, JSON.stringify(header) + "\n");
+      expect(await readGeminiCliNativeHistory(request)).toBeUndefined();
+      expect(await captureGeminiCliNativeTurn({ homeDir })).toEqual({});
     } finally {
       spy.mockRestore();
     }
