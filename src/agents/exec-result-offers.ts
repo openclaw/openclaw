@@ -24,7 +24,7 @@ type ResultMessage = {
 };
 
 type RunResults = {
-  runId: string;
+  startedBy: ReadonlySet<string | undefined>;
   message?: ResultMessage;
   attempt?: object;
 };
@@ -41,7 +41,7 @@ export function startingRun(
       captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
     );
     return run &&
-      resultsByRun.get(run)?.runId === command.startedByRunId &&
+      resultsByRun.get(run)?.startedBy.has(command.startedByRunId) &&
       run.startedAtMs <= command.startedAt
       ? run
       : undefined;
@@ -54,7 +54,7 @@ export function startingRun(
 }
 
 function openRun(run: ReplyOperation, runId: string): RunResults {
-  const results: RunResults = { runId };
+  const results: RunResults = { startedBy: new Set([runId]) };
   resultsByRun.set(run, results);
   const end = () => {
     resultsByRun.delete(run);
