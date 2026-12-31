@@ -574,6 +574,7 @@ describe("fal image-generation provider", () => {
     ["openai/gpt-image-2/edit", "16:9", "2K", undefined, { width: 2048, height: 1152 }],
     ["openai/gpt-image-2", "16:9", undefined, "2K", "landscape_16_9"],
     ["openai/gpt-image-2", undefined, undefined, "2K", { width: 2048, height: 2048 }],
+    ["openai/gpt-image-2", "auto", undefined, "2K", { width: 2048, height: 2048 }],
     ["openai/gpt-image-2", "16:9", "4K", undefined, { width: 3840, height: 2160 }],
     ["openai/gpt-image-2", "3:2", "2K", undefined, { width: 2048, height: 1360 }],
     ["openai/gpt-image-2", "1:1", "4K", undefined, { width: 2880, height: 2880 }],
@@ -588,7 +589,7 @@ describe("fal image-generation provider", () => {
         .mockResolvedValueOnce(
           releasedImage(Buffer.from(encodePngRgba(Buffer.alloc(4 * 4 * 4, 255), 4, 4))),
         );
-      await generateImage(
+      const result = await generateImage(
         {
           cfg: {},
           modelOverride: `fal/${model}`,
@@ -599,6 +600,9 @@ describe("fal image-generation provider", () => {
           inputImages,
         },
         { getProvider: () => provider, listProviders: () => [provider] },
+      );
+      expect(result.appliedResolution).toBe(
+        typeof imageSize === "string" ? undefined : (resolution ?? inferredResolution),
       );
       expectFalJsonPost({
         url: "https://fal.run/openai/gpt-image-2/edit",

@@ -300,6 +300,7 @@ type MediaGeometryCapabilities<TResolution extends string> = {
   supportsSize?: boolean;
   supportsAspectRatio?: boolean;
   supportsResolution?: boolean;
+  supportsInferredResolutionWithAspectRatio?: boolean;
 };
 
 type MediaGeometryNormalization<TResolution extends string> = {
@@ -316,6 +317,7 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
   size?: string;
   aspectRatio?: string;
   resolution?: TResolution;
+  inferredResolution?: TResolution;
   capabilities?: MediaGeometryCapabilities<TResolution>;
   fallbackSizes?: readonly string[];
   reportUnrecognizedOverrides?: boolean;
@@ -333,7 +335,13 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
   let { size, aspectRatio, resolution } = params;
 
   if (!caps) {
-    return { size, aspectRatio, resolution, ignoredOverrides, normalization };
+    return {
+      size,
+      aspectRatio,
+      resolution: resolution ?? params.inferredResolution,
+      ignoredOverrides,
+      normalization,
+    };
   }
 
   if (size && (caps.sizes?.length ?? 0) > 0 && caps.supportsSize) {
@@ -399,6 +407,11 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
     }
     aspectRatio = undefined;
   }
+
+  resolution ??=
+    aspectRatio && caps.supportsInferredResolutionWithAspectRatio === false
+      ? undefined
+      : params.inferredResolution;
 
   if (resolution && (caps.resolutions?.length ?? 0) > 0 && caps.supportsResolution) {
     const normalizedResolution = resolveClosestResolution({

@@ -146,6 +146,12 @@ merge a nested value such as voice settings.
     `videoToVideo`. Flat fields such as `maxInputImages` or `maxDurationSeconds`
     do not advertise a transform mode.
 
+    Image modes can set `supportsInferredResolutionWithAspectRatio: false` to
+    suppress a resolution inferred from references when an aspect ratio survives
+    geometry normalization. Omit it or set it to `true` to retain default inference.
+    An explicit `resolution` takes precedence and is never suppressed by this flag.
+    Use `capabilitiesByModel` when only particular models need this behavior.
+
     Bundled providers can use `normalizeVideoGenerationDuration({ durationSeconds })`
     from the private `openclaw/plugin-sdk/video-generation` subpath. It rounds the
     duration, rejects results outside 1–9007199254740991 seconds, and returns

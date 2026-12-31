@@ -154,18 +154,11 @@ async function runImageGeneration(
           supportsGeometry !== false &&
           modeCapabilities.supportsResolution !== false &&
           resolutions?.length !== 0;
-        const inferredResolution =
-          supportsResolution &&
-          !(
-            params.aspectRatio?.trim() &&
-            modeCapabilities.supportsInferredResolutionWithAspectRatio === false
-          )
-            ? params.inferredResolution
-            : undefined;
         const sanitized = resolveMediaGeometryOverrides({
           size: params.size,
           aspectRatio: params.aspectRatio,
-          resolution: params.resolution ?? inferredResolution,
+          resolution: params.resolution,
+          inferredResolution: supportsResolution ? params.inferredResolution : undefined,
           capabilities: {
             ...modeCapabilities,
             supportsResolution: modeCapabilities.supportsResolution && supportsResolution,
