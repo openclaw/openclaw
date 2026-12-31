@@ -229,9 +229,15 @@ final class ChatLiveListRowsTests: XCTestCase {
             self.add(attachment)
             guard overlapping else { continue }
             model.updateActiveSessionRunIDs(["route"])
-            model.replaceMessages([input, OpenClawChatMessage(
-                role: "user", content: [.init(type: "text", text: "And the hill route?")],
-                timestamp: 400, transcriptRunID: "other")])
+            model.replaceMessages([
+                input,
+                OpenClawChatMessage(
+                    role: "assistant", content: [.init(type: "text", text: "Checking the map.")],
+                    timestamp: 300, transcriptRunID: "route"),
+                OpenClawChatMessage(
+                    role: "user", content: [.init(type: "text", text: "And the hill route?")],
+                    timestamp: 400, transcriptRunID: "other"),
+            ])
             try await Task.sleep(for: .milliseconds(350))
             let claw = try XCTUnwrap(collection.visibleCells.first { Self.containsClaw(in: $0) })
             XCTAssertLessThan(
