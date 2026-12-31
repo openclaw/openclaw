@@ -44,7 +44,6 @@ internal fun UnifiedChatShellScreen(
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
   val wrapCode by viewModel.chatWrapCodeLines.collectAsState()
-  LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
   val selectionGeneration by viewModel.chatSelectionGeneration.collectAsState()
   val focusManager = LocalFocusManager.current
   if (chatInfoOpen) {
