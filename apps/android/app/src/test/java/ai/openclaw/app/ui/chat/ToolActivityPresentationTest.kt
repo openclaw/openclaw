@@ -16,6 +16,8 @@ class ToolActivityPresentationTest {
       "commandsRunning" to "Running commands",
       "commandsSummary" to "Ran commands",
       "commandsPending" to "Commands",
+      "readsPending" to "File reads",
+      "searchesSummary" to "Searched",
       "otherSummary" to "Used tools",
     )
 
@@ -27,6 +29,8 @@ class ToolActivityPresentationTest {
     assertEquals("Read and changed files, ran commands", completedToolGroupSummary(group, labels))
     val browser = entries.single { it.activity.name == "browser" }
     assertEquals("Used tools", completedToolGroupSummary(group.copy(tools = listOf(browser)), labels))
+    val poll = ChatTimelineTool("poll", tool("process", result = "No new output").copy(activityPrepared = true), recordedResultFailed = false)
+    assertEquals("", completedToolGroupSummary(group.copy(tools = listOf(poll)), labels))
   }
 
   @Test
@@ -38,6 +42,21 @@ class ToolActivityPresentationTest {
     assertEquals("Commands", completedToolGroupSummary(group, labels, waitingForApproval = true))
     assertEquals("Commands", completedToolGroupSummary(group.copy(liveTools = mapOf(entry.identity to live.copy(isComplete = true))), labels))
     assertEquals("Ran commands", completedToolGroupSummary(group.copy(tools = listOf(entry.copy(recordedResultFailed = false))), labels))
+    val blocked = entry.copy(activity = entry.activity.copy(activity = ChatAgentActivity("approval", "tool", "end", "Exec", status = "blocked"), activityPrepared = true), recordedResultFailed = false)
+    assertEquals("Commands", completedToolGroupSummary(group.copy(tools = listOf(blocked)), labels))
+  }
+
+  @Test
+  fun `successful search remains visible when the file read failed`() {
+    val group =
+      ChatTimelineItem.ToolActivity(
+        "group",
+        listOf(
+          ChatTimelineTool("search", tool("web_search", result = "Found notes"), recordedResultFailed = false),
+          ChatTimelineTool("read", tool("read", result = "File not found", isError = true), recordedResultFailed = true),
+        ),
+      )
+    assertEquals("File reads, searched", completedToolGroupSummary(group, labels))
   }
 
   @Test

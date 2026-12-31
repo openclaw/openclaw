@@ -41,6 +41,8 @@ internal fun completedToolGroupSummary(
   val running = 4
   val phases = mutableMapOf<ToolHeadlineKind, Int>()
   for (entry in item.tools) {
+    val prepared = entry.activity.activity
+    if ((entry.activity.activityPrepared || prepared != null) && prepared?.isVisible != true) continue
     val name =
       entry.activity.name
         .trim()
@@ -71,7 +73,7 @@ internal fun completedToolGroupSummary(
     val phase =
       when {
         entry.recordedResultFailed == null && item.liveTools[entry.identity]?.isComplete == false && !(waitingForApproval && kind == ToolHeadlineKind.Commands) -> running
-        entry.recordedResultFailed == false -> completed
+        entry.recordedResultFailed == false && (prepared?.status == "completed" || (!entry.activity.activityPrepared && prepared == null)) -> completed
         else -> pending
       }
     phases[kind] = (phases[kind] ?: 0) or phase
@@ -85,7 +87,7 @@ internal fun completedToolGroupSummary(
     }
   val reads = phases[ToolHeadlineKind.Reads]
   val changes = phases[ToolHeadlineKind.Changes]
-  val hasFileWork = reads != null || changes != null
+  val hasCompletedFileWork = (((reads ?: 0) or (changes ?: 0)) and completed) != 0
   val combineFiles = reads != null && changes != null && phase(reads) == phase(changes)
   val meaningfulWork = phases.keys.any { it != ToolHeadlineKind.Other }
   val phrases =
@@ -95,7 +97,7 @@ internal fun completedToolGroupSummary(
         if (kind == ToolHeadlineKind.Memory) {
           val updates = phases[ToolHeadlineKind.MemoryUpdates] ?: 0
           val memoryReads = phases[ToolHeadlineKind.MemoryReads] ?: 0
-          if ((updates or memoryReads) == 0 || (hasFileWork && updates == 0 && memoryReads == completed)) return@mapNotNull null
+          if ((updates or memoryReads) == 0 || (hasCompletedFileWork && updates == 0 && memoryReads == completed)) return@mapNotNull null
           when {
             (updates and running) != 0 -> ToolHeadlineKind.MemoryUpdates to ToolHeadlinePhase.Running
             (memoryReads and running) != 0 -> ToolHeadlineKind.MemoryReads to ToolHeadlinePhase.Running
@@ -105,7 +107,7 @@ internal fun completedToolGroupSummary(
           }
         } else {
           val bits = phases[kind] ?: return@mapNotNull null
-          if (bits == completed && ((kind == ToolHeadlineKind.Other && meaningfulWork) || (kind == ToolHeadlineKind.Searches && hasFileWork))) return@mapNotNull null
+          if (bits == completed && ((kind == ToolHeadlineKind.Other && meaningfulWork) || (kind == ToolHeadlineKind.Searches && hasCompletedFileWork))) return@mapNotNull null
           val category = if (kind == ToolHeadlineKind.Reads && combineFiles) ToolHeadlineKind.ReadChanges else kind
           category to if (kind == ToolHeadlineKind.Other && bits == pending) ToolHeadlinePhase.Summary else phase(bits)
         }

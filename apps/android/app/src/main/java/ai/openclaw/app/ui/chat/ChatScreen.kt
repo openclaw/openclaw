@@ -2931,7 +2931,6 @@ private fun ToolActivityDisclosure(
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
   val hasSkipped = tools.any { it.activity?.status == "skipped" }
-  val hasUnknown = tools.any { it.activity?.let { activity -> activity.isVisible && activity.phase == "end" && activity.status == null } == true }
 
   fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val running = item.liveTools.values.any { it.isRunning() }
@@ -2969,7 +2968,7 @@ private fun ToolActivityDisclosure(
           tint = if (hasError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
         )
         Text(text = nativeString("Tool activity"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        if (hasError || hasBlocked || hasSkipped || hasUnknown || running) {
+        if (hasError || hasBlocked || hasSkipped || running) {
           Text(
             text =
               if (hasError) {
@@ -2978,8 +2977,6 @@ private fun ToolActivityDisclosure(
                 nativeString("Blocked")
               } else if (hasSkipped) {
                 nativeString("Skipped")
-              } else if (hasUnknown) {
-                nativeString(labels.getValue("unknownSummary"))
               } else {
                 nativeString("OpenClaw is working")
               },
