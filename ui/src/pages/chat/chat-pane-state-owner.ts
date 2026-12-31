@@ -148,21 +148,26 @@ export abstract class ChatPaneStateOwner {
       return;
     }
     this.composerActivityLayout = detached ? null : layout;
-    this.transcript.syncViewportGeometry();
+    this.syncComposerGeometry();
   };
+  private syncComposerGeometry(): void {
+    if (this.usesMobileHost) {
+      this.transcript.syncViewportGeometry();
+    }
+  }
   private registerPaneElement(
     key: "headerElement" | "transcriptAnnouncement" | "composerShell" | "composerFloat",
   ) {
     return (element: HTMLElement) => {
       this[key] = element;
       if (key === "composerFloat") {
-        this.transcript.syncViewportGeometry();
+        this.syncComposerGeometry();
       }
       return () => {
         if (this[key] === element) {
           this[key] = null;
           if (key === "composerFloat") {
-            this.transcript.syncViewportGeometry();
+            this.syncComposerGeometry();
           }
         }
       };
@@ -260,7 +265,11 @@ export abstract class ChatPaneStateOwner {
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
+  subagentReader?: {
+    component: typeof SubagentReaderHeader;
+    globalParentAgentId?: string;
+    onBack: () => void;
+  } = undefined;
   workContext?: ChatWorkContext = undefined;
   workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
   private conversationVisible?: boolean;

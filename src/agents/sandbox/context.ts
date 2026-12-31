@@ -522,6 +522,7 @@ async function resolveSandboxContextWithAuthority(
           phases[Symbol.dispose]();
           if (
             !startInBackground ||
+            localWorkspace?.unsaved ||
             resolvedCfg.browser.enabled ||
             // A setup command may outlast a short reply, whose end would discard the new container.
             executionCfg.docker.setupCommand?.trim() ||
@@ -547,7 +548,11 @@ async function resolveSandboxContextWithAuthority(
             sandboxLog.warn(`The ${cfg.backend} sandbox failed to start after its turn began.`);
             throw failure;
           });
-          const starting = createStartingSandboxContext(planned, started);
+          const starting = createStartingSandboxContext(
+            planned,
+            started,
+            localWorkspace?.leftUnsaved,
+          );
           bindStreamSandboxContext(starting, streamContext);
           ownedByTurn = true;
           returned.resolve(starting);

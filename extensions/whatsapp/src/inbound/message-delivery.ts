@@ -9,11 +9,13 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createPersistentDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
@@ -21,6 +23,7 @@ import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
+import { getOptionalWhatsAppRuntime } from "../runtime.js";
 import { formatError } from "../session.js";
 import {
   createWhatsAppDurableInboundQueue,
@@ -31,6 +34,7 @@ import {
   type WhatsAppIngressLifecycle,
   type WhatsAppReadReceiptTarget,
 } from "./durable-receive.js";
+import { extractText } from "./extract.js";
 import type { WhatsAppGroupMetadataCacheOwner } from "./group-metadata-cache.js";
 import {
   createWhatsAppInboundMessageDebouncer,
@@ -115,6 +119,19 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   };
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
+  const adoptedMedia = createPersistentDedupeCache<number>({
+    globalKey: Symbol.for("openclaw.whatsapp.adopted-media"),
+    ttlMs: 24 * 60 * 60_000,
+    maxSize: 5000,
+    persistent: {
+      namespace: "whatsapp.adopted-media",
+      maxEntries: 5000,
+      openStore: (params) => getOptionalWhatsAppRuntime()?.state.openKeyedStoreV2<number>(params),
+      readTimestamp: (time) => time,
+      logError: () => inboundLogger.warn("Failed to persist WhatsApp media receipts"),
+    },
+  });
+  const pendingMedia = new Map<string, Promise<boolean>>();
   const pendingMessageHandlers = new Set<Promise<void>>();
   let durableIngressActive = false;
   let nextReceiveOrder = 0;
@@ -125,6 +142,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         (durableIngressActive ? 1 : 0),
       at,
     );
+  };
+  const trackInboundWork = (task: Promise<void>) => {
+    pendingMessageHandlers.add(task);
+    publishPendingWorkState();
+    void task.finally(() => {
+      pendingMessageHandlers.delete(task);
+      publishPendingWorkState();
+    });
   };
   const messageNormalizer = createWhatsAppInboundMessageNormalizer({
     cfg: options.cfg,
@@ -298,13 +323,73 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       return "completed";
     }
 
+    const mediaKey = (messageId: string, kind: string) =>
+      sha256Hex(
+        JSON.stringify([
+          options.accountId,
+          self.jid,
+          inbound.access.admission.conversation.id,
+          inbound.access.admission.sender.id,
+          Boolean(msg.key.fromMe),
+          kind,
+          messageId,
+        ]),
+      );
+    const canMatchMedia = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
+    let receipt: { key: string; finish: (accepted: boolean) => void } | undefined;
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
+      skipMedia: async (parentId, kind) => {
+        if (!canMatchMedia || !inbound.id) {
+          return false;
+        }
+        const key = mediaKey(parentId ?? inbound.id, kind);
+        const pending = pendingMedia.get(key);
+        if (pending) {
+          lifecycle.onDeferred();
+        }
+        const adopted = pending
+          ? await racePromiseWithAbortSignal(pending, lifecycle.abortSignal)
+          : Boolean((parentId || !prepared) && (await adoptedMedia.lookup(key)));
+        if (!adopted) {
+          const active = createDeferred<boolean>();
+          pendingMedia.set(key, active.promise);
+          const finish = (accepted: boolean) => {
+            lifecycle.abortSignal.removeEventListener("abort", release);
+            if (pendingMedia.get(key) === active.promise) {
+              pendingMedia.delete(key);
+            }
+            active.resolve(accepted);
+          };
+          const release = () => finish(false);
+          lifecycle.abortSignal.addEventListener("abort", release, { once: true });
+          receipt = { key, finish };
+        } else {
+          cacheInboundMessageMeta(options.accountId, inbound.remoteJid, inbound.id, {
+            participant: inbound.participantJid,
+            participantE164: inbound.group ? undefined : (inbound.senderE164 ?? undefined),
+            body: extractText(msg.message ?? undefined) ?? "",
+            media: { kind },
+            fromMe: Boolean(msg.key.fromMe),
+          });
+          if (pending) {
+            await lifecycle.onAdopted();
+          }
+        }
+        return adopted;
+      },
       mediaMaxMb: options.mediaMaxMb,
       authDir: options.authDir,
+    }).catch((error: unknown) => {
+      receipt?.finish(false);
+      throw error;
     });
+    if (!enriched?.mediaPath || inbound.access.admission.ingress.admission !== "dispatch") {
+      receipt?.finish(false);
+      receipt = undefined;
+    }
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
       return "completed";
@@ -381,6 +466,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const channelStructuredContext = (
       [
         ["WhatsApp media", "media", enriched.nativeMedia],
+        ["WhatsApp album", "album", enriched.album],
         ["WhatsApp contact", enriched.contactContext?.kind, enriched.contactContext],
         ["WhatsApp external ad reply", "external_ad_reply", enriched.externalAdReplyContext],
       ] as const
@@ -464,6 +550,45 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           fromMe: inboundMessage.platform.fromMe,
         },
       );
+    }
+    if (receipt) {
+      const { key, finish } = receipt;
+      let accepted = false;
+      const release = () => finish(false);
+      inboundMessage.turnAdoptionLifecycle = {
+        ...lifecycle,
+        acceptMedia: () => {
+          accepted = true;
+        },
+        onAdopted: async () => {
+          try {
+            await lifecycle.onAdopted();
+            if (accepted) {
+              trackInboundWork(adoptedMedia.register(key, Date.now()));
+            }
+            finish(accepted);
+          } catch (error) {
+            release();
+            throw error;
+          }
+        },
+        onFailed: (error) => {
+          release();
+          return lifecycle.onFailed?.(error);
+        },
+        onCancelled: () => {
+          release();
+          return lifecycle.onCancelled?.();
+        },
+        onDropped: (reason) => {
+          release();
+          return lifecycle.onDropped?.(reason);
+        },
+        onAbandoned: () => {
+          release();
+          return lifecycle.onAbandoned();
+        },
+      };
     }
     await messageDebouncer.enqueue(inboundMessage);
     return "deferred";
@@ -592,12 +717,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
       inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
     });
-    pendingMessageHandlers.add(task);
-    publishPendingWorkState();
-    void task.finally(() => {
-      pendingMessageHandlers.delete(task);
-      publishPendingWorkState();
-    });
+    trackInboundWork(task);
   };
   const drainInboundBeforeSocketClose = async () => {
     for (;;) {
@@ -623,6 +743,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       await messageDebouncer.drain();
     }
     await durableInboundMonitor.stop();
+    await Promise.allSettled(pendingMessageHandlers);
   };
   const drainInboundBeforeSocketCloseWithTimeout = async () => {
     try {

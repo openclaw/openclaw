@@ -48,6 +48,7 @@ import {
 import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { SerializedJsonField } from "../serialized-json.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
@@ -633,6 +634,28 @@ export async function handleChatHistoryRequest({
           Object.assign(sessionInfo, { silentReplyRunId });
         }
       }
+      const returnedRun =
+        boundedInFlightRun instanceof SerializedJsonField
+          ? boundedInFlightRun.value
+          : boundedInFlightRun;
+      const unclippedRun =
+        inFlightRun &&
+        returnedRun === inFlightRun &&
+        inFlightRun.textFromMessage === undefined &&
+        method === "chat.history" &&
+        maxBytes !== undefined &&
+        !cursor &&
+        !messageId &&
+        !offset &&
+        !omission &&
+        responseHistoryBytes === maxResponseBytes &&
+        responseFields.hasMore === false &&
+        !responseFields.olderCursor &&
+        !responseFields.newerCursor &&
+        !historyPage.windowReset &&
+        supportsDelta &&
+        historyPage.deltaCursor &&
+        hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_HISTORY_UNCLIPPED_RUN);
       const payload = {
         sessionKey,
         sessionId,
@@ -655,6 +678,7 @@ export async function handleChatHistoryRequest({
             : structuredClone(entry.toolOverrides),
         verboseLevel,
         ...(boundedInFlightRun ? { inFlightRun: boundedInFlightRun } : {}),
+        ...(unclippedRun ? { inFlightRunUnclipped: true } : {}),
         ...(startupMetadata ? { metadata: startupMetadata } : {}),
       };
       if (retainedTranscript) {

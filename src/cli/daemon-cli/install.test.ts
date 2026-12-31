@@ -725,7 +725,7 @@ describe("runDaemonInstall", () => {
     "prepares the installed package before activating the service (%s)",
     async (prepared) => {
       const adoption = vi
-        .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+        .spyOn(await import("./package-adoption.js"), "tryAdoptManagedGatewayPackage")
         .mockResolvedValue(prepared);
 
       await runDaemonInstall({ json: true, force: true });
@@ -741,7 +741,7 @@ describe("runDaemonInstall", () => {
 
   it("keeps environment wrapper staging out of resident release adoption", async () => {
     const adoption = vi
-      .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+      .spyOn(await import("./package-adoption.js"), "tryAdoptManagedGatewayPackage")
       .mockResolvedValue(undefined);
     const { resolvePrefix } = await import("../../update/store.js");
     const wrapper = "/usr/local/bin/openclaw-doppler";

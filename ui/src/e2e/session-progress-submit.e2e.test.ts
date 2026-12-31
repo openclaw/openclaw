@@ -162,6 +162,7 @@ suite.define(() => {
         const runId = (request.params as { idempotencyKey: string }).idempotencyKey;
         await gateway.resolveDeferred("chat.send", { runId, status: "started" });
         if (name === "active run default mode") {
+          await page.locator(".chat-queue__item").waitFor();
           await gateway.emitGatewayEvent("session.message", {
             sessionKey: scenario.sessionKey,
             hasActiveRun: true,

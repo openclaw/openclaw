@@ -24,13 +24,7 @@ import {
   safePlainTextAttachmentHref,
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
-import { DOCUMENT_PREVIEW_MAX_BYTES } from "./chat-document-preview.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
-import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
-import {
-  attachmentFilePluginPreviewName,
-  createFilePreviewRendererForName,
-} from "./chat-file-preview-match.ts";
 import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
@@ -260,26 +254,6 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
     const kind = selectAssetPreview(props.content, src || pending ? "attachment" : "file-download");
     return kind && !isCrossOriginHttpSource(src ?? "") ? kind : null;
   });
-  const pluginPreviewRenderer = createFilePreviewRendererForName(() => {
-    if (model().kind !== "document" || previewKind()) {
-      return undefined;
-    }
-    const sizeBytes = model().source?.sizeBytes ?? props.content.sizeBytes;
-    if (sizeBytes !== undefined && sizeBytes > DOCUMENT_PREVIEW_MAX_BYTES) {
-      return undefined;
-    }
-    return attachmentFilePluginPreviewName(
-      props.content.title,
-      props.content.mimeType ?? undefined,
-    );
-  });
-  const pluginPreviewSource = createMemo<FilePreviewSource | string | undefined>(() => {
-    if (props.content.src || props.content.resolveSource) {
-      const src = model().src;
-      return src && !isCrossOriginHttpSource(src) ? src : undefined;
-    }
-    return props.content.file;
-  });
   const mediaProps = () => ({
     "prop:sourceIdentity": props.content.sourceIdentity ?? props.content.src ?? model().src ?? "",
     "prop:label": props.content.title,
@@ -337,30 +311,6 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           sizeBytes={model().source?.sizeBytes ?? props.content.sizeBytes}
           onBrowseFiles={props.onBrowseFiles}
         />
-      </Match>
-      <Match
-        when={
-          model().kind === "document" &&
-          !previewKind() &&
-          pluginPreviewRenderer() &&
-          pluginPreviewSource()
-        }
-      >
-        <div class="sidebar-attachment-preview__plugin">
-          <FilePluginPreview
-            renderer={pluginPreviewRenderer()}
-            name={props.content.title}
-            source={pluginPreviewSource()}
-          >
-            <CompactAttachmentCard
-              kind={props.content.attachmentKind ?? "document"}
-              label={props.content.title}
-              mimeType={props.content.mimeType ?? undefined}
-              sizeBytes={model().source?.sizeBytes ?? props.content.sizeBytes}
-              downloadHref={model().src ?? undefined}
-            />
-          </FilePluginPreview>
-        </div>
       </Match>
       <Match when={model().kind === "video" && (model().src || model().pending)}>
         <openclaw-chat-video-player
