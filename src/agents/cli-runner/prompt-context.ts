@@ -124,7 +124,7 @@ export function buildCliVisibleReplyGuidance(
     return "The original report route could not be verified. Do not send this result. Final text stays private.";
   }
   if (params.execCompletion && params.finalAnswerOnly) {
-    return "Give the result in your final answer. OpenClaw sends it only if the original conversation and account are still eligible. Otherwise it stays private. Do not send it separately.";
+    return "Give the result in your final answer. OpenClaw sends it only if the original conversation and account are still eligible. Otherwise OpenClaw skips the channel send, but your final answer can remain visible in the session. Do not send it separately.";
   }
   const guidance =
     params.privateExecWake === "unmarked"

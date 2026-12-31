@@ -556,6 +556,9 @@ describe("direct CLI command continuity", () => {
           expect(prompt).toContain(
             "only if the original conversation and account are still eligible",
           );
+          expect(prompt).toContain("skips the channel send");
+          expect(prompt).toContain("can remain visible in the session");
+          expect(prompt).not.toContain("Otherwise it stays private");
           expect(prompt).toContain("Do not send it separately");
         }
         if (expected === "withheld") {
