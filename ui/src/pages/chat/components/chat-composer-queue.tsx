@@ -414,8 +414,6 @@ function ChatQueueItem(rowProps: {
       !isFollowUpQueueMode(item().queueMode) &&
       (item().sendState === "submitting" || item().sendState === "sending"));
   const reasonId = `chat-queue-reason-${createUniqueId()}`;
-  const [reasonOpen, setReasonOpen] = createSignal(false);
-  const reason = () => (editing() || paused() ? undefined : item().steerNote);
   const stateLabel = (): string | null => {
     if (steering()) {
       return t("chat.pendingInputs.steering");
@@ -462,6 +460,14 @@ function ChatQueueItem(rowProps: {
     item().sendState === "submitting" ||
     item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
+  const reason = () => (editing() || paused() ? undefined : item().steerNote);
+  const reasonText = createMemo(() => reason()?.text);
+  // Each explanation starts closed, also when the same one returns after another attempt.
+  const reasonDisclosure = createMemo(() => {
+    reasonText();
+    return createSignal(false);
+  });
+  const reasonOpen = () => reasonDisclosure()[0]();
   const mentionText = () => edit()?.editingText ?? item().text;
   const mentions = () => edit()?.editingMentions;
   const steerOffered = () =>
@@ -722,11 +728,10 @@ function ChatQueueItem(rowProps: {
               <button
                 class="chat-queue__state chat-queue__reason"
                 type="button"
-                aria-label={reason()!.label}
                 aria-expanded={reasonOpen() ? "true" : "false"}
                 aria-controls={reasonOpen() ? reasonId : undefined}
                 title={reason()!.text}
-                onClick={() => setReasonOpen((open) => !open)}
+                onClick={() => reasonDisclosure()[1]((open) => !open)}
                 onDblClick={(event: MouseEvent) => event.stopPropagation()}
               >
                 <span class="chat-queue__reason-label">{reason()!.label}</span>

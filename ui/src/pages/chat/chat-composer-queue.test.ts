@@ -99,12 +99,17 @@ describe("chat composer steering queue", () => {
       { ...waiting("b", 2), serverQueued: true as const, steerNote: { label: "None", text: b } },
       { ...waiting("c", 3), serverQueued: true as const },
     ];
-    const { container } = renderQueue({ queue });
-    const reasons = all(container, "reason") as HTMLButtonElement[];
-    expect(reasons.map((button) => [button.ariaLabel, button.title])).toEqual([
+    const mounted = renderQueue({ queue });
+    const { container } = mounted;
+    const reasons = all<HTMLButtonElement>(container, "reason");
+    expect(reasons.map((button) => [text(button, "reason-label"), button.title])).toEqual([
       ["Ended", a],
       ["None", b],
     ]);
+    for (const button of reasons) {
+      expect(text(button, "reason-why")).toBe(t("chat.pendingInputs.steerWhy"));
+      expect(button.hasAttribute("aria-label")).toBe(false);
+    }
     expect(find(container, "reason-text")).toBeNull();
     reasons[0]!.click();
     await waitForSolid(() => expect(find(container, "reason-text")?.textContent).toBe(a));
@@ -114,6 +119,15 @@ describe("chat composer steering queue", () => {
     ]);
     reasons[0]!.click();
     await waitForSolid(() => expect(find(container, "reason-text")).toBeNull());
+
+    find(container, "reason")!.click();
+    await waitForSolid(() => expect(find(container, "reason-text")).not.toBeNull());
+    const again = { ...queue[0]!, steerNote: undefined, steering: true as const };
+    mounted.update({ onQueueRemove: vi.fn(), queue: [again, ...queue.slice(1)] });
+    expect(find(container, "reason-text")).toBeNull();
+    mounted.update({ onQueueRemove: vi.fn(), queue });
+    expect(text(container, "reason-label")).toBe("Ended");
+    expect(find(container, "reason-text")).toBeNull();
   });
 
   it("highlights selected people and known skills without promoting plain tokens", async () => {
