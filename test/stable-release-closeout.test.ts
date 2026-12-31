@@ -473,6 +473,29 @@ describe("stable release closeout", () => {
       tag,
       false,
     );
+    const approved = { ...waiting, status: "completed", conclusion: "success" };
+    const failedPublish = {
+      ...approved,
+      id: 163,
+      name: "Publish Docker images / Publish prepared Docker images",
+      conclusion: "failure",
+    };
+    const failedRun = { ...parent, status: "completed", conclusion: "failure" };
+    expect(duplicateDockerApproval([approved, failedPublish], failedRun, tag, true).id).toBe(
+      initial.id,
+    );
+    expect(() =>
+      duplicateDockerApproval([approved, failedPublish], failedRun, tag, false),
+    ).toThrow();
+    for (const jobs of [
+      [approved],
+      [approved, failedPublish, failedPublish],
+      [approved, { ...failedPublish, run_attempt: 2 }],
+      [approved, { ...failedPublish, name: "another job" }],
+      [approved, { ...failedPublish, status: "in_progress" }],
+    ]) {
+      expect(() => duplicateDockerApproval(jobs, failedRun, tag, true)).toThrow();
+    }
     for (const conclusion of ["cancelled", "failure", "success"]) {
       const settled = { ...waiting, status: "completed", conclusion };
       const run = { ...parent, status: "completed", conclusion };

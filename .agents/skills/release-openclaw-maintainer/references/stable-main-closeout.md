@@ -117,10 +117,11 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    stable closeout manifest is recorded. Do not approve, reject, or cancel it:
    initial closeout requires a waiting parent. This exception to prompt approval
    applies only to the duplicate gate, which supplies no publication proof.
-   For checksum repair, repeat
-   the same inputs even if that approval has settled. Only existing-manifest replay
-   accepts a completed parent with a matching duplicate approval outcome; the job
-   IDs and recorded recovery must remain unchanged. Replay requires successful
+   For checksum repair, repeat the same inputs even if that approval has settled.
+   Only existing-manifest replay accepts a completed parent, including when the
+   duplicate approval succeeded but its downstream Docker publish failed. The
+   recorded job IDs and independent publication proof must remain unchanged.
+   Replay requires successful
    stable/full evidence with soak and blocking performance. Complete
    manifest/checksum pairs remain recorded without rewriting. Historical
    candidate-side skip-waiver receipt replay and repair remain unsupported: the original

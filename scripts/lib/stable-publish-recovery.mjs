@@ -618,20 +618,36 @@ export function duplicateDockerApproval(jobs, run, tag, settledReplay) {
     jobs.filter((job) => (settledReplay ? job.name === name : job.status !== "completed")),
     "duplicate Docker approval",
   );
+  const sameAttempt = (job) =>
+    job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha;
+  // The duplicate branch never supplies Docker proof. Its downstream publish can
+  // fail after approval without changing any job recorded in the closeout.
+  const duplicatePublishes = jobs.filter(
+    (job) => job.name === "Publish Docker images / Publish prepared Docker images",
+  );
+  const failedDuplicate =
+    settledReplay &&
+    pending.conclusion === "success" &&
+    run.conclusion !== "success" &&
+    duplicatePublishes.length === 1 &&
+    sameAttempt(duplicatePublishes[0]) &&
+    duplicatePublishes[0].status === "completed" &&
+    ["failure", "cancelled", "timed_out"].includes(duplicatePublishes[0].conclusion)
+      ? duplicatePublishes[0]
+      : undefined;
   requireValue(
-    pending.run_id === run.id &&
-      pending.run_attempt === run.run_attempt &&
-      pending.head_sha === run.head_sha &&
+    sameAttempt(pending) &&
       pending.name === name &&
       (settledReplay
         ? run.status === "completed" &&
           pending.status === "completed" &&
           ["success", "failure", "cancelled"].includes(run.conclusion) &&
-          pending.conclusion === run.conclusion
+          (pending.conclusion === run.conclusion || failedDuplicate !== undefined)
         : pending.status === "waiting" && pending.conclusion === null) &&
       jobs.every(
         (job) =>
           job === pending ||
+          job === failedDuplicate ||
           (job.status === "completed" && ["success", "skipped"].includes(job.conclusion)),
       ),
     "unexpected pending or failed activation job.",
