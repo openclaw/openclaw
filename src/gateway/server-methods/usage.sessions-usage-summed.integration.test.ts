@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/session-cost-usage-aggregation.js";
+import { publishSessionCostUsageUpdated } from "../../infra/session-cost-usage-events.js";
 import { USAGE_COST_ROLLUP_VERSION } from "../../infra/session-cost-usage-rollup-codec.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import * as sessionCostUsage from "../../infra/session-cost-usage.js";
@@ -368,13 +369,30 @@ it.for(["owner", "invited viewer"] as const)(
           expect(reused.totals.totalTokens).toBe(40);
           expect(overviewReads()).toBe(loaded);
           expect(reused.comparisonRevision).toBe(initial.comparisonRevision);
+          publishSessionCostUsageUpdated("opus");
+          expect((await read()).comparisonRevision).toBe(initial.comparisonRevision);
+          const other = {
+            agentId: "opus",
+            sessionKey: "agent:opus:dashboard:other",
+            sessionId: "other",
+            storePath: path.join(state.sessionsDir("opus"), "sessions.json"),
+          };
+          await upsertSessionEntryCore(other, { sessionId: other.sessionId, updatedAt: now });
+          await writeUsage(other, state.workspaceDir, 21, now);
+          expect((await read()).comparisonRevision).toBe(initial.comparisonRevision);
+          expect(overviewReads()).toBe(loaded);
+          publishSessionCostUsageUpdated(agentId);
+          const refreshed = await read();
+          expect(refreshed.comparisonRevision).not.toBe(initial.comparisonRevision);
+          const afterRefresh = overviewReads();
+          expect(afterRefresh).toBe(loaded + 1);
           await drainGlobalSingletonLifecycleState("restart");
           observers.defer((await prepareUserProfileCatalog()).release);
           expect((await read()).totals.totalTokens).toBe(40);
-          expect(overviewReads()).toBe(loaded + 1);
+          expect(overviewReads()).toBe(afterRefresh + 1);
           await removeSessionMember(first, viewer.id, undefined, first.sessionId);
           const changed = await read();
-          expect(overviewReads()).toBe(loaded + 2);
+          expect(overviewReads()).toBe(afterRefresh + 2);
           expect(changed.totals.totalTokens).toBe(who === "owner" ? 40 : 23);
           expect(changed.totals.totalTokens).toBe(rowTokens(changed));
         } finally {

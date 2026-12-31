@@ -63,6 +63,7 @@ export type SessionsUsageSnapshot = Pick<
   changeKeys: ReadonlySet<string> | "any";
 };
 type UsageSnapshotRevision = {
+  agentId?: string;
   changeRevision: number;
   accessRevision: number;
   readRevision: string;
@@ -74,7 +75,7 @@ const usageSessionChanges = resolveGlobalSingleton(
   (): {
     revision: number;
     floor: number;
-    log: Array<{ revision: number; key?: string }>;
+    log: Array<{ revision: number; key?: string; agentId?: string }>;
     stop?: () => void;
     snapshots: Map<string, UsageCacheEntry<SessionsUsageCacheValue>>;
   } => ({ revision: 0, floor: 0, log: [], snapshots: new Map() }),
@@ -184,7 +185,9 @@ function trackUsageSessionChanges(): number {
     changes.revision += 1;
     changes.log.push({
       revision: changes.revision,
-      ...("all" in change ? {} : { key: change.sessionKey }),
+      ...("all" in change
+        ? { agentId: typeof change.scope === "object" ? change.scope.agentId : undefined }
+        : { key: change.sessionKey }),
     });
     if (changes.log.length > USAGE_CHANGE_LOG_MAX) {
       changes.floor = changes.log.shift()!.revision;
@@ -211,7 +214,11 @@ function currentUsageRevision(
   const latest =
     keys === "any"
       ? usageSessionChanges.revision
-      : (log.findLast(({ key }) => key === undefined || keys.has(key))?.revision ?? floor);
+      : (log.findLast(({ key, agentId }) =>
+          key === undefined
+            ? !agentId || !source.agentId || agentId === source.agentId
+            : keys.has(key),
+        )?.revision ?? floor);
   return latest > source.changeRevision ? undefined : latest;
 }
 
@@ -267,19 +274,21 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
 }
 
 function sessionsUsageRevision(
-  params: Pick<SessionsUsageCacheKeyParams, "configRef" | "visibilityIdentity">,
+  params: Pick<SessionsUsageCacheKeyParams, "configRef" | "visibilityIdentity" | "agentId">,
 ) {
-  return `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
+  return `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt(params.agentId)}:${readSessionTranscriptUpdateVersion(params.agentId)}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
 }
 
 export function captureUsageSnapshotRevision(
   configRef: OpenClawConfig,
   visibilityIdentity?: string,
+  agentId?: string,
 ): UsageSnapshotRevision {
   return {
+    agentId,
     changeRevision: trackUsageSessionChanges(),
     accessRevision: readGatewayAccessRevision(),
-    readRevision: sessionsUsageRevision({ configRef, visibilityIdentity }),
+    readRevision: sessionsUsageRevision({ configRef, visibilityIdentity, agentId }),
   };
 }
 
@@ -289,7 +298,11 @@ export function usageComparisonRevision(
   totalTokens: number,
   visibilityIdentity?: string,
 ) {
-  const revision = sessionsUsageRevision({ configRef, visibilityIdentity });
+  const revision = sessionsUsageRevision({
+    configRef,
+    visibilityIdentity,
+    agentId: snapshot.sourceRevision?.agentId,
+  });
   const scoped = currentUsageRevision(snapshot, revision, visibilityIdentity);
   if (scoped === undefined) {
     return undefined;
@@ -313,6 +326,7 @@ export async function loadSessionsUsageSnapshotCached(
     const sourceRevision = captureUsageSnapshotRevision(
       params.configRef,
       params.visibilityIdentity,
+      params.agentId,
     );
     const snapshot = await params.load(
       budget,

@@ -344,7 +344,11 @@ export const usageHandlers: GatewayRequestHandlers = {
         load: async (
           sharedBudget,
           beginStoreRead,
-          sourceRevision = captureUsageSnapshotRevision(config, visibilityIdentity),
+          sourceRevision = captureUsageSnapshotRevision(
+            config,
+            visibilityIdentity,
+            effectiveAgentId,
+          ),
         ) => {
           const readBudget = sharedBudget ?? budget;
           const now = Date.now();

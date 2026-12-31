@@ -1,3 +1,4 @@
+import { createAgentUpdateRevision } from "../shared/agent-update-revision.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners } from "../shared/listeners.js";
 import type { SessionCostUsagePublication } from "../shared/usage-types.js";
@@ -5,25 +6,26 @@ import type { SessionCostUsagePublication } from "../shared/usage-types.js";
 const publications = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionCostUsagePublications"),
   () => ({
-    updatedAt: 0,
+    updatedAt: createAgentUpdateRevision(),
     notifications: { onUpdated: (_event: SessionCostUsagePublication) => {} },
   }),
   (state) => {
+    state.updatedAt.reset();
     state.notifications.onUpdated = () => {};
   },
 );
 
 export const sessionCostUsageNotifications = publications.notifications;
 
-export function getSessionCostUsageUpdatedAt(): number {
-  return publications.updatedAt;
+export function getSessionCostUsageUpdatedAt(agentId?: string): number {
+  return publications.updatedAt.read(agentId);
 }
 
 export function publishSessionCostUsageUpdated(agentId: string, failed = false): void {
-  publications.updatedAt = Math.max(Date.now(), publications.updatedAt + 1);
+  const usageUpdatedAt = publications.updatedAt.advance(agentId, Date.now());
   notifyListeners([publications.notifications.onUpdated], {
     agentId,
-    usageUpdatedAt: publications.updatedAt,
+    usageUpdatedAt,
     ...(failed ? { usageRefreshFailed: true } : {}),
   });
 }
