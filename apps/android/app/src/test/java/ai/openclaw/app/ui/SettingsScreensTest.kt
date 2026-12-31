@@ -6,10 +6,8 @@ import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayNodeCapabilityApproval
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.verbatimText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals

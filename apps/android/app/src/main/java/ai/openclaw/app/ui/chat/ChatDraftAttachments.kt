@@ -65,11 +65,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import coil3.size.Scale
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import kotlinx.coroutines.flow.first
 
 // Photos carry fixed white over black in every theme, like the media viewer.
 private val photoVeil = Color.Black.copy(alpha = 0.54f)
