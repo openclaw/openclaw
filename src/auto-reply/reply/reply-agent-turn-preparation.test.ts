@@ -423,7 +423,7 @@ it("retires a selected source refused by reply admission without adopting it", a
 
   await expect(prepare(queued)).resolves.toEqual({
     kind: "skipped",
-    reason: "lifecycle-invalidated",
+    reason: "active-run",
   });
   expect(releaseSessionControllerClaim).toHaveBeenCalledOnce();
   expect(onAdopted).not.toHaveBeenCalled();

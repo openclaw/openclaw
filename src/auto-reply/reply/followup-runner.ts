@@ -193,6 +193,36 @@ export function createFollowupRunner(
     let withheldError: unknown;
     let refusal: OperatorRefusalError | undefined;
     let refusalNotice: string | undefined;
+    const readQueuedChatIdentityChanged = async () => {
+      const sessionKey = queued.run.sessionKey ?? defaults.sessionKey;
+      const storePath =
+        queued.controllerInput?.target?.storeScope ??
+        defaults.storePath ??
+        resolveSessionStorePathCore(queued.run.config.session?.store, {
+          agentId: queued.run.agentId,
+        });
+      if (!sessionKey || !storePath || !queued.run.sessionId) {
+        return false;
+      }
+      const current = await readSessionEntryInWorker({ storePath, sessionKey });
+      return Boolean(current && current.sessionId !== queued.run.sessionId);
+    };
+    const settleUnrecoverableQueuedInput = async (notice: string, error: unknown) => {
+      const recorder = queued.userTurnTranscriptRecorder;
+      refusalNotice = notice;
+      withheld = true;
+      withheldError = error;
+      completion = { kind: "failed", error: notice, notice };
+      try {
+        recorder?.markBlocked();
+        recorder?.finishPendingInput?.("cancelled", "failed");
+        await recorder?.waitForPendingInputSettlement?.();
+      } catch (settlementError) {
+        defaultRuntime.error?.(
+          `followup queue: pending input settlement failed: ${formatErrorMessage(settlementError)}`,
+        );
+      }
+    };
     const hasSurvivingSources = () => {
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       return Boolean(
@@ -269,55 +299,14 @@ export function createFollowupRunner(
         operation = admission.operation;
         const recorder = queued.userTurnTranscriptRecorder;
         if (
-          admission.reason === "lifecycle-invalidated" &&
           recorder?.getPendingInputMessage?.() &&
-          !recorder.hasPersisted()
+          !recorder.hasPersisted() &&
+          (await readQueuedChatIdentityChanged())
         ) {
-          const notice =
-            "OpenClaw did not run your queued message. This chat changed before it could start. Send it again.";
-          try {
-            recorder.markBlocked();
-            recorder.finishPendingInput?.("cancelled", "failed");
-            await recorder.waitForPendingInputSettlement?.();
-          } catch (settlementError) {
-            defaultRuntime.error?.(
-              `followup queue: pending input settlement failed: ${formatErrorMessage(settlementError)}`,
-            );
-          }
-          if (queued.run.sessionKey) {
-            const storePath =
-              queued.controllerInput?.target?.storeScope ??
-              defaults.storePath ??
-              resolveSessionStorePathCore(queued.run.config.session?.store, {
-                agentId: queued.run.agentId,
-              });
-            try {
-              const current = storePath
-                ? await readSessionEntryInWorker({
-                    storePath,
-                    sessionKey: queued.run.sessionKey,
-                  })
-                : undefined;
-              await recordGatewaySessionRunFailure({
-                target: {
-                  agentId: queued.run.agentId,
-                  sessionKey: queued.run.sessionKey,
-                  sessionId: current?.sessionId ?? queued.run.sessionId,
-                  storePath,
-                },
-                runId:
-                  queued.sourceTurnId ??
-                  queued.messageId ??
-                  `${queued.run.sessionId}:${queued.enqueuedAt}`,
-                error: notice,
-                notice,
-              });
-            } catch (recordingError) {
-              defaultRuntime.error?.(
-                `followup queue: withheld outcome recording failed: ${formatErrorMessage(recordingError)}`,
-              );
-            }
-          }
+          await settleUnrecoverableQueuedInput(
+            "OpenClaw did not run your queued message. This chat changed before it could start. Send it again.",
+            admission.reason,
+          );
         }
         disposition =
           admission.reason === "aborted" && hasSurvivingSources()

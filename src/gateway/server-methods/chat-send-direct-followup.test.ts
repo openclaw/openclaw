@@ -658,9 +658,10 @@ it("quietly queues another requester and drains once with their current policy",
   }
 });
 
-it("refuses a queued /followup when its requester loses operator.write and says why in chat", async ({
-  signal,
-}) => {
+async function refuseQueuedFollowupWhenRequesterLosesWrite(
+  signal: AbortSignal,
+  options: { revokeValidation: boolean; idempotencyKey: string },
+) {
   const steering = await createHumanSteeringFixture("queued", signal);
   const { fixture, operation, config } = steering;
   config.gateway = {
@@ -681,7 +682,7 @@ it("refuses a queued /followup when its requester loses operator.write and says 
   fixture.client.connect.scopes = ["operator.read", "operator.write"];
   const bob = ensureProfileForEmail("queued-steer-bob@example.test");
   setClientProfile(fixture.client, setUserProfileRole(bob.id, "writer"));
-  fixture.params.idempotencyKey = "demoted-steer-bob-input";
+  fixture.params.idempotencyKey = options.idempotencyKey;
   fixture.params.message = "/followup Answer Bob's separate request.";
   const dispatchActual = await loadRealChatDispatch();
   const queued = createDeferred();
@@ -696,6 +697,9 @@ it("refuses a queued /followup when its requester loses operator.write and says 
     await fixture.send();
     await withinTest(dispatched.promise, signal);
     await withinTest(queued.promise, signal);
+    if (options.revokeValidation) {
+      revokeQueuedFollowupReadValidation(fixture.scope);
+    }
     setUserProfileRole(bob.id, "reader");
     operation.complete();
     await vi.waitFor(
@@ -730,6 +734,15 @@ it("refuses a queued /followup when its requester loses operator.write and says 
     operation.complete();
     clearFixtureQueues(fixture);
   }
+}
+
+it("refuses a queued /followup when its requester loses operator.write and says why in chat", async ({
+  signal,
+}) => {
+  await refuseQueuedFollowupWhenRequesterLosesWrite(signal, {
+    revokeValidation: false,
+    idempotencyKey: "demoted-steer-bob-input",
+  });
 });
 
 it("preserves opt-in strict refusal and admits an explicit fresh followup", async ({ signal }) => {
@@ -1241,8 +1254,15 @@ it("delivers a steer fallback queued behind a running turn after read validation
     await command;
     await wait(settled.promise);
     expect(consumed).toEqual([expect.stringContaining(sendParams.message)]);
-    expect(JSON.stringify(await loadTranscriptEvents(scope))).toContain(sendParams.message);
+    expect(countUserTranscriptEntries(await loadTranscriptEvents(scope), sendParams.message)).toBe(
+      1,
+    );
     expect((await listSessionPendingInputs(scope)).total).toBe(0);
+    expect(
+      await listSessionPendingInputReceipts(scope, { runIds: [sendParams.idempotencyKey] }),
+    ).toEqual([expect.objectContaining({ runId: sendParams.idempotencyKey, state: "consumed" })]);
+    const history = await readChatHistory(fixture);
+    expect(countUserTranscriptEntries(historyMessages(history), sendParams.message)).toBe(1);
   } finally {
     directGate.release();
     cleanupGate.release();
@@ -1264,6 +1284,42 @@ function revokeQueuedFollowupReadValidation(scope: Fixture["scope"]) {
   invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
   refreshOpenClawAgentDatabaseSchema(database, () => {});
   return { database, initial };
+}
+
+function countUserTranscriptEntries(events: unknown, text: string) {
+  const rows = Array.isArray(events)
+    ? events
+    : isRecord(events) && Array.isArray(events.messages)
+      ? events.messages
+      : [];
+  return rows.filter((event) => {
+    if (!isRecord(event)) {
+      return false;
+    }
+    const message = isRecord(event.message) ? event.message : event;
+    return message.role === "user" && JSON.stringify(message.content ?? message).includes(text);
+  }).length;
+}
+
+function historyMessages(history: unknown) {
+  return isRecord(history) && Array.isArray(history.messages) ? history.messages : [];
+}
+
+async function readChatHistory(fixture: Fixture) {
+  await initializeSessionReadContext(fixture.context);
+  const params = { sessionKey: fixture.scope.sessionKey };
+  const respond = vi.fn<RespondFn>();
+  await handleChatHistoryRequest({
+    req: { type: "req", id: "history-current", method: "chat.history", params },
+    method: "chat.history",
+    params,
+    respond,
+    context: fixture.context,
+    client: { ...fixture.client, connId: "history-current" },
+    isWebchatConnect: () => true,
+  });
+  expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+  return respond.mock.calls[0]?.[1];
 }
 
 async function queueFollowupBehindActiveTurn(
@@ -1321,9 +1377,9 @@ it("re-admits a queued followup once after agent DB read validation is revoked w
     await wait(settled.promise);
     await fixture.finishDispatch();
     expect(runtime.execute).toHaveBeenCalledOnce();
-    expect(JSON.stringify(await loadTranscriptEvents(fixture.scope))).toContain(
-      fixture.params.message,
-    );
+    expect(
+      countUserTranscriptEntries(await loadTranscriptEvents(fixture.scope), fixture.params.message),
+    ).toBe(1);
     expect(JSON.stringify(vi.mocked(fixture.context.broadcast).mock.calls)).toContain(answer);
     expect(
       await listSessionPendingInputReceipts(fixture.scope, {
@@ -1333,6 +1389,12 @@ it("re-admits a queued followup once after agent DB read validation is revoked w
       expect.objectContaining({ runId: fixture.params.idempotencyKey, state: "consumed" }),
     ]);
     expect((await listSessionPendingInputs(fixture.scope)).items).toEqual([]);
+    expect(
+      countUserTranscriptEntries(
+        historyMessages(await readChatHistory(fixture)),
+        fixture.params.message,
+      ),
+    ).toBe(1);
   } finally {
     fixture.activeRun?.complete();
     clearFixtureQueues(fixture);
@@ -1343,76 +1405,10 @@ it("re-admits a queued followup once after agent DB read validation is revoked w
 it("refuses a queued followup after validation revocation when the sender loses write access", async ({
   signal,
 }) => {
-  const steering = await createHumanSteeringFixture("queued", signal);
-  const { fixture, operation, config } = steering;
-  config.gateway = {
-    ...config.gateway,
-    roles: {
-      default: "reader",
-      definitions: {
-        writer: {
-          scopes: ["operator.read", "operator.write"],
-          agents: "*",
-          sessions: { others: "write" },
-        },
-        reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "write" } },
-      },
-    },
-  };
-  setRuntimeConfigSnapshot(config, config);
-  fixture.client.connect.scopes = ["operator.read", "operator.write"];
-  const bob = ensureProfileForEmail("queued-steer-bob@example.test");
-  setClientProfile(fixture.client, setUserProfileRole(bob.id, "writer"));
-  fixture.params.idempotencyKey = "revoked-demoted-steer-bob-input";
-  fixture.params.message = "/followup Answer Bob's separate request.";
-  const dispatchActual = await loadRealChatDispatch();
-  const queued = createDeferred();
-  const dispatched = createDeferred();
-  steering.execute("Bob's separate answer.");
-  dispatchInboundMessageMock.mockImplementation(async (raw: unknown) => {
-    const params = raw as DispatchParams;
-    observeAdmission(params, queued, steering.settled);
-    return dispatchActual({ ...params, cfg: config }).finally(() => dispatched.resolve());
+  await refuseQueuedFollowupWhenRequesterLosesWrite(signal, {
+    revokeValidation: true,
+    idempotencyKey: "revoked-demoted-steer-bob-input",
   });
-  try {
-    await fixture.send();
-    await withinTest(dispatched.promise, signal);
-    await withinTest(queued.promise, signal);
-    revokeQueuedFollowupReadValidation(fixture.scope);
-    setUserProfileRole(bob.id, "reader");
-    operation.complete();
-    await vi.waitFor(
-      async () =>
-        expect(await listSessionPendingInputs(fixture.scope)).toMatchObject({
-          items: [
-            {
-              runId: fixture.params.idempotencyKey,
-              state: "cancelled",
-              endCause: "policy-refused",
-            },
-          ],
-        }),
-      { timeout: 10_000 },
-    );
-    expect(runtime.execute).not.toHaveBeenCalled();
-    await vi.waitFor(
-      async () =>
-        expect(await loadTranscriptEvents(fixture.scope)).toContainEqual(
-          expect.objectContaining({
-            customType: "run-failed-before-reply",
-            display: true,
-            content: expect.stringContaining(
-              "OpenClaw did not run your queued request. Your role on this Gateway does not allow it.",
-            ),
-          }),
-        ),
-      { timeout: 10_000 },
-    );
-  } finally {
-    steering.release.resolve();
-    operation.complete();
-    clearFixtureQueues(fixture);
-  }
 });
 
 it("settles a queued followup as failed when the session incarnation changes after validation revocation", async ({
@@ -1455,17 +1451,21 @@ it("settles a queued followup as failed when the session incarnation changes aft
     );
     await vi.waitFor(
       async () =>
-        expect(
-          JSON.stringify(
-            await loadTranscriptEvents({
-              ...fixture.scope,
-              sessionId: "replacement-incarnation",
-            }),
-          ),
-        ).toContain(
+        expect(JSON.stringify(vi.mocked(fixture.context.broadcast).mock.calls)).toContain(
           "OpenClaw did not run your queued message. This chat changed before it could start.",
         ),
       { timeout: 10_000 },
+    );
+    const replacementHistory = await readChatHistory(fixture);
+    expect(historyMessages(replacementHistory)).toEqual([]);
+    expect(JSON.stringify(historyMessages(replacementHistory))).not.toContain(
+      "OpenClaw did not run your queued message. This chat changed before it could start.",
+    );
+    expect(JSON.stringify(historyMessages(replacementHistory))).not.toContain(
+      fixture.params.idempotencyKey,
+    );
+    expect(JSON.stringify(historyMessages(replacementHistory))).not.toContain(
+      fixture.params.message,
     );
     await fixture.finishDispatch();
   } finally {

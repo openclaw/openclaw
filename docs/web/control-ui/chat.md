@@ -528,7 +528,7 @@ Widgets from the [`show_widget`](/tools/show-widget) tool follow the same settin
 
 The Control UI shows a thumbnail and **Play** button; the player loads only after you press **Play**. **Open on YouTube** stays available. Supported links include `youtube.com/watch?v=...`, `youtu.be/...`, `shorts`, `live`, and `embed` URLs, and `youtube-nocookie.com/embed/...`.
 
-YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`, which receives only the Control UI origin as referrer. [Public conversation links](/web/urls#public-session-transcripts) show a plain link.
+YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`. [Public conversation links](/web/urls#public-session-transcripts) show a link.
 
 ## Stop and abort
 
@@ -544,9 +544,8 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn. If a queued message can no longer
-start because this chat changed or OpenClaw could not save it, the chat shows a failure
-notice. Send the message again.
+send** invitation, your messages always wait their turn. If a queued message cannot start, the
+chat shows why.
 
 <a id="send-and-history-semantics" />
 
