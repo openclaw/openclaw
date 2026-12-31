@@ -76,6 +76,7 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
     const temporaryRef = "refs/heads/release-ci/aaaaaaaaaaaa-12345678901234567890123456789012";
     const stable = ["release/2026.12.24", "stable", "2026.12.24", "b"] as const;
     const stable25 = ["release/2026.12.25", "stable", "2026.12.25", "b"] as const;
+    const stable26 = ["release/2026.12.26", "stable", "2026.12.26", "b"] as const;
     for (const [ref, profile, version, sha, hosted, overrides = {}] of [
       ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
       ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
@@ -109,6 +110,22 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       [...stable25, false, { outcome: "failure" }],
       [...stable25, false, { trustedSha: "c" }],
       [...stable25, false, { trustedRef: `${temporaryRef}0` }],
+      ["release/2026.12.25", "stable", "2026.12.26", "b", false],
+      ["release/2026.12.26", "beta", "2026.12.24-beta.3", "a", false],
+      ["release/2026.12.26", "beta", "2026.12.26", "a", false],
+      ["release/2026.12.26", "stable", "2026.12.26-beta.1", "b", false],
+      ["release/2026.12.27", "stable", "2026.12.27", "b", false],
+      [...stable26, true],
+      ["refs/heads/release/2026.12.26", "stable", "2026.12.26", "a", true, { expected: "a" }],
+      [...stable26, false, { expected: "" }],
+      [...stable26, false, { repository: "other/openclaw" }],
+      [...stable26, false, { event: "push" }],
+      [...stable26, false, { workflowRef: "refs/heads/main", trustedRef: "refs/heads/main" }],
+      [...stable26, false, { expected: "c" }],
+      [...stable26, false, { admission: "" }],
+      [...stable26, false, { outcome: "failure" }],
+      [...stable26, false, { trustedSha: "c" }],
+      [...stable26, false, { trustedRef: `${temporaryRef}0` }],
       [...stable, false, { repository: "other/openclaw" }],
       [...stable, false, { event: "push" }],
       [...stable, false, { workflowRef: "refs/heads/main", trustedRef: "refs/heads/main" }],
