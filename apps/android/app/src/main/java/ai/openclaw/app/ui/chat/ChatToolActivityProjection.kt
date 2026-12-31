@@ -74,8 +74,10 @@ internal fun PreparedChatHistory.projectToolActivity(
     val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
     val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
-    if (folded && !alert) return@forEach
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    // Only an outcome the saved work does not know yet deserves a row of its own.
+    val saved = hiddenOwner?.tools?.first { it.identity == key }?.activity
+    if (folded && (!alert || saved?.hasFailedOutcome == true || saved?.activity?.status == "blocked")) return@forEach
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
