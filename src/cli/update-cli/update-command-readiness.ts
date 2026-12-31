@@ -141,7 +141,6 @@ export async function verifyPreviousGatewayForUpdate(params: {
   }
 }
 
-/** Keep readiness proof and its live authority bound to the original admission. */
 export function captureUpdateGatewayReadinessOwner(params: {
   opts: UpdateCommandOptions;
   signal?: AbortSignal;
@@ -189,9 +188,7 @@ export type UpdateGatewayReadinessParams = {
   expectedBuildId?: string;
   requireRunningService?: boolean;
   health?: GatewayRestartSnapshot;
-  /** Installation observes native startup; final verification owns HTTP and identity proof. */
   healthOnly?: boolean;
-  /** Observe an existing process without waiting for startup. */
   waitForStartup?: boolean;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -205,6 +202,13 @@ export type UpdateGatewayReadinessParams = {
   }>;
 };
 
+export function hasRunningGatewayService(health: GatewayRestartSnapshot): boolean {
+  return (
+    health.runtime.status === "running" &&
+    (process.platform === "win32" || health.runtime.pid !== undefined)
+  );
+}
+
 export function gatewayReadinessPending(health: GatewayRestartSnapshot): boolean {
   if (health.waitOutcome === "still-starting") {
     return true;
@@ -213,7 +217,6 @@ export function gatewayReadinessPending(health: GatewayRestartSnapshot): boolean
     health.waitOutcome === "timeout" &&
     health.runtime.status === "running" &&
     (typeof health.runtime.pid === "number" || Boolean(health.gatewayBootId)) &&
-    // Only the restart owner can establish startup; an HTTP failure is not progress.
     ["waiting for Gateway listener", "startup migration"].includes(health.startupPhase ?? "") &&
     !health.versionMismatch &&
     !health.buildIdMismatch &&
@@ -221,7 +224,6 @@ export function gatewayReadinessPending(health: GatewayRestartSnapshot): boolean
   );
 }
 
-/** Observe one ready generation before activation or after restart, without recording a verdict. */
 export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadinessParams) {
   const waitForStartup = params.waitForStartup !== false;
   const { deadlineMs: timeoutMs } = resolveGatewayStartupTiming(process.platform, {
@@ -282,8 +284,6 @@ export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadine
       assertCurrent();
       return inspectedHealth;
     }
-    // Read the canonical LaunchAgent KeepAlive policy once before polling so an
-    // unloaded agent can still reach the existing recovery path promptly.
     const supervisorKeepsAlive = await deadline.read("service supervisor", async () =>
       process.platform === "darwin"
         ? service.isLoaded({ env: params.serviceEnv }).catch(() => false)
@@ -307,7 +307,6 @@ export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadine
       requireRunningService: params.requireRunningService,
       supervisorKeepsAlive,
     });
-    // Expiry before the first observation returns a budget placeholder, not a probe result.
     health = probed ? observed : { ...observed, probeError: undefined };
     assertCurrent();
     return observed;
@@ -362,12 +361,7 @@ export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadine
       );
       assertCurrent();
       const readyz = http.readyz === 200;
-      // HTTP does not change the restart owner's observed process/build identity.
-      if (
-        params.requireRunningService &&
-        (health.runtime.status !== "running" ||
-          (process.platform !== "win32" && health.runtime.pid === undefined))
-      ) {
+      if (params.requireRunningService && !hasRunningGatewayService(health)) {
         health.healthy = false;
       }
       if (!(http.coreReady ?? readyz) || remainingMs() === 0) {
@@ -411,9 +405,6 @@ export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadine
           : {}),
         healthy: false,
         waitOutcome,
-        // Only the wait owner's interval may retain startup progress. A hung
-        // observation cannot inherit an earlier snapshot's startup phase, but the
-        // last probe error still explains why readiness never settled.
         startupPhase: interval ? health.startupPhase : `timed out during ${error.phase}`,
         elapsedMs: performance.now() - startedAtMs,
         probeError: interval

@@ -115,7 +115,6 @@ test.each(["idle", "fork", "visible spawn", "native spawn", "legacy native spawn
     }
     expect(find(parentKey)?.childSessions).toEqual([childKey]);
     expect((await list(parentKey)).sessions.map((row) => row.key)).toEqual([childKey]);
-    // Navigation persists without retaining runtime delegation ownership.
     expect(find(controllerKey)?.childSessions).toBeUndefined();
     expect((await list(controllerKey)).sessions).toEqual([]);
     child.archivedAt = now;
@@ -186,7 +185,6 @@ test.each(["explicit", "legacy"] as const)(
           callGateway: vi.fn(),
         });
       await expect(send()).rejects.toThrow("controlled by another active session");
-      // Cancellation is not a transfer: the foreign executor still occupies the child.
       seedSubagentRunForReadTest({
         ...foreignRun,
         killIntent: { requestedAt: now, reason: "cancel" },
@@ -196,7 +194,6 @@ test.each(["explicit", "legacy"] as const)(
         ...foreignRun,
         endedAt: now,
       });
-      // A terminal row cannot confer control even while executor cleanup retains its claim.
       expect((await list(controller)).sessions).toEqual([]);
       expect((await list(parent)).sessions.map((row) => row.key)).toEqual([child]);
     } finally {
@@ -204,7 +201,6 @@ test.each(["explicit", "legacy"] as const)(
         releaseAgentRunContext(runId, claim);
       }
     }
-    // A process-local row without its execution claim is only historical data.
     expect((await list(controller)).sessions).toEqual([]);
     expect((await list(parent)).sessions.map((row) => row.key)).toEqual([child]);
   },

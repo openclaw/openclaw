@@ -1,5 +1,3 @@
-// Kept behind a lazy surface because status summary imports model/session/runtime metadata helpers.
-
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -35,7 +33,6 @@ const staticModelCatalogResolverLoader = createLazyImportLoader(async () => {
   const modelCatalog = await import("../agents/embedded-agent-runner/model.static-catalog.js");
   return {
     resolveManifestModel: modelCatalog.createBundledStaticCatalogModelResolver({
-      // Runtime-discovery manifest rows still provide a cold-cache fallback.
       includeRuntimeDiscovery: true,
     }),
     createProviderContextResolver: modelCatalog.createBundledProviderStaticCatalogContextResolver,
@@ -115,20 +112,16 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
 function resolveConfiguredStatusModelRef(params: {
   cfg: OpenClawConfig;
   defaultProvider: string;
-  defaultModel: string;
   agentId?: string;
-}): { provider: string; model: string } {
+}): { provider: string; model: string } | undefined {
   return resolveConfiguredModelRef(
     {
       ...params,
       allowManifestNormalization: false,
       allowPluginNormalization: false,
-      // Status must not discover provider metadata; the current snapshot keeps declared
-      // providers authoritative without a manifest scan on every status read.
       manifestPlugins:
         getCurrentPluginMetadataSnapshot({ config: params.cfg, env: process.env }) ?? [],
     },
-    // Include ACP agent primaries rather than substituting their native fallback.
     "acp",
   );
 }
@@ -154,12 +147,12 @@ function resolveStatusModelLookupRef(params: {
 }
 
 function resolveSessionModelRef(
-  resolved: { provider: string; model: string },
+  resolved: { provider: string; model: string } | undefined,
   entry?:
     | SessionEntry
     | Pick<SessionEntry, "model" | "modelProvider" | "modelOverride" | "providerOverride">,
-): { provider: string; model: string } {
-  const defaultProvider = resolved.provider || DEFAULT_PROVIDER;
+): { provider: string; model: string } | undefined {
+  const defaultProvider = resolved?.provider || DEFAULT_PROVIDER;
   const overrideModel = normalizeOptionalString(entry?.modelOverride);
   const provider = normalizeOptionalString(
     overrideModel ? entry?.providerOverride : entry?.modelProvider,
@@ -171,11 +164,9 @@ function resolveSessionModelRef(
     !model.includes("/") &&
     normalizeLowercaseStringOrEmpty(model) !== "openrouter:auto"
   ) {
-    // Preserve the selected model's persisted spelling, not an older runtime model's alias.
     return { provider: defaultProvider, model };
   }
   return (
-    // Persisted selected model or overrides describe the active session, not just current config.
     resolvePersistedSelectedModelRef({
       defaultProvider,
       runtimeProvider: entry?.modelProvider,
@@ -257,7 +248,6 @@ function resolveSessionRuntime(params: {
         })
       : runtime.id,
   );
-  // OpenClaw/auto are generic labels; concrete harness ids give better operator signal.
   const resolvedHarness = id && id !== "openclaw" && id !== "auto" ? id : undefined;
   return {
     id,

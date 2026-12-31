@@ -4,8 +4,9 @@ import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { runWithLocalStateMutationOwner } from "../gateway/server-methods/local-state-owner.js";
@@ -47,7 +48,6 @@ const fixture = vi.hoisted(() => ({
 vi.mock("../plugins/memory-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/memory-runtime.js")>()),
   getActiveMemorySearchManagerCore: fixture.memoryManager,
-  // The injected Memory Core manager uses the legacy manager contract.
   isActiveMemoryProviderNative: () => false,
 }));
 
@@ -60,7 +60,6 @@ vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/gateway-state-owner.js")>();
   return {
     ...actual,
-    // Model the external CLI's absent process-local owner; retain real lock discovery.
     captureGatewayStateOwner: (...args: Parameters<typeof actual.captureGatewayStateOwner>) =>
       fixture.external ? undefined : actual.captureGatewayStateOwner(...args),
   };
@@ -73,8 +72,6 @@ const { createMemoryRuntime: createCliMemoryRuntime } = await vi.importActual<{
 }>("../../extensions/memory-core/runtime-api.js");
 const searchForCli = createCliMemoryRuntime({}).searchForCli;
 
-// Synthetic command families retain the caller shapes.
-// Admission, physical custody, transport dispatch, and response revocation stay real.
 function registerSyntheticPlugin(api: OpenClawPluginApi) {
   const registerOwnedMethod = (
     method: string,
@@ -227,9 +224,7 @@ async function runSyntheticBatches() {
     }
   }
   const result = { ...batches[0], batchCount: batches.length };
-  for (const field of ["candidateCount", "writtenDiaryEntries", "replacedDiaryEntries"] as const) {
-    result[field] = batches.reduce((sum, batch) => sum + batch[field], 0);
-  }
+  result.candidateCount = batches.reduce((sum, batch) => sum + batch.candidateCount, 0);
   printJson(result);
 }
 
@@ -240,7 +235,6 @@ let ownerId: string | undefined;
 let registrar: OpenClawPluginCliRegistrar;
 const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>();
 const gatewayConfig = {
-  plugins: { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } },
   agents: { entries: { main: {} } },
   channels: { matrix: { accounts: { ops: { homeserver: "https://gateway.example.org" } } } },
 };
@@ -284,14 +278,11 @@ function backfillExecution(
       agentId: "main",
       workspaceDir: "/gateway/workspace",
       applied: true,
-      rem: false,
       days: [
         { day: "2026-10-01", candidateCount: 4, topCandidates: ["one", "two", "three", "four"] },
       ],
       candidateCount: 4,
       stagedEntries: 3,
-      writtenDiaryEntries: 1,
-      replacedDiaryEntries: 2,
     },
     continuation: { advanced: true, hasMore: false },
     ...overrides,
@@ -366,9 +357,10 @@ async function runCli(args: string[]) {
   await program.parseAsync(args, { from: "user" });
 }
 
-async function occupyState() {
+async function occupyState(role: "gateway" | "agent-embedded" = "gateway") {
   owner = await acquireGatewayLock({
     env: process.env,
+    role,
     port: 18789,
     allowInTests: true,
     timeoutMs: 0,
@@ -386,8 +378,16 @@ describe("synthetic plugin commands respect the local state owner", () => {
     expect(fixture.memory).not.toHaveBeenCalled();
   });
 
+  it("identifies the local command holding state instead of pointing to a Gateway", async () => {
+    await occupyState("agent-embedded");
+    const result = runCli(["memory", "status"]);
+    await expect(result).rejects.toThrow(`local OpenClaw command (PID ${process.pid})`);
+    await expect(result).rejects.not.toThrow(/gateway/i);
+    expect(fixture.memory).not.toHaveBeenCalled();
+  });
+
   it("retains offline memory ownership until the command settles", async () => {
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const finish = createDeferred();
     const ownerPath = resolveGatewayLockPaths(process.env).ownerLockPath;
     fixture.memory.mockImplementationOnce(async () => {
@@ -400,7 +400,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
     });
     const operation = runCli(["memory", "index"]);
     try {
-      await awaitGateBeforeSettlement(entered.promise, operation, "command did not enter");
+      await entered.waitBefore(operation, "command did not enter");
       expect(readLockPayloadSync(ownerPath, true)).toMatchObject({ role: "agent-embedded" });
     } finally {
       finish.resolve();
@@ -445,7 +445,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
     "does not disclose a completed %s result after owner revocation",
     async (family) => {
       await occupyState();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const finish = createDeferred();
       if (family === "memory") {
         fixture.executeBatch.mockImplementationOnce(async () => {
@@ -479,11 +479,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
         (error: unknown) => error,
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          operation,
-          "Gateway handler did not enter",
-        );
+        await entered.waitBefore(operation, "Gateway handler did not enter");
         await owner?.release();
         owner = null;
       } finally {

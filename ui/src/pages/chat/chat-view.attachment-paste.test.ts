@@ -11,11 +11,11 @@ import { createApplicationGateway } from "../../test-helpers/application-context
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   getChatAttachmentDataUrl,
-  registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import {
   createAttachmentSidebarHarness,
+  renderAttachmentHarness,
   renderSettledPastedTextAttachment,
 } from "./chat-attachment-picker.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -144,7 +144,6 @@ describe("chat attachment paste", () => {
     disabled.querySelector("section.chat")!.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(onAttachmentsChange).not.toHaveBeenCalled();
-    // Retained enabled render handlers also consume the current policy.
     getComposerTextarea(container).dispatchEvent(createPasteEvent("data:image/png;base64,YWJj"));
     expect(onAttachmentsChange).not.toHaveBeenCalled();
   });
@@ -208,20 +207,39 @@ describe("chat attachment paste", () => {
     expect(textarea.value).toBe("Draft: dic");
   });
 
-  it("preserves pasted-text presentation and restore behavior across handoff", async () => {
-    const pastedText = `First words from a remounted paste ${"x".repeat(1100)}`;
-    const original = registerChatAttachmentPayload({
-      attachment: {
-        id: "retained-paste",
-        fileName: "pasted-text-123.txt",
-        mimeType: "text/plain",
-        origin: "paste",
-      },
-      dataUrl: `data:text/plain;base64,${btoa(pastedText)}`,
-      file: new File([pastedText], "pasted-text-123.txt", { type: "text/plain" }),
+  const draft = "Translate [TEXT] into French";
+  const replacement = "The replacement. ".repeat(70).trim();
+  it.each([
+    [draft, replacement, 0],
+    ["[TEXT] into French", "Translate ", 1],
+    ["[TEXT]", `Translate ${replacement} into French`, 0],
+  ] as const)("replaces %s with a long paste", async (selection, expected, cards) => {
+    const onAttachmentsChange = vi.fn<(attachments: ChatAttachment[]) => void>();
+    const textarea = getComposerTextarea(
+      renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
+    );
+    textarea.focus();
+    const start = draft.indexOf(selection);
+    textarea.setSelectionRange(start, start + selection.length);
+    textarea.dispatchEvent(createPasteEvent(replacement));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
     });
-    payloads.push(original);
-    let attachments = [original];
+    expect(onAttachmentsChange).toHaveBeenCalledTimes(cards);
+    expect(textarea.value).toBe(expected);
+  });
+
+  it("preserves pasted-text presentation and restore behavior across handoff", async () => {
+    let attachments: ChatAttachment[] = [];
+    const producer = renderAttachmentHarness(
+      () => attachments,
+      (next) => {
+        attachments = next;
+      },
+    );
+    const pastedText = `First words from a remounted paste ${"x".repeat(1100)}`;
+    getComposerTextarea(producer).dispatchEvent(createPasteEvent(pastedText));
+    const original = expectDefined(attachments[0], "pasted attachment");
     const originalDataUrl = getChatAttachmentDataUrl(original);
 
     const handoff = createChatAttachmentHandoff(createApplicationGateway().gateway);
@@ -334,7 +352,6 @@ describe("chat attachment reading", () => {
         await Promise.resolve();
         const failed = renderChatView(props);
         expect(failed.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
-        expect(failed.querySelector(".chat-attachment-failures")).toBeNull();
         expect(getComposerTextarea(failed).value).toBe(props.draft);
         expect(notify).toHaveBeenCalledExactlyOnceWith({
           message: "File and image uploads are disabled.",

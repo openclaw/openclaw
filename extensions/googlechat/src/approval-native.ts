@@ -17,6 +17,7 @@ import type {
   ChannelApprovalCapability,
   ChannelOutboundPayloadHint,
 } from "openclaw/plugin-sdk/channel-contract";
+import { channelRouteTargetsShareConversation } from "openclaw/plugin-sdk/channel-route";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -31,7 +32,7 @@ import {
 import {
   getGoogleChatApprovalApprovers,
   googleChatApprovalAuth,
-  normalizeGoogleChatApproverId,
+  resolveGoogleChatDirectTarget,
 } from "./approval-auth.js";
 import { isGoogleChatSpaceTarget, normalizeGoogleChatTarget } from "./targets.js";
 
@@ -144,18 +145,17 @@ const resolveGoogleChatOriginTarget = createChannelNativeOriginTargetResolverAsy
   shouldHandleRequest: shouldHandleGoogleChatNativeApprovalRequest,
   resolveTurnSourceTarget: resolveTurnSourceGoogleChatOriginTarget,
   resolveSessionTarget: resolveSessionGoogleChatOriginTarget,
+  targetsMatch: (left: GoogleChatApprovalTarget, right: GoogleChatApprovalTarget) =>
+    channelRouteTargetsShareConversation({ left, right }),
 });
 
 const resolveGoogleChatApproverDmTargets = createChannelApproverDmTargetResolverAsync({
   shouldHandleRequest: shouldHandleGoogleChatNativeApprovalRequest,
   resolveApprovers: getGoogleChatApprovalApprovers,
   mapApprover: (approver, params) => {
-    const to = normalizeGoogleChatApproverId(approver);
-    return to
-      ? {
-          to,
-          accountId: normalizeOptionalString(params.accountId),
-        }
+    const target = resolveGoogleChatDirectTarget({ senderId: approver });
+    return target?.kind === "direct"
+      ? { to: target.to, accountId: normalizeOptionalString(params.accountId) }
       : null;
   },
 });

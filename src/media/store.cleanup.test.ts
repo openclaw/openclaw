@@ -1,5 +1,3 @@
-// Media cleanup must respect ownership boundaries between transient staging,
-// replayable inbound media, playback cache, and SQLite-managed outgoing media.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";

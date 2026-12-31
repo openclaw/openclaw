@@ -17,22 +17,11 @@ export type ProviderModelAuthProfileSource = {
   provider?: string;
   mode?: string;
   authFlow?: string;
-  /** Provider-owned route classification; null explicitly excludes inference. */
   authRequirement?: ProviderModelRouteAuthRequirement | null;
   readiness: ProviderModelAuthReadiness;
   cooldown: "active" | "clear";
 };
 
-/**
- * Whether config authorizes this credential, as opposed to where it was found.
- *
- * `evidence` is provenance and is reported as such by status/probe surfaces; it
- * cannot carry authorization, because a *declared* credential can legitimately
- * be discovered in the environment (a `${VAR}` marker or a SecretRef naming a
- * canonical variable). `"ambient"` means the opposite: the credential appears in
- * neither the provider entry nor `auth.profiles`/`auth.order`, so nothing in
- * config points at it and it may bill an account the operator never named here.
- */
 export type ProviderModelAuthAuthorization = "declared" | "ambient";
 
 export type ProviderModelAuthDirectSource = {
@@ -47,7 +36,6 @@ export type ProviderModelAuthSource =
   | ProviderModelAuthProfileSource
   | ProviderModelAuthDirectSource;
 
-/** Secret-free credential-source fact safe to carry across request boundaries. */
 export type ProviderModelAuthSourceClassification =
   | { kind: "profile" }
   | {
@@ -56,7 +44,6 @@ export type ProviderModelAuthSourceClassification =
       authorization: ProviderModelAuthAuthorization;
     };
 
-/** A credentialless route or a key the operator configured in env or provider config. */
 export function isConfiguredKeyAuthSource(
   source: ProviderModelAuthSourceClassification | { kind: "none" } | undefined,
 ): boolean {
@@ -68,7 +55,6 @@ export function isConfiguredKeyAuthSource(
   );
 }
 
-/** Drops profile ids, modes, readiness, and cooldown state from a selected source. */
 export function classifyProviderModelAuthSource(
   source: ProviderModelAuthSource,
 ): ProviderModelAuthSourceClassification {
@@ -99,6 +85,7 @@ type ProviderModelAuthAutomaticProfiles =
       kind: "all-cooldown";
       explicitOrder: boolean;
       first: ProviderModelAuthProfileSource;
+      profiles: readonly ProviderModelAuthProfileSource[];
     };
 
 export type ProviderModelAuthSourcePlan =
@@ -111,17 +98,9 @@ export type ProviderModelAuthSourcePlan =
       kind: "automatic";
       profiles: ProviderModelAuthAutomaticProfiles;
       orderedProfiles: readonly ProviderModelAuthProfileSource[];
-      /** An authored preferred profile keeps priority without becoming an explicit auth-order list. */
       preserveProfilePriority?: boolean;
       allowCooldown: boolean;
       fallback?: ProviderModelAuthDirectSource;
-      /**
-       * How many profiles the operator declared for this provider, before any
-       * readiness, cooldown or route-compatibility filtering. Route filtering
-       * rebuilds the plan from a narrowed profile list, so `profiles.kind` alone
-       * cannot distinguish "operator declared nothing" (zero-config) from
-       * "everything the operator declared was filtered out".
-       */
       declaredProfileCount: number;
     };
 
@@ -137,16 +116,10 @@ export function fromProviderModelAuthReadiness(
   return readiness === "ready" ? true : readiness === "unavailable" ? false : undefined;
 }
 
-/** Creates a source fact without retaining credential material. */
 export function buildProviderModelAuthDirectSource(params: {
   mode?: string;
   availability?: boolean;
   evidence: ProviderModelAuthEvidence;
-  /**
-   * Required, not defaulted: a permissive default would silently give every
-   * unaudited construction site full standing, which is exactly how a source
-   * escapes the ambient-credential rule. Make each caller state it.
-   */
   authorization: ProviderModelAuthAuthorization;
 }): ProviderModelAuthDirectSource {
   return {
@@ -171,7 +144,6 @@ function reorderPreferredProfile(
     : [...profiles];
 }
 
-/** Applies source precedence and automatic-tier readiness/cooldown policy once. */
 export function buildProviderModelAuthSourcePlan(params: {
   ownership?: {
     reason: ProviderModelAuthRequiredReason;
@@ -183,7 +155,6 @@ export function buildProviderModelAuthSourcePlan(params: {
   explicitOrder?: boolean;
   fallback?: ProviderModelAuthDirectSource;
   allowCooldown?: boolean;
-  /** Overrides the declared count when rebuilding a plan from filtered profiles. */
   declaredProfileCount?: number;
 }): ProviderModelAuthSourcePlan {
   if (params.ownership) {
@@ -208,7 +179,12 @@ export function buildProviderModelAuthSourcePlan(params: {
       } else {
         const [firstAvailable] = available;
         if (firstAvailable) {
-          profiles = { kind: "all-cooldown", explicitOrder, first: firstAvailable };
+          profiles = {
+            kind: "all-cooldown",
+            explicitOrder,
+            first: firstAvailable,
+            profiles: available,
+          };
         }
       }
     }

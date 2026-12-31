@@ -230,6 +230,27 @@ test.each([
   expect(fs.readFileSync(f.launcher)).toEqual(launcher);
 });
 
+test.each([
+  ["previous", "publication-not-started"],
+  ["candidate", "publication-settled-external-change"],
+] as const)(
+  "the next update settles a remounted publication with the %s installed",
+  async (installed, reason) => {
+    const f = await remounted(
+      installed === "previous" ? "different-files" : "equal-symlinks",
+      installed,
+    );
+    expect(() => assertNoPendingPackageActivation(f.packageRoot)).toThrow(
+      "device number changed only",
+    );
+    await expect(
+      settlePendingPackageActivation(f.packageRoot, undefined, undefined, { automatic: true }),
+    ).resolves.toMatchObject({ operationId: f.operationId, reason });
+    expect(fs.existsSync(f.journalPath)).toBe(false);
+    expect(() => assertNoPendingPackageActivation(f.packageRoot)).not.toThrow();
+  },
+);
+
 test("refuses separate-helper settlement without a remount", async () => {
   const f = await fixture.prepare();
   const journalPath = resolvePackageActivationJournalPath(f.anchor);
@@ -249,7 +270,6 @@ test.each(["settle", "archive-interrupted", "journal-mode"] as const)(
     const liveTree = legacyPackageFingerprint(f.packageRoot);
     const previousTree = legacyPackageFingerprint(path.join(f.anchor, "previous"));
     const liveBytes = bytes(f.packageRoot, "package.json");
-    // Verification reads the link, which may advance its atime (Linux relatime).
     const launcherState = () => {
       const { dev, ino, mode, nlink, uid, gid, size, mtimeNs, ctimeNs } = fs.lstatSync(f.launcher, {
         bigint: true,
@@ -332,6 +352,38 @@ test.each(["settle", "archive-interrupted", "journal-mode"] as const)(
   },
 );
 
+test("settles a remounted publication after brew cleanup pruned its launcher copies", async () => {
+  const f = await prepareRemountedPublication(
+    fixture,
+    root,
+    false,
+    "equal-symlinks",
+    "candidate",
+    true,
+  );
+  const prune = (directory: string): boolean => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isSymbolicLink() && !fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      } else if (entry.isDirectory() && prune(file)) {
+        fs.rmdirSync(file);
+      }
+    }
+    return fs.readdirSync(directory).length === 0;
+  };
+  expect(fs.existsSync(path.join(f.anchor, "launchers"))).toBe(true);
+  prune(f.anchor);
+  expect(fs.readdirSync(f.anchor)).toEqual(["previous"]);
+  const launcher = fs.readlinkSync(f.launcher);
+  await expect(settle(f)).resolves.toMatchObject({
+    reason: "publication-settled-external-change",
+  });
+  expect(fs.existsSync(f.journalPath)).toBe(false);
+  expect(fs.readlinkSync(f.launcher)).toBe(launcher);
+  expect(() => assertNoPendingPackageActivation(f.packageRoot)).not.toThrow();
+});
+
 test.each(["before-commit", "before-archive"] as const)(
   "refuses settlement after ownership reassignment: %s",
   async (scenario) => {
@@ -346,10 +398,8 @@ test.each(["before-commit", "before-archive"] as const)(
       });
     };
     if (scenario === "before-commit") {
-      // Reassign after the full-tree verification, at the launcher sync before the close.
       afterLauncherSync(f.launcher, reassign);
     } else {
-      // Reassign after the durable close, immediately before evidence archival.
       const open = journalModule.openPackageActivationSettlementJournal;
       vi.spyOn(journalModule, "openPackageActivationSettlementJournal").mockImplementation(
         (anchor) => {

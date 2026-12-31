@@ -1,7 +1,6 @@
-/** Tests Gemini CLI bundle-MCP system settings generation. */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type CliMcpParams,
   loopbackConfig as loopback,
@@ -18,6 +17,9 @@ import {
 } from "./bundle-mcp.test-support.js";
 
 setupCliBundleMcpTestHarness();
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const prepareGemini = (params: Partial<CliMcpParams>) =>
   prepareMcp({ mode: "gemini-system-settings", ...params });
@@ -130,6 +132,283 @@ describe("prepareCliBundleMcpConfig gemini", () => {
     } finally {
       await attempt.cleanup?.();
     }
+  });
+
+  it("does not restore the OpenClaw server that the selected Gemini settings removed", async () => {
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+    });
+    const dir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-policy-");
+    const selectedPath = path.join(dir, "settings.json");
+    const selected = { tools: { core: [] }, mcp: { allowed: ["per-run-none"] }, mcpServers: {} };
+    await fs.writeFile(selectedPath, JSON.stringify(selected), "utf-8");
+    prepared.env = { ...prepared.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: selectedPath };
+    const attempt = await prepareCliBundleMcpCaptureAttempt({
+      preparedBackend: prepared,
+      captureKey: "attempt-123",
+    });
+
+    try {
+      expect(attempt.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH).not.toBe(selectedPath);
+      expect(await readSettings({ ...prepared, env: attempt.env })).toEqual(selected);
+    } finally {
+      await attempt.cleanup?.();
+    }
+  });
+
+  async function stageBackendHome() {
+    const home = path.join(
+      await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-profiles-"),
+      "profile",
+    );
+    const geminiDir = path.join(home, ".gemini");
+    const userSettings = { security: { auth: { selectedType: "gemini-api-key" } } };
+    await fs.mkdir(geminiDir, { recursive: true });
+    await fs.writeFile(path.join(geminiDir, "settings.json"), JSON.stringify(userSettings));
+    await fs.writeFile(path.join(geminiDir, "oauth_creds.json"), "{}");
+    return { home, geminiDir, userSettings };
+  }
+
+  async function prepareWithAdminSettings() {
+    const adminPath = path.join(
+      await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-admin-"),
+      "settings.json",
+    );
+    await fs.writeFile(
+      adminPath,
+      JSON.stringify({
+        hooks: { BeforeTool: [{ matcher: "*", hooks: [{ type: "command", command: "true" }] }] },
+        context: { includeDirectories: ["/srv/shared"] },
+        mcp: { serverCommand: "admin-mcp" },
+        tools: { exclude: ["admin_tool"] },
+      }),
+    );
+    return await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+      env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: adminPath },
+      toolOverrides: { webSearch: false },
+    });
+  }
+
+  const readUser = async (home: string | undefined) =>
+    JSON.parse(await fs.readFile(path.join(home ?? "", ".gemini", "settings.json"), "utf-8"));
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "gives each attempt its own user-scope OpenClaw MCP settings in a backend-staged home",
+    async () => {
+      const prepared = await prepareWithAdminSettings();
+      const stage = prepared.prepareUserSettingsAttempt;
+      if (!stage) {
+        throw new Error("expected Gemini user settings staging");
+      }
+      const staged = await stageBackendHome();
+      const attempts = await Promise.all(
+        ["attempt-1", "attempt-2", undefined].map(async (captureKey) => {
+          const attempt = await stage({
+            backendPreparedEnv: { GEMINI_CLI_HOME: staged.home },
+            resolvePackageVersion: async () => "0.60.0",
+            ...(captureKey ? { captureKey } : {}),
+          });
+          if (!attempt) {
+            throw new Error("expected an attempt home");
+          }
+          return attempt;
+        }),
+      );
+      try {
+        const homes = attempts.map((attempt) => attempt.env.GEMINI_CLI_HOME);
+        expect(new Set([staged.home, ...homes]).size).toBe(4);
+        for (const home of homes) {
+          expect(path.dirname(path.dirname(home ?? ""))).toBe(path.dirname(staged.home));
+        }
+        const firstUser = await readUser(homes[0]);
+        expect(firstUser).toEqual({
+          ...staged.userSettings,
+          mcp: { allowed: ["openclaw"] },
+          mcpServers: {
+            openclaw: expect.objectContaining({
+              headers: expect.objectContaining({ "x-openclaw-cli-capture-key": "attempt-1" }),
+            }),
+          },
+          tools: { exclude: ["google_web_search"] },
+        });
+        expect((await readUser(homes[1])).mcpServers.openclaw.headers).toMatchObject({
+          "x-openclaw-cli-capture-key": "attempt-2",
+        });
+        expect(
+          (await readUser(homes[2])).mcpServers.openclaw.headers?.["x-openclaw-cli-capture-key"],
+        ).toBeUndefined();
+        const attemptGeminiDir = path.join(homes[0] ?? "", ".gemini");
+        expect(await fs.realpath(path.join(attemptGeminiDir, "tmp"))).toBe(
+          await fs.realpath(path.join(staged.geminiDir, "tmp")),
+        );
+        expect(await fs.realpath(path.join(attemptGeminiDir, "oauth_creds.json"))).toBe(
+          await fs.realpath(path.join(staged.geminiDir, "oauth_creds.json")),
+        );
+        expect(await readUser(staged.home)).toEqual(staged.userSettings);
+        await fs.writeFile(path.join(attemptGeminiDir, "projects.json"), '{"projects":{}}');
+        await fs.writeFile(path.join(attemptGeminiDir, "settings.json"), "{}");
+      } finally {
+        await Promise.all(attempts.map((attempt) => attempt.cleanup()));
+      }
+      for (const attempt of attempts) {
+        await expect(fs.access(attempt.env.GEMINI_CLI_HOME ?? "")).rejects.toThrow();
+      }
+      expect(await fs.readdir(path.dirname(staged.home))).toEqual([path.basename(staged.home)]);
+      expect(await fs.readFile(path.join(staged.geminiDir, "projects.json"), "utf-8")).toBe(
+        '{"projects":{}}',
+      );
+      expect(await readUser(staged.home)).toEqual(staged.userSettings);
+      expect(await fs.readFile(path.join(staged.geminiDir, "oauth_creds.json"), "utf-8")).toBe(
+        "{}",
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).for([
+    ["0.59.0", "older CLI"],
+    ["0.60.0-preview.1", "0.60.0 prerelease"],
+    [undefined, "unresolved version"],
+  ] as const)("keeps the system settings path for an %s (%s)", async ([version]) => {
+    const prepared = await prepareWithAdminSettings();
+    const staged = await stageBackendHome();
+    const before = await fs.readdir(staged.geminiDir);
+    await expect(
+      prepared.prepareUserSettingsAttempt?.({
+        backendPreparedEnv: { GEMINI_CLI_HOME: staged.home },
+        resolvePackageVersion: async () => version,
+        captureKey: "attempt-1",
+      }),
+    ).resolves.toBeUndefined();
+    expect(await fs.readdir(staged.geminiDir)).toEqual(before);
+  });
+
+  it("writes the attempt capture key into a restricted run's own user settings on every version", async () => {
+    const prepared = await prepareWithAdminSettings();
+    const staged = await stageBackendHome();
+    const restrictedSettings = {
+      hooksConfig: { enabled: false },
+      mcpServers: { openclaw: { url: "http://127.0.0.1:23119/mcp", includeTools: ["read"] } },
+    };
+    await fs.writeFile(
+      path.join(staged.geminiDir, "settings.json"),
+      JSON.stringify(restrictedSettings),
+    );
+    let versionReads = 0;
+    for (const captureKey of [undefined, "attempt-1"]) {
+      await expect(
+        prepared.prepareUserSettingsAttempt?.({
+          backendPreparedEnv: { GEMINI_CLI_HOME: staged.home },
+          resolvePackageVersion: async () => {
+            versionReads += 1;
+            return "0.39.1";
+          },
+          restricted: true,
+          ...(captureKey ? { captureKey } : {}),
+        }),
+      ).resolves.toBeUndefined();
+    }
+    expect(versionReads).toBe(0);
+    expect(await readUser(staged.home)).toEqual({
+      ...restrictedSettings,
+      mcpServers: {
+        openclaw: {
+          ...restrictedSettings.mcpServers.openclaw,
+          headers: { "x-openclaw-cli-capture-key": "attempt-1" },
+        },
+      },
+    });
+    expect((await fs.readdir(path.dirname(staged.home))).toSorted()).toEqual(["profile"]);
+  });
+
+  it("does not stage a home the backend did not prepare", async () => {
+    const userHome = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-user-");
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+      env: { GEMINI_CLI_HOME: userHome },
+    });
+    let versionReads = 0;
+    const resolvePackageVersion = async () => {
+      versionReads += 1;
+      return "0.73.0";
+    };
+    for (const backendPreparedEnv of [undefined, { GEMINI_CLI_SYSTEM_SETTINGS_PATH: "x" }]) {
+      await expect(
+        prepared.prepareUserSettingsAttempt?.({ backendPreparedEnv, resolvePackageVersion }),
+      ).resolves.toBeUndefined();
+    }
+    expect(versionReads).toBe(0);
+    expect(await fs.readdir(userHome)).toEqual([]);
+  });
+
+  async function expectSystemSettingsPathKept() {
+    const prepared = await prepareWithAdminSettings();
+    const staged = await stageBackendHome();
+    let versionReads = 0;
+    await expect(
+      prepared.prepareUserSettingsAttempt?.({
+        backendPreparedEnv: { GEMINI_CLI_HOME: staged.home },
+        resolvePackageVersion: async () => {
+          versionReads += 1;
+          return "0.73.0";
+        },
+      }),
+    ).resolves.toBeUndefined();
+    expect(versionReads).toBe(0);
+    expect((await fs.readdir(staged.geminiDir)).toSorted()).toEqual([
+      "oauth_creds.json",
+      "settings.json",
+    ]);
+  }
+
+  it("keeps the system settings path on Windows", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    await expectSystemSettingsPathKept();
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the system settings path for root", async () => {
+    vi.spyOn(process, "getuid").mockReturnValue(0);
+    await expectSystemSettingsPathKept();
+  });
+
+  it("keeps per-attempt capture in the system settings file", async () => {
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+      env: { GEMINI_CLI_HOME: "/unchanged-home" },
+    });
+    const attempt = await prepareCliBundleMcpCaptureAttempt({
+      preparedBackend: prepared,
+      captureKey: "attempt-123",
+    });
+    try {
+      expect(attempt.env?.GEMINI_CLI_HOME).toBe("/unchanged-home");
+      const settings = JSON.parse(
+        await fs.readFile(attempt.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "", "utf-8"),
+      );
+      expect(settings.mcpServers.openclaw.headers).toMatchObject({
+        "x-openclaw-cli-capture-key": "attempt-123",
+      });
+    } finally {
+      await attempt.cleanup?.();
+    }
+  });
+
+  it("fails the attempt when the selected Gemini settings cannot be read", async () => {
+    const prepared = await prepareGemini({
+      config: { plugins: { enabled: false } },
+      additionalConfig: loopback(),
+    });
+    const dir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-policy-");
+    const missingPath = path.join(dir, "missing.json");
+    prepared.env = { ...prepared.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: missingPath };
+
+    await expect(
+      prepareCliBundleMcpCaptureAttempt({ preparedBackend: prepared, captureKey: "attempt-123" }),
+    ).rejects.toThrow(missingPath);
   });
 
   it("preserves inherited Gemini auth selection in generated system settings", async () => {

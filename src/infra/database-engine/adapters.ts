@@ -34,7 +34,6 @@ export const databaseEngineAdapters: {
   sqlite: {
     openConnection: ({ anchor }) => observeConnection(anchor),
     schema: {
-      // The store's existing SQLite schema/migration owner runs unchanged at open.
       bootstrap: (store) => store.openSqlite(),
     },
   },
@@ -80,11 +79,32 @@ export const databaseEngineAdapters: {
           throw new Error("Store has no PostgreSQL schema");
         }
         db.exec(postgresSchemaSql(store.schema, store.namespace!));
-        db.prepare(
-          "INSERT INTO openclaw_schema_meta (store, version, store_id) VALUES (?, ?, ?)",
-        ).run(store.schema.id, store.schema.version, store.storeId!);
+        const minReader = Math.min(
+          store.schema.version,
+          store.schema.minReader ?? store.schema.version,
+        );
+        if (minReader < store.schema.version) {
+          db.exec("ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT");
+          db.prepare(
+            "INSERT INTO openclaw_schema_meta (store, version, store_id, min_reader) VALUES (?, ?, ?, ?)",
+          ).run(store.schema.id, store.schema.version, store.storeId!, minReader);
+        } else {
+          db.prepare(
+            "INSERT INTO openclaw_schema_meta (store, version, store_id) VALUES (?, ?, ?)",
+          ).run(store.schema.id, store.schema.version, store.storeId!);
+        }
       },
       migrate: (store, from, db) => {
+        const withdrawal = store.schema.postgresWithdrawal;
+        if (withdrawal && from === withdrawal.version) {
+          db.exec(withdrawal.sql);
+          db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+            store.schema.version,
+            store.schema.id,
+          );
+          verifyAndRecordPostgresSchema(db, store.namespace!, store.schema);
+          return;
+        }
         if (from > store.schema.version) {
           throw new Error(
             `PostgreSQL ${store.schema.id} schema ${from} is newer than this build (expected ${store.schema.version}); use a compatible binary, or reverse-port with a compatible binary before downgrading.`,
@@ -109,6 +129,7 @@ export const databaseEngineAdapters: {
               version: version - 1,
               postgres: migration.fromSchema.postgres,
               postgresFragments: migration.fromSchema.postgresFragments,
+              postgresWithoutOptionalColumn: migration.fromSchema.postgresWithoutOptionalColumn,
               postgresVectorDecoderVersion: migration.fromSchema.postgresVectorDecoderVersion,
               postgresVectorSearchVersion: migration.fromSchema.postgresVectorSearchVersion,
               postgresTextSearchVersion: migration.fromSchema.postgresTextSearchVersion,
@@ -136,15 +157,32 @@ export const databaseEngineAdapters: {
             ),
           );
           db.exec(migration.sql);
-          db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+          const minReader = Math.min(
             version,
-            store.schema.id,
+            Math.max(
+              snapshot.metadata.min_reader ?? snapshot.metadata.version,
+              migration.minReader ?? version,
+            ),
           );
+          if (minReader < version) {
+            db.exec("ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT");
+          }
+          if (minReader < version || snapshot.metadata.min_reader !== undefined) {
+            db.prepare(
+              "UPDATE openclaw_schema_meta SET version = ?, min_reader = ? WHERE store = ?",
+            ).run(version, minReader < version ? minReader : null, store.schema.id);
+          } else {
+            db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+              version,
+              store.schema.id,
+            );
+          }
           verifyAndRecordPostgresSchema(db, store.namespace!, {
             ...schema,
             version,
             postgres: migration.schema.postgres,
             postgresFragments: migration.schema.postgresFragments,
+            postgresWithoutOptionalColumn: migration.schema.postgresWithoutOptionalColumn,
             postgresVectorDecoderVersion: migration.schema.postgresVectorDecoderVersion,
             postgresVectorSearchVersion: migration.schema.postgresVectorSearchVersion,
             postgresTextSearchVersion: migration.schema.postgresTextSearchVersion,
@@ -155,7 +193,6 @@ export const databaseEngineAdapters: {
   },
 };
 
-/** Worker envelopes need a transaction only on PostgreSQL; native SQLite statements stay identical. */
 export function runEngineWorkerWrite<T>(
   input: DatabaseEngineInput,
   operation: () => T,
@@ -173,7 +210,6 @@ export function runEngineStoreReadSnapshot<T>(
     : runSqliteDeferredTransactionSync(db, operation);
 }
 
-/** Dedicated streaming readers retain this snapshot until their last host acknowledgement. */
 export function beginEngineStoreReadSnapshot(db: DatabaseSync | PostgresSqlConnection): {
   close: () => void;
 } {

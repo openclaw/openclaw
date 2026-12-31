@@ -25,8 +25,9 @@ export function createCronViewJob(id: string, overrides: Partial<CronJob> = {}):
     sessionTarget: "main",
     wakeMode: "next-heartbeat",
     payload: { kind: "systemEvent", text: "ping" },
+    state: {},
     ...overrides,
-  } as CronJob;
+  };
 }
 
 export function scheduledJob(id: string, overrides: Partial<CronJob> = {}): CronJob {
@@ -49,7 +50,9 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     connected: true,
     status: { enabled: true, triggersEnabled: true, jobs: overrides.jobs?.length ?? 0 },
     jobs: [],
+    jobsLoaded: true,
     error: null,
+    statusError: null,
     notice: null,
     busy: false,
     form: { ...DEFAULT_CRON_FORM },
@@ -58,40 +61,42 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     fieldErrors: {},
     canSubmit: true,
     editingJob: null,
+    cloning: false,
     createOpen: false,
     activityOpen: false,
+    unresolvedJob: false,
     detailTab: "settings",
     channels: [],
     channelLabels: {},
     runs: [],
     runsState: "ready",
+    runsError: null,
     runsHasMore: false,
     runsLoadingMore: false,
     runsStatuses: [],
     runsDeliveryStatuses: [],
     runsQuery: "",
     runsSortDir: "desc",
-    agentSuggestions: [],
-    modelSuggestions: [],
-    thinkingSuggestions: [],
+    agentsList: null,
+    models: { catalog: undefined, agent: undefined },
     timezoneSuggestions: [],
     deliveryToSuggestions: [],
     failureAlertToSuggestions: [],
     accountSuggestions: [],
-    onDetailTabChange: () => undefined,
+    onOpenJobSettings: () => undefined,
     onCancelEdit: () => undefined,
     onFormChange: () => undefined,
     onRefresh: () => Promise.resolve(),
     onSubmit: () => undefined,
-    onSubmitRunNow: () => undefined,
-    onSelectJob: () => undefined,
     onOpenCreate: () => undefined,
     onClosePanel: () => undefined,
     onClone: () => undefined,
     onToggle: () => undefined,
     onRun: () => undefined,
+    onApplyReviewOffer: () => undefined,
     onRemove: async () => undefined,
     onLoadMoreRuns: () => undefined,
+    onRetryRuns: () => undefined,
     onRunsFiltersChange: () => undefined,
     ...overrides,
   };
@@ -126,7 +131,7 @@ export function getButtonByText(container: Element, text: string): HTMLButtonEle
 }
 
 export function getElement<T extends Element>(
-  container: Element,
+  container: Pick<ParentNode, "querySelector">,
   selector: string,
   constructor: new () => T,
 ): T {
@@ -138,8 +143,20 @@ export function getElement<T extends Element>(
   return element;
 }
 
-export function selectSegmented(control: HTMLElement) {
-  getElement(control, "input.settings-segmented__input", HTMLInputElement).click();
+const SENTENCE_FREQUENCY: Record<string, string> = {
+  at: "once",
+  every: "every",
+  cron: "custom",
+  event: "event",
+};
+
+export function chooseSchedule(root: Pick<ParentNode, "querySelector">, kind: string) {
+  getElement(root, '[data-test-id="cron-schedule-frequency"]', HTMLElement).click();
+  getElement(
+    root,
+    `[data-test-id="cron-schedule-frequency-${SENTENCE_FREQUENCY[kind] ?? kind}"]`,
+    HTMLButtonElement,
+  ).click();
 }
 
 export function findToggleByLabel(container: Element, label: string) {

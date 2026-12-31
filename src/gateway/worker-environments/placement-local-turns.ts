@@ -93,7 +93,7 @@ export function createLocalPlacementTurnOps(
         ...(current ?? {
           ...identity,
           state: "local",
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           generation: 0,
           environmentId: null,
           activeOwnerEpoch: null,

@@ -22,11 +22,11 @@ afterEach(() => {
   cleanupTempDirs(temporary);
 });
 
-function fixture(state = "state") {
+function fixture() {
   const root = makeTempDir(temporary, "openclaw-staging-claims-");
   const source = join(root, "source");
   mkdirSync(source);
-  const env = { XDG_STATE_HOME: resolve(root, state), HOME: root };
+  const env = { XDG_STATE_HOME: resolve(root, "state"), HOME: root };
   const namespace = captureClaimNamespace(source, env);
   return { root, source, env, namespace, binary: "fixture-crabbox", cwd: root, sourceRoot: source };
 }
@@ -163,7 +163,6 @@ it("returns bounded matching source claims and ignores unattached or neighboring
     const result = await verifyNoStagingClaims(context);
     if (matchingLeaseIds) {
       expect(result).toMatchObject({ ok: false, matchingLeaseIds });
-      expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.matchingLeaseIds).toHaveLength(matchingLeaseIds.length);
       }

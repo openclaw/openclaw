@@ -62,12 +62,13 @@ export function releasePendingWorktree(
   env: NodeJS.ProcessEnv,
   id: string,
   authority: WorktreeWorkerAuthority,
+  retainCheckout = false,
 ): Promise<void> {
   return runWorktreeRunEndCommand(
     captureWorktreeRunEndContext(env),
     {
       type: "worktrees.releasePending",
-      input: { value: { id }, receipt: randomUUID() },
+      input: { value: { id, retainCheckout }, receipt: randomUUID() },
     },
     authority,
   );

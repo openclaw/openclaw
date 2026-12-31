@@ -1,29 +1,22 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import type {
-  SessionTranscriptBoundedActiveContext,
-  SessionTranscriptContextVersion,
-} from "../../config/sessions/session-accessor.sqlite-contract.js";
+import type { SessionTranscriptBoundedActiveContext } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
-import type { SessionPreparedCompactionValue } from "../../config/sessions/session-compaction-prepared.types.js";
 import { findSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { withSessionTranscriptReadSource } from "../../config/sessions/session-transcript-read-source.js";
-import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
-import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  captureOwnedTranscriptWriteAssertion,
+  type SessionTranscriptWriterValidation,
+} from "../../config/sessions/transcript-write-context.js";
 import { captureSessionManagerIncognitoBinding } from "./session-manager-incognito-scope.js";
 import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { prepareSessionManagerMemoryRead } from "./session-manager-memory-read.js";
 import type {
   PreparedSessionTranscriptReload,
-  SessionManagerBoundedContext,
   SessionManagerBoundedContextLimits,
   SessionManagerPersistenceTarget,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
 
-/** @internal Adopt a bounded prepared cut under the caller's existing writer. */
-export const adoptPreparedCompaction = Symbol("adoptPreparedCompaction");
-
-/** Both open paths capture, hydrate, and construct under the same source and truncation rules. */
 export async function openSessionManagerBoundedView<T extends object>(
   target: SessionTranscriptRuntimeTarget,
   options: SessionManagerBoundedContextLimits & {
@@ -93,7 +86,6 @@ export async function openSessionManagerBoundedView<T extends object>(
   }
   return publish(
     await hydration.read().catch((error: unknown) => {
-      // Typed absence must not hide a revoked owner.
       assertOwned();
       throw error;
     }),
@@ -122,10 +114,10 @@ export function consumeSessionManagerReload(
   }
 }
 
-/** A committed append may need rows after the current model-context admission. */
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
+  recovery?: { signal: AbortSignal; fence?: SessionTranscriptWriterValidation },
 ): Promise<PreparedSessionTranscriptReload> {
   const memory = captureSessionManagerIncognitoBinding(target);
   if (memory) {
@@ -134,52 +126,29 @@ export function readCommittedSessionManagerReload(
       limits,
     });
   }
-  return withSessionTranscriptReadSource(target, ({ scope, resolved, owner, expectedIdentity }) =>
-    owner.readTranscript({
-      caller: "committed-reload",
-      target: { ...scope, sessionId: target.sessionId, sessionKey: target.sessionKey },
-      resolvedScope: resolved,
-      limits,
-      expectedIdentity,
-    }),
+  const { signal, fence } = recovery ?? {};
+  return withSessionTranscriptReadSource(
+    target,
+    ({ scope, resolved, owner, expectedIdentity }) =>
+      owner.readTranscript(
+        {
+          caller: "committed-reload",
+          ...(fence
+            ? {
+                transcript: {
+                  sessionKey: resolved.sessionKey ?? target.sessionKey,
+                  entryIds: [],
+                  replayValidation: { ...fence, allowInitial: false },
+                },
+              }
+            : {}),
+          target: { ...scope, sessionId: target.sessionId, sessionKey: target.sessionKey },
+          resolvedScope: resolved,
+          limits,
+          expectedIdentity,
+        },
+        signal,
+      ),
+    signal,
   );
-}
-
-/** Adopt only the private reader's retained cut, under existing writer authority. */
-export function createPreparedCompactionAdopter<T>(
-  create: (
-    cwd: string,
-    target: SessionManagerPersistenceTarget,
-    entries: readonly unknown[],
-    bounded: SessionManagerBoundedContext,
-    version: SessionTranscriptContextVersion,
-  ) => T,
-) {
-  return (
-    target: SessionTranscriptRuntimeTarget,
-    prepared: Extract<SessionPreparedCompactionValue, { status: "prepared" }>,
-    cwd: string,
-  ): T => {
-    const captured = captureSessionTranscriptTargetBinding(target);
-    captureOwnedTranscriptWriteAssertion(captured)();
-    const entries = prepared.plan.retained;
-    return create(
-      cwd,
-      captured,
-      [prepared.header, ...entries],
-      {
-        version: prepared.version,
-        activeLeafEntryId: prepared.leafEntryId,
-        parents: new Map(entries.map((entry, index) => [entry.id, entries[index - 1]?.id ?? null])),
-        opaqueParents: new Map(),
-        firstKeptRanges: new Map(),
-        cacheTtlProjectionPrefixes: prepared.cacheTtlProjectionPrefixes,
-        limits: { compaction: true },
-        boundaryCount: prepared.boundaryCount,
-        persistedSuffixStartSeq: prepared.persistedSuffixStartSeq,
-        transcriptMutationAt: prepared.transcriptMutationAt,
-      },
-      prepared.version,
-    );
-  };
 }

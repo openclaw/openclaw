@@ -1,7 +1,6 @@
 const validTimeZoneCache = new Map<string, boolean>();
 const timestampFormatterCache = new Map<string, Intl.DateTimeFormat>();
 let hostTimeZone: string | undefined;
-// Calendar parts and offsets are stable within a second; milliseconds stay per call.
 let lastTimestampParts:
   | { second: number; timeZone: string; parts: Record<string, string> }
   | undefined;
@@ -41,8 +40,6 @@ function getTimestampParts(date: Date, timeZone?: string) {
   }
   let fmt = timestampFormatterCache.get(effectiveTimeZone);
   if (!fmt) {
-    // Log timestamps are formatted on hot paths; Intl construction is much
-    // costlier than formatToParts, while timezone rules remain process-stable.
     fmt = new Intl.DateTimeFormat("en", {
       timeZone: effectiveTimeZone,
       year: "numeric",
@@ -52,13 +49,11 @@ function getTimestampParts(date: Date, timeZone?: string) {
       minute: "2-digit",
       second: "2-digit",
       hour12: false,
-      fractionalSecondDigits: 3,
       timeZoneName: "longOffset",
     });
     timestampFormatterCache.set(effectiveTimeZone, fmt);
   }
 
-  // Native Intl supplies the closed set of part names.
   const parts: Record<string, string> = {};
   for (const part of fmt.formatToParts(date)) {
     parts[part.type] = part.value;

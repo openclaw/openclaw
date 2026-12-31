@@ -91,7 +91,6 @@ it.each(
       );
       await vi.advanceTimersByTimeAsync(5_000);
       if (foreground === "queued") {
-        // Reconciliation precedes release of the old foreground request.
         expect(sessions.listSnapshot(managed).result?.ts).toBe(2);
       }
       blocked.resolve(sessionsResult([original], 1));

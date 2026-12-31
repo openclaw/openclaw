@@ -5,7 +5,10 @@ import {
   closeDeletedAgentDatabases,
   reviveAgentDatabases,
 } from "../state/openclaw-agent-db-readers.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../state/openclaw-agent-db.js";
 import { PROVIDER_ID } from "./prepared-model-catalog-worker.test-support.js";
 import { loadPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
 import { retirePreparedModelRuntimeAgent } from "./prepared-model-runtime.js";
@@ -15,7 +18,6 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 const { makeTempDir, readCatalogWorkers } = usePreparedCatalogWorkerFixtures();
 const createFleetFixture = createCatalogFleetFixture(makeTempDir);
 
-// Leaving WAL needs an exclusive lock, which any connection in this process still refuses.
 function leaveWalMode(databasePath: string): unknown {
   const db = new DatabaseSync(databasePath, { timeout: 0 });
   try {
@@ -28,7 +30,6 @@ function leaveWalMode(databasePath: string): unknown {
 describe("Gateway catalog worker agent database readers", () => {
   it("closes one agent's database readers without retiring the shared worker", async () => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
-    // Full-fleet publication also renews auth and closes readers outside this deletion scope.
     const fixture = await createFleetFixture(undefined, false, { publication: "individual" });
     await Promise.all(
       fixture.snapshots.map((snapshot) =>
@@ -44,6 +45,8 @@ describe("Gateway catalog worker agent database readers", () => {
       agentId: fixture.agentIds[0]!,
       agentDirs: [path.dirname(deleted!)],
     });
+    // Drain host writers before probing the readers still held by the shared catalog worker.
+    await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
 
     try {
@@ -63,7 +66,6 @@ describe("Gateway catalog worker agent database readers", () => {
       };
       const writer = new DatabaseSync(survivor!, { timeout: 0 });
       try {
-        // A foreign commit must remain readable by the survivor's existing worker.
         writer.exec("BEGIN IMMEDIATE");
         expect(
           writer

@@ -302,7 +302,6 @@ describe("guardSessionManager transcript updates", () => {
     const execSpy = vi.spyOn(db, "exec").mockImplementation((statement) => {
       if (statement === "BEGIN IMMEDIATE" && !injected) {
         injected = true;
-        // Commit after validation but before the writer acquires its snapshot.
         const concurrent = appendTranscriptMessageSync(target, {
           eventId: "concurrent-assistant",
           message: assistantText("Concurrent"),
@@ -417,7 +416,6 @@ describe("guardSessionManager transcript updates", () => {
         const runtimeMessage = { ...approved, content: "Rendered source prompt" };
 
         expect(source.getAdmissionReceipt()).toBeUndefined();
-        // The reused guard must recover the current source, not its first turn's recorder.
         const entryId = await persistAgentSessionMessage(guarded, runtimeMessage, {
           invalidateSerializedPrefixCache: false,
         });
@@ -435,8 +433,8 @@ describe("guardSessionManager transcript updates", () => {
           message: { role: "user", content: "[approved] Unstaged source" },
         });
       } finally {
-        source.finishPendingInput?.("interrupted");
-        ambient.finishPendingInput?.("interrupted");
+        source.finishPendingInput?.("interrupted", "failed");
+        ambient.finishPendingInput?.("interrupted", "failed");
       }
     },
   );
@@ -588,7 +586,6 @@ describe("guardSessionManager transcript updates", () => {
       try {
         const entryId = await guarded[append](message);
         assert(entryId);
-        // A real event-loop turn observes process-level rejections, beyond promise microtasks.
         await yieldToEventLoop();
         expect(unhandled).toEqual([]);
         expect(await warnings.findText("Transcript update publication failed")).toContain(
@@ -640,6 +637,11 @@ describe("guardSessionManager transcript updates", () => {
       expect(updates).toStrictEqual([
         {
           agentId: "main",
+          anchor: expect.objectContaining({
+            entryId: updates[0]?.messageId,
+            sessionId: target.sessionId,
+            activeMessagePosition: 0,
+          }),
           lifecycleRevision: "original-lifecycle",
           ...(kind === "assistant" ? { runId: "owning-run" } : {}),
           message,

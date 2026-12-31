@@ -15,9 +15,18 @@ import {
   EffectiveSessionCommunicationPolicySchema,
 } from "./sessions-communication.js";
 import { SessionProviderReviewProjectionSchema } from "./sessions-provider-review.js";
-import { SessionSharingRoleSchema, SessionVisibilitySchema } from "./sessions-sharing-values.js";
+import {
+  SessionMemberPermissionLevelSchema,
+  SessionSharingRoleSchema,
+  SessionVisibilitySchema,
+} from "./sessions-sharing-values.js";
 
-/** Existing directory on a paired session host; never a Gateway-owned checkout. */
+const SessionYieldWaitReasonSchema = Type.Union([
+  Type.Literal("children"),
+  Type.Literal("background-command"),
+  Type.Literal("message"),
+]);
+
 export const SessionDeviceFolderSchema = closedObject({
   deviceId: NonEmptyString,
   path: Type.String({ minLength: 1, maxLength: 4096 }),
@@ -69,18 +78,14 @@ export const SessionToolOverridesSchema = closedObject({
   webSearch: Type.Optional(Type.Boolean()),
 });
 
-/** Projected actor that caused a session node to be created. */
 export const SessionCreatedActorSchema = closedObject({
   type: Type.Union([Type.Literal("human"), Type.Literal("agent"), Type.Literal("system")]),
   id: Type.Optional(NonEmptyString),
   label: Type.Optional(NonEmptyString),
-  /** Durable profile avatar route; absent for actors without a stored profile avatar. */
   avatarUrl: Type.Optional(NonEmptyString),
-  /** Display identity is separate from the actor fields used by ownership policy. */
   identity: Type.Optional(SessionParticipantIdentitySchema),
 });
 
-/** Mutable responsibility for one session; actor display data is projected at read time. */
 export const SessionOwnerSchema = closedObject({
   actor: SessionCreatedActorSchema,
   assignedBy: Type.Optional(SessionCreatedActorSchema),
@@ -116,20 +121,16 @@ const SessionSwarmSummarySchema = closedObject({
   otherActiveGroups: Type.Integer({ minimum: 0 }),
 });
 
-/** Stable Gateway session row fields; mutation envelopes may add null tombstones. */
 export const SessionRowSchema = Type.Object(
   {
     key: Type.String(),
-    /** Fields outside the requested projection must not clear a client's full-row cache. */
     rowMode: Type.Optional(
       Type.Union([Type.Literal("compact"), Type.Literal("dashboard"), Type.Literal("sidebar")]),
     ),
-    /** Response-local indexes into the list's sharedFacts; expand before merging rows. */
     sharedFacts: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }))),
     sessionId: Type.Optional(Type.String()),
-    /** Incarnation revision for invalidating session-scoped client caches after resets. */
+    hasMessages: Type.Optional(Type.Boolean()),
     lifecycleRevision: Type.Optional(NonEmptyString),
-    /** Opaque saved model-selection inputs, unaffected by activity or display updates. */
     sessionModelRevision: Type.Optional(NonEmptyString),
     incognito: Type.Optional(Type.Literal(true)),
     kind: Type.Union([
@@ -141,20 +142,15 @@ export const SessionRowSchema = Type.Object(
     label: Type.Optional(Type.String()),
     autoLabel: Type.Optional(Type.String()),
     icon: Type.Optional(Type.String()),
-    /** Named sidebar tint from SESSION_COLOR_IDS; clients map names to theme hues. */
     color: Type.Optional(Type.String()),
     channelAvatarUrl: Type.Optional(NonEmptyString),
     boardFace: Type.Optional(Type.Union([Type.Literal("chat"), Type.Literal("dashboard")])),
-    /** Prepared dashboard membership fact shared by list and change-event rows. */
     hasBoard: Type.Optional(Type.Boolean()),
-    /** Shared dashboard default; absent means split. */
     boardPresentation: Type.Optional(Type.Union([Type.Literal("split"), Type.Literal("expanded")])),
     displayName: Type.Optional(Type.String()),
-    /** A title request is currently in flight; runtime-only, never persisted. */
     titlePending: Type.Optional(Type.Boolean()),
     derivedTitle: Type.Optional(Type.String()),
     lastMessagePreview: Type.Optional(Type.String()),
-    /** Latest visible assistant text in the bounded transcript preview, with its message time. */
     lastAssistantMessage: Type.Optional(
       Type.Object(
         { text: Type.String(), timestamp: Type.Number() },
@@ -162,25 +158,20 @@ export const SessionRowSchema = Type.Object(
       ),
     ),
     channel: Type.Optional(Type.String()),
-    /** Stable non-sensitive facts derived from the canonical session route. */
     classification: Type.Optional(SessionClassificationSchema),
     agentId: Type.Optional(NonEmptyString),
     accountId: Type.Optional(NonEmptyString),
     peerKind: Type.Optional(SessionPeerKindSchema),
     isMain: Type.Optional(Type.Boolean()),
     isBackground: Type.Optional(Type.Boolean()),
-    /** Conversation owned by a plugin dock rather than ordinary session discovery. */
     isDock: Type.Optional(Type.Boolean()),
     chatType: Type.Optional(
       Type.Union([Type.Literal("direct"), Type.Literal("group"), Type.Literal("channel")]),
     ),
     activitySummary: Type.Optional(SessionActivitySummarySchema),
     updatedAt: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
-    /** Gateway sampling time, retained when a read reuses a cached projection. */
     snapshotAt: Type.Optional(Type.Number()),
-    /** Connection-scoped presentation identity on full event ancestor rows. */
     ancestorRevision: Type.Optional(NonEmptyString),
-    /** Personal list preference for the authenticated viewer; not session visibility. */
     hiddenFromInvolvingMe: Type.Optional(Type.Boolean()),
     archived: Type.Optional(Type.Boolean()),
     archivedAt: Type.Optional(Type.Number()),
@@ -188,6 +179,8 @@ export const SessionRowSchema = Type.Object(
     archiveReason: Type.Optional(SessionEntryArchiveReasonSchema),
     pinned: Type.Optional(Type.Boolean()),
     sidebarRoot: Type.Optional(Type.Boolean()),
+    sidebarParentHidden: Type.Optional(Type.Boolean()),
+    sidebarParentKey: Type.Optional(Type.String()),
     pinnedAt: Type.Optional(Type.Number()),
     snoozedUntil: Type.Optional(Type.Number()),
     snoozedAt: Type.Optional(Type.Number()),
@@ -197,21 +190,28 @@ export const SessionRowSchema = Type.Object(
     lastActivityAt: Type.Optional(Type.Number()),
     lastInteractionAt: Type.Optional(Type.Number()),
     status: Type.Optional(SessionRunStatusSchema),
-    /** Running background exec processes; absent when none remain. */
     backgroundProcessCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    waitingForBackgroundProcess: Type.Optional(Type.Boolean()),
+    yieldWaitReasons: Type.Optional(
+      Type.Array(SessionYieldWaitReasonSchema, { minItems: 1, maxItems: 3 }),
+    ),
     lastRunError: Type.Optional(Type.String()),
     suppressErrorNotice: Type.Optional(Type.Boolean()),
     providerReview: Type.Optional(SessionProviderReviewProjectionSchema),
-    /** Exact run that produced the latest terminal lifecycle projection. */
     lastRunId: Type.Optional(NonEmptyString),
     activeLeafEntryId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
     spawnedBy: Type.Optional(Type.String()),
     parentSessionKey: Type.Optional(Type.String()),
     parentSessionId: Type.Optional(Type.String()),
     controlOwnerSessionKey: Type.Optional(Type.String()),
-    /** Retained owners used by spawnedBy filtering at snapshotAt; empty retires child membership. */
     childOwnerSessionKeys: Type.Optional(Type.Array(NonEmptyString, { maxItems: 2 })),
     childSessions: Type.Optional(Type.Array(Type.String())),
+    sidebarMoves: Type.Optional(
+      Type.Object(
+        { added: Type.Array(Type.String()), removed: Type.Array(Type.String()) },
+        { additionalProperties: false },
+      ),
+    ),
     forkedFromParent: Type.Optional(Type.Boolean()),
     spawnDepth: Type.Optional(Type.Number()),
     subagentRole: Type.Optional(Type.Union([Type.Literal("orchestrator"), Type.Literal("leaf")])),
@@ -219,7 +219,6 @@ export const SessionRowSchema = Type.Object(
       Type.Union([Type.Literal("children"), Type.Literal("none")]),
     ),
     swarmGroupId: Type.Optional(Type.String()),
-    /** Requester-owned execution counts; never child content or parent synthesis status. */
     swarm: Type.Optional(SessionSwarmSummarySchema),
     deviceFolder: Type.Optional(SessionDeviceFolderSchema),
     worktree: Type.Optional(
@@ -228,6 +227,14 @@ export const SessionRowSchema = Type.Object(
         branch: Type.String(),
         repoRoot: Type.String(),
       }),
+    ),
+    worktreeState: Type.Optional(
+      Type.Union([
+        Type.Literal("ready"),
+        Type.Literal("removed-snapshot"),
+        Type.Literal("removed-fresh"),
+        Type.Literal("unavailable"),
+      ]),
     ),
     repositoryWorkspaceId: Type.Optional(NonEmptyString),
     repository: Type.Optional(
@@ -240,17 +247,13 @@ export const SessionRowSchema = Type.Object(
     execCwd: Type.Optional(Type.String()),
     spawnedWorkspaceDir: Type.Optional(Type.String()),
     spawnedCwd: Type.Optional(Type.String()),
-    /** Persisted project registry association, distinct from a cloud repository workspace. */
     projectId: Type.Optional(Type.String()),
-    /** Persisted task cwd or spawned workspace; no filesystem resolution is implied. */
     workspaceDir: Type.Optional(Type.String()),
     cyberAccessProgram: Type.Optional(CyberAccessProgramSchema),
     permissionMode: Type.Optional(SessionPermissionModeSchema),
     communication: Type.Optional(SessionCommunicationPolicySchema),
     effectiveCommunication: Type.Optional(EffectiveSessionCommunicationPolicySchema),
-    /** Authorized per-chat containment opt-out; omission follows configured sandbox policy. */
     sandboxMode: Type.Optional(Type.Literal("off")),
-    /** Administrator consent to the exact external runtime's own permissions for this incarnation. */
     nativeRuntimeConsent: Type.Optional(NonEmptyString),
     permissionModePending: Type.Optional(Type.Boolean()),
     sessionRoot: Type.Optional(Type.String()),
@@ -266,9 +269,12 @@ export const SessionRowSchema = Type.Object(
         Type.Literal("internal"),
       ]),
     ),
-    /** Immutable presentation surface; independent of creation provenance. */
     createdSurface: Type.Optional(
-      Type.Union([Type.Literal("plugin-dock"), Type.Literal("github-publication")]),
+      Type.Union([
+        Type.Literal("plugin-dock"),
+        Type.Literal("github-publication"),
+        Type.Literal("side-chat"),
+      ]),
     ),
     createdActor: Type.Optional(SessionCreatedActorSchema),
     owner: Type.Optional(SessionOwnerSchema),
@@ -281,9 +287,9 @@ export const SessionRowSchema = Type.Object(
     participantCount: Type.Optional(Type.Integer({ minimum: 0 })),
     visibility: Type.Optional(SessionVisibilitySchema),
     sharingRole: Type.Optional(SessionSharingRoleSchema),
-    /** Recipient-local send admission; null explicitly clears a previous restriction. */
+    invitedAccess: Type.Optional(SessionMemberPermissionLevelSchema),
+    invitedPermission: Type.Optional(SessionPermissionModeSchema),
     sendDisabledReason: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-    /** Recipient-local workspace admission; null clears a previous read restriction. */
     workspaceReadDisabledReason: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
     createdAt: Type.Optional(Type.Number()),
     forkSource: Type.Optional(
@@ -303,12 +309,12 @@ export const SessionRowSchema = Type.Object(
     totalTokensFresh: Type.Optional(Type.Boolean()),
     contextTokens: Type.Optional(Type.Number()),
     estimatedCostUsd: Type.Optional(Type.Number()),
+    promptCacheExpiresAt: Type.Optional(Type.Number()),
     model: Type.Optional(Type.String()),
     modelProvider: Type.Optional(Type.String()),
-    /** Runtime model serving this session while it differs from the selected model. */
+    modelDisplayName: Type.Optional(Type.String()),
     activeModel: Type.Optional(Type.String()),
     activeModelProvider: Type.Optional(Type.String()),
-    /** Effective override provenance; null means configured default, omission means not projected. */
     modelOverrideSource: Type.Optional(
       Type.Union([
         Type.Literal("user"),
@@ -322,7 +328,6 @@ export const SessionRowSchema = Type.Object(
   { additionalProperties: true },
 );
 
-/** Unchanged presentation of an ancestor previously delivered on this connection. */
 export const SessionAncestorRefSchema = closedObject({
   key: NonEmptyString,
   sessionId: Type.Optional(Type.String()),
@@ -331,7 +336,6 @@ export const SessionAncestorRefSchema = closedObject({
   snapshotAt: Type.Number(),
 });
 
-/** Complete visible ancestor coverage shared by sessions.changed and session.message. */
 export const SessionEventAncestorsSchema = closedObject({
   ancestorSessions: Type.Array(SessionRowSchema, { maxItems: 64 }),
   ancestorSessionRefs: Type.Optional(Type.Array(SessionAncestorRefSchema, { maxItems: 64 })),

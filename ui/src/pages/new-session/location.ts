@@ -1,10 +1,9 @@
+import { routeSearch } from "../../app-route-paths.ts";
+
 export type NewSessionRouteData = {
-  /** The agent the loader resolved; empty until the Gateway can name one. */
   agentId: string;
-  /** The agent the URL asked for, which only a navigation can change. */
   requestedAgentId: string;
   catalogId: string;
-  /** An explicit model for this unsent draft, separate from saved preferences. */
   requestedModel?: string;
   group?: string;
   groupStatus?: "resolved" | "missing" | "unavailable";
@@ -24,17 +23,7 @@ export type NewSessionTarget =
   | { group: string; catalogId?: never };
 
 export function newSessionSearch(agentId: string, target?: NewSessionTarget): string {
-  const params = new URLSearchParams();
-  if (agentId) {
-    params.set("agent", agentId);
-  }
-  if (target?.catalogId) {
-    params.set("catalog", target.catalogId);
-  }
-  if (target?.group) {
-    params.set("group", target.group);
-  }
-  return params.size > 0 ? `?${params.toString()}` : "";
+  return routeSearch({ agent: agentId, catalog: target?.catalogId, group: target?.group });
 }
 
 export function newSessionLocationFromSearch(

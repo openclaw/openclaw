@@ -1,20 +1,49 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentIdentityResult } from "../../api/types.ts";
-import type { ApplicationGatewayPhase, ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  createTestGatewayClient,
+  type GatewayRequestHandler,
+} from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
-import { createGatewayHarness } from "../sessions/session-capability.test-support.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { createAgentIdentityCapability, fetchAgentIdentity } from "./identity.ts";
+
+function identityFixture(request: GatewayRequestHandler) {
+  const client = createTestGatewayClient(request);
+  const { gateway, publish, publishEvent } = createApplicationGateway();
+  function update(patch: Partial<ApplicationGatewaySnapshot>) {
+    publish({ ...gateway.snapshot, ...patch });
+  }
+  update({ client, phase: "connected" });
+  return { client, update, publishEvent, capability: createAgentIdentityCapability(gateway) };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(["account", "recovery scope"])(
+it("revalidates only live identities after a reconnect reply without holding explicit demand", async () => {
+  const request = vi.fn(async (_method: string, params: unknown) => params);
+  const { capability, client, update } = identityFixture(request);
+  await capability.ensure(["main", "removed", "selected"]);
+  request.mockClear();
+  update({ phase: "reconnecting" });
+  const release = holdReconnectReply(client);
+  update({ phase: "connected" });
+  capability.invalidate(["removed"]);
+  await capability.ensure(["selected"]);
+  expect(request.mock.calls).toEqual([["agent.identity.get", { agentId: "selected" }]]);
+  release();
+  await Promise.resolve();
+  expect(request.mock.calls.slice(1)).toEqual([["agent.identity.get", { agentId: "main" }]]);
+});
+
+it.each(["account", "recovery scope", "read access"])(
   "retires identities when the same client's %s changes",
   async (change) => {
     const pending = createDeferred<AgentIdentityResult>();
@@ -47,7 +76,13 @@ it.each(["account", "recovery scope"])(
         ? { selfUser: { id: "bob", name: "Bob" } }
         : {
             selfUser: undefined,
-            hello: { ...hello, auth: { ...hello.auth!, recoveryScope: "bob-scope" } },
+            hello: {
+              ...hello,
+              auth: {
+                ...hello.auth!,
+                ...(change === "recovery scope" ? { recoveryScope: "bob-scope" } : { scopes: [] }),
+              },
+            },
           }),
     });
     expect(capability.get("main")).toBeNull();
@@ -61,30 +96,17 @@ it("retains settled identity during a blip and retires it for a different client
   const refreshed = createDeferred<AgentIdentityResult>();
   const original = { agentId: "main", name: "Main", avatar: "" };
   const request = vi.fn().mockResolvedValueOnce(original).mockReturnValue(refreshed.promise);
-  const snapshot: { client: GatewayBrowserClient; phase: ApplicationGatewayPhase } = {
-    client: createTestGatewayClient(request),
-    phase: "connected",
-  };
-  let publish = (_snapshot: typeof snapshot) => {};
-  const capability = createAgentIdentityCapability({
-    snapshot,
-    subscribe(listener) {
-      publish = listener;
-      return () => {};
-    },
-  });
+  const { capability, update } = identityFixture(request);
   await capability.ensure(["main"]);
-  snapshot.phase = "reconnecting";
-  publish(snapshot);
+  update({ phase: "reconnecting" });
   expect(capability.get("main")).toEqual(original);
-  snapshot.phase = "connected";
-  publish(snapshot);
+  update({ phase: "connected" });
   expect(capability.get("main")).toEqual(original);
-  snapshot.client = createTestGatewayClient(request);
-  publish(snapshot);
+  const refresh = capability.ensure(["main"]);
+  update({ client: createTestGatewayClient(request) });
   expect(capability.get("main")).toBeNull();
   refreshed.resolve({ ...original, name: "Old connection" });
-  await capability.ensure([]);
+  await refresh;
   expect(capability.get("main")).toBeNull();
 });
 
@@ -100,11 +122,7 @@ it.each([undefined, 7_000])(
       retryAfterMs: hint,
     });
     const request = vi.fn().mockRejectedValue(unavailable);
-    const client = createTestGatewayClient(request);
-    const capability = createAgentIdentityCapability({
-      snapshot: { client, phase: "connected" },
-      subscribe: () => () => undefined,
-    });
+    const { client, capability } = identityFixture(request);
     let now = 0;
     for (const [attempt, backoff] of [500, 1_000, 2_000, 4_000, 5_000, 5_000].entries()) {
       await capability.ensure([" main ", "main"]);
@@ -123,7 +141,6 @@ it.each([undefined, 7_000])(
     request.mockResolvedValueOnce(recovered);
     await capability.ensure(["main"]);
     expect(capability.get("main")).toBe(recovered);
-    // Another agent owns a separate retry window.
     await capability.ensure(["other"]);
     expect(request).toHaveBeenCalledTimes(8);
 
@@ -146,35 +163,20 @@ it.each([
   const original = { agentId: "main", name: "Main", avatar: "/avatar/main?v=old" };
   const replacement = { ...original, avatar: "/avatar/main?v=new" };
   const request = vi.fn().mockResolvedValueOnce(original).mockResolvedValue(replacement);
-  const snapshot: Pick<
-    ApplicationGatewaySnapshot,
-    "client" | "phase" | "restartPending" | "suspensionPhase"
-  > = {
-    client: createTestGatewayClient(request),
-    phase: "connected",
-  };
-  let onSnapshot = (_snapshot: typeof snapshot) => {};
-  const capability = createAgentIdentityCapability({
-    snapshot,
-    subscribe(listener) {
-      onSnapshot = listener;
-      return () => undefined;
-    },
-  });
+  const { capability, update } = identityFixture(request);
   await capability.ensure(["main"]);
   clock.mockReturnValue(60_000);
-  snapshot.restartPending = unavailable.restartPending;
-  snapshot.suspensionPhase = unavailable.suspensionPhase;
-  onSnapshot(snapshot);
+  update({
+    restartPending: unavailable.restartPending,
+    suspensionPhase: unavailable.suspensionPhase,
+  });
   for (let render = 0; render < 40; render += 1) {
     await capability.ensure(["main"]);
   }
   expect(request).toHaveBeenCalledOnce();
   expect(capability.get("main")).toBe(original);
 
-  snapshot.restartPending = false;
-  snapshot.suspensionPhase = "accepting";
-  onSnapshot(snapshot);
+  update({ restartPending: false, suspensionPhase: "accepting" });
   await capability.ensure(["main"]);
   expect(request).toHaveBeenCalledOnce();
   expect(capability.get("main")).toBe(original);
@@ -189,32 +191,13 @@ it.each(["reconnect", "config", "agent"])(
       .fn()
       .mockRejectedValueOnce(new Error("Unavailable"))
       .mockResolvedValue(result);
-    const client = createTestGatewayClient(request);
-    const snapshot: { client: GatewayBrowserClient; phase: ApplicationGatewayPhase } = {
-      client,
-      phase: "connected",
-    };
-    let onSnapshot = (_snapshot: typeof snapshot) => {};
-    let onEvent = (_event: { event: string }) => {};
-    const capability = createAgentIdentityCapability({
-      snapshot,
-      subscribe(listener) {
-        onSnapshot = listener;
-        return () => undefined;
-      },
-      subscribeEvents(listener) {
-        onEvent = listener;
-        return () => undefined;
-      },
-    });
+    const { capability, update, publishEvent } = identityFixture(request);
     await capability.ensure(["main"]);
     if (kind === "reconnect") {
-      snapshot.phase = "reconnecting";
-      onSnapshot(snapshot);
-      snapshot.phase = "connected";
-      onSnapshot(snapshot);
+      update({ phase: "reconnecting" });
+      update({ phase: "connected" });
     } else if (kind === "config") {
-      onEvent({ event: "config.changed" });
+      publishEvent({ type: "event", event: "config.changed" });
     } else {
       capability.invalidate(["main"]);
     }
@@ -224,32 +207,7 @@ it.each(["reconnect", "config", "agent"])(
   },
 );
 
-it("rejects stale identities after reconnecting the same client", async () => {
-  const oldRequest = createDeferred<AgentIdentityResult>();
-  const currentRequest = createDeferred<AgentIdentityResult>();
-  const request = vi
-    .fn()
-    .mockImplementationOnce(() => oldRequest.promise)
-    .mockImplementationOnce(() => currentRequest.promise);
-  const client = createTestGatewayClient(request);
-  const { gateway, publish } = createGatewayHarness(client);
-  const capability = createAgentIdentityCapability(gateway);
-
-  const stale = capability.ensure(["main"]);
-  publish(false);
-  publish(true);
-  const current = capability.ensure(["main"]);
-
-  oldRequest.resolve({ agentId: "main", name: "Stale", avatar: "" });
-  await stale;
-  expect(capability.entries()).toEqual([]);
-
-  currentRequest.resolve({ agentId: "main", name: "Current", avatar: "" });
-  await current;
-  expect(capability.get("main")?.name).toBe("Current");
-});
-
-it.each(["local", "Gateway"])(
+it.each(["local", "Gateway", "reconnect"])(
   "rejects an in-flight identity after %s invalidation",
   async (source) => {
     const staleRequest = createDeferred<AgentIdentityResult>();
@@ -258,26 +216,22 @@ it.each(["local", "Gateway"])(
       .fn()
       .mockImplementationOnce(() => staleRequest.promise)
       .mockImplementationOnce(() => currentRequest.promise);
-    const client = createTestGatewayClient(request);
-    let onEvent = (_event: { event: string; payload?: unknown }) => {};
-    const capability = createAgentIdentityCapability({
-      snapshot: { client, phase: "connected" },
-      subscribe: () => () => undefined,
-      subscribeEvents(listener) {
-        onEvent = listener;
-        return () => undefined;
-      },
-    });
+    const { capability, update, publishEvent } = identityFixture(request);
     const publish = vi.fn();
     capability.subscribe(publish);
 
     const stale = capability.ensure(["main"]);
-    if (source === "Gateway") {
-      onEvent({ event: "agent.identity.changed", payload: { agentId: "main" } });
+    if (source === "reconnect") {
+      update({ phase: "reconnecting" });
+      update({ phase: "connected" });
+    } else if (source === "Gateway") {
+      publishEvent(gatewayEventFrame("agent.identity.changed", { agentId: "main" }));
     } else {
       capability.invalidate(["main"]);
     }
-    expect(publish).toHaveBeenCalledOnce();
+    if (source !== "reconnect") {
+      expect(publish).toHaveBeenCalledOnce();
+    }
     const current = capability.ensure(["main"]);
 
     staleRequest.resolve({ agentId: "main", name: "Stale", avatar: "" });
@@ -297,10 +251,7 @@ it("retains a large roster across overlapping and repeated identity updates", as
     const { agentId } = params as { agentId: string };
     return pending.promise.then(() => ({ agentId, name: agentId, avatar: "" }));
   });
-  const capability = createAgentIdentityCapability({
-    snapshot: { client: createTestGatewayClient(request), phase: "connected" },
-    subscribe: () => () => undefined,
-  });
+  const { capability } = identityFixture(request);
   const publish = vi.fn();
   capability.subscribe(publish);
   const updates = Array.from({ length: 40 }, () => capability.ensure(ids));
@@ -318,11 +269,7 @@ it("shares identity requests between the sidebar and the selected chat", async (
   const { fetchAssistantIdentity } = await import("../../app/assistant-identity.ts");
   const result = { agentId: "main", name: "Main", avatar: "/avatar/main?v=1" };
   const request = vi.fn().mockResolvedValue(result);
-  const client = createTestGatewayClient(request);
-  const capability = createAgentIdentityCapability({
-    snapshot: { client, phase: "connected" },
-    subscribe: () => () => undefined,
-  });
+  const { client, capability } = identityFixture(request);
 
   const [, assistant] = await Promise.all([
     capability.ensure(["main"]),
@@ -342,11 +289,7 @@ it.each(["sidebar", "chat"])(
     const replacement = { ...oldIdentity, avatar: "/avatar/main?v=replaced" };
     const refresh = createDeferred<AgentIdentityResult>();
     const request = vi.fn().mockResolvedValueOnce(oldIdentity).mockReturnValueOnce(refresh.promise);
-    const client = createTestGatewayClient(request);
-    const capability = createAgentIdentityCapability({
-      snapshot: { client, phase: "connected" },
-      subscribe: () => () => undefined,
-    });
+    const { client, capability } = identityFixture(request);
     const publish = vi.fn();
     capability.subscribe(publish);
     await capability.ensure(["main"]);
@@ -358,7 +301,6 @@ it.each(["sidebar", "chat"])(
     capability.invalidate(["main"]);
     const firstRefresh =
       first === "sidebar" ? capability.ensure(["main"]) : fetchAssistantIdentity(client, "main");
-    // A slow refresh stays shared regardless of elapsed time.
     clock.mockReturnValue(1_200_000);
     const waitingChat = fetchAssistantIdentity(client, "main");
     expect(request).toHaveBeenCalledTimes(2);
@@ -366,7 +308,6 @@ it.each(["sidebar", "chat"])(
     refresh.resolve(replacement);
     await firstRefresh;
     expect((await waitingChat)?.avatar).toBe(replacement.avatar);
-    // A chat-first completion must update the sidebar's older projection too.
     await capability.ensure(["main"]);
     expect(capability.get("main")?.avatar).toBe(replacement.avatar);
     expect(request).toHaveBeenCalledTimes(2);

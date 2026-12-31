@@ -19,6 +19,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { requestActiveCronJobCancellation } from "./active-jobs.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
@@ -80,16 +81,29 @@ function gate<T>(value: T) {
   };
 }
 
-async function createCommandWebhook(
-  options: {
-    responseStatus?: number;
-    holdResponse?: boolean;
-    timeoutSeconds?: number;
-    oneShot?: boolean;
-    runCommandJob?: CronServiceDeps["runCommandJob"];
-    beforeClose?: () => void;
-  } = {},
-) {
+const runUntilAborted =
+  (onStarted: () => void): CronServiceDeps["runIsolatedAgentJob"] =>
+  async ({ abortSignal, onExecutionStarted }) => {
+    onExecutionStarted?.();
+    const aborted = createDeferred();
+    abortSignal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+    onStarted();
+    await aborted.promise;
+    return commandError;
+  };
+
+async function createCommandWebhook(options: {
+  responseStatus?: number;
+  holdResponse?: boolean;
+  timeoutSeconds?: number;
+  oneShot?: boolean;
+  runCommandJob?: CronServiceDeps["runCommandJob"];
+  runScriptJob?: CronServiceDeps["runScriptJob"];
+  runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
+  resolveDefaultAgentId?: CronServiceDeps["resolveDefaultAgentId"];
+  payload?: CronAddInput["payload"];
+  beforeClose?: () => void;
+}) {
   const requests: string[] = [];
   const bodyReceived = createDeferred<string>();
   const server = createServer((request, response) => {
@@ -116,6 +130,9 @@ async function createCommandWebhook(
     runCronFailureRepair,
     enqueueSystemEvent,
     runCommandJob: options.runCommandJob ?? runCronCommandJob,
+    runScriptJob: options.runScriptJob,
+    ...(options.runIsolatedAgentJob && { runIsolatedAgentJob: options.runIsolatedAgentJob }),
+    ...(options.resolveDefaultAgentId && { resolveDefaultAgentId: options.resolveDefaultAgentId }),
     sendCronWebhook: (params) =>
       sendGatewayCronWebhook({ ...params, ssrfPolicy: { allowedHostnames: ["127.0.0.1"] } }),
   });
@@ -128,7 +145,7 @@ async function createCommandWebhook(
           failureAlert,
         }
       : {}),
-    payload: {
+    payload: options.payload ?? {
       kind: "command",
       argv: [process.execPath, "-e", "process.stdout.write('HOOKSCHED_PAYLOAD')"],
       ...(options.timeoutSeconds === undefined ? {} : { timeoutSeconds: options.timeoutSeconds }),
@@ -170,7 +187,7 @@ async function createCommandWebhook(
 const agentJob = (name: string, overrides: Partial<CronAddInput> = {}) =>
   cronTestInput({ name, delivery: { mode: "announce", ...destination }, ...overrides });
 
-async function createScheduledService(deps: Partial<CronServiceDeps> = {}) {
+async function createScheduledService(deps: Partial<CronServiceDeps>) {
   const { storePath, cleanup } = await makeStorePath();
   const clock = createGatewaySchedulerClock(Date.now());
   const finished = createDeferred<CronEvent>();
@@ -203,6 +220,75 @@ async function createScheduledService(deps: Partial<CronServiceDeps> = {}) {
 }
 
 describe("CronService persists delivered status", () => {
+  it.each(["restart", "restart-timeout", "operator"] as const)(
+    "sends one script interruption webhook only for %s, without replaying the script",
+    async (cause) => {
+      const restarting = cause !== "operator";
+      const deliveryTimesOut = cause === "restart-timeout";
+      const entered = createDeferred();
+      const runScriptJob = vi.fn<NonNullable<CronServiceDeps["runScriptJob"]>>(
+        async ({ abortSignal }) => {
+          entered.resolve();
+          await new Promise<void>((resolve) => {
+            abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return { status: "error", error: "script stopped" };
+        },
+      );
+      await using h = await createCommandWebhook({
+        oneShot: true,
+        responseStatus: deliveryTimesOut ? undefined : 204,
+        payload: { kind: "script", script: "return {};", timeoutSeconds: 180 },
+        runScriptJob,
+      });
+      h.clock.setTime(h.job.state.nextRunAtMs!);
+      const run = h.run("due");
+      await entered.promise;
+      if (cause === "restart") {
+        const fetchGuard = mocks.fetchWithSsrFGuard.getMockImplementation()!;
+        mocks.fetchWithSsrFGuard.mockImplementationOnce(async (request) => {
+          h.cron.stop();
+          return await fetchGuard(request);
+        });
+      } else {
+        h.cron.stop();
+      }
+      expect(abortActiveCronTaskRuns(restarting ? undefined : "Cancelled by operator.")).toBe(1);
+      if (deliveryTimesOut) {
+        await h.expectRequest({ action: "finished", status: "error" });
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      await run;
+      await h.cron.waitForIdle();
+      await h.cron.start();
+      const history = readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(h.storePath),
+        jobId: h.job.id,
+        limit: 10,
+      });
+      expect(history.total).toBe(1);
+      expect(history.entries[0]).toMatchObject({
+        status: "error",
+        completionStatus: "failed",
+        deliveryStatus: deliveryTimesOut ? "unknown" : restarting ? "delivered" : "not-delivered",
+      });
+      expect(h.requests).toHaveLength(restarting ? 1 : 0);
+      if (restarting) {
+        expect(JSON.parse(h.requests[0]!)).toMatchObject({
+          jobId: h.job.id,
+          action: "finished",
+          status: "error",
+          error:
+            "Gateway restarted during the run. The script was not rerun. | OPENCLAW_RESTART_ABORT",
+        });
+      }
+      expect((await h.cron.readJob(h.job.id))?.enabled).toBe(false);
+      expect((await h.cron.readJob(h.job.id))?.state.nextRunAtMs).toBeUndefined();
+      expect(runScriptJob).toHaveBeenCalledOnce();
+      expect(h.sendCronFailureAlert).not.toHaveBeenCalled();
+    },
+  );
+
   it("delivers a command webhook after a forward wall-clock jump", async () => {
     const execution = gate(commandOk);
     await using h = await createCommandWebhook({
@@ -223,14 +309,20 @@ describe("CronService persists delivered status", () => {
     expect(h.sendCronFailureAlert).not.toHaveBeenCalled();
   });
 
-  it.each(["deadline", "cancellation"] as const)(
+  it.each(["deadline", "cancellation", "restart"] as const)(
     "finalizes a hanging webhook on %s",
     async (cause) => {
-      if (cause === "cancellation") {
+      if (cause !== "deadline") {
         vi.useRealTimers();
       }
       await using h = await createCommandWebhook({
         timeoutSeconds: cause === "deadline" ? 1 : 0,
+        ...(cause === "restart"
+          ? {
+              payload: { kind: "script" as const, script: "return {};" },
+              runScriptJob: async () => ({ status: "ok" as const, notify: "HOOKSCHED_PAYLOAD" }),
+            }
+          : {}),
       });
       const run = h.run();
       await h.expectRequest();
@@ -244,7 +336,9 @@ describe("CronService persists delivered status", () => {
         await vi.advanceTimersByTimeAsync(1);
       } else {
         const cancelledAt = performance.now();
-        expect(abortActiveCronTaskRuns("Cancelled by operator.")).toBe(1);
+        expect(
+          abortActiveCronTaskRuns(cause === "restart" ? undefined : "Cancelled by operator."),
+        ).toBe(1);
         await h.finished;
         expect(performance.now() - cancelledAt).toBeLessThan(1_000);
       }
@@ -260,6 +354,110 @@ describe("CronService persists delivered status", () => {
       }
       expect(h.state()?.runningAtMs).toBeUndefined();
       expect(h.state()?.lastDeliveryError).toContain(diagnostic);
+      expect(h.requests).toHaveLength(1);
+    },
+  );
+
+  it.each(["agent execution", "webhook retry", "webhook response", "webhook rejection"] as const)(
+    "reports a failure once when the deadline passes during %s",
+    async (phase) => {
+      const started = createDeferred();
+      await using h = await createCommandWebhook({
+        timeoutSeconds: 1,
+        responseStatus:
+          phase === "webhook response" ? undefined : phase === "webhook rejection" ? 503 : 204,
+        ...(phase === "agent execution"
+          ? {
+              payload: { kind: "agentTurn" as const, message: "wait", timeoutSeconds: 1 },
+              runIsolatedAgentJob: runUntilAborted(started.resolve),
+            }
+          : { runCommandJob: async () => commandError }),
+      });
+      if (phase === "webhook retry") {
+        mocks.fetchWithSsrFGuard
+          .mockImplementationOnce(async ({ beforeRequest }) => {
+            beforeRequest?.();
+            throw Object.assign(new Error("connect ECONNREFUSED"), {
+              code: "ECONNREFUSED",
+              syscall: "connect",
+            });
+          })
+          .mockImplementationOnce(async ({ signal }) => {
+            const aborted = createDeferred();
+            signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+            started.resolve();
+            await aborted.promise;
+            throw new Error("aborted before the request");
+          });
+      } else if (phase === "webhook rejection") {
+        const fetchGuard = mocks.fetchWithSsrFGuard.getMockImplementation()!;
+        mocks.fetchWithSsrFGuard.mockImplementationOnce(async (request) => {
+          const result = await fetchGuard(request);
+          const aborted = createDeferred();
+          request.signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+          return {
+            ...result,
+            release: async () => {
+              started.resolve();
+              await aborted.promise;
+              await result.release();
+            },
+          };
+        });
+      }
+      const run = h.run();
+      await (phase === "webhook response" ? h.expectRequest(commandError) : started.promise);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await run;
+      expect(await h.finished).toMatchObject({
+        status: "error",
+        deliveryStatus:
+          phase === "webhook response"
+            ? "unknown"
+            : phase === "webhook rejection"
+              ? "not-delivered"
+              : "delivered",
+      });
+      await h.expectRequest({ action: "finished", status: "error" });
+      expect(h.requests).toHaveLength(1);
+    },
+  );
+
+  it.each(["operator cancellation", "Gateway shutdown", "a default agent change"] as const)(
+    "stops a timeout report after %s",
+    async (change) => {
+      const cancelled = change !== "a default agent change";
+      const started = createDeferred();
+      let defaultAgentId = "main";
+      await using h = await createCommandWebhook({
+        resolveDefaultAgentId: () => defaultAgentId,
+        payload: { kind: "agentTurn", message: "wait", timeoutSeconds: 1 },
+        runIsolatedAgentJob: runUntilAborted(started.resolve),
+      });
+      const run = h.run();
+      await started.promise;
+      if (!cancelled) {
+        defaultAgentId = "replacement";
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (cancelled) {
+        await h.expectRequest({ status: "error" });
+        if (change === "Gateway shutdown") {
+          abortActiveCronTaskRuns("Cancelled by shutdown.");
+        } else {
+          requestActiveCronJobCancellation(h.job.id, "Cancelled by operator.");
+        }
+      }
+      await run;
+      const event = await h.finished;
+      expect(event).toMatchObject({
+        status: "error",
+        deliveryStatus: cancelled ? "unknown" : "not-delivered",
+      });
+      expect(event.deliveryError).toContain(
+        cancelled ? "webhook delivery cancelled: Cancelled by" : "cron delivery owner retired",
+      );
+      expect(h.requests).toHaveLength(cancelled ? 1 : 0);
     },
   );
 
@@ -288,15 +486,9 @@ describe("CronService persists delivered status", () => {
       const updated = await h.cron.readJob(h.job.id);
       expect(updated?.state.consecutiveErrors).toBe(consecutiveErrors + 1);
       expect(updated?.state.lastDeliveryError).toContain("Cancelled during webhook delivery.");
-      expect(updated?.enabled).toBe(consecutiveErrors === 0);
-      if (consecutiveErrors === 9) {
-        expect(updated?.state.autoDisabled).toMatchObject({
-          reason: "consecutive-failures",
-          consecutiveErrors: 10,
-        });
-      } else {
-        expect(h.sendCronFailureAlert).toHaveBeenCalledOnce();
-      }
+      expect(updated?.enabled).toBe(true);
+      expect(updated?.state.autoDisabled).toBeUndefined();
+      expect(h.sendCronFailureAlert).toHaveBeenCalledOnce();
     },
   );
 
@@ -383,7 +575,6 @@ describe("CronService persists delivered status", () => {
         completionStatus: "failed",
         delivered: verified,
         deliveryStatus,
-        // The first failure requests its alert; the run event carries that open notice.
         ...(!verified
           ? { failureNotificationDelivery: expect.objectContaining({ status: "unknown" }) }
           : { deliveryError: undefined }),

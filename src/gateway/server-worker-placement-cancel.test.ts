@@ -75,7 +75,6 @@ it("preserves admitted work when cancellation authority is revoked before the ef
       { once: true },
     );
     const revoked = new Error("worker Stop authority revoked");
-    // The ingress check passes; authority is revoked before the cancellation effect checks it.
     let checks = 0;
     const failure = await cancelGatewayWorkerSessionWork(context, {
       sessionId,

@@ -39,7 +39,6 @@ export function publishCommittedSessionTurn(
       candidate.result.appendedMessages,
       candidate.sequences,
     );
-    // Accept canonical custody before source/identity publication can fail.
     try {
       const completion = completeSessionTranscriptCommit(
         candidate.result.appendedMessages,

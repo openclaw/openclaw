@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { captureSessionWorkRunInterruptions } from "../sessions/session-controller.lifecycle.js";
 import { isRpcSourceExecuting } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -16,13 +17,12 @@ it("refuses provider execution when close overtakes acquired WS work during prep
   const harness = gateway.harness();
   const kernel = gateway.kernel();
   await prepareGatewayReplyRuntimeForTest();
-  const admissionHeld = createDeferred();
-  const releaseAdmission = createDeferred();
+  const admissionGate = createEnteredGate();
   const drainEntered = createDeferred();
   let serviceCompletion: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let terminal: Parameters<AgentTurnIo["emitAcceptance"]> | undefined;
-  const release = () => releaseAdmission.resolve();
+  const release = () => admissionGate.release();
   signal.addEventListener("abort", release, { once: true });
   const admissionModule = await import("./agent-turn/agent-run-admission-phase.js");
   const prepare = admissionModule.prepareAgentRunDispatch;
@@ -32,8 +32,7 @@ it("refuses provider execution when close overtakes acquired WS work during prep
       ...params,
       acquireGatewayWorkAdmission: async (...args) => {
         await acquire(...args);
-        admissionHeld.resolve();
-        await releaseAdmission.promise;
+        await admissionGate.hold();
       },
     });
   });
@@ -68,7 +67,7 @@ it("refuses provider execution when close overtakes acquired WS work during prep
         },
       }),
     );
-    await admissionHeld.promise;
+    await admissionGate.entered;
     const acceptedSource = rpcSourceTesting.get("late-admission");
     expect(acceptedSource).toBeDefined();
     expect(isRpcSourceExecuting(acceptedSource)).toBe(false);
@@ -85,6 +84,7 @@ it("refuses provider execution when close overtakes acquired WS work during prep
         sessionKey: session.canonicalKey,
         sessionId: session.entry?.sessionId,
         agentId: "main",
+        storePath: session.readSource?.path,
       },
     ]);
     const drain = kernel.connectionWork.drain.bind(kernel.connectionWork);
@@ -93,10 +93,9 @@ it("refuses provider execution when close overtakes acquired WS work during prep
       drainEntered.resolve();
       return operation;
     });
-    // Exercise public per-Gateway close without a process-global restart fence.
     closing = harness.server.close({ reason: "gateway stopping", restartExpectedMs: null });
     await drainEntered.promise;
-    releaseAdmission.resolve();
+    admissionGate.release();
     await serviceCompletion;
     await closing;
     expect(agentCommandMock).not.toHaveBeenCalled();

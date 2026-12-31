@@ -1,23 +1,26 @@
+import { resolveReplyExecOverrides } from "../../auto-reply/reply/get-reply-exec-overrides.js";
 import {
   isSessionPersonalBootstrapTurn,
   resolveTurnPersonalProfiles,
 } from "../../sessions/session-participant-input.js";
+import { resolveAgentConfig } from "../agent-scope-config.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { resolveCommandReplyExpectation } from "../reply-completion.js";
 import { emitAgentAttemptRuntimeStart } from "./attempt-callbacks.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 
-/** Assemble both command runtimes from the current admitted session after CLI recovery. */
 export function buildCommonCommandRunParams(
   params: AgentAttemptParams,
   options: { disableTools: boolean; bootstrapPromptWarningSignaturesSeen: string[] },
 ) {
   const expectation = resolveCommandReplyExpectation(params);
-  // Read session fields at invocation time, after admitted CLI binding recovery.
+  const runtimePolicySessionKey = params.opts.runtimePolicySessionKey ?? params.sessionKey;
   return {
     preparedRunAdmission: params.preparedRunAdmission,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
+    runtimePolicySessionKey,
+    sandboxSessionKey: runtimePolicySessionKey,
     sessionTarget: params.sessionTarget,
     chatType: params.sessionEntry?.chatType,
     contextWindow: params.sessionEntry?.contextWindow,
@@ -29,11 +32,19 @@ export function buildCommonCommandRunParams(
     cwd: params.cwd,
     config: params.cfg,
     toolOverrides: params.sessionEntry?.toolOverrides,
+    execOverrides: resolveReplyExecOverrides({
+      sessionEntry: params.sessionEntry,
+      agentExecDefaults: resolveAgentConfig(params.cfg, params.sessionAgentId)?.tools?.exec,
+    }),
     modelHasVision: params.modelHasVision,
     model: params.modelOverride,
     modelRoutingProvenance: params.modelRoutingProvenance,
+    ...(Object.hasOwn(params, "preparedModelProfile")
+      ? { preparedModelProfile: params.preparedModelProfile }
+      : {}),
     thinkLevel: params.resolvedThinkLevel,
     thinkingExplicit: params.thinkingExplicit,
+    thinkingTurnExplicit: params.thinkingTurnExplicit,
     fastMode: params.fastMode,
     fastModeStartedAtMs: params.fastModeStartedAtMs,
     fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
@@ -41,7 +52,10 @@ export function buildCommonCommandRunParams(
     runTimeoutOverrideMs: params.runTimeoutOverrideMs,
     runId: params.runId,
     lifecycleGeneration: params.lifecycleGeneration,
-    onExecutionPhase: (info) => emitAgentAttemptRuntimeStart(info, params.onAgentEvent),
+    onExecutionPhase: (info) => {
+      params.observeMeteredPhase?.(info.phase);
+      emitAgentAttemptRuntimeStart(info, params.onAgentEvent);
+    },
     lane: params.opts.lane,
     swarmExecutionLane: params.opts.swarmExecutionLane,
     extraSystemPrompt: params.opts.extraSystemPrompt,
@@ -70,6 +84,7 @@ export function buildCommonCommandRunParams(
     oneShotCliRun: params.opts.oneShotCliRun,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     suppressNextUserMessagePersistence: params.suppressPromptPersistenceOnRetry === true,
@@ -81,5 +96,14 @@ export function buildCommonCommandRunParams(
     bootstrapContextRunKind: params.opts.bootstrapContextRunKind,
     bootstrapPromptWarningSignaturesSeen: options.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: options.bootstrapPromptWarningSignaturesSeen.at(-1),
-  } satisfies Partial<RunEmbeddedAgentInternalParams>;
+  } satisfies Partial<RunEmbeddedAgentInternalParams> & { runtimePolicySessionKey?: string };
+}
+
+export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
+  return async () => {
+    await params.opts.onExecutionStarted?.();
+    (params.deferredLifecycle?.signal ?? params.opts.abortSignal)?.throwIfAborted();
+    assertCurrent();
+    params.emitLifecycleStart?.();
+  };
 }

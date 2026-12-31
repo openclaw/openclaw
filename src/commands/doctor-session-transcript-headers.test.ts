@@ -15,12 +15,20 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import {
+  changedStoreFiles,
+  snapshotStoreFiles,
+} from "../test-utils/store-snapshot.test-support.js";
 
 const note = vi.hoisted(() => vi.fn());
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
-import { noteSessionTranscriptHeaderHealth } from "./doctor-session-transcript-headers.js";
+import { timedMessageEvent } from "../config/sessions/transcript-message.test-support.js";
+import {
+  checkSessionTranscriptHeaderRepairPending,
+  noteSessionTranscriptHeaderHealth,
+} from "./doctor-session-transcript-headers.js";
 
 const AGENT_ID = "main";
 const SESSION_ID = "headerless-session";
@@ -28,13 +36,7 @@ const SESSION_KEY = "agent:main:headerless-session";
 const SPAWNED_CWD = "/workspace/headerless-child";
 
 function message(content = "hello", id = "user-1", parentId: string | null = null) {
-  return {
-    type: "message",
-    id,
-    parentId,
-    timestamp: "2026-07-15T21:23:03.698Z",
-    message: { role: "user", content },
-  };
+  return timedMessageEvent(id, parentId, "2026-07-15T21:23:03.698Z", { role: "user", content });
 }
 
 describe("doctor SQLite session transcript header repair", () => {
@@ -52,6 +54,8 @@ describe("doctor SQLite session transcript header repair", () => {
   const rows = () => readTranscriptStorageRows(database(), SESSION_ID);
   const health = (shouldRepair = true) =>
     noteSessionTranscriptHeaderHealth({ cfg, env: state.env, shouldRepair });
+  const pending = (shouldRepair = true) =>
+    checkSessionTranscriptHeaderRepairPending({ cfg, env: state.env, shouldRepair });
   const expectNote = (text: unknown) =>
     expect(note).toHaveBeenCalledWith(text, "Chat history headers");
 
@@ -135,6 +139,11 @@ describe("doctor SQLite session transcript header repair", () => {
       "require doctor/import migration before runtime use",
     );
 
+    const storeBeforeCheck = snapshotStoreFiles(state.stateDir);
+    await expect(pending()).resolves.toBe("work");
+    await expect(pending(false)).resolves.toBe("none");
+    expect(changedStoreFiles(storeBeforeCheck, snapshotStoreFiles(state.stateDir))).toEqual([]);
+
     await expect(health(false)).resolves.toEqual({ found: 1, repaired: 0 });
     expect(rows()).toEqual(beforeRows);
     expect(recoveryDirectories()).toEqual([]);
@@ -165,7 +174,6 @@ describe("doctor SQLite session transcript header repair", () => {
       cwd: SPAWNED_CWD,
       timestamp: new Date(beforeRows[0]?.createdAt ?? 0).toISOString(),
     });
-    // Exact event JSON below also preserves ids, parents, and the leaf target.
     expect(repairedRows.slice(1).map((row) => row.createdAt)).toEqual(
       beforeRows.map((row) => row.createdAt),
     );
@@ -220,6 +228,7 @@ describe("doctor SQLite session transcript header repair", () => {
     expect(rows()).toEqual(afterFirstRepair);
     expect(note).not.toHaveBeenCalled();
     expect(recoveryDirectories()).toEqual(backups);
+    await expect(pending()).resolves.toBe("none");
   });
 
   it("leaves retained history unchanged when its recovery copy cannot be saved", async () => {
@@ -291,6 +300,7 @@ describe("doctor SQLite session transcript header repair", () => {
       }, transcriptDatabaseOptions);
     }
     const before = rows();
+    await expect(pending()).resolves.toBe("none");
     await expect(health()).resolves.toEqual({ found: 0, repaired: 0 });
     expect(rows()).toEqual(before);
     expect(() => SessionManager.open(scope, state.workspaceDir)).toThrow(

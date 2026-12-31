@@ -1,4 +1,3 @@
-/** Process-local active-turn registry for restart draining and ACP child admission. */
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { AcpSessionTarget } from "./manager.types.js";
 import { acpSessionActorKey } from "./manager.utils.js";
@@ -13,7 +12,6 @@ const state = resolveGlobalSingleton<AcpActiveTurnState>(ACP_ACTIVE_TURN_STATE_K
   activeTurnKeys: new Map(),
 }));
 
-/** Registers the current turn and returns its ownership-checked release callback. */
 export function markAcpTurnActive(
   target: AcpSessionTarget & { ownerSessionKey?: string },
 ): (() => void) | undefined {
@@ -34,7 +32,6 @@ export function markAcpTurnActive(
   };
 }
 
-/** Number of currently owned ACP turns that must settle before restart. */
 export function getActiveAcpTurnCount(): number {
   return state.activeTurnKeys.size;
 }

@@ -93,7 +93,6 @@ describeLive("Codex isolated completion real-binary structured output", () => {
               text_elements: [],
             },
           ],
-          // Valid JSON Schema, but broader than Codex's native strict subset.
           outputSchema: {
             type: "object",
             properties: { answer: { type: "string" } },

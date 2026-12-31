@@ -3,7 +3,6 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
-import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { boundedWorkerError } from "../gateway/worker-environments/worker-error.js";
 import {
@@ -44,6 +43,7 @@ import {
   MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
   type NodeWorkerWorkspaceTransferStage,
 } from "../worker/node-workspace-transfer-protocol.js";
+import { withNodeWorkerFilesystemCommands } from "./node-worker-command-filesystem.js";
 import { prepareNodeWorkerWorkspaceOverlay } from "./node-worker-prepared-workspace-transfer.js";
 import { transferNodeRepositoryPublication } from "./node-worker-publication-merge.js";
 import {
@@ -63,11 +63,15 @@ import {
   withNodeWorkerTransferHttpRequest,
   type NodeWorkerTransferHttpRequest,
 } from "./node-worker-transfer-http.js";
-import { createNodeWorkerTempWorkspace } from "./node-worker-workspace-admission.js";
+import {
+  createNodeWorkerTempWorkspace,
+  withNodeWorkerTempWorkspace,
+} from "./node-worker-workspace-admission.js";
 import {
   captureManifest,
   readWorkspaceManifest,
   runWorkspaceCommand,
+  workspaceCommandEnv,
 } from "./node-worker-workspace-commands.js";
 import {
   initializeNodeWorkerGitWorkspace,
@@ -102,8 +106,6 @@ async function downloadBuffer(params: NodeWorkerTransferHttpRequest, maxBytes: n
       if (encoding !== "gzip") {
         throw new Error("workspace transfer response has an unsupported content encoding");
       }
-      // Bound both wire bytes and expansion. Join response and decoder shutdown
-      // on cancellation, corrupt gzip, or either limit before returning.
       return await pipeline(
         response,
         (source) => boundedWorkspaceTransferChunks(source, maxBytes),
@@ -164,11 +166,10 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
           prepared: params.prepared,
           manifest,
           manifestRef: params.transfer.manifestRef,
-          // Only initial Gateway project sync carries a seed. Accepted publication and
-          // explicit checkpoints restore exact snapshots, including setup-output deletions.
           sourceOverlay: Boolean(params.transfer.seedKey) && !checkpointBase,
           hashMemo: params.hashMemo,
           signal: params.signal,
+          isolation: params.isolation,
         })
       : undefined;
   const stagedInputs = stagedInputDirectoriesFromEntries(manifest.entries);
@@ -191,7 +192,6 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
   const staging = stagingWorkspace.dir;
   try {
     const stagingRoot = await fsRoot(staging, { mkdir: false, durable: false });
-    // The accepted manifest owns raw path eligibility on every platform.
     const published = await runWorkspaceCommand({
       workspaceDir: staging,
       homeDir: params.manifestHome,
@@ -311,7 +311,6 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
         const blobKey = `${entry.sha256}:${entry.size}`;
         const downloaded = downloadedBlobs.get(blobKey);
         if (downloaded) {
-          // Reuse validated bytes within this private staging tree, with independent file modes.
           await stagingRoot.copyIn(
             `./${entry.path}`,
             { root: stagingRoot, relativePath: `./${downloaded}` },
@@ -334,8 +333,6 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
         downloadedBlobs.set(blobKey, entry.path);
       }
     });
-    // Reuse only hashes validated on this staging filesystem. Capture still checks
-    // the complete tree and current handle identities before the atomic replacement.
     params.setStage("verify");
     if (checkpointBase && checkpointBaseRef && !overlay) {
       await applyNodeRepositoryCheckpoint({
@@ -359,6 +356,7 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
             referenceManifestRef: params.transfer.manifestRef,
             hashMemo: stagingHashMemo,
             signal: params.signal,
+            isolation: params.isolation,
           });
       if (observed !== params.transfer.manifestRef) {
         throw new Error(
@@ -376,7 +374,6 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
       for (const entry of attachmentEntries) {
         params.signal?.throwIfAborted();
         try {
-          // Cancellation may follow publication. Keep published files and prior-turn edits.
           await root.copyIn(
             entry.path,
             { root: stagingRoot, relativePath: workspacePath(stagingRoot.rootReal, entry.path) },
@@ -397,7 +394,6 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
         params.signal?.throwIfAborted();
       }
     } else if (!overlay && !checkpointBase) {
-      // Retain this node's Git state across the atomic workspace swap.
       const git = path.join(params.workspaceDir, ".git");
       const parent = await fsRoot(path.dirname(params.workspaceDir));
       if (manifest.baseCommit && (await parent.exists(path.relative(parent.rootReal, git)))) {
@@ -432,12 +428,22 @@ async function downloadWorkspace(params: WorkspaceTransferOperation<"download">)
           relativePath: "history.pack",
           maxBytes: MAX_WORKSPACE_RESULT_GIT_PACK_BYTES,
         });
-        gitHistoryNote = await restoreWorkerWorkspaceHistory({
-          root: params.workspaceDir,
-          gitHistory: params.transfer.checkpointGitHistory,
-          gitPackPath,
-          assertCurrent: () => params.signal?.throwIfAborted(),
-        });
+        gitHistoryNote = await withNodeWorkerFilesystemCommands(
+          {
+            isolation: params.isolation,
+            workspaceDir: params.workspaceDir,
+            homeDir: params.manifestHome,
+            env: workspaceCommandEnv(params.manifestHome),
+            signal: params.signal,
+          },
+          () =>
+            restoreWorkerWorkspaceHistory({
+              root: params.workspaceDir,
+              gitHistory: params.transfer.checkpointGitHistory,
+              gitPackPath,
+              assertCurrent: () => params.signal?.throwIfAborted(),
+            }),
+        );
       } catch (error) {
         params.signal?.throwIfAborted();
         gitHistoryNote = workerHistoryNotAdopted(boundedWorkerError(error));
@@ -461,6 +467,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
         baseCommit: publicationBaseCommit,
         baseManifestRef: transfer.baseManifestRef,
         signal: params.signal,
+        isolation: params.isolation,
       },
       (workspaceDir) =>
         uploadWorkspace({
@@ -478,7 +485,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
   );
   params.setStage("capture");
   const currentRef = await captureManifest({
-    mode: "all",
+    mode: params.prepared?.row.state === "available" && base.baseCommit ? "eligible" : "all",
     workspaceDir: params.workspaceDir,
     manifestHome: params.manifestHome,
     baseCommit: base.baseCommit,
@@ -486,6 +493,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
     baseManifestRef: params.transfer.baseManifestRef,
     ...(params.hashMemo === undefined ? {} : { hashMemo: params.hashMemo }),
     signal: params.signal,
+    isolation: params.isolation,
   });
   const { raw: currentRaw, manifest: current } = await readWorkspaceManifest(
     params.manifestHome,
@@ -496,7 +504,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
   const manifestBytes = Buffer.from(currentRaw);
   const baseBytes = Buffer.from(baseRaw);
   params.setStage("snapshot");
-  return await withTempWorkspace(
+  return await withNodeWorkerTempWorkspace(
     {
       rootDir: resolvePreferredOpenClawTmpDir(),
       prefix: "worker-workspace-upload-",
@@ -513,7 +521,6 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
           continue;
         }
         const name = String(files.length);
-        // Manifest paths are literal, including a leading "~/" directory.
         await using opened = await sourceRoot.open(`./${entry.path}`);
         const destination = await fsp.open(workspace.path(name), "wx", 0o600);
         try {
@@ -581,7 +588,7 @@ async function uploadWorkspace(params: WorkspaceTransferOperation<"upload">): Pr
         },
         async (response) => {
           params.setStage("acknowledgement");
-          await requireOk(response);
+          await requireOk(response, contentLength);
           const payload = JSON.parse(
             (await readResponseBody(response, TRANSFER_RESULT_MAX_BYTES)).toString("utf8"),
           ) as { manifestRef?: unknown };

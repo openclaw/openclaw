@@ -54,7 +54,6 @@ export function createDesktopSupervisor(
       if (admission) {
         await admission;
       }
-      // Notify after the caller resumes; native startup may also await filesystem work.
       const spawned = completion(count);
       setImmediate(() => spawned.resolve());
       return run;

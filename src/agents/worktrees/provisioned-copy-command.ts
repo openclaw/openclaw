@@ -1,10 +1,9 @@
 import childProcess from "node:child_process";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { hasErrnoCode } from "../../infra/errno.js";
 import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
 
-// Only descriptor numbers cross stdin. FD 3 pins the parent's procfs descriptor table.
-// Forking cp here avoids copying the large Gateway's page tables for every batch.
 const command = `test -d "/proc/self/fd/3/$1" || exit 77
 version=$(cp --version 2>/dev/null) || exit 78
 case "$version" in 'cp (GNU coreutils)'*) ;; *) exit 78 ;; esac
@@ -20,6 +19,13 @@ while IFS= read -r target; do
   IFS= read -r sources || exit 1
   set --
   for source in $sources; do set -- "$@" "/proc/self/fd/3/$source"; done
+  case "$target" in
+    \\?*)
+      target=\${target#?}
+      LC_ALL=C cp -L --reflink=always "$1" "/proc/self/fd/3/$target/.reflink-probe" 2>&1 && printf 'reflink probe: yes\\n'
+      printf '.\\n'
+      continue ;;
+  esac
   LC_ALL=C cp $debug -L --reflink=auto --preserve=timestamps -t "/proc/self/fd/3/$target" "$@" || exit
   printf '.\\n'
 done`;
@@ -27,7 +33,8 @@ done`;
 export function createProvisionCopyCommand(
   procFd: number,
   sourceFd: number,
-  details?: ProvisionCopyDetails,
+  details: ProvisionCopyDetails | undefined,
+  sourceRoot: string,
 ) {
   const spawnStarted = performance.now();
   const child = childProcess.spawn("/bin/sh", ["-c", command, "provision-copy", String(sourceFd)], {
@@ -77,7 +84,6 @@ export function createProvisionCopyCommand(
       }
       throw new Error("Provisioning copy returned no batch receipt");
     } catch (error) {
-      // A failed pipe is not settlement: cp may still hold the staging directory.
       stdin.end();
       await closed;
       throw failure ?? error;
@@ -101,7 +107,7 @@ export function createProvisionCopyCommand(
         throw error;
       }
     },
-    async copy(target: number, sources: readonly { fd: number; bytes: number }[]) {
+    async copy(target: number, sources: readonly { fd: number; bytes: number; path: string }[]) {
       const started = performance.now();
       if (details) {
         details.batchCount++;
@@ -117,7 +123,6 @@ export function createProvisionCopyCommand(
         });
         if (details) {
           for (const [index, source] of sources.entries()) {
-            // Older cp has no transfer report; never label an unobserved result a clone.
             const method = methods.length === sources.length ? methods[index] : undefined;
             const kind =
               method === "yes"
@@ -129,8 +134,29 @@ export function createProvisionCopyCommand(
             const bytes = `${kind}Bytes` as const;
             details[files] = (details[files] ?? 0) + 1;
             details[bytes] = (details[bytes] ?? 0) + source.bytes;
-            if (kind === "copied") {
-              details.reflinkFallbackReason ??= method;
+            if (kind === "copied" && details.reflinkFallbackReason === undefined) {
+              details.reflinkFallbackReason = method;
+              const hash = (value: string) =>
+                createHash("sha256").update(value).digest("hex").slice(0, 16);
+              details.reflinkFallbackRootHash = hash(sourceRoot);
+              details.reflinkFallbackPrefixHash = hash(source.path.split("/")[0]!);
+              const errno = (value: string | undefined) =>
+                value?.endsWith("Operation not supported")
+                  ? ("EOPNOTSUPP" as const)
+                  : value?.endsWith("Invalid argument")
+                    ? ("EINVAL" as const)
+                    : value?.endsWith("Invalid cross-device link")
+                      ? ("EXDEV" as const)
+                      : ("unknown" as const);
+              details.reflinkFallbackErrno = errno(method);
+              if (method === "unsupported") {
+                details.reflinkFallbackProbeErrno = "unknown";
+                stdin.write(`?${target}\n${source.fd}\n`);
+                await receive(".", (line) => {
+                  details.reflinkFallbackProbeErrno =
+                    line === "reflink probe: yes" ? "clone-succeeded" : errno(line);
+                });
+              }
             }
           }
         }

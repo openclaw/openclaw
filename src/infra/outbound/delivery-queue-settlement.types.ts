@@ -1,9 +1,7 @@
 export type AckDeliveryOptions = {
-  /** Caller holds a GC-visible recovery lease until its active adapter settles. */
+  confirmedDelivery?: { canonicalTo?: string; directDelivery?: true };
   retainSpoolArtifacts?: boolean;
-  /** An intentionally suppressed pre-send batch must not become a success receipt. */
   suppressCompletionReceipt?: boolean;
-  /** Prevent an older provider attempt from settling a replacement owner. */
   expectedPlatformSendAttemptId?: string | null;
 };
 

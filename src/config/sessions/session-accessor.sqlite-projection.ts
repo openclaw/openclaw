@@ -67,7 +67,6 @@ export { purgeDeletedAgentSessionEntries } from "./session-agent-purge.js";
 
 export { applySessionEntryExactReplacements as applySessionEntryReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 
-/** Applies exact lifecycle removals/upserts through the selected session owner. */
 export async function applySessionEntryLifecycleMutation(
   params: SessionEntryLifecycleMutationParams,
   resolved = captureLifecycleDatabaseScope(
@@ -381,44 +380,61 @@ export async function applySessionEntryLifecycleMutation(
     }
 
     function withArchivePublication(commitResult: ProjectedLifecycleCommitResult) {
+      const adoptingExistingSession =
+        params.creation !== undefined &&
+        projected.upsertedEntries.some(({ expectedEntry }) => expectedEntry !== undefined);
       return {
         ...commitResult,
-        // Fresh upserts do not own unrelated archive recovery. Removal retries and
-        // Doctor transfers still publish when this commit produced no new archive.
         publishArchives:
           commitResult.archivedTranscripts.length > 0 ||
           params.allowCanonicalRepair === true ||
-          params.afterUpsertsInTransaction !== undefined ||
           removals.length > 0 ||
-          ((commitResult.pendingArchives ||
-            params.withCommit !== undefined ||
-            projected.upsertedEntries.some(({ resetBoundary }) => resetBoundary !== undefined)) &&
-            (params.skipMaintenance !== true ||
-              projected.upsertedEntries.length === 0 ||
-              projected.upsertedEntries.some(({ expectedEntry }) => expectedEntry !== undefined))),
+          projected.upsertedEntries.some(({ resetBoundary }) => resetBoundary !== undefined) ||
+          ((commitResult.pendingArchives || params.withCommit !== undefined) &&
+            (params.skipMaintenance !== true || upserts.length === 0 || adoptingExistingSession)),
       };
     }
 
-    const { archivedTranscripts: maintenanceArchivedTranscripts, ...maintenance } =
-      await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
-        resolved,
-        committed.maintenancePlans,
-        { deletedEntriesBeforeMaintenance: preparedWrite.deletedEntries },
-      );
+    const {
+      archivedTranscripts: maintenanceArchivedTranscripts,
+      archivePublicationError,
+      ...maintenance
+    } = await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+      resolved,
+      committed.maintenancePlans,
+      { deletedEntriesBeforeMaintenance: preparedWrite.deletedEntries },
+    );
     let publishedRemovalTranscripts: SessionLifecycleArchivedTranscript[] = [];
-    try {
-      if (committed.publishArchives) {
+    let publicationFailure = archivePublicationError;
+    if (committed.publishArchives) {
+      try {
         publishedRemovalTranscripts = await publishSessionStateArchives(
           resolved,
           committed.archivedTranscripts,
         );
+        publicationFailure = undefined;
+      } catch (error) {
+        if (params.captureArtifactCleanupError === "publication") {
+          publicationFailure = archivePublicationError
+            ? new AggregateError(
+                [archivePublicationError, error],
+                "Session archive publication failed",
+              )
+            : new Error("Session archive publication failed", { cause: error });
+        } else {
+          captureArtifactCleanupError(error);
+        }
       }
-    } catch (error) {
-      captureArtifactCleanupError(error);
+    }
+    if (publicationFailure) {
+      maintenance.maintenanceError = maintenance.maintenanceError
+        ? new AggregateError(
+            [maintenance.maintenanceError, publicationFailure],
+            "Session maintenance failed",
+          )
+        : publicationFailure;
     }
     const archivedTranscripts = [...publishedRemovalTranscripts, ...maintenanceArchivedTranscripts];
-    // The result describes this lifecycle commit and its acknowledged retention work.
-    // Unrelated writes after COMMIT belong to their own operation's receipt.
     const afterCount =
       committed.afterCount -
       maintenance.modelRunPruned -
@@ -432,6 +448,7 @@ export async function applySessionEntryLifecycleMutation(
       beforeCount: committed.beforeCount,
       removedEntries: committed.removedSessionKeys.length,
       removedSessionKeys: committed.removedSessionKeys,
+      publicShareRevokedKeys: committed.publicShareRevokedKeys,
       ...maintenance,
       archivedTranscriptDirectories,
       afterCount,

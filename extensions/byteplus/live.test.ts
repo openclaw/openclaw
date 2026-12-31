@@ -1,4 +1,3 @@
-// Byteplus tests cover live plugin behavior.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import {
   createSingleUserPromptMessage,

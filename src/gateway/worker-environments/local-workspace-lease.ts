@@ -14,7 +14,6 @@ const waitMs = 60_000;
 const queue = createKeyedFifoLeaseRegistry(Symbol.for("openclaw.localWorkspaceLeaseQueue"));
 const current = new AsyncLocalStorage<readonly { key: string; active: boolean }[]>();
 
-/** Local hand-off orders callers; the persisted lease still owns exclusion and expiry. */
 export async function withLocalWorkspaceLease<T>(
   params: { worktreeId: string; signal?: AbortSignal },
   context: OpenClawStateWorkerContext,

@@ -308,6 +308,7 @@ it("keeps private recovery receipts durable while status and history stay public
 it.each(["accepting", "suspension"] as const)(
   "rechecks root ownership after a lazy restart read resets into %s",
   async (nextPhase) => {
+    const running = createUpdateRun({ trigger: "api" });
     markGatewayRestartDraining();
     const preparing = createDeferredCore();
     const prepared = createDeferredCore();
@@ -330,7 +331,7 @@ it.each(["accepting", "suspension"] as const)(
     });
     const respond = vi.fn<RespondFn>();
     const request = handleGatewayRequest({
-      req: gatewayRequest("read-after-rollback", "update.runs.get", { runId: randomUUID() }),
+      req: gatewayRequest("read-after-rollback", "update.runs.get", { runId: running.runId }),
       respond,
       client: {
         connId: "read-after-rollback",
@@ -387,6 +388,17 @@ it.each(["signal", "drain"] as const)(
     });
   },
 );
+
+it("skips reconciliation reads when no update is running", async () => {
+  const run = finishUpdateRun(createUpdateRun({ trigger: "api" }).runId, { status: "succeeded" });
+  const reconcileAll = vi.spyOn(ledger, "reconcileAbandonedUpdateRunsAsync");
+  const reconcileOne = vi.spyOn(ledger, "getUpdateRunWithReconciliationAsync");
+  await expectStatus({ lastRun: run });
+  await expectRun(run.runId, run);
+  await expectRun(randomUUID(), null);
+  expect(reconcileAll).not.toHaveBeenCalled();
+  expect(reconcileOne).not.toHaveBeenCalled();
+});
 
 it("reads fresh status concurrently without copying the shared database", async () => {
   const run = createUpdateRun({ trigger: "api" });

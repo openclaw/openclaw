@@ -26,6 +26,7 @@ import { TWILIO_MMS_MAX_BYTES } from "./twilio.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
 
 const TWILIO_API_HOSTNAME = "api.twilio.com";
+const TWILIO_MMS_CDN_HOSTNAME = "mms.twiliocdn.com";
 const TWILIO_MEDIA_PATH_RE =
   /^\/2010-04-01\/Accounts\/([^/]+)\/Messages\/([^/]+)\/Media\/(ME[0-9a-fA-F]{32})$/u;
 const TWILIO_MEDIA_TOTAL_TIMEOUT_MS = 60_000;
@@ -42,7 +43,6 @@ const TWILIO_MMS_IMAGE_MAX_BYTES = 5_000_000;
 const TWILIO_MMS_OTHER_MAX_BYTES = 500_000;
 const TWILIO_MMS_LARGE_MEDIA_TYPES = new Set(["image/gif", "image/jpeg", "image/jpg", "image/png"]);
 const TWILIO_MMS_MEDIA_ONLY_TYPES = new Set(["application/vcard"]);
-// Twilio validates the Content-Disposition filename extension for outbound MMS.
 const TWILIO_MMS_EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
   "application/pdf": ".pdf",
   "application/vcard": ".vcf",
@@ -113,8 +113,13 @@ type PrepareHostedSmsMediaParams = {
 };
 
 function normalizeBasePath(path: string): string {
-  const withLeadingSlash = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`;
-  return withLeadingSlash === "/" ? "" : withLeadingSlash.replace(/\/+$/u, "");
+  const trimmed = path.trim();
+  const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  let end = withLeadingSlash.length;
+  while (end > 0 && withLeadingSlash[end - 1] === "/") {
+    end -= 1;
+  }
+  return withLeadingSlash.slice(0, end);
 }
 
 function normalizeExactPath(path: string): string {
@@ -241,8 +246,6 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
   }
   const cleanup = () => store.delete(id);
 
-  // The random media id namespaces the token parameter so existing proxy query
-  // parameters survive without being overwritten or becoming the auth value.
   const tokenParam = `${SMS_OUTBOUND_MEDIA_TOKEN_PARAM_PREFIX}_${id}`;
   const querySeparator = route.publicSearch ? "&" : "?";
   return {
@@ -293,8 +296,6 @@ function createInboundMediaCleanup(paths: string[]): () => Promise<void> {
   };
 }
 
-// Keep the SSRF veto on the same wrapper graph as the transient classifier;
-// otherwise a transient sibling could make a blocked fetch retry.
 function nestedSmsMediaErrorCandidates(candidate: Record<string, unknown>): unknown[] {
   const nested = [
     candidate.cause,
@@ -355,7 +356,6 @@ export async function materializeSmsInboundMedia(params: {
     );
     return withoutMedia(declaredUnavailableCount + params.msg.media.length);
   }
-  // The operator cap applies per attachment; Twilio's aggregate budget spans the message.
   let remainingBytes = TWILIO_MMS_MAX_BYTES;
   let unavailableCount = declaredUnavailableCount;
   const batchTimeoutSignal = AbortSignal.timeout(TWILIO_MEDIA_BATCH_TIMEOUT_MS);
@@ -398,7 +398,7 @@ export async function materializeSmsInboundMedia(params: {
           filePathHint: inboundMediaFileName(media.contentType, index),
           fallbackContentType: media.contentType,
           maxBytes: Math.min(params.account.mediaMaxBytes ?? remainingBytes, remainingBytes),
-          ssrfPolicy: { hostnameAllowlist: [TWILIO_API_HOSTNAME] },
+          ssrfPolicy: { hostnameAllowlist: [TWILIO_API_HOSTNAME, TWILIO_MMS_CDN_HOSTNAME] },
           timeoutMs: TWILIO_MEDIA_TOTAL_TIMEOUT_MS,
           responseHeaderTimeoutMs: TWILIO_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
           readIdleTimeoutMs: TWILIO_MEDIA_READ_IDLE_TIMEOUT_MS,
@@ -413,8 +413,6 @@ export async function materializeSmsInboundMedia(params: {
         });
       } catch (error) {
         abortSignal.throwIfAborted();
-        // Adoption tombstones the callback, so only a pre-adoption throw lets
-        // the durable sender lane retry a transient Twilio media failure.
         if (isRetryableSmsInboundMediaError(error)) {
           throw error;
         }

@@ -1,4 +1,3 @@
-// Status-all gateway tests cover log-tail summaries for auth and runtime diagnostic lines.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

@@ -3,10 +3,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 
 type FileWatchNotification = "change" | "unavailable" | "available";
 
-/** Same-version watch IPC carries level invalidations, not an event history. */
 export function createFileWatchNotifier(output: Writable, onFailure: () => void) {
-  // One in-flight line and at most one pending line per kind. Moving repeated
-  // kinds to the tail retains the last availability transition after coalescing.
   const pending = new Set<FileWatchNotification>();
   let rejectWrite: ((error: Error) => void) | undefined;
   let accepting = true;
@@ -45,7 +42,6 @@ export function createFileWatchNotifier(output: Writable, onFailure: () => void)
     if (draining || failure || !pending.size) {
       return;
     }
-    // Enroll before write callbacks can reenter transport shutdown.
     const done = createDeferredCore();
     draining = done.promise;
     void (async () => {
@@ -102,8 +98,6 @@ export function createFileWatchNotifier(output: Writable, onFailure: () => void)
         for (let active = draining; active; active = draining) {
           await active;
         }
-        // Writable may report the same failure through callback and error event.
-        // Consume that queued event before releasing this owner's listeners.
         await new Promise<void>((resolve) => {
           process.nextTick(resolve);
         });

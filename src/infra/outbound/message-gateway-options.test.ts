@@ -1,6 +1,4 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-// Covers outbound gateway option defaults, timeout clamping, and backend URL
-// suppression.
 import { describe, expect, it } from "vitest";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
 import { resolveOutboundMessageGatewayOptions } from "./message-gateway-options.js";

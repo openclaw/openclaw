@@ -21,12 +21,11 @@ function check(condition: unknown, message: string): asserts condition {
 }
 
 function waitForPreparation(gate: string) {
-  // Host test signals cannot cross the worker's structured-clone API.
   return waitForFile(gate, AbortSignal.timeout(PREPARATION_CLEANUP_GUARD_MS));
 }
 
 export type AgentWorkerFixtureOperations = {
-  inspect: { input: undefined | "wal_autocheckpoint"; output: number };
+  inspect: { input: undefined | "wal_autocheckpoint" | "temp_store"; output: number };
   failWorker: { input: "crash" | "exit"; output: never };
   append: {
     input: {
@@ -69,7 +68,6 @@ export function bindSqliteWorkerBackend(
   receipts?.unref();
   const enter = (marker: string, text: string) => {
     writeFileSync(marker, text);
-    // Enqueue before native waits block this thread; the marker also precedes any result.
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node BroadcastChannel has no targetOrigin.
     receipts?.postMessage({ source: marker, line: "entered" });
   };
@@ -123,6 +121,9 @@ export function bindSqliteWorkerBackend(
       if (command.type === "inspect") {
         if (command.input === "wal_autocheckpoint") {
           return Number(db.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint);
+        }
+        if (command.input === "temp_store") {
+          return Number(db.prepare("PRAGMA temp_store").get()?.temp_store);
         }
         const count = db.prepare("SELECT COUNT(*) AS count FROM worker_proof").get()?.count;
         check(typeof count === "number", "Fixture count is unavailable");

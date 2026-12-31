@@ -34,7 +34,6 @@ async function runClockStep(offsetMs: number) {
         send({ type: "cancel", signal: "SIGTERM" });
       }, 1_500);
     } else if (message.type === "root-result") {
-      // Land the jump after the budget is seeded but before retirement.
       setTimeout(() => {
         fs.writeFileSync(stepFile, "step");
       }, 500);
