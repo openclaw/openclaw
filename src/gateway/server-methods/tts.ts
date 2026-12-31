@@ -15,7 +15,7 @@ import {
   listSpeechProviders,
 } from "../../tts/provider-registry.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
-import { resolveTtsProviderAsync } from "../../tts/tts-provider-resolution.js";
+import { resolvePreparedTtsProvider } from "../../tts/tts-provider-resolution.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList, resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
 import {
@@ -39,12 +39,6 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
     cfg,
     preparedTtsPreferences: await prepareTtsPreferences(),
   });
-  const provider = await resolveTtsProviderAsync(
-    settings.config,
-    settings.prefsPath,
-    undefined,
-    settings.prefs,
-  );
   const speechProviders = listSpeechProviders(cfg);
   const configuredByProvider = new Map(
     await Promise.all(
@@ -57,6 +51,12 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
       ),
     ),
   );
+  const provider = await resolvePreparedTtsProvider({
+    config: settings.config,
+    prefs: settings.prefs,
+    providers: speechProviders,
+    configuredByProvider,
+  });
   return { configuredByProvider, provider, settings, speechProviders };
 }
 

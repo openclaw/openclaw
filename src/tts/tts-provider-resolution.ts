@@ -380,6 +380,7 @@ function* ttsProviderChoices(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs,
   registry: TtsProviderRegistry = defaultProviderRegistry,
+  inventory?: readonly SpeechProviderPlugin[],
 ): Generator<
   { chosen: TtsProvider } | { candidate: SpeechProviderPlugin; persona?: ResolvedTtsPersona },
   void
@@ -404,7 +405,7 @@ function* ttsProviderChoices(
     yield { chosen: normalizeConfiguredSpeechProviderId(config.provider) ?? config.provider };
     return;
   }
-  const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
+  const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, inventory, registry);
   const voiceModel = normalizeSpeechVoiceModelConfig(
     effectiveCfg?.agents?.defaults?.voiceModel,
     providers,
@@ -433,8 +434,12 @@ function* ttsProviderChoices(
   }
 }
 
-export function resolveTtsProvider(config: ResolvedTtsConfig, prefsPath: string): TtsProvider {
-  for (const choice of ttsProviderChoices(config, readPrefs(prefsPath))) {
+export function resolveTtsProvider(
+  config: ResolvedTtsConfig,
+  prefsPath: string,
+  prefs?: TtsUserPrefs,
+): TtsProvider {
+  for (const choice of ttsProviderChoices(config, prefs ?? readPrefs(prefsPath))) {
     if ("chosen" in choice) {
       return choice.chosen;
     }
@@ -484,17 +489,60 @@ export async function resolveTtsProviderAsync(
 export function resolveChosenTtsProvider(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs | undefined,
-  registry: TtsProviderRegistry,
+  registry: TtsProviderRegistry = defaultProviderRegistry,
+  inventory?: readonly SpeechProviderPlugin[],
 ): TtsProvider | undefined {
-  const choice = prefs && ttsProviderChoices(config, prefs, registry).next().value;
+  const choice = prefs && ttsProviderChoices(config, prefs, registry, inventory).next().value;
   const chosen = choice
     ? "chosen" in choice
       ? choice.chosen
-      : resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, undefined, registry)[0]?.provider
+      : resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, inventory, registry)[0]?.provider
     : config.providerSource === "config" && config.provider;
   return chosen
     ? (registry.canonicalizeSpeechProviderId(chosen, config.sourceConfig) ?? chosen)
     : undefined;
+}
+
+export async function resolvePreparedTtsProvider(params: {
+  config: ResolvedTtsConfig;
+  prefs: TtsUserPrefs;
+  providers: readonly SpeechProviderPlugin[];
+  configuredByProvider: ReadonlyMap<string, boolean>;
+}): Promise<TtsProvider> {
+  const chosenProvider = resolveChosenTtsProvider(
+    params.config,
+    params.prefs,
+    defaultProviderRegistry,
+    params.providers,
+  );
+  for (const choice of ttsProviderChoices(
+    params.config,
+    params.prefs,
+    defaultProviderRegistry,
+    params.providers,
+  )) {
+    if ("chosen" in choice) {
+      return choice.chosen;
+    }
+    const { candidate, persona } = choice;
+    const prepared =
+      !persona && candidate.id !== chosenProvider
+        ? params.configuredByProvider.get(candidate.id)
+        : undefined;
+    if (
+      prepared ??
+      (await isSpeechProviderConfiguredAsync(
+        params.config,
+        candidate,
+        params.config.sourceConfig,
+        defaultProviderRegistry,
+        persona,
+      ))
+    ) {
+      return candidate.id;
+    }
+  }
+  return params.config.provider;
 }
 
 export function resolveTtsProviderOrder(

@@ -127,24 +127,44 @@ describe("ttsHandlers", () => {
     mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings());
   });
 
-  it("lists provider capabilities and selects the configured automatic provider", async () => {
-    const providers = [
-      makeProvider("openai", "OpenAI", false, 1),
-      makeProvider("google", "Google", true, 2),
-    ];
-    mocks.listSpeechProviders.mockReturnValue(providers);
-    mocks.isTtsProviderConfiguredAsync.mockImplementation((_config, provider) => {
-      const providerId = typeof provider === "string" ? provider : provider.id;
-      return providerId === "google";
-    });
-    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings(""));
+  it.each(["tts.status", "tts.providers"])(
+    "%s selects the automatic provider with one availability probe",
+    async (method) => {
+      const providers = [
+        makeProvider("openai", "OpenAI", false, 1),
+        makeProvider("google", "Google", true, 2),
+      ];
+      mocks.listSpeechProviders.mockReturnValue(providers);
+      mocks.isTtsProviderConfiguredAsync.mockImplementation((_config, provider) => {
+        const providerId = typeof provider === "string" ? provider : provider.id;
+        return providers.find((entry) => entry.id === providerId)?.isConfigured() ?? false;
+      });
+      mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings(""));
 
-    const respond = await callTts("tts.providers");
-    expect(respond).toHaveBeenCalledWith(true, {
-      active: "google",
-      providers: [providerView("openai", "OpenAI", false), providerView("google", "Google", true)],
-    });
-  });
+      const respond = await callTts(method);
+      expectProviderResponse(
+        respond,
+        method === "tts.providers"
+          ? {
+              active: "google",
+              providers: [
+                providerView("openai", "OpenAI", false),
+                providerView("google", "Google", true),
+              ],
+            }
+          : {
+              provider: "google",
+              providerStates: [
+                { id: "openai", label: "OpenAI", configured: false },
+                { id: "google", label: "Google", configured: true },
+              ],
+            },
+      );
+      for (const provider of providers) {
+        expect(provider.isConfigured).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 
   it("reports supported voice fallbacks before automatic providers", async () => {
     const voiceModel = {

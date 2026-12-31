@@ -11,9 +11,19 @@ import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { parseTtsDirectives } from "./directives.js";
 import { createSpeechProviderRegistry } from "./provider-registry-core.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
-import { resolveTtsProvider, resolveTtsProviderAsync } from "./tts-provider-resolution.js";
+import {
+  resolveChosenTtsProvider,
+  resolveTtsProvider,
+  resolveTtsProviderAsync,
+} from "./tts-provider-resolution.js";
 import type { TtsDirectiveOverrides, TtsDirectiveParseResult } from "./tts-runtime-types.js";
-import { resolveTtsConfig, resolveTtsPrefsPath, resolveTtsPrefsPathAsync } from "./tts-settings.js";
+import {
+  readTtsPrefs,
+  readTtsPrefsAsync,
+  resolveTtsConfig,
+  resolveTtsPrefsPath,
+  resolveTtsPrefsPathAsync,
+} from "./tts-settings.js";
 
 type PreparedTtsRequest = {
   cfg: OpenClawConfig;
@@ -99,9 +109,12 @@ export function resolveExplicitTtsOverrides(
   const prepared = prepareExplicitTtsOverrides(params);
   const { cfg, providerInput, modelId, voiceId, config } = prepared;
   const prefsPath = params.prefsPath ?? resolveTtsPrefsPath(config);
-  const selectedProvider =
-    canonicalizeSpeechProviderId(providerInput, cfg) ??
-    (modelId || voiceId ? resolveTtsProvider(config, prefsPath) : undefined);
+  let selectedProvider = canonicalizeSpeechProviderId(providerInput, cfg);
+  if (!selectedProvider && (modelId || voiceId)) {
+    const prefs = readTtsPrefs(prefsPath);
+    selectedProvider =
+      resolveChosenTtsProvider(config, prefs) ?? resolveTtsProvider(config, prefsPath, prefs);
+  }
   return resolveExplicitTtsOverridesForProvider(prepared, selectedProvider);
 }
 
@@ -110,14 +123,14 @@ export async function resolveExplicitTtsOverridesAsync(
 ): Promise<TtsDirectiveOverrides> {
   const prepared = prepareExplicitTtsOverrides(params);
   const { cfg, providerInput, modelId, voiceId, config } = prepared;
-  const selectedProvider =
-    canonicalizeSpeechProviderId(providerInput, cfg) ??
-    (modelId || voiceId
-      ? await resolveTtsProviderAsync(
-          config,
-          params.prefsPath ?? (await resolveTtsPrefsPathAsync(config)),
-        )
-      : undefined);
+  let selectedProvider = canonicalizeSpeechProviderId(providerInput, cfg);
+  if (!selectedProvider && (modelId || voiceId)) {
+    const prefsPath = params.prefsPath ?? (await resolveTtsPrefsPathAsync(config));
+    const prefs = await readTtsPrefsAsync(prefsPath);
+    selectedProvider =
+      resolveChosenTtsProvider(config, prefs) ??
+      (await resolveTtsProviderAsync(config, prefsPath, undefined, prefs));
+  }
   return resolveExplicitTtsOverridesForProvider(prepared, selectedProvider);
 }
 

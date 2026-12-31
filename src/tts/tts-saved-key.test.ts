@@ -14,7 +14,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { listSpeechVoices } from "./tts-payload.js";
 import { isTtsProviderConfiguredAsync } from "./tts-provider-resolution.js";
-import { resolveExplicitTtsOverridesAsync } from "./tts-request.js";
+import { resolveExplicitTtsOverrides, resolveExplicitTtsOverridesAsync } from "./tts-request.js";
 import { resolveTtsConfig } from "./tts-settings.js";
 import { streamSpeech } from "./tts-streaming.js";
 import { synthesizeSpeech, synthesizeTalkSpeech } from "./tts-synthesis.js";
@@ -37,6 +37,7 @@ function withSpeech(
     envKey?: string;
     refuse?: boolean;
     twoAgents?: boolean;
+    workingOpenai?: boolean;
   },
   run: (context: {
     cfg: OpenClawConfig;
@@ -71,10 +72,13 @@ function withSpeech(
         async (baseUrl) => {
           const cfg: OpenClawConfig = {
             agents: { entries: { main: {}, ...(options.twoAgents ? { work: {} } : {}) } },
-            plugins: { allow: ["elevenlabs"] },
+            plugins: { allow: options.workingOpenai ? ["elevenlabs", "openai"] : ["elevenlabs"] },
             tts: {
               ...(options.provider ? { provider: options.provider } : {}),
               providers: {
+                ...(options.workingOpenai
+                  ? { openai: { baseUrl, apiKey: "synthetic-openai" } }
+                  : {}),
                 elevenlabs: {
                   baseUrl,
                   ...(options.configKey ? { apiKey: options.configKey } : {}),
@@ -164,10 +168,17 @@ describe("speech with a saved ElevenLabs key", () => {
       success: true,
     },
     {
-      reason: "only a configured fallback model is pinned",
+      reason: "a model-only override has a working alternative provider",
       fallback: true,
       pinned: true,
       modelId: "eleven_multilingual_v2",
+      success: true,
+    },
+    {
+      reason: "a voice-only override has a working alternative provider",
+      fallback: true,
+      pinned: true,
+      voiceId: "pMsXgVXv3BLzUgSXRplE",
       success: true,
     },
     { reason: "only the request pins ElevenLabs", pinned: true, success: false },
@@ -180,40 +191,48 @@ describe("speech with a saved ElevenLabs key", () => {
     },
   ])(
     "preserves saved-key eligibility when $reason",
-    ({ provider, overrides, fallback, pinned, modelId, success }) =>
-      withSpeech({ provider }, async ({ cfg, keys, state }) => {
-        await saveKey(state, "synthetic-saved");
-        if (fallback) {
-          cfg.agents = {
-            ...cfg.agents,
-            defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
-          };
-          await state.writeConfig(cfg);
-          setRuntimeConfigSnapshot(cfg, cfg);
-        }
-        if (modelId) {
+    ({ provider, overrides, fallback, pinned, modelId, voiceId, success }) =>
+      withSpeech(
+        { provider, workingOpenai: Boolean(modelId || voiceId) },
+        async ({ cfg, keys, state }) => {
+          await saveKey(state, "synthetic-saved");
+          if (fallback) {
+            cfg.agents = {
+              ...cfg.agents,
+              defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+            };
+            await state.writeConfig(cfg);
+            setRuntimeConfigSnapshot(cfg, cfg);
+          }
+          if (modelId || voiceId) {
+            expect(resolveExplicitTtsOverrides({ cfg, modelId, voiceId })).toMatchObject({
+              provider: "elevenlabs",
+            });
+            await expect(
+              isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "elevenlabs", cfg, undefined, {
+                prefs: {},
+              }),
+            ).resolves.toBe(true);
+          }
           await expect(
-            isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "elevenlabs", cfg, undefined, {
-              prefs: {},
+            synthesizeSpeech({
+              text,
+              cfg,
+              overrides:
+                modelId || voiceId
+                  ? await resolveExplicitTtsOverridesAsync({ cfg, modelId, voiceId })
+                  : pinned
+                    ? { provider: "elevenlabs" }
+                    : overrides,
+              disableFallback: pinned,
             }),
-          ).resolves.toBe(true);
-        }
-        await expect(
-          synthesizeSpeech({
-            text,
-            cfg,
-            overrides: modelId
-              ? await resolveExplicitTtsOverridesAsync({ cfg, modelId })
-              : pinned
-                ? { provider: "elevenlabs" }
-                : overrides,
-            disableFallback: pinned,
-          }),
-        ).resolves.toMatchObject({
-          success,
-        });
-        expect(keys).toEqual(success ? ["synthetic-saved"] : []);
-      }),
+          ).resolves.toMatchObject({
+            success,
+            ...(modelId || voiceId ? { provider: "elevenlabs" } : {}),
+          });
+          expect(keys).toEqual(success ? ["synthetic-saved"] : []);
+        },
+      ),
   );
 
   it.each([
