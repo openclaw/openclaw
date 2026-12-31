@@ -157,6 +157,7 @@ it("keeps CLI side-chat history reads within the source session", async () => {
   onTestFinished(() => transport.mockRestore());
   const run = {
     sessionKey: "agent:main:side-chat",
+    runId: "side-chat-read-scope",
     sessionReadScopeKey: source,
     workspaceDir: "/workspace",
     senderIsOwner: true,
