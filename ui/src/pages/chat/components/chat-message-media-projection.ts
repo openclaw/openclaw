@@ -213,10 +213,17 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     height,
     factIndex,
   } of readTranscriptMediaEntries(message)) {
-    if (width !== undefined && height !== undefined) {
+    const hasDimensions = width !== undefined && height !== undefined;
+    if (hasDimensions || (validLayout && fileName)) {
       for (const image of images) {
         const matches = validLayout ? image.factIndex === factIndex : image.url === mediaPath;
-        if (matches && ((image.width ?? 0) <= 0 || (image.height ?? 0) <= 0)) {
+        if (!matches) {
+          continue;
+        }
+        if (validLayout && fileName) {
+          image.fileName ??= fileName;
+        }
+        if (hasDimensions && ((image.width ?? 0) <= 0 || (image.height ?? 0) <= 0)) {
           Object.assign(image, { width, height });
         }
       }

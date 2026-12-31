@@ -442,16 +442,24 @@ describe("transcript display metadata", () => {
 
     const note = "[media attached: media://inbound/photo.png (image/png)]";
     const image = { type: "image", artifactId: "photo" };
-    const steer = (caption: string) => ({
+    const steer = (caption: string, prompt: string) => ({
       ...userRow("", {
         steerTargetRunId: "turn-1",
         media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
-        modelPromptProjection: { version: 1, text: `${note}\n${note}` },
+        modelPromptProjection: { version: 1, text: prompt },
       }),
       content: [text(caption), image],
     });
-    for (const caption of [note, `${note}\n${note}`]) {
-      expect(projectStable([steer(caption)])).toMatchObject([{ content: [text(note), image] }]);
+    const ambiguous = "[User sent media without caption]";
+    for (const [caption, prompt, shown] of [
+      [note, note, ""],
+      [note, `${note}\n${note}`, note],
+      [`${note}\n${note}`, `${note}\n${note}`, note],
+      [`${note}\n${ambiguous}`, `${note}\n${ambiguous}`, ambiguous],
+    ] as const) {
+      expect(projectStable([steer(caption, prompt)])).toMatchObject([
+        { content: [text(shown), image] },
+      ]);
     }
   });
 
