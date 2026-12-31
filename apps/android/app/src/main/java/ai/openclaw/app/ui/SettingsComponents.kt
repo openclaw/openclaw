@@ -410,7 +410,7 @@ internal fun SettingsActionRow(
   ) { measurables, constraints ->
     val width = constraints.maxWidth
     val button = measurables.getOrNull(1)?.measure(Constraints(maxWidth = width))
-    val beside = button != null && width - button.width >= 208.sp.roundToPx()
+    val beside = button != null && width - button.width >= (208.dp * fontScale).roundToPx()
     val row = measurables.first().measure(Constraints.fixedWidth(if (beside) width - button.width else width))
     val height = if (beside) maxOf(row.height, button.height) else row.height + (button?.height ?: 0)
     layout(width, height) {

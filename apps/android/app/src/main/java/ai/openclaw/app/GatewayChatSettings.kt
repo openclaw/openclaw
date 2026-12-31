@@ -48,6 +48,7 @@ internal class GatewayChatSettings(
 ) {
   /** One connection to one Gateway; [request] fails once either changes. */
   class Connection(
+    val stableId: String,
     val canEdit: Boolean,
     val request: suspend (method: String, params: String) -> String,
   )
@@ -100,6 +101,12 @@ internal class GatewayChatSettings(
       }
       Unit
     }
+
+  /** Shares the choices made for this Gateway while it could not be reached. */
+  suspend fun shareOwed() {
+    val connection = connect() ?: return
+    ChatDisplayPreference.entries.filter { prefs.chatDisplayPreferenceOwedTo(it) == connection.stableId }.forEach { share(it) }
+  }
 
   /** Adopts choices made on other clients, except those this phone keeps for itself. */
   fun adopt(config: JsonObject?) {
