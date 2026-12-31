@@ -218,6 +218,8 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 **History.** A fresh CLI session recovers saved history, including tool-result text, subject to the account boundary below. It does not run past tools. See [History after a switch](/concepts/model-failover#history-after-a-switch).
 
+Same-agent Gemini CLI forks can recover native tool-result text from newly completed parent turns using a persistent profile, while Gemini's saved history remains available. They start fresh native sessions, not resumes of the parent. Older replies without a saved native message identity, temporary or restricted profiles, and results from a tool batch still in progress are not recovered. Isolated children receive no parent history.
+
 ### History account boundaries
 
 Saved history is replayed only to the account that first ran the session. An identified account is a static credential (API key or subscription token), a named OAuth account, or an attested native Claude login. A native login is unidentified unless you set `plugins.entries.anthropic.config.historyRecovery.attestNativeLogin: true`.

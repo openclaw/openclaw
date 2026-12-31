@@ -1603,6 +1603,17 @@ async function prepareCliRunContextWithinReadFence(
             throughCheckpointId: params.cliSessionResumeAt,
           }
         : undefined;
+    const geminiHistoryHome =
+      includeTurnContext &&
+      backendResolved.id === "google-gemini-cli" &&
+      backendResolved.pluginId === "google" &&
+      executionTarget.kind !== "node" &&
+      !preparedExecution?.singleUseSession &&
+      preparedBackendFinal.backend.sessionMode !== "none" &&
+      effectiveAuthProfileId &&
+      cliHistoryAdmission?.replaysHistory
+        ? preparedExecution?.env?.GEMINI_CLI_HOME
+        : undefined;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1620,6 +1631,7 @@ async function prepareCliRunContextWithinReadFence(
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           claudeForkHistory,
+          geminiForkHistoryHome: freshFork ? geminiHistoryHome : undefined,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
@@ -1885,6 +1897,7 @@ async function prepareCliRunContextWithinReadFence(
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
+      geminiHistoryHome,
       ...((mintProcessGrant && preparedBackend.renderRecoveryOverlay) || nativeSkills.claim
         ? {
             prepareRecoveryProcess: AsyncLocalStorage.bind(async () => {

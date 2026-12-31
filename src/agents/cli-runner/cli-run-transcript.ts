@@ -307,7 +307,7 @@ export async function persistCliAssistantTranscript(params: {
   const usageOnly = roomEvent || !params.text;
   const nativeMetadata = !usageOnly &&
     params.nativeIdentity && {
-      importedFrom: "claude-cli",
+      importedFrom: runParams.provider,
       ...params.nativeIdentity,
     };
   if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {

@@ -28,6 +28,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntryReadOnly,
+  loadTranscriptEvents,
   loadTranscriptEventsSync,
   replaceSessionEntrySync,
   patchSessionEntryCore,
@@ -3942,6 +3943,160 @@ describe("prepareCliRunContext", () => {
       });
       expect(context.openClawHistoryPrompt).toContain("User: prior task");
       expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
+    });
+  });
+
+  it("recovers an empty-display Gemini read only in an admitted fork of its completed reply", async () => {
+    await withAuthenticatedHistory("google-gemini-cli", async (prepare) => {
+      const { dir, sessionTarget } = fixture.session;
+      const home = path.join(dir, "selected-profile");
+      const chats = path.join(home, ".gemini", "tmp", "workspace", "chats");
+      fs.mkdirSync(chats, { recursive: true });
+      const nativeId = "12345678-1234-4234-8234-123456789abc";
+      const nativeFile = path.join(chats, "session-2026-12-31T12-00-12345678.jsonl");
+      const response = { output: "Batch number: 784", details: { origin: "native read" } };
+      const records: unknown[] = [];
+      let singleUse = false;
+      setRawCliBackendForPrepareTest({
+        id: "google-gemini-cli",
+        pluginId: "google",
+        modelProvider: "google",
+        bundleMcp: false,
+        config: {
+          ...createJsonlStdinBackendConfig(process.execPath),
+          jsonlDialect: "gemini-stream-json",
+          sessionMode: "existing",
+          resumeArgs: ["--resume", "{sessionId}"],
+        },
+        prepareExecution: async () => ({
+          env: { GEMINI_CLI_HOME: home },
+          singleUseSession: singleUse,
+          async *executeV2() {
+            const timestamp = new Date().toISOString();
+            records.push(
+              { sessionId: nativeId, projectHash: "not-the-directory-name" },
+              { id: "user", type: "user", content: "Read the batch.", timestamp },
+              {
+                id: "read",
+                type: "gemini",
+                content: "",
+                timestamp,
+                toolCalls: [
+                  {
+                    id: "read-call",
+                    name: "read_file",
+                    resultDisplay: "",
+                    status: "success",
+                    timestamp,
+                    result: [{ functionResponse: { name: "read_file", response } }],
+                  },
+                ],
+              },
+              { id: "reply", type: "gemini", content: "Recorded.", timestamp },
+            );
+            fs.writeFileSync(
+              nativeFile,
+              records.map((record) => JSON.stringify(record)).join("\n"),
+            );
+            yield { type: "init", session_id: nativeId };
+            yield {
+              type: "tool_use",
+              tool_id: "read-call",
+              tool_name: "read_file",
+              parameters: {},
+            };
+            yield { type: "tool_result", tool_id: "read-call", status: "success", output: "" };
+            yield { type: "message", role: "assistant", content: "Recorded.", delta: true };
+            yield { type: "result", status: "success", stats: { total_tokens: 10 } };
+          },
+        }),
+      });
+      const parent = SessionManager.open(sessionTarget, dir);
+      await parent.appendMessageAsync(
+        makeUserMessage("Read the batch, then say only Recorded.", 1),
+      );
+      const { runPreparedCliAgent } = await import("../cli-runner.js");
+      const completed = await runPreparedCliAgent(
+        await prepare({
+          persistAssistantTranscript: true,
+          model: "gemini-3-flash-preview",
+        }),
+      );
+      const sessionKey = "agent:main:subagent:native-history";
+      const fork = await forkSessionEntryFromParent({
+        agentId: sessionTarget.agentId,
+        fallbackEntry: { sessionId: "", updatedAt: 2 },
+        storePath: sessionTarget.storePath,
+        parentSessionKey: sessionTarget.sessionKey,
+        sessionKey,
+      });
+      if (fork.status !== "forked") {
+        throw new Error(`Expected a transcript fork, got ${fork.status}`);
+      }
+      records.push(
+        { id: "next-user", type: "user", content: "Next task" },
+        {
+          id: "future-read",
+          type: "gemini",
+          toolCalls: [
+            {
+              id: "future-call",
+              name: "read_file",
+              result: [{ functionResponse: { response: { output: "PARENT-ONLY" } } }],
+            },
+          ],
+        },
+        { id: "future-reply", type: "gemini", content: "Later." },
+      );
+      fs.writeFileSync(nativeFile, records.map((record) => JSON.stringify(record)).join("\n"));
+      const child = {
+        sessionId: fork.fork.sessionId,
+        sessionFile: fork.fork.sessionFile,
+        sessionKey,
+        sessionEntry: fork.sessionEntry,
+        sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+        prompt: "Which batch did the parent read?",
+        agentDir: mainAgentDir(),
+        authProfileId: "history-test:account",
+        provider: "google-gemini-cli",
+      };
+      const recovered = await fixture.prepare(child);
+      expect(recovered.openClawHistoryPrompt).toContain(
+        'Tool result (read_file): {"output":"Batch number: 784","details":{"origin":"native read"}}',
+      );
+      expect(recovered.openClawHistoryPrompt).toContain("Recorded.");
+      expect(recovered.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
+      expect(recovered.reusableCliSession.mode).not.toBe("reuse");
+      const canonical = JSON.stringify(await loadTranscriptEvents(sessionTarget));
+      expect(canonical).toContain('"importedFrom":"google-gemini-cli"');
+      expect(canonical).toContain('"externalId":"reply"');
+      expect(canonical).not.toContain("Batch number: 784");
+      expect(completed.meta.agentMeta?.cliSessionBinding?.resumeCheckpointId).toBeUndefined();
+
+      const resumed = await fixture.prepare({ ...child, cliSessionId: "healthy-child" });
+      expect(resumed.openClawHistoryPrompt).toBeUndefined();
+      singleUse = true;
+      expect((await fixture.prepare(child)).openClawHistoryPrompt).not.toContain(
+        "Batch number: 784",
+      );
+      singleUse = false;
+      const isolated = fixture.createSession();
+      expect(
+        (
+          await fixture.prepare({
+            ...child,
+            sessionId: isolated.sessionTarget.sessionId,
+            sessionTarget: isolated.sessionTarget,
+            sessionKey: isolated.sessionTarget.sessionKey,
+            sessionFile: isolated.sessionFile,
+            sessionEntry: { sessionId: isolated.sessionTarget.sessionId, updatedAt: 1 },
+          })
+        ).openClawHistoryPrompt,
+      ).toBeUndefined();
+      fs.unlinkSync(nativeFile);
+      const missing = await fixture.prepare(child);
+      expect(missing.openClawHistoryPrompt).toContain("Recorded.");
+      expect(missing.openClawHistoryPrompt).not.toContain("Batch number: 784");
     });
   });
 
