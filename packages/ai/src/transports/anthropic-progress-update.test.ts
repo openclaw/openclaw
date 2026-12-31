@@ -200,6 +200,40 @@ describe("Anthropic progress updates", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "keeps signed progress separate from the displayed answer without a local lookup (tagged=%s)",
+    async (tagged) => {
+      const final = { type: "text" as const, text: "Confirmed." };
+      const raw = tagged
+        ? [shownUpdate, { ...final, text: "<final>Confirmed.</final>" }]
+        : [shownUpdate];
+      const first = makeAssistantMessage(raw);
+      const { agent, requests } = captureAgent(tagged ? [makeTool("read")] : [], {
+        initialState: { model: makeAnthropicTransportModel() },
+        streamFn: () =>
+          reply(
+            requests.length === 1 ? { ...first, endTurn: tagged } : makeAssistantMessage([final]),
+          ),
+      });
+      setInternalToolRepeatPolicy(agent, {
+        enabled: true,
+        recoveryAttempts: 1,
+        enforceFinalTag: tagged,
+      });
+      await agent.prompt("Check.");
+      expect(requests).toHaveLength(tagged ? 1 : 2);
+      expect(agent.state.messages[1]).toMatchObject({
+        content: raw,
+        openclawDisplayContent: tagged
+          ? [
+              displayUpdate,
+              { ...final, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
+            ]
+          : [displayUpdate],
+      });
+    },
+  );
+
   it("returns a shown progress update to Anthropic as its signed thinking block", async () => {
     const model = makeAnthropicTransportModel();
     const assistant: AssistantMessage = {

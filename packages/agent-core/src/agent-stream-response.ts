@@ -542,6 +542,16 @@ export async function streamAgentResponse(
           message.openclawSplitAnswer;
         const settleAnswer = (message: AssistantMessage): AssistantMessage => {
           if (!signal?.aborted || !canHoldAnswer(message)) {
+            if (
+              isPendingSplitAnswer(message) &&
+              !("display" in message) &&
+              !("openclawDisplayContent" in message) &&
+              message.content.some((block) => block.type === "text")
+            ) {
+              return Object.assign({}, message, {
+                openclawDisplayContent: splitReplyDisplayContent(message.content, "commentary"),
+              });
+            }
             return message;
           }
           const content: AssistantMessage["content"] = [];
@@ -582,7 +592,7 @@ export async function streamAgentResponse(
           source: AssistantMessage,
           delivery?: "prefix" | "progress",
         ) => {
-          let fragment: AssistantMessage =
+          const fragment: AssistantMessage =
             delivery &&
             source.content.some((block) => block.type === "toolCall") &&
             source.content.some((block) => block.type === "text")
@@ -592,16 +602,6 @@ export async function streamAgentResponse(
                   ...(source.stopReason === "stop" ? { endTurn: false } : {}),
                 }
               : source;
-          if (
-            isPendingSplitAnswer(fragment) &&
-            !("display" in fragment) &&
-            !("openclawDisplayContent" in fragment) &&
-            fragment.content.some((block) => block.type === "text")
-          ) {
-            fragment = Object.assign({}, fragment, {
-              openclawDisplayContent: splitReplyDisplayContent(fragment.content, "commentary"),
-            });
-          }
           let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
             const index = await startFragment(message);
@@ -1025,7 +1025,7 @@ export async function streamAgentResponse(
               }
             }
           } else {
-            const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
+            const unfinished = recoveryEnabled && finalMessage.endTurn === false;
             const progress =
               pendingTools ||
               unfinished ||
