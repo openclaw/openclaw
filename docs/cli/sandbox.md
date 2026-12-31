@@ -69,6 +69,8 @@ and shared Docker sandboxes created through TCP or SSH. Select the original Dock
 `--original-docker-daemon` and the runtime name with `--runtime`. Add `--browser` for a browser. OpenClaw checks
 the daemon and the registered container labels and removes the matching container by its ID. If the original
 daemon confirms that the container is gone, the command clears the stale registration. For previous shared
+runtimes, OpenClaw first removes verified orphaned stream containers on that daemon. If a stream still depends
+on the registration, recovery keeps the registration and reports the stream. For previous shared
 runtimes without a recorded daemon, bulk and live recreation leave the registrations in place and direct you
 to the named command.
 

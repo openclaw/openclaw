@@ -175,9 +175,15 @@ export async function waitForSandboxPersistentExecCustody(params: {
 export async function recoverSandboxPersistentExecOrphans(
   selection:
     | SandboxRegistryEntry[]
-    | { target: DockerPersistentExecTarget; containerIds: readonly string[]; signal?: AbortSignal },
+    | {
+        target: DockerPersistentExecTarget;
+        containerIds: readonly string[];
+        env?: NodeJS.ProcessEnv;
+        assertCurrent?: () => void;
+        signal?: AbortSignal;
+      },
 ) {
-  const store = createSandboxPersistentExecStore();
+  const store = createSandboxPersistentExecStore(Array.isArray(selection) ? {} : selection);
   if (Array.isArray(selection)) {
     await recoverOrphanContainers(store, await store.list(), selection);
   } else {

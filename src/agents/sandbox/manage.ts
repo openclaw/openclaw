@@ -11,7 +11,10 @@ import {
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
-import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
+import {
+  SandboxContainerEngineNotFoundError,
+  type SandboxContainerEngineTarget,
+} from "./container-engine.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
 import {
@@ -138,6 +141,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   runtime: RegisteredRuntime;
   database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
   engine: SandboxContainerEngine;
+  target?: SandboxContainerEngineTarget;
   id: string | null;
   bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
@@ -166,6 +170,23 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
   await revalidateGeneration();
   assertCurrent();
+  if (engine.id === "docker" && previousShared(runtime.entry)) {
+    const { retirePreviousSharedStreams } = await import("./shared-workspace-retirement.js");
+    await retirePreviousSharedStreams({
+      runtime,
+      engine,
+      target: params.target,
+      id,
+      database: params.database,
+      assertCurrent: () => {
+        assertCurrent();
+        assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry, params.database);
+      },
+      signal: params.signal ?? new AbortController().signal,
+    });
+    await revalidateGeneration();
+    assertCurrent();
+  }
   await removeSandboxContainerRuntime(engine, runtime.entry.containerName, {
     id,
     assertCurrent,
@@ -239,6 +260,7 @@ async function prepareNativeRecovery(
         assertCurrent: () => context.admission.assertCurrent(),
       },
       engine: generation.engine,
+      target: generation.target,
       id: generation.id,
       bridges:
         current.kind === "browser"

@@ -19,6 +19,7 @@ import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { execContainer } from "./container-engine.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./context.js";
+import { quiesceLocalWorkspace } from "./local-workspace-quiescence.js";
 import { removeSandboxBrowserContainer, removeSandboxContainer } from "./manage.js";
 import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import * as prune from "./prune.js";
@@ -1098,6 +1099,206 @@ it("retains a stream of a registered parent after the database identity changes"
   await prune.runSandboxPrune(() => {}, {});
   expect(await readRegistryEntry(name)).toBeNull();
 });
+
+it.each([
+  "present",
+  "missing",
+  "browser",
+  "cleanup failure",
+  "other registered parent",
+  "workspace settlement",
+] as const)(
+  "retires previous shared stream orphans before releasing original Docker custody (%s)",
+  async (scenario) => {
+    const browser = scenario === "browser";
+    if (browser) {
+      await updateBrowserRegistry({ ...legacy(), cdpPort: 0 });
+    } else {
+      await updateRegistry(legacy());
+    }
+    const store = createSandboxPersistentExecStore();
+    const scope = store.custodyScope;
+    const childId = "b".repeat(64);
+    const attempt = "00000000-0000-4000-8000-000000000001";
+    const childName = `openclaw-stream-${attempt}`;
+    const otherParent = "c".repeat(64);
+    const otherChild = "d".repeat(64);
+    const otherAttempt = "00000000-0000-4000-8000-000000000002";
+    const otherName = "other-registered-shared";
+    const other = scenario === "other registered parent";
+    if (other) {
+      await updateRegistry({ ...legacy(), containerName: otherName });
+      const reservation = await store.reserve(
+        {
+          ownerKey: "cron:fixture:other",
+          sourceIdentity: "other",
+          attemptId: otherAttempt,
+          backendId: "docker",
+          backendTarget: { kind: "docker", endpoint: target.globalArgs[1], daemonId: "original" },
+          containerId: otherParent,
+          containerName: otherName,
+          containerStartedAt: "2026-01-01T00:00:00.000Z",
+        },
+        () => {},
+      );
+      expect(reservation.ok).toBe(true);
+    }
+    const alternate = "unix:///tmp/alternate-shared-test.sock";
+    vi.stubEnv("DOCKER_HOST", browser ? target.globalArgs[1] : alternate);
+    vi.spyOn(localStateOwner, "runWithLocalStateOwner").mockImplementation(async ({ runLocal }) =>
+      runLocal({
+        config,
+        env: process.env,
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      }),
+    );
+    let childRunning = true;
+    let refuseRemoval = scenario === "cleanup failure";
+    listed = scenario !== "missing";
+    const removed: string[] = [];
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      options?.assertCurrent?.();
+      const originalEngine = engine.globalArgs?.[1] === target.globalArgs[1];
+      if (args[0] === "info") {
+        return result(originalEngine ? "original" : "alternate");
+      }
+      if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+        if (!originalEngine) {
+          return result();
+        }
+        const rows = [
+          listed && `${id}\t${name}\t${hash}`,
+          childRunning && `${childId}\t${childName}\tlegacy\t${scope}\t${id}`,
+          other && `${otherParent}\t${otherName}\t${hash}`,
+          other &&
+            `${otherChild}\topenclaw-stream-${otherAttempt}\tlegacy\t${scope}\t${otherParent}`,
+          `${"e".repeat(64)}\tforeign-stream\tlegacy\t${"f".repeat(64)}\t${"0".repeat(64)}`,
+        ];
+        return result(rows.filter(Boolean).join("\n"));
+      }
+      const inspected = args.at(-1);
+      if (
+        scenario === "workspace settlement" &&
+        args[0] === "inspect" &&
+        args[2] === "{{.Id}} {{.State.Running}} {{.State.Paused}}" &&
+        inspected === name
+      ) {
+        return result(`${id} false false`);
+      }
+      if (args[0] === "inspect" && (inspected === childId || inspected === otherChild)) {
+        if (inspected === childId && !childRunning) {
+          return { code: 1, stdout: "", stderr: `No such container: ${childId}` };
+        }
+        const selectedAttempt = inspected === childId ? attempt : otherAttempt;
+        return result(
+          JSON.stringify({
+            Id: inspected,
+            Name: `/openclaw-stream-${selectedAttempt}`,
+            Config: {
+              Labels: {
+                "openclaw.persistentExecAttempt": selectedAttempt,
+                "openclaw.persistentExecParentId": inspected === childId ? id : otherParent,
+                "openclaw.streamStore": scope,
+              },
+            },
+            State: { Status: "running", StartedAt: "2026-01-01T00:00:00.000Z", ExitCode: 0 },
+          }),
+        );
+      }
+      if (args[0] === "rm") {
+        expect(originalEngine).toBe(true);
+        removed.push(inspected!);
+        if (inspected === id) {
+          listed = false;
+        } else if (inspected === childId) {
+          childRunning = refuseRemoval;
+        } else {
+          throw new Error("Unexpected container removal");
+        }
+        return result();
+      }
+      return original(engine, args, options);
+    });
+    const run = async () => {
+      const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+      if (scenario === "workspace settlement") {
+        const custody = await quiesceLocalWorkspace({
+          workspaceDir: root,
+          retained: [],
+          persist: () => {},
+          assertCurrent: () => {},
+        });
+        await custody.retire();
+        return runtime;
+      }
+      await sandboxRecreateCommand(
+        {
+          all: false,
+          browser,
+          force: true,
+          runtime: name,
+          ...(browser ? { originalDockerDaemon: "original" } : {}),
+        },
+        runtime,
+      );
+      return runtime;
+    };
+    if (refuseRemoval) {
+      const failed = await run();
+      expect(failed.exit).toHaveBeenCalledWith(1);
+      expect(failed.error.mock.calls.flat().join("\n")).toContain(childName);
+      expect(removed).toEqual([childId]);
+      expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
+      refuseRemoval = false;
+      removed.length = 0;
+    }
+    const runtime = await run();
+    expect(runtime.error.mock.calls).toEqual([]);
+    expect(runtime.exit).not.toHaveBeenCalledWith(1);
+    expect(removed).toEqual(scenario === "missing" ? [childId] : [childId, id]);
+    expect(childRunning).toBe(false);
+    if (browser) {
+      expect((await readBrowserRegistry()).entries).toEqual([]);
+    } else {
+      expect(await readRegistryEntry(name)).toBeNull();
+    }
+    if (other) {
+      expect(await readRegistryEntry(otherName)).toMatchObject({ containerName: otherName });
+      expect(await store.list()).toHaveLength(1);
+    } else {
+      vi.stubEnv("DOCKER_HOST", alternate);
+      await expect(prepare()).resolves.toBeDefined();
+    }
+  },
+);
+
+it.each([false, true])(
+  "lists every known unpinned runtime through one recovery notice (other failure %s)",
+  async (otherFailure) => {
+    await updateRegistry({ ...legacy(), backendTarget: undefined });
+    await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
+    if (otherFailure) {
+      await updateRegistry({
+        ...legacy(),
+        containerName: "previous-podman",
+        backendId: "podman",
+        backendTarget: undefined,
+      });
+    }
+    const detail =
+      /openclaw sandbox recreate --runtime old-shared --original-docker-daemon <id>[\s\S]*openclaw sandbox recreate --runtime old-browser-shared --browser --original-docker-daemon <id>/u;
+    const error = await expectSandboxWorkspaceRecovery(prepare(), detail);
+    if (otherFailure) {
+      expect(error).toMatchObject({
+        administratorError: expect.objectContaining({
+          message: expect.stringContaining("previous-podman"),
+        }),
+      });
+    }
+  },
+);
 
 it("keeps a replacement container and its registration during named recovery", async () => {
   config.timeouts = { "sandbox.engine-command": 60_000, "sandbox.runtime-removal": 180_000 };

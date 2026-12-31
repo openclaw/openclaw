@@ -85,6 +85,34 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
   );
 }
 
+function unpinnedDockerRecovery(runtimes: Runtime[], other?: { error: unknown }): Error {
+  const commands = runtimes.map(
+    ({ kind, entry }) =>
+      `openclaw sandbox recreate --runtime ${entry.containerName}${kind === "browser" ? " --browser" : ""} --original-docker-daemon <id>`,
+  );
+  const detail = other
+    ? `\nAdditional recovery is required. ${other.error instanceof Error ? other.error.message : String(other.error)}`
+    : "";
+  return new Error(
+    `Shared sandbox recovery is required. Stop the Gateway. For each listed runtime, select its original Docker daemon, confirm its ID with docker info --format '{{.ID}}', verify that the runtime belongs to this installation, and save any files you need. Run the matching commands below.\n• ${commands.join("\n• ")}${detail}`,
+    other && { cause: other.error },
+  );
+}
+
+async function currentStreamScope(env?: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const context = captureOpenClawStateWorkerContext({ env });
+  return context.admission.identity.key.startsWith("file:")
+    ? (await import("./persistent-exec-store.js")).createSandboxPersistentExecStore({ env })
+        .custodyScope
+    : undefined;
+}
+
+function unresolvedStream(runtime: Runtime, child: { name: string; id: string }): Error {
+  return new Error(
+    `Previous shared sandbox ${child.name} (${child.id}) still depends on this registration. Retire it through its original Gateway or engine before recreating ${runtime.entry.containerName}.`,
+  );
+}
+
 function missingLocalPodman(runtime: Runtime): Error {
   return recovery(
     runtime,
@@ -275,21 +303,104 @@ export async function captureSandboxRecoveryGeneration(
       (candidate) => !candidate.current && candidate.streamParent === row.id,
     );
     if (children.length) {
-      const context = captureOpenClawStateWorkerContext();
-      const scope = context.admission.identity.key.startsWith("file:")
-        ? (await import("./persistent-exec-store.js")).createSandboxPersistentExecStore()
-            .custodyScope
-        : undefined;
+      const scope = await currentStreamScope();
       const unresolved = children.find((child) => !scope || child.streamStore !== scope);
       if (unresolved) {
-        throw new Error(
-          `Previous shared sandbox ${unresolved.name} (${unresolved.id}) still depends on this registration. Retire it through its original Gateway or engine before recreating ${runtime.entry.containerName}.`,
-        );
+        throw unresolvedStream(runtime, unresolved);
       }
     }
   }
   assertCurrent();
-  return { engine: selected.engine, id: row?.id ?? null, validate };
+  return { ...selected, id: row?.id ?? null, validate };
+}
+
+export async function retirePreviousSharedStreams(params: {
+  runtime: Runtime;
+  engine: SandboxContainerEngine;
+  target?: SandboxContainerEngineTarget;
+  id: string | null;
+  database: { path: string; env: NodeJS.ProcessEnv };
+  assertCurrent: () => void;
+  signal: AbortSignal;
+}): Promise<void> {
+  const { runtime, engine, id, database, assertCurrent, signal } = params;
+  const target =
+    params.target ?? (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
+  if (!target) {
+    throw recovery(
+      runtime,
+      new Error("Confirm the original daemon's ID from docker info --format '{{.ID}}'."),
+    );
+  }
+  const selected = { engine, target };
+  const inventory = async () => {
+    await validateEngine(selected, signal);
+    const rows = await listSandboxScope(selected, signal);
+    assertCurrent();
+    return rows;
+  };
+  let rows = await inventory();
+  const linked = (row: (typeof rows)[number]) =>
+    runtime.kind === "container" && id !== null && row.streamParent === id;
+  if (!rows.some((row) => !row.current && (linked(row) || row.streamStore))) {
+    return;
+  }
+  const scope = await currentStreamScope(database.env);
+  const owns = (row: (typeof rows)[number]) => scope !== undefined && row.streamStore === scope;
+  const foreign = rows.find((row) => !row.current && linked(row) && !owns(row));
+  if (foreign) {
+    throw unresolvedStream(runtime, foreign);
+  }
+  const owned = rows.filter((row) => !row.current && owns(row));
+  const first = owned[0];
+  if (!first) {
+    return;
+  }
+  if (target.globalArgs[0] !== "--host" || !target.globalArgs[1]?.startsWith("unix:///")) {
+    throw unresolvedStream(runtime, first);
+  }
+  const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
+  try {
+    await recoverSandboxPersistentExecOrphans({
+      target: dockerPersistentTargetFromEngineTarget(target),
+      containerIds: owned.map((row) => row.id),
+      env: database.env,
+      assertCurrent,
+      signal,
+    });
+  } catch (error) {
+    assertCurrent();
+    const names = owned.map((row) => `${row.name} (${row.id})`).join(", ");
+    throw new Error(
+      `Could not retire all previous shared streams (${names}). Retire the remaining streams through their original Gateway or engine before recreating ${runtime.entry.containerName}. ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  rows = await inventory();
+  const remaining = rows.filter((row) => !row.current && (owns(row) || linked(row)));
+  if (!remaining.length) {
+    return;
+  }
+  const { entries } = await readRegistry(database);
+  assertCurrent();
+  for (const child of remaining) {
+    const parent = rows.find((row) => !row.current && row.id === child.streamParent);
+    if (
+      linked(child) ||
+      !parent?.configHash ||
+      !entries.some(
+        (entry) =>
+          entry.sessionKey === "shared" &&
+          (entry.backendId ?? "docker") === "docker" &&
+          entry.backendTarget?.key === target.key &&
+          entry.containerName === parent.name &&
+          entry.configHash === parent.configHash &&
+          (runtime.kind !== "container" || entry.containerName !== runtime.entry.containerName),
+      )
+    ) {
+      throw unresolvedStream(runtime, child);
+    }
+  }
 }
 
 async function retentionPolicy(engine: SandboxContainerEngine, id: string, signal: AbortSignal) {
@@ -644,10 +755,8 @@ export async function retireLegacySharedSandboxes(
       isDocker &&
       listed.some(
         ({ current, streamStore }) => !current && /^[a-f0-9]{64}$/u.test(streamStore ?? ""),
-      ) &&
-      captureOpenClawStateWorkerContext().admission.identity.key.startsWith("file:")
-        ? (await import("./persistent-exec-store.js")).createSandboxPersistentExecStore()
-            .custodyScope
+      )
+        ? await currentStreamScope()
         : undefined;
     const matchesStreamStore = (row: (typeof listed)[number]) =>
       streamScope !== undefined && row.streamStore === streamScope;
@@ -672,6 +781,7 @@ export async function retireLegacySharedSandboxes(
         await recoverSandboxPersistentExecOrphans({
           target: dockerPersistentTargetFromEngineTarget(selected.target),
           containerIds: streams.map(({ id }) => id),
+          assertCurrent,
           signal,
         });
       } catch (error) {
@@ -729,16 +839,11 @@ export async function retireLegacySharedSandboxes(
     }
   }
   assertCurrent();
+  if (unpinned.length) {
+    throw new SandboxWorkspaceRecoveryError(unpinnedDockerRecovery(unpinned, failure));
+  }
   if (failure) {
     throw new SandboxWorkspaceRecoveryError(failure.error);
-  }
-  if (unpinned[0]) {
-    throw new SandboxWorkspaceRecoveryError(
-      recovery(
-        unpinned[0],
-        new Error("Confirm the original daemon's ID from docker info --format '{{.ID}}'."),
-      ),
-    );
   }
   return (
     scopedFailure && {

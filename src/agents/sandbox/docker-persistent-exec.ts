@@ -189,6 +189,7 @@ export async function stopDockerPersistentExec(
       assertChildIdentity(child, identity);
       await execContainer(engine, ["rm", "--force", "--volumes", child.receipt.containerId], {
         allowFailure: true,
+        assertCurrent,
         signal,
       });
       const after = await inspectChild(engine, identity.target, child.receipt.containerId, signal);

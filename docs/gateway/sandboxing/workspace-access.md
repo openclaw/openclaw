@@ -68,7 +68,7 @@ upgrading.
 
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
 wait for recovery. Chat replies ask for administrator help, including when verbose output is on.
-An administrator can see the runtime name and recovery instructions in the Gateway log or in
+An administrator can see the runtime names and recovery instructions in the Gateway log or in
 **Files** or **Changes** when the view needs the affected workspace. OpenClaw
 continues stopping other previous shared runtimes whose ownership it can verify. It
 retains shared Docker and Podman runtimes until the check succeeds. Their registrations can identify
@@ -78,11 +78,12 @@ pruning while the Gateway waits for recovery or active shared work.
 Previous shared browsers and Docker sandboxes with no recorded daemon require named recovery,
 even when the Docker connection is unchanged. This includes shared browsers from 2026.12.23 and
 shared Docker sandboxes created through TCP or SSH. Stop the Gateway, select the original Docker
-connection, and verify the daemon's ID with `docker info --format '{{.ID}}'`. Run
+connection for each runtime, and verify the daemon's ID with `docker info --format '{{.ID}}'`. The
+recovery notice lists all known runtimes that need this confirmation. For each one, run
 `openclaw sandbox recreate --runtime <name> --original-docker-daemon <id>`, adding `--browser`
 for a browser. The named command also requires the daemon ID for current shared browsers and
 Docker sandboxes without a recorded daemon. Save any needed files from the runtime before
-recreating it.
+recreating it. You can run all the listed commands before restarting the Gateway.
 
 If several Gateways share an engine, give each one distinct Docker and browser container prefixes
 and nonoverlapping workspace roots. Retire any unregistered shared sandboxes through their original
