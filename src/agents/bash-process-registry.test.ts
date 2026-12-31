@@ -315,6 +315,7 @@ it("only persists finished sessions when backgrounded", () => {
 });
 
 it("evicts older results from a busy session before another session's only result", () => {
+  vi.useFakeTimers();
   for (let index = 0; index < 53; index += 1) {
     finishOutput(`finished-${index}`, 100, `output-${index}`);
   }
@@ -327,12 +328,19 @@ it("evicts older results from a busy session before another session's only resul
 
   const quiet = finishOutput("quiet", 5_000, "x".repeat(5_000), "quiet");
   markExitNoticeAdopted(quiet);
+  vi.advanceTimersByTime(1_000);
   for (let index = 0; index < 50; index += 1) {
     finishOutput(`new-${index}`, 100, "busy");
   }
   expect(listFinishedSessions()).toHaveLength(50);
   expect(getFinishedSession("quiet")?.aggregated).toHaveLength(5_000);
   expect(getFinishedSession("new-0")).toBeUndefined();
+  expect(getFinishedSession("new-1")?.aggregated).toBe("busy");
+
+  vi.setSystemTime(quiet.expiresAt!);
+  finishOutput("new-50", 100, "busy");
+  expect(getFinishedSession("quiet")).toBeUndefined();
+  expect(listFinishedSessions()).toHaveLength(50);
   expect(getFinishedSession("new-1")?.aggregated).toBe("busy");
 });
 

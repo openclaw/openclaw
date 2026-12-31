@@ -1038,6 +1038,7 @@ function overFinishedBudget(): boolean {
 }
 
 function pruneFinishedSessions(): void {
+  scheduleSweeper();
   if (overFinishedBudget()) {
     const scopeDepth = new Map<string, number>();
     const sessions = [...finishedSessions.values()];
@@ -1064,7 +1065,6 @@ function pruneFinishedSessions(): void {
       deleteFinishedSession(id);
     }
   }
-  scheduleSweeper();
 }
 
 function owesExitNotice(session: ProcessSession): boolean {
