@@ -3,6 +3,7 @@ import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "v
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
@@ -543,6 +544,36 @@ it.each(["stopped", "dismissed"] as const)(
     ).toEqual({ run_id: `${retirement}-attempt-1`, state: "cancelled" });
   },
 );
+
+it.each([
+  { stopReason: "restart", recovers: true },
+  { stopReason: "rpc", recovers: false },
+])("recovers a waiting input after a $stopReason stop: $recovers", async (testCase) => {
+  const runId = `waiting-${testCase.stopReason}`;
+  const waiting = await stage(runId, { trackCompletion: true });
+  const row = database()
+    .db.prepare(
+      "SELECT input_id, request_hash, message_json FROM session_pending_inputs WHERE input_id = ?",
+    )
+    .get(waiting.inputId) as { input_id: string; request_hash: string; message_json: string };
+  await waiting.completeAsync!(
+    buildAgentRunTerminalOutcome({ status: "error", stopReason: testCase.stopReason }),
+  );
+  waiting.relinquish();
+  rotateAgentEventLifecycleGeneration();
+
+  const recovered = await stage(runId, { trackCompletion: true, recoverQueuedInput: row });
+
+  expect(recovered?.inputId).toBe(testCase.recovers ? waiting.inputId : undefined);
+  if (recovered) {
+    await promote(recovered);
+    expect(await readTranscript()).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({ content: "Continue the task" }),
+      }),
+    );
+  }
+});
 
 it("moves transcript custody only after an authorized relocation commits", async () => {
   const receipt = await stage("relocation");

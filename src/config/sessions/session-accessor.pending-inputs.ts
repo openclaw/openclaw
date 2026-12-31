@@ -491,7 +491,7 @@ async function stagePreparedPendingInput(
         existing.request_hash !== recovery.request_hash ||
         existing.message_json !== recovery.message_json ||
         existing.consumed_event_id != null ||
-        previous ||
+        (previous && isFinalInputCompletion(previous.outcome)) ||
         committed)
     ) {
       return undefined;
