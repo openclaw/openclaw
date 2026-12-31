@@ -62,6 +62,21 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:openai" } },
   ],
   [
+    "OPENAI_GPT6_ASTRA",
+    "extensions/openai/model-profiles/gpt-6-astra.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
+  ],
+  [
+    "OPENAI_GPT6_SOL",
+    "extensions/openai/model-profiles/gpt-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+  ],
+  [
+    "OPENAI_GPT56_SOL",
+    "extensions/openai/model-profiles/gpt-5-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-5-6-sol" } },
+  ],
+  [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
     {
@@ -1243,8 +1258,25 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+const inheritedChatParents = new Map([
+  ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
+  ["OPENAI_GPT6_SOL", "openclaw/openai"],
+  ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+]);
+
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
 function checkHostChatSource(profile, exportStem) {
+  const inheritedParent = inheritedChatParents.get(exportStem);
+  if (inheritedParent) {
+    if (
+      profile.extends !== inheritedParent ||
+      profile.requiredOwners?.length ||
+      !isDeepStrictEqual(profile.spec, {})
+    ) {
+      throw new Error(`Invalid inheritance-only chat profile: ${profile.metadata.name}`);
+    }
+    return;
+  }
   const behavior = profile.spec.common?.behavior;
   const defaults = behavior?.chat?.defaults;
   const prompt = behavior?.chat?.prompt;

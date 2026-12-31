@@ -291,7 +291,7 @@ it("moves only the column and its working indicators while a reply grows", async
   expect(moving.replacement).toBe(moving.column);
 });
 
-it.each(["", "No matches"])("keeps a short chat in place after growth %s", async (notice) => {
+it.each(["", "No matches"])("keeps a short chat steady as it grows %s", async (notice) => {
   const { host, row, text, resized, top } = await mountWorkingRun();
   if (notice) {
     const status = document.createElement("div");
@@ -303,11 +303,11 @@ it.each(["", "No matches"])("keeps a short chat in place after growth %s", async
   await host.updateComplete;
   await settleFrames();
   const initial = top(text);
-  const slides = resized(() => row.closest(".chat-thread-inner")!.getAnimations());
+  const firstPaint = resized(() => top(text));
   text.style.height = "120px";
-  const started = await slides;
-  expect(started).not.toHaveLength(0);
-  await Promise.all(started.map((slide) => slide.finished));
+  expect(await firstPaint).toBeCloseTo(initial, 0);
+  const slides = row.closest(".chat-thread-inner")!.getAnimations();
+  await Promise.all(slides.map((slide) => slide.finished));
   await settleFrames();
   expect(top(text)).toBeCloseTo(initial, 0);
 });

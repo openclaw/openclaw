@@ -18,6 +18,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { runMemoryIndex } from "../cli-index-search.runtime.js";
 import { runMemoryStatus } from "../cli-status.runtime.js";
+import { searchMemoryForCli } from "../memory-search-operation.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -526,6 +527,94 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       try {
         expect((await manager.search("alpha")).map((result) => result.path)).toEqual([
           "memory/2026-01-12.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "indexes the readable notes of an added folder with an unreadable subfolder",
+  async () => {
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(fixture.createConfig(settings));
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({ ...settings, extraPaths: [shared] }),
+        "cli",
+      );
+      try {
+        await manager.sync({ reason: "cli" });
+        const dbPath = manager.status().dbPath;
+        if (!dbPath) {
+          throw new Error("fixture database path is missing");
+        }
+        expect(
+          withDatabase(dbPath, (db) =>
+            db
+              .prepare(
+                "SELECT path FROM memory_index_sources WHERE source = 'memory' ORDER BY path",
+              )
+              .all()
+              .map((row) => row.path),
+          ),
+        ).toEqual(["memory/2026-01-12.md", "shared/entry.md"]);
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "keeps indexed notes of a subfolder that becomes unreadable while indexing its readable siblings",
+  async () => {
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(locked, "entry.md"), "Alpha locked note.");
+    const cfg = fixture.createConfig({
+      multimodal: stableMultimodal,
+      vectorEnabled: false,
+      extraPaths: [shared],
+    });
+    await publishIndex(cfg);
+    await fs.chmod(locked, 0o000);
+    try {
+      await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+      const manager = await fixture.getFreshManager(cfg, "cli");
+      try {
+        await manager.sync({ reason: "cli" });
+        expect(
+          (await searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" })).warning,
+        ).toContain('memory folder "shared/locked" (EACCES) cannot be read');
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+          "shared/locked/entry.md",
+        ]);
+        await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
+          'memory folder "shared/locked" cannot be read (EACCES) and has indexed notes such as shared/locked/entry.md',
+        );
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+          "shared/locked/entry.md",
         ]);
       } finally {
         await closeManager(manager);

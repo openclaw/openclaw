@@ -255,6 +255,19 @@ describe("Claude native stdio boundary", () => {
       gate.resolve();
     }
   });
+  it.each(["recover", "down"])("checks MCP before sending the opening input: %s", async (mode) => {
+    const context = await createContext(`startup-mcp-${mode}`);
+    const run = collect(context, { args: [...context.args, "--mcp-config", "fixture.json"] });
+    if (mode === "recover") {
+      expect(resultDetail(await run).user).toBe(INPUT);
+      expect(await readFixture(context, "mcp.inputs")).toBe("2");
+    } else {
+      await expect(run).rejects.toThrow("after two attempts (status failed)");
+      await expect(readFixture(context, "mcp.inputs")).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await readFixture(context, "mcp.starts")).toBe("2");
+  });
+
   it.each(["failed", "pending"])("retires %s OpenClaw MCP startup", async (status) => {
     const context = await createContext();
     context.env.CLAUDE_FIXTURE_MCP_SERVERS = JSON.stringify([{ name: "openclaw", status }]);

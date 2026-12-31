@@ -2258,11 +2258,7 @@ describe("ci workflow guards", () => {
       expect(
         evaluateWorkflowExpression(workflow.jobs["ios-build"].strategy.matrix.phase, context),
       ).toEqual(release ? ["smoke"] : ["tests"]);
-      for (const name of [
-        "Test Watch RTC engine",
-        "Run focused iOS voice cleanup simulator tests",
-        "Run focused iOS lifecycle simulator tests",
-      ]) {
+      for (const name of ["Test Watch RTC engine", "Run focused iOS lifecycle simulator tests"]) {
         const step = workflow.jobs["ios-build"].steps.find(
           (candidate: WorkflowStep) => candidate.name === name,
         );
@@ -2302,52 +2298,39 @@ describe("ci workflow guards", () => {
         'import { appendFileSync } from "node:fs"; appendFileSync(process.env.RESTART_COMMANDS, JSON.stringify(process.argv.slice(2)) + "\\n");',
       ]);
       const job = readCiWorkflow().jobs["ios-build"];
-      for (const name of [
-        "Run focused iOS voice cleanup simulator tests",
-        "Run focused iOS lifecycle simulator tests",
-      ]) {
-        const step = job.steps.find((candidate: WorkflowStep) => candidate.name === name);
-        const commandFile = path.join(root, "commands.jsonl");
-        writeFileSync(commandFile, "");
-        const restartFile = path.join(root, "restart-commands.jsonl");
-        writeFileSync(restartFile, "");
-        const result = runWorkflowShellScript(step.run, {
-          cwd: root,
-          env: {
-            ...process.env,
-            PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-            COMMANDS: commandFile,
-            RESTART_COMMANDS: restartFile,
-            IOS_CI_PHASE: "tests",
-            IOS_MAIN_TIER: "true",
-            IOS_FROZEN_TARGET: "false",
-            HISTORICAL_TARGET: "false",
-            IOS_SIMULATOR_ID: "fixture-phone",
-          },
-        });
-        expect(result.status, result.stderr).toBe(0);
-        const restarts = readFileSync(restartFile, "utf8")
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as string[]);
-        expect(restarts).toEqual(
-          name.includes("lifecycle")
-            ? [["scripts/ios-access-restart-proof.py", "fixture-phone"]]
-            : [],
-        );
-        const main = readFileSync(commandFile, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as string[]);
-        expect(main[0]).toContain("never");
-        expect(main).toHaveLength(1);
-        expect(
-          expectDefined(main[0], "main-tier unit command").some((arg) =>
-            arg.startsWith("-only-testing:"),
-          ),
-        ).toBe(true);
-      }
+      const step = requiredWorkflowStep(job.steps, "Run focused iOS lifecycle simulator tests");
+      const commandFile = path.join(root, "commands.jsonl");
+      writeFileSync(commandFile, "");
+      const restartFile = path.join(root, "restart-commands.jsonl");
+      writeFileSync(restartFile, "");
+      const result = runWorkflowShellScript(step.run, {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          COMMANDS: commandFile,
+          RESTART_COMMANDS: restartFile,
+          IOS_CI_PHASE: "tests",
+          IOS_MAIN_TIER: "true",
+          IOS_FROZEN_TARGET: "false",
+          HISTORICAL_TARGET: "false",
+          IOS_SIMULATOR_ID: "fixture-phone",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const restarts = readFileSync(restartFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[]);
+      expect(restarts).toEqual([["scripts/ios-access-restart-proof.py", "fixture-phone"]]);
+      const main = readFileSync(commandFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(main[0]).toContain("never");
+      expect(main).toHaveLength(1);
+      expect(main[0]).toContain("-only-testing:OpenClawTests");
     },
   );
 
@@ -2419,7 +2402,6 @@ describe("ci workflow guards", () => {
               "Configure iOS build and report simulator selection",
               "Prepare iOS simulator",
               "Build iOS app",
-              "Run focused iOS voice cleanup simulator tests",
               "Run focused iOS lifecycle simulator tests",
             ],
           };
