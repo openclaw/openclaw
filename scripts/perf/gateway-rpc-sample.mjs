@@ -214,12 +214,16 @@ async function clientRun(root, probe) {
     }
     assert.equal(await send(), "ready");
     const { GatewayClient } = await import("../../src/gateway/client.ts");
+    const { readBuildIdFromBuildInfoForModuleUrl } = await import("../../src/version.ts");
     const ready = Promise.withResolvers();
     client = new GatewayClient({
       url: "ws://127.0.0.1:" + port,
       origin: "http://127.0.0.1:" + port,
       token,
       clientName: "openclaw-control-ui",
+      clientBuildId: probe.built
+        ? (readBuildIdFromBuildInfoForModuleUrl(pathToFileURL("dist/entry.js").href) ?? undefined)
+        : undefined,
       mode: "webchat",
       platform: "web",
       scopes: ["operator.admin"],
