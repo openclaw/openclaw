@@ -8,7 +8,9 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { CronService } from "../cron/service.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
+import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
 import {
   bindLegacyPluginSdkResourceHost,
@@ -28,7 +30,12 @@ import { operatorRefusalText, readOperatorRefusalCause } from "./operator-refusa
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { buildGatewayCronService } from "./server-cron.js";
 
-const observed = vi.hoisted(() => ({ checks: 0, alerts: [] as string[] }));
+const observed = vi.hoisted(() => ({
+  checks: 0,
+  starts: 0,
+  connected: true,
+  alerts: [] as string[],
+}));
 const sandbox = vi.hoisted(() => ({
   resolve:
     vi.fn<
@@ -87,6 +94,21 @@ vi.mock("./cron-owner-admission.js", async (importOriginal) => {
   };
 });
 
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./cron-stream-source-authority.js")>();
+  return {
+    ...original,
+    prepareCronStreamSourceAuthority: (
+      params: Parameters<typeof original.prepareCronStreamSourceAuthority>[0],
+    ) => {
+      observed.starts += 1;
+      return original.prepareCronStreamSourceAuthority(
+        observed.connected ? params : { ...params, resolveGatewayContext: () => undefined },
+      );
+    },
+  };
+});
+
 vi.mock("./server-cron-notifications.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./server-cron-notifications.js")>();
   return {
@@ -102,6 +124,8 @@ vi.mock("./server-cron-notifications.js", async (importOriginal) => {
 
 afterEach(() => {
   observed.checks = 0;
+  observed.starts = 0;
+  observed.connected = true;
   observed.alerts.length = 0;
   sandbox.resolve.mockReset();
   sandbox.started.mockReset();
@@ -159,7 +183,9 @@ async function withAutomations(
     broadcast: ReturnType<typeof vi.fn>;
     read: (id: string) => Promise<CronStoredJob>;
     now: () => number;
-    restart: (whileDown: () => void) => Promise<void>;
+    restart: (whileDown: () => unknown) => Promise<void>;
+    reconcile: () => Promise<void>;
+    saveStopped: (id: string, streamError: string) => Promise<void>;
     pass: (steps: number) => Promise<void>;
     until: (check: () => unknown) => Promise<void>;
   }) => Promise<void>,
@@ -300,10 +326,35 @@ async function withAutomations(
           now: () => scheduler.now(),
           restart: async (whileDown) => {
             await close();
-            whileDown();
+            await whileDown();
             service = open();
             ({ cron } = service);
             await cron.start();
+          },
+          reconcile: () => service.reconcileStreamWatchers(),
+          saveStopped: async (id, streamError) => {
+            const { schedule, state: saved } = expectDefined(
+              await cron.readJob(id),
+              "saved stream",
+            );
+            if (schedule.kind !== "stream" || !(cron instanceof CronService)) {
+              throw new Error("expected a stream in the real service");
+            }
+            const source = {
+              scheduleKey: cronStreamScheduleKey(schedule),
+              identity: expectDefined(saved.streamSourceIdentity, "source identity"),
+            };
+            await cron.recordExternalFailure(
+              id,
+              streamError,
+              { streamStatus: "error", streamError, streamRestartExhausted: true },
+              source,
+            );
+            await cron.updateExternalState(id, source.scheduleKey, source.identity, {
+              lastFailureAlertAtMs: scheduler.now() - 48 * 60 * 60_000,
+            });
+            observed.alerts.length = 0;
+            observed.starts = 0;
           },
           pass: async (steps) => {
             for (let count = 0; count < steps; count += 1) {
@@ -477,6 +528,173 @@ it.each(["watched command", "stream"] as const)(
       });
       expect(observed.alerts).toHaveLength(1);
     });
+  },
+);
+
+const ownerStops = [
+  "This automation stopped because its owner can no longer run it. Restore the owner's access, then turn it off and on again. If they’ve left, an administrator can take it over on the Automations page.",
+  "The operator authority that authorized this stream is no longer current; re-enable it from an authenticated turn.",
+];
+
+const withStoppedStream = (
+  run: (
+    fixture: Parameters<Parameters<typeof withAutomations>[0]>[0] & { id: string },
+  ) => Promise<void>,
+) =>
+  withAutomations(async (fixture) => {
+    const { add, marker, read, until } = fixture;
+    const id = await add(definition("stream", marker));
+    await until(async () => expect((await read(id)).state.streamStatus).toBe("running"));
+    await until(() => expect(existsSync(marker)).toBe(true));
+    await run({ ...fixture, id });
+  });
+
+const expectRunningWithoutFailure = (state: CronStoredJob["state"]) => {
+  expect(state.streamStatus).toBe("running");
+  expect(state.streamRestartExhausted).toBeUndefined();
+  expect(state.streamError).toBeUndefined();
+  expect(state.lastError).toBeUndefined();
+  expect(state.failureAlertIncident).toBeUndefined();
+  expect(state.consecutiveErrors ?? 0).toBe(0);
+};
+
+it.each(ownerStops)(
+  "a stream stopped earlier runs after a restart: %s",
+  { timeout: 60_000 },
+  async (sentence) => {
+    await withStoppedStream(async ({ id, marker, read, restart, saveStopped, until }) => {
+      await restart(async () => {
+        rmSync(marker);
+        await saveStopped(id, sentence);
+      });
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => expectRunningWithoutFailure((await read(id)).state));
+      expect(observed.alerts).toHaveLength(0);
+    });
+  },
+);
+
+it.each(ownerStops.flatMap((sentence) => causes.map((cause) => ({ sentence, cause }))))(
+  "a stream stopped earlier waits during $cause after a restart: $sentence",
+  { timeout: 60_000 },
+  async ({ sentence, cause }) => {
+    await withStoppedStream(
+      async ({ id, marker, allow, read, reconcile, restart, saveStopped, until }) => {
+        await restart(async () => {
+          rmSync(marker);
+          await saveStopped(id, sentence);
+          allow(cause);
+        });
+        await until(async () => expect(waitingCause(await read(id))).toBe(cause));
+        await reconcile();
+        const checks = observed.checks;
+        await until(() => expect(observed.checks).toBeGreaterThanOrEqual(checks + 3));
+        expect(existsSync(marker)).toBe(false);
+        expect(observed.alerts).toHaveLength(0);
+
+        allow("allowed");
+        await until(() => expect(existsSync(marker)).toBe(true));
+        await until(async () => expectRunningWithoutFailure((await read(id)).state));
+        expect(observed.alerts).toHaveLength(0);
+      },
+    );
+  },
+);
+
+it(
+  "a stream stopped earlier runs once its owner can be checked again",
+  { timeout: 60_000 },
+  async () => {
+    await withStoppedStream(
+      async ({ id, marker, read, reconcile, restart, saveStopped, until }) => {
+        const sentence = expectDefined(ownerStops[0], "saved sentence");
+        await restart(async () => {
+          rmSync(marker);
+          await saveStopped(id, sentence);
+          observed.connected = false;
+        });
+        await until(() => expect(observed.starts).toBeGreaterThanOrEqual(2));
+        await reconcile();
+        expect((await read(id)).state.streamError).toBe(sentence);
+        observed.connected = true;
+        await until(() => expect(existsSync(marker)).toBe(true));
+        await until(async () => expectRunningWithoutFailure((await read(id)).state));
+        expect(observed.alerts).toHaveLength(0);
+      },
+    );
+  },
+);
+
+it.each(ownerStops)(
+  "a stream stopped earlier stays off when a person turned it off: %s",
+  { timeout: 60_000 },
+  async (sentence) => {
+    await withStoppedStream(
+      async ({ id, marker, pass, pause, read, reconcile, restart, saveStopped }) => {
+        await pause(id);
+        await restart(async () => {
+          rmSync(marker);
+          await saveStopped(id, sentence);
+        });
+        await pass(10);
+        await reconcile();
+        expect((await read(id)).enabled).toBe(false);
+        expect(existsSync(marker)).toBe(false);
+        expect(observed.starts).toBe(0);
+        expect(observed.alerts).toHaveLength(0);
+      },
+    );
+  },
+);
+
+it("a stream that kept failing stays stopped after a restart", { timeout: 60_000 }, async () => {
+  await withStoppedStream(async ({ id, marker, pass, read, reconcile, restart, saveStopped }) => {
+    const streamError = "stream source exited (exit, code 1)";
+    await restart(async () => {
+      rmSync(marker);
+      await saveStopped(id, streamError);
+    });
+    await pass(10);
+    await reconcile();
+    expect((await read(id)).state).toMatchObject({ streamError, streamRestartExhausted: true });
+    expect(existsSync(marker)).toBe(false);
+    expect(observed.starts).toBe(0);
+    expect(observed.alerts).toHaveLength(0);
+  });
+});
+
+it.each(ownerStops)(
+  "a stream stopped earlier is tried once per restart when its owner is gone: %s",
+  { timeout: 60_000 },
+  async (sentence) => {
+    await withStoppedStream(
+      async ({ id, ownerId, marker, pass, read, reconcile, restart, saveStopped }) => {
+        await restart(async () => {
+          rmSync(marker);
+          await saveStopped(id, sentence);
+          runOpenClawStateWriteTransaction(({ db }) => {
+            db.prepare("DELETE FROM user_profiles WHERE id = ?").run(ownerId);
+            publishUserProfilesChange(db, ownerId);
+          });
+        });
+        for (const restarts of [1, 2]) {
+          await pass(10);
+          await reconcile();
+          await reconcile();
+          expect(observed.starts).toBe(restarts);
+          expect((await read(id)).state).toMatchObject({
+            streamStatus: "error",
+            streamError: ownerStops[0],
+            streamRestartExhausted: true,
+          });
+          expect(existsSync(marker)).toBe(false);
+          expect(observed.alerts).toHaveLength(0);
+          if (restarts === 1) {
+            await restart(() => undefined);
+          }
+        }
+      },
+    );
   },
 );
 
