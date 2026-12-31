@@ -247,14 +247,20 @@ The service is a Scheduled Task named `OpenClaw Gateway`, or `OpenClaw Gateway (
 
   <Tab title="Linux (system service)">
 
-For a shared or always-on host, save the user unit example as `/etc/systemd/system/openclaw-gateway[-<profile>].service`. For a root-owned global npm install, find the paths with the system Node and npm:
+For a shared or always-on host, save the user unit example as `/etc/systemd/system/openclaw-gateway[-<profile>].service`. For a root-owned global npm install, run this in the same root login environment used for installation, not your personal Node or npm environment. If you installed with `--prefix`, first set `export npm_config_prefix=/your/install/prefix` to that same prefix.
 
 ```bash
-node -p 'process.execPath'
-printf '%s\n' "$(npm root -g)/openclaw/openclaw.mjs"
+sh -ec '
+  [ "$(id -u)" = 0 ] || { echo "Use the root installation environment" >&2; exit 1; }
+  modules=$(npm root -g)
+  entry="$modules/openclaw/openclaw.mjs"
+  [ -f "$entry" ] || { echo "Missing $entry; check the npm prefix" >&2; exit 1; }
+  node -p "process.execPath"
+  echo "$entry"
+'
 ```
 
-In `[Service]`, add the account that owns the OpenClaw state and **replace** the user example's `ExecStart=`. Use the two absolute paths above, for example:
+Only continue if both paths print. In `[Service]`, add the account that owns the OpenClaw state and **replace** the user example's `ExecStart=`. Use the two absolute paths above, for example:
 
 ```ini
 [Service]
