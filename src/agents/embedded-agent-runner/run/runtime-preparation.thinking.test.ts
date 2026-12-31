@@ -347,6 +347,8 @@ describe("selected route thinking metadata at runtime preparation", () => {
                 name: "Copilot fixture",
                 reasoning: true,
                 input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                maxTokens: 8_192,
                 compat: { supportedReasoningEfforts: configuredEfforts },
               },
             ],
@@ -526,10 +528,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
               const model = attempt.effectiveModel;
               const selectedKey = await resolveEmbeddedAgentApiKey({
                 provider: model.provider,
-                resolvedApiKey: resolveAttemptDispatchApiKey({
-                  apiKeyInfo: attempt.apiKeyInfo,
-                  runtimeAuthState: attempt.runtimeAuthState,
-                }),
+                resolvedApiKey: resolveAttemptDispatchApiKey(attempt),
                 authStorage: runtime.authStorage,
               });
               const thinking = prepareEmbeddedThinking(
@@ -538,20 +537,22 @@ describe("selected route thinking metadata at runtime preparation", () => {
               );
               return runWithAiTransportHost(
                 { ...getAiTransportHost(), buildModelFetch: () => fetchLoopback },
-                () =>
-                  stream(
-                    model,
-                    {
-                      messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }],
-                    },
-                    {
-                      apiKey: selectedKey,
-                      transport: "sse",
-                      reasoning: resolveAgentReasoningOption(
-                        model,
-                        thinking.agentCoreThinkingLevel,
-                      ),
-                    },
+                async () =>
+                  (
+                    await stream(
+                      model,
+                      {
+                        messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }],
+                      },
+                      {
+                        apiKey: selectedKey,
+                        transport: "sse",
+                        reasoning: resolveAgentReasoningOption(
+                          model,
+                          thinking.agentCoreThinkingLevel,
+                        ),
+                      },
+                    )
                   ).result(),
               );
             };
@@ -579,7 +580,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
                       attempt: fixture.normalizedAttempt.attempt,
                       activeErrorContext: fixture.normalizedAttempt.activeErrorContext,
                       sessionIdUsed: runId,
-                      resolveReplayInvalidForAttempt: () => undefined,
+                      resolveReplayInvalidForAttempt: () => false,
                       setTerminalLifecycleMeta: () => {},
                     },
                     terminal: {
@@ -614,14 +615,18 @@ describe("selected route thinking metadata at runtime preparation", () => {
                 authorization: "Bearer fixture-token",
               })),
             );
-            if (offered === "medium" && caller === "prompt") {
-              expect(decision.error).toBe(sdkError);
-            } else {
+            if (offered === "low") {
               expect(decision.error).toBeUndefined();
-              expect(decision.outcome?.action).toBe(offered === "low" ? "retry" : "proceed");
-              if (offered === "low") {
-                expect(decision.outcome?.thinkLevel).toBe("low");
-              }
+              expect(decision.outcome).toMatchObject({ action: "retry", thinkLevel: "low" });
+              expect(runtime.snapshot().thinkLevel).toBe("low");
+            } else {
+              expect(decision.outcome).toBeUndefined();
+              expect(runtime.snapshot().thinkLevel).toBe("off");
+              expect(decision.error).toMatchObject(
+                caller === "assistant"
+                  ? { status: 400, reason: "format", rawError: expect.stringContaining("medium") }
+                  : { status: 400, message: expect.stringContaining("medium") },
+              );
             }
           } finally {
             runtime.stopRuntimeAuthRefreshTimer();
