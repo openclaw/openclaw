@@ -263,6 +263,19 @@ it("ends with the completed answer, shown once, when only a tool follows it", as
   });
 });
 
+it("keeps an answer above a tool that is first reported when it is done", async () => {
+  await runTurn(async ({ send }) => {
+    await send(say("LOOKING"), tool("t1", "completed"), say("ANSWER"));
+  });
+  expect(await savedRows()).toEqual([
+    "user:PROMPT",
+    "assistant:LOOKING",
+    "call:t1",
+    "result:t1",
+    "assistant:ANSWER",
+  ]);
+});
+
 it("keeps finished work when the turn is stopped", async () => {
   const stop = new AbortController();
   const result = await runTurn(

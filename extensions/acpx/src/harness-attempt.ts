@@ -2086,7 +2086,7 @@ export async function runAcpHarnessAttempt(params: {
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
-          if (event.tag !== "tool_call_update") {
+          if (event.tag !== "tool_call_update" || toolCalls.isNew(event.toolCallId)) {
             await saveText();
           }
           const commentary = settledText().trim();

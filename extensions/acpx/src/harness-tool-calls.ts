@@ -154,6 +154,7 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
+    isNew: (toolCallId: string | undefined) => Boolean(toolCallId && !calls.has(toolCallId)),
     async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
         return;
