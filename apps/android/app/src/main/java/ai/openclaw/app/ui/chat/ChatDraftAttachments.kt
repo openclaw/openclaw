@@ -193,7 +193,7 @@ private fun PhotoTile(
       Image(image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     } else if (waiting != null) {
       Image(waiting, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    } else {
+    } else if (ready) {
       Icon(
         ImageVector.vectorResource(if (video) R.drawable.ic_symbol_videocam else R.drawable.ic_symbol_photo),
         contentDescription = null,
@@ -265,7 +265,7 @@ private fun FileTile(
         else -> Icon(ImageVector.vectorResource(attachment.symbol), contentDescription = null, modifier = Modifier.size(26.dp), tint = ClawTheme.colors.textMuted)
       }
     }
-    Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.weight(1f, fill = false)) {
       // The end of the name tells versions and formats apart, so only the middle gives way.
       val split = name.lastIndexOf('.').let { dot -> if (dot > 0) maxOf(1, dot - 3) else name.length }
       val style = ClawTheme.type.label.copy(lineHeight = 1.24.em)

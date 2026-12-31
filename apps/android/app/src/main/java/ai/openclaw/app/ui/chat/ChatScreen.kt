@@ -566,6 +566,8 @@ internal fun ChatScreen(
   val selectedModelLabel =
     if (modelSelectionLocked) {
       if (activeSession.agentRuntimeId == "codex") nativeString("Native Codex model") else nativeString("Locked session model")
+    } else if (healthOk && modelCatalog.isEmpty() && errorText == null) {
+      null
     } else {
       selectedModelRef?.let { selected ->
         selectedCatalogModel?.name?.takeIf { it.isNotBlank() }
