@@ -193,6 +193,7 @@ internal fun ChatYouTubeCard(
       Box(
         modifier =
           Modifier
+            .padding(top = 4.dp)
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(18.dp))
@@ -251,7 +252,7 @@ internal fun ChatYouTubeCard(
             role = Role.Button,
             onLongClickLabel = nativeString("Copy link"),
             onLongClick = { context.copyTextWithConfirmation("OpenClaw link", video.watchUrl, nativeString("Link copied")) },
-            onClick = ::open,
+            onClick = { open() },
           ),
       detail = title,
       icon = ImageVector.vectorResource(R.drawable.ic_symbol_movie),
