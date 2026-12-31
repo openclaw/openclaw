@@ -449,19 +449,21 @@ async function fetchControlUiRequest(event, cacheable, pathname) {
   const { request, clientId } = event;
   try {
     // A recovery navigation can still hit an HTTP-cached 404 after the file is back.
-    const refresh =
+    const recovering =
       cacheable &&
       request.cache === "default" &&
       missingBundles.has(pathname) &&
       clientId &&
       (await isRecoveryWindow(clientId));
-    const response = refresh
-      ? await fetch(request, {
-          cache: "reload",
-          referrer: request.referrer,
-          referrerPolicy: request.referrerPolicy,
-        })
-      : await fetch(request);
+    // Another tab can repair the HTTP copy while clients.get() is pending.
+    const response =
+      recovering && missingBundles.has(pathname)
+        ? await fetch(request, {
+            cache: "reload",
+            referrer: request.referrer,
+            referrerPolicy: request.referrerPolicy,
+          })
+        : await fetch(request);
     if (
       cacheable &&
       response.status === 404 &&

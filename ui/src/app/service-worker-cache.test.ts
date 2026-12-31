@@ -262,7 +262,7 @@ describe("Control UI service worker HTTP recovery", () => {
     expect(worker.cachePut).toHaveBeenCalledOnce();
   });
 
-  it("leaves usable HTTP cache entries alone before a miss and after recovery", async () => {
+  it("preserves a private HTTP copy restored while another tab checks for recovery", async () => {
     const worker = createFetchServiceWorker("https://control.example/", {
       clientUrl: "https://control.example/debug?openclaw_mount_recovery=2",
     });
@@ -276,14 +276,25 @@ describe("Control UI service worker HTTP recovery", () => {
 
     expect(await (await worker.dispatch(request))?.text()).toBe("available");
     expect((await worker.dispatch(request))?.status).toBe(404);
-    expect(await (await worker.dispatch(request))?.text()).toBe("available");
-    expect(await (await worker.dispatch(request))?.text()).toBe("available");
-    expect(worker.fetch.mock.calls.map(([, options]) => options?.cache)).toEqual([
-      undefined,
-      undefined,
-      "reload",
-      undefined,
-    ]);
+    const lookingUp = createDeferred();
+    const resume = createDeferred();
+    worker.getClient.mockImplementationOnce(async () => {
+      lookingUp.resolve();
+      await resume.promise;
+      return worker.windowClients[0];
+    });
+    const waiting = worker.dispatch(request);
+    await lookingUp.promise;
+    const reloaded = await worker.dispatch({
+      ...request,
+      clientId: "another-window",
+      cache: "reload",
+    });
+    resume.resolve();
+    expect(await reloaded?.text()).toBe("available");
+    expect(await (await waiting)?.text()).toBe("available");
+    expect(worker.fetch).toHaveBeenCalledTimes(4);
+    expect(worker.fetch.mock.calls.every((call) => call.length === 1)).toBe(true);
     expect(worker.cachePut).not.toHaveBeenCalled();
   });
 
