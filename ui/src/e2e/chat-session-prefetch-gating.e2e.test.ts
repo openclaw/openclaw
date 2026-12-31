@@ -62,7 +62,7 @@ suite.define(() => {
       ).length;
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, WARM_SESSION_KEY));
     await expect.poll(() => savedChatOpenedAt(page, WARM_SESSION_KEY)).toBeGreaterThan(0);
-    await page.goto(`${suite.server.baseUrl}chat`);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, MAIN_SESSION_KEY));
     await gateway.waitForRequest("sessions.messages.subscribe", {
       match: { key: MAIN_SESSION_KEY },
     });

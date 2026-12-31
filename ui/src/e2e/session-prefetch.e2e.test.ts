@@ -149,9 +149,11 @@ suite.define(() => {
       ...chatMessage(seq % 2 ? "user" : "assistant", content),
       __openclaw: { id: `report-${seq}`, seq },
     });
+    const stateRevision = { sessionInfo: "saved-session", pendingInputs: "none" };
     const savedHistory = {
       sessionId: report.sessionId,
       sessionInfo: report,
+      stateRevision,
       messages: [entry(1, "Saved question"), entry(2, "Saved answer")],
       deltaCursor: "saved-cursor",
       completeSnapshot: true,
@@ -163,7 +165,12 @@ suite.define(() => {
         methodResponses: { "sessions.list": sessionsListResponse([workspace, notes, report]) },
         sessionTranscripts: {
           [workKey]: { messages: [{ role: "assistant", content: "Workspace ready." }] },
-          [notesKey]: { messages: [{ role: "assistant", content: "Notes ready." }] },
+          [notesKey]: {
+            sessionId: notes.sessionId,
+            sessionInfo: notes,
+            stateRevision,
+            messages: [{ role: "assistant", content: "Notes ready." }],
+          },
           [reportKey]: savedHistory,
         },
       });
@@ -195,6 +202,7 @@ suite.define(() => {
       await gateway.setMethodResponse("chat.history", {
         kind: "delta",
         sessionInfo: finished,
+        stateRevision: { ...stateRevision, sessionInfo: "finished-session" },
         deltaCursor: "finished-cursor",
         messages: [entry(3, "New question"), entry(4, "Finished answer")].map((message) => ({
           message,
@@ -211,7 +219,7 @@ suite.define(() => {
         .poll(
           async () => (await gateway.getRequests("chat.history", { sessionKey: notesKey })).length,
         )
-        .toBeGreaterThan(0);
+        .toBe(1);
       expect(await reads()).toBe(opened);
 
       await listReport({ ...finished, label: "Report done" });
