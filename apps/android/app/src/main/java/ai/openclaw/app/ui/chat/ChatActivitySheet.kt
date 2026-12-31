@@ -222,49 +222,51 @@ private fun ColumnScope.StepDetail(
   val name = if (kind == CompletedToolKind.Command) subject else subject?.substringAfterLast('/')
   val changesFiles = kind == CompletedToolKind.Command || kind == CompletedToolKind.Edit || kind == CompletedToolKind.Write
   val minimumHeight = LocalConfiguration.current.screenHeightDp.dp * 0.68f - 42.dp
-  Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = minimumHeight)) {
-    Row(
-      Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 2.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), onBack)
-      Text(
-        detailTitle(kind),
-        Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
-        style = ClawTheme.type.title.copy(fontSize = 18.sp, lineHeight = 23.4.sp),
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onClose)
-    }
-    Column(
-      Modifier
-        .fillMaxWidth()
-        .weight(1f)
-        .verticalScroll(rememberScrollState())
-        .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
-    ) {
-      ClawRow(
-        title = name ?: step.title(),
-        detail = step.status() ?: if (step.running) nativeString("Running") else null,
-        icon = stepIcon(step),
-        horizontalPadding = 16.dp,
-        trailing = subject?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = nativeString("Copy"), modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted) } },
-        onClick = subject?.let { { copyChatText(context, it) } },
-      )
-      if (!step.running && step.settled) {
-        ClawSectionLabel(nativeString("Output"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
-        SelectionContainer {
-          Text(
-            step.activity.result?.takeIf(String::isNotBlank) ?: nativeString("No output"),
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium),
-            color = ClawTheme.colors.text,
-          )
-        }
-        if (step.activity.catalogTruncated) {
-          Text(nativeString("Output truncated"), Modifier.padding(horizontal = 16.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+  Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = minimumHeight), verticalArrangement = Arrangement.SpaceBetween) {
+    Column(Modifier.weight(1f, fill = false)) {
+      Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), onBack)
+        Text(
+          detailTitle(kind),
+          Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
+          style = ClawTheme.type.title.copy(fontSize = 18.sp, lineHeight = 23.4.sp),
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onClose)
+      }
+      Column(
+        Modifier
+          .fillMaxWidth()
+          .weight(1f, fill = false)
+          .verticalScroll(rememberScrollState())
+          .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+      ) {
+        ClawRow(
+          title = name ?: step.title(),
+          detail = step.status() ?: if (step.running) nativeString("Running") else null,
+          icon = stepIcon(step),
+          horizontalPadding = 16.dp,
+          trailing = subject?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = nativeString("Copy"), modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted) } },
+          onClick = subject?.let { { copyChatText(context, it) } },
+        )
+        if (!step.running && step.settled) {
+          ClawSectionLabel(nativeString("Output"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+          SelectionContainer {
+            Text(
+              step.activity.result?.takeIf(String::isNotBlank) ?: nativeString("No output"),
+              Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+              style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium),
+              color = ClawTheme.colors.text,
+            )
+          }
+          if (step.activity.catalogTruncated) {
+            Text(nativeString("Output truncated"), Modifier.padding(horizontal = 16.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          }
         }
       }
     }

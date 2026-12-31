@@ -40,11 +40,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -213,7 +213,8 @@ class ChatQuestionDraftLayoutTest {
     composeRule.onNode(firstNote).assertIsDisplayed()
     composeRule.onNodeWithText("0 steps").assertDoesNotExist()
     composeRule
-      .onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and hasAnyDescendant(firstNote))
+      .onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+      .onLast()
       .performScrollToNode(hasText("Earlier discussion 23:", substring = true))
     assertQuestionUnchanged()
     composeRule.onNodeWithContentDescription("Close").performClick()
