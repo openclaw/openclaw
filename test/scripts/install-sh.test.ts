@@ -347,6 +347,10 @@ describe("install.sh", () => {
     ["--bogus", "Unknown option: --bogus"],
     ['--version ""', "Missing value for --version"],
     ['--version "   "', "Missing value for --version"],
+    [
+      '--version "\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"',
+      "Missing value for --version",
+    ],
     ["--version --no-onboard", "Missing value for --version"],
   ])("rejects invalid installer arguments: %s", (args, message) => {
     const result = runInstallShell(`${strictInstaller}

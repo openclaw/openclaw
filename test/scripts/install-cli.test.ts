@@ -1890,6 +1890,12 @@ esac
       "unbound variable",
     ],
     ["empty version", 'parse_args --version ""', "Missing value for --version", ""],
+    [
+      "nonbreaking space",
+      'LC_ALL=C parse_args --version "\u00a0"',
+      "Missing value for --version",
+      "",
+    ],
     ["blank version", 'parse_args --version "   "', "Missing value for --version", ""],
     [
       "missing required binary",
@@ -1919,6 +1925,13 @@ esac
     if (name === "npm source target") {
       expect(result.stdout).toContain("--install-method git --version main");
     }
+  });
+
+  it("reports an empty version as one JSON error even when --json comes later", () => {
+    const result = runInstallCliShell('main --version "" --json --no-onboard');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe('{"event":"error","message":"Missing value for --version"}\n');
   });
 
   defineInstallerNpmRetryContract(installerContract);

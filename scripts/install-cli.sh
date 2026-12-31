@@ -428,15 +428,20 @@ ensure_git() {
 }
 
 parse_args() {
+  local arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--json" ]]; then
+      JSON=1
+      break
+    fi
+  done
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json)
-        JSON=1
         shift
         ;;
       --prefix|--version|--compatible-with|--node-version|--install-method|--method|--git-dir|--dir)
-        if [[ $# -lt 2 || "${2:-}" == --* ||
-            ( "$1" == --version && "$2" =~ ^[[:space:]]*$ ) ]]; then
+        if installer_option_missing_value "$@"; then
           fail "Missing value for $1"
         fi
         case "$1" in

@@ -1504,8 +1504,7 @@ parse_args() {
                 shift
                 ;;
             --install-method|--method|--version|--git-dir|--dir|--runtime|--bun-path)
-                if [[ $# -lt 2 || "${2:-}" == --* ||
-                    ( "$1" == --version && "$2" =~ ^[[:space:]]*$ ) ]]; then
+                if installer_option_missing_value "$@"; then
                     ui_error "Missing value for $1"
                     return 2
                 fi
