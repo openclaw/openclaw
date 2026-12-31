@@ -125,12 +125,18 @@ function summarizeLatency(value: LatencyAccumulator): Omit<SessionLatencyStats, 
 export function mergeUsageModelMetadata(
   target: Pick<SessionModelUsage, "provider" | "model">,
   source: Pick<SessionModelUsage, "provider" | "model">,
-  firstOnTie = false,
+  preferNamedModel = false,
 ) {
   const fields = (row: typeof target) =>
     Number(row.provider !== undefined) + Number(row.model !== undefined);
   const difference = fields(source) - fields(target);
-  if (difference > 0 || (firstOnTie && difference === 0)) {
+  if (
+    difference > 0 ||
+    (preferNamedModel &&
+      difference === 0 &&
+      target.model === undefined &&
+      source.model !== undefined)
+  ) {
     target.provider = source.provider;
     target.model = source.model;
   }
@@ -141,6 +147,7 @@ function mergeModelUsage(
   key: string,
   entry: SessionModelUsage,
   model: SessionModelUsage["model"],
+  preferNamedModel = false,
 ): void {
   const existing = map.get(key) ?? {
     provider: entry.provider,
@@ -148,7 +155,7 @@ function mergeModelUsage(
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
-  mergeUsageModelMetadata(existing, { provider: entry.provider, model });
+  mergeUsageModelMetadata(existing, { provider: entry.provider, model }, preferNamedModel);
   existing.count += entry.count;
   addCostUsageTotals(existing.totals, entry.totals);
   map.set(key, existing);
@@ -187,7 +194,10 @@ export function groupSessionModelUsage(entries: SessionModelUsage[]) {
     : Array.from(models.values()).toSorted(compareModelUsage);
 }
 
-export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string>) {
+export function createUsageAggregateAccumulator(
+  messageDays?: ReadonlySet<string>,
+  modelRows: "recorded" | "grouped" = "recorded",
+) {
   const totals = createEmptyCostUsageTotals();
   const messages = { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 };
   const tools = new Map<string, number>();
@@ -226,7 +236,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
         cost: 0,
         count: 0,
       };
-      mergeUsageModelMetadata(existing, day);
+      mergeUsageModelMetadata(existing, day, modelRows === "recorded");
       existing.tokens += day.tokens;
       existing.cost += day.cost;
       existing.count += day.count;
@@ -278,8 +288,15 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     for (const tool of usage.toolUsage?.tools ?? []) {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
-    for (const entry of usage.modelUsage ?? []) {
-      mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
+    const entries = usage.modelUsage ?? [];
+    for (const entry of modelRows === "recorded" ? entries : groupSessionModelUsage(entries)) {
+      mergeModelUsage(
+        models,
+        usageModelGroup(entry.provider, entry.model),
+        entry,
+        entry.model,
+        modelRows === "recorded",
+      );
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }
     if (usage.latency && usage.latency.count > 0) {
@@ -362,7 +379,13 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of aggregates.byModel) {
-      mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(
+        models,
+        usageModelGroup(entry.provider, entry.model),
+        entry,
+        entry.model,
+        modelRows === "recorded",
+      );
     }
     for (const entry of aggregates.byProvider) {
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);

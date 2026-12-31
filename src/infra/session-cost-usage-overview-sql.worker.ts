@@ -117,7 +117,6 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 }
 
 type UsageOverviewSqlReport = {
-  requiresSqlTotals?: true;
   creatorScoped?: boolean;
   creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number }>;
   creatorModelChecks?: Array<
@@ -1158,20 +1157,20 @@ pop AS MATERIALIZED (
       WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
         (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
       ELSE 0 END AS state,
-    coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx, s.rollup_facts IS NULL AS native_only
+    coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
   LEFT JOIN session_usage_sources s ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
     AND s.rollup_key < ${sourcePrefix} || w.session_id || ';' AND s.session_id = w.session_id
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
   UNION ALL
-  SELECT k.row_id, s.session_id, NULL, k.source_id, 0, coalesce(s.scanned_at, 0), NULL, 1
+  SELECT k.row_id, s.session_id, NULL, k.source_id, 0, coalesce(s.scanned_at, 0), NULL
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id
   UNION ALL
   SELECT f.row_id, NULL, f.mtime_ms, s.source_id,
     CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2
       ${changedFiles.length ? sql`WHEN f.rollup_key IN ${sqliteStringSet(changedFiles)} THEN 1` : sql``}
       ELSE 0 END,
-    coalesce(s.scanned_at, 0), f.file_idx, s.rollup_facts IS NULL
+    coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),
 ${
@@ -1282,12 +1281,6 @@ tq AS MATERIALIZED (
 SELECT ${columns({
     kind: "summary",
     k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
-    k2: params.page.creatorsOnly
-      ? undefined
-      : sql`CASE WHEN EXISTS (
-          ${rangeSources}
-          EXCEPT SELECT source_id FROM pop WHERE state = 0 AND row_id < ${keptStart} AND NOT native_only
-        ) THEN 'sql-only' END`,
     num: ownedPopulation
       ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`
       : sql`(SELECT count(*) FROM pop)`,
@@ -1436,7 +1429,6 @@ UNION ALL SELECT ${columns({
         )
       : undefined;
   const report: UsageOverviewSqlReport = {
-    ...(summary?.k2 === "sql-only" ? { requiresSqlTotals: true as const } : {}),
     ...(summary?.k1 === "creator" ? { creatorScoped: true } : {}),
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),

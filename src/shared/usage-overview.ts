@@ -4,11 +4,7 @@ import {
   createEmptyCostUsageTotals,
 } from "../infra/session-cost-usage-totals.js";
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
-import {
-  createUsageAggregateAccumulator,
-  groupSessionModelUsage,
-  UNKNOWN_USAGE_CREATOR_KEY,
-} from "./usage-aggregates.js";
+import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
 import { countCreatorModelTokens } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
@@ -567,7 +563,7 @@ export function buildUsageOverview(params: {
   );
   const toRow = (session: SessionUsageEntry) =>
     params.compact === false ? session : compactUsageOverviewSession(session, days);
-  const accumulator = createUsageAggregateAccumulator(days);
+  const accumulator = createUsageAggregateAccumulator(days, params.modelRows ?? "grouped");
   const creatorModelChecks: UsageCreatorModelCheck[] = [];
   const overview: SessionsUsageOverview = {
     ...(options.creatorModel
@@ -629,14 +625,7 @@ export function buildUsageOverview(params: {
   }
   for (const session of scoped) {
     const usage = session.usage;
-    const models = usage?.modelUsage;
-    const grouped =
-      models && params.modelRows !== "recorded" ? groupSessionModelUsage(models) : models;
-    accumulator.add(
-      usage && grouped !== models
-        ? { ...session, usage: { ...usage, modelUsage: grouped } }
-        : session,
-    );
+    accumulator.add(session);
     if (!usage) {
       continue;
     }

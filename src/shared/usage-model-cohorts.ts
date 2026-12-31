@@ -2,7 +2,6 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import {
   createUsageAggregateAccumulator,
-  mergeUsageModelMetadata,
   UNKNOWN_USAGE_CREATOR_KEY,
   usageDailyModelGroup,
   usageModelGroup,
@@ -177,34 +176,12 @@ export function selectUsageModelCohorts(
   };
 }
 
-function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
-  const models = new Map(
-    aggregates.byModel.map((row) => [usageModelGroup(row.provider, row.model), row]),
-  );
-  const days = new Map(
-    (aggregates.modelDaily ?? []).map((row) => [
-      usageDailyModelGroup(row.date, row.provider, row.model),
-      row,
-    ]),
-  );
+function restoreFirstCreator(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
   const creators = new Map((aggregates.byCreator ?? []).map((row) => [row.key, row]));
   for (const cohort of query.cohorts) {
-    const first = (key: string) => cohort.order.get(key) === query.order.get(key);
-    for (const row of cohort.report.aggregates.byModel) {
-      const key = usageModelGroup(row.provider, row.model);
-      if (first(`model:${key}`)) {
-        mergeUsageModelMetadata(models.get(key)!, row, true);
-      }
-    }
-    for (const row of cohort.report.aggregates.modelDaily ?? []) {
-      const key = usageDailyModelGroup(row.date, row.provider, row.model);
-      if (first(`day:${key}`)) {
-        mergeUsageModelMetadata(days.get(key)!, row, true);
-      }
-    }
     for (const row of cohort.report.aggregates.byCreator ?? []) {
       const key = `creator:${row.key}`;
-      if (!first(key)) {
+      if (cohort.order.get(key) !== query.order.get(key)) {
         continue;
       }
       const target = creators.get(row.key)!;
@@ -244,7 +221,7 @@ export function buildUsageModelCohortReport(
     }
   }
   const aggregates = accumulator.finish();
-  restoreFirstMetadata(aggregates, query);
+  restoreFirstCreator(aggregates, query);
   const rank = (key: string) => query.order.get(key) ?? 0;
   const modelMetric = (a: { totals: { totalCost: number; totalTokens: number } }, b: typeof a) =>
     b.totals.totalCost - a.totals.totalCost || b.totals.totalTokens - a.totals.totalTokens;

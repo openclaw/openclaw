@@ -109,22 +109,6 @@ export async function loadUsageOverviewSqlAgents({
       }
       agents.push({ ...result, agentId });
     }
-    if (!params.page.creatorsOnly && !agents.some(({ report }) => report.requiresSqlTotals)) {
-      let modelOnly = false;
-      let providerOnly = false;
-      for (const { aggregate } of agents) {
-        if (!aggregate?.strings.includes("unknown")) {
-          continue;
-        }
-        for (const row of readUsageOverviewBatch(aggregate)[0]?.modelUsage ?? []) {
-          modelOnly ||= row.model === "unknown" && row.provider === undefined;
-          providerOnly ||= row.provider === "unknown" && row.model === undefined;
-          if (modelOnly && providerOnly) {
-            return undefined;
-          }
-        }
-      }
-    }
     return agents;
   });
 }

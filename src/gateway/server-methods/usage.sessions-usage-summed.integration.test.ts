@@ -576,7 +576,7 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
   },
 );
 
-it.each([false, true, "native", "file"] as const)(
+it.each([false, true, "native", "file", "large"] as const)(
   "keeps provider totals across complementary sessions in SQL and detail (scenario: %s)",
   async (scenario) => {
     const reverse = scenario === true;
@@ -630,6 +630,36 @@ it.each([false, true, "native", "file"] as const)(
         models: detail.aggregates.byModel,
         daily: detail.aggregates.modelDaily,
       });
+      if (scenario === "large") {
+        const large = dashboardScope("long-history", store);
+        await upsertSessionEntryCore(large, { sessionId: large.sessionId, updatedAt: start });
+        await writeUsage(large, state.workspaceDir, 1, start);
+        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+        const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+        for (const table of ["session_usage_quarters", "session_usage_models"]) {
+          const columns = db
+            .prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+            .all(table)
+            .map(({ name }) => {
+              if (typeof name !== "string") {
+                throw new Error("Missing usage column");
+              }
+              return name === "quarter_time" ? "u.quarter_time - n.i * 900000" : "u." + name;
+            });
+          db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<39999)
+          INSERT INTO ${table} SELECT ${columns.join(",")} FROM ${table} u CROSS JOIN n
+          WHERE source_id = (SELECT source_id FROM session_usage_sources WHERE session_id='long-history')`);
+        }
+        const all = await readUsage(
+          { agentId: "main", projection: "overview", range: "all" },
+          undefined,
+          config,
+        );
+        expect(all.totals.totalTokens).toBe(40100);
+        expect(all.partial).toBeUndefined();
+        expectRecordedProvider(all);
+        return;
+      }
       if (scenario === "file") {
         const archive = path.join(
           state.sessionsDir("main"),
@@ -776,6 +806,57 @@ it("keeps both recorded search terms in detail exports before grouping complemen
         overview.sessions[0]?.usage?.modelUsage,
       );
       expect(detail.sessions[0]?.usage?.modelUsage).toHaveLength(1);
+    }
+  });
+});
+
+it("keeps one released model row per JSONL quarter and verifies exact names for comparison", async () => {
+  await withOpenClawTestState({ label: "usage-jsonl-quarter" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const base = Math.floor(Date.now() / 900_000) * 900_000 - 899_000;
+    const file = path.join(state.sessionsDir("main"), "cloud.jsonl");
+    await fs.mkdir(state.sessionsDir("main"), { recursive: true });
+    const literal = { ...usageMessage(80, base), provider: "cloud", model: "unknown" };
+    const missing = { ...usageMessage(20, base + 1000), provider: "cloud" };
+    Reflect.deleteProperty(missing, "model");
+    await fs.writeFile(
+      file,
+      [literal, missing]
+        .map((message) =>
+          JSON.stringify({
+            type: "message",
+            timestamp: new Date(message.timestamp).toISOString(),
+            message,
+          }),
+        )
+        .join("\n") + "\n",
+    );
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    expect(
+      db
+        .prepare(
+          "SELECT provider,model,calls,total_tokens FROM session_usage_models WHERE provider='cloud'",
+        )
+        .all(),
+    ).toEqual([{ provider: "cloud", model: "unknown", calls: 2, total_tokens: 100 }]);
+    for (const [model, tokens] of [
+      ["unknown", 80],
+      [null, 20],
+    ] as const) {
+      const selected = await readUsage(
+        {
+          agentId: "main",
+          range: "7d",
+          projection: "overview",
+          creatorModel: { provider: "cloud", model },
+        },
+        undefined,
+        config,
+      );
+      expect(selected.totals.totalTokens).toBe(100);
+      expect(selected.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens }]);
     }
   });
 });

@@ -185,23 +185,35 @@ function mergeTools(
 function mergeModels(
   target: Map<string, SessionModelUsage>,
   models: SessionModelUsage[],
-  key = usageModelIdentity,
+  mode: "grouped" | "stored" | "exact" = "exact",
 ): void {
   for (const model of models) {
-    const modelRef = key(model.provider, model.model);
+    const modelRef =
+      mode === "exact"
+        ? usageModelIdentity(model.provider, model.model)
+        : usageModelGroup(model.provider, model.model);
     const existing = target.get(modelRef) ?? {
       provider: model.provider,
       model: model.model,
       count: 0,
       totals: createEmptyCostUsageTotals(),
     };
-    if (key === usageModelGroup) {
+    if (mode === "grouped") {
       mergeUsageModelMetadata(existing, model);
     }
     existing.count += model.count;
     addCostUsageTotals(existing.totals, model.totals);
     target.set(modelRef, existing);
   }
+}
+
+export function storedFileModels(entries: SessionModelUsage[]) {
+  if (entries.length < 2 || !entries.some((entry) => !entry.provider || !entry.model)) {
+    return entries;
+  }
+  const grouped = new Map<string, SessionModelUsage>();
+  mergeModels(grouped, entries, "stored");
+  return grouped.size === entries.length ? entries : Array.from(grouped.values());
 }
 
 export function appendSessionUsageRollupContribution(
@@ -366,8 +378,12 @@ function addQuarterHourTokens(
   target.totalCost += source.totalCost;
 }
 
-function addDailyModelUsage(target: SessionDailyModelUsage, source: SessionDailyModelUsage): void {
-  mergeUsageModelMetadata(target, source);
+function addDailyModelUsage(
+  target: SessionDailyModelUsage,
+  source: SessionDailyModelUsage,
+  preferNamedModel = false,
+): void {
+  mergeUsageModelMetadata(target, source, preferNamedModel);
   target.tokens += source.tokens;
   target.cost += source.cost;
   target.count += source.count;
@@ -375,7 +391,7 @@ function addDailyModelUsage(target: SessionDailyModelUsage, source: SessionDaily
 
 function createSummaryModels(mode: UsageModelMode = "grouped") {
   const models = new Map<string, SessionModelUsage>();
-  const key = mode === "grouped" ? usageModelGroup : usageModelIdentity;
+  const key = mode === "grouped" ? "grouped" : "exact";
   const dailyKey = mode === "exact" ? usageDailyModelIdentity : usageDailyModelGroup;
   return {
     add: (rows: SessionModelUsage[]) => mergeModels(models, rows, key),
@@ -398,9 +414,12 @@ function createSummaryModels(mode: UsageModelMode = "grouped") {
           b.totals.totalCost - a.totals.totalCost || b.totals.totalTokens - a.totals.totalTokens,
       );
     },
-    daily: createDatedRowsAccumulator<SessionDailyModelUsage>(addDailyModelUsage, {
-      key: (row) => dailyKey(row.date, row.provider, row.model),
-    }),
+    daily: createDatedRowsAccumulator<SessionDailyModelUsage>(
+      (target, source) => addDailyModelUsage(target, source, mode === "search"),
+      {
+        key: (row) => dailyKey(row.date, row.provider, row.model),
+      },
+    ),
   };
 }
 
