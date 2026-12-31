@@ -1103,6 +1103,102 @@
       "childRole": "releaseChecksCandidate",
       "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.10.4)",
       "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-39 (node)",
+      "step": "Run Node test shard",
+      "reason": "FRV 52917708533/1: Goal advanced before expected owner exec completion; production ordering risk accepted."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "FRV 52917708533/1: CI gate failed downstream of the Goal ordering assertion."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "pluginPrereleaseCandidate",
+      "jobName": "plugin-prerelease-docker-suite / Docker E2E targeted lanes (npm-onboard-channel-agent--npm-onboard-discord-candidate-channel-agent)",
+      "step": "Reclaim hosted runner disk",
+      "reason": "FRV 52917708533/1: Discord onboarding lost hosted runner communication; candidate behavior unverified."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "pluginPrereleaseCandidate",
+      "jobName": "plugin-prerelease-suite",
+      "step": "Verify plugin prerelease suite",
+      "reason": "FRV 52917708533/1: Plugin suite failed downstream of the lost Discord runner."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "step": "Dispatch and await trusted Telegram QA",
+      "reason": "FRV 52917708533/1: Trusted Telegram canary timed out after 60s with no matched reply; main suite not reached."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Live Matrix catalog / Validate selected ref",
+      "step": "Checkout selected ref",
+      "reason": "FRV 52917708533/1: Matrix checkout exceeded the job limit and was cancelled; live catalog not run."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "FRV 52917708533/1: Responses output-limit fixture saw two of three terminal responses after a stream error; recovery unproven."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "FRV 52917708533/1: Independent gate failed with Telegram, Matrix and native live gaps."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "step": "Run package Telegram E2E",
+      "reason": "FRV 52917708533/1: Package Telegram streaming timed out after 45s without a matched reply; full suite not covered."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "step": "Verify package acceptance results",
+      "reason": "FRV 52917708533/1: Package acceptance gate failed downstream of Telegram streaming."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "FRV 52917708533/1: Candidate gate failed downstream of package acceptance."
+    },
+    {
+      "targetVersion": "2026.11.36",
+      "targetSha": "e90590a62a9844aa31c61d4c8d821f4d7256743a",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "FRV 52917708533/1: Kova DO_NOT_SHIP: all 15 records exceeded RSS limits; partial coverage and inconclusive CPU result."
     }
   ]
 }
