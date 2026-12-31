@@ -23,6 +23,8 @@ import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.chat.ChatSubagent
+import ai.openclaw.app.chat.ChatSubagentRoster
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -775,6 +777,7 @@ class MainViewModel internal constructor(
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }
   val chatProgressCard: StateFlow<ChatProgressCard?> = runtimeState(initial = null) { it.chat.progressCard }
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
+  internal val chatSubagents: StateFlow<ChatSubagentRoster?> = runtimeState(initial = null) { it.chat.subagents }
   val chatSwarmGroups: StateFlow<List<ChatSwarmGroup>> = runtimeState(initial = emptyList()) { it.chat.swarmGroups }
   val chatSessionBranches: StateFlow<List<SessionBranch>> = runtimeState(initial = emptyList()) { it.chat.sessionBranches }
   val chatSessionBranchesLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionBranchesLoading }
@@ -1960,6 +1963,12 @@ class MainViewModel internal constructor(
       chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments)
     }
   }
+
+  internal fun trackChatSubagents(): Unit = ensureRuntime().chat.trackSubagents()
+
+  internal suspend fun readChatSubagent(sessionKey: String): List<ChatMessage> = ensureRuntime().chat.readSubagentTranscript(sessionKey)
+
+  internal suspend fun stopChatSubagent(child: ChatSubagent): Unit = ensureRuntime().chat.stopSubagent(child)
 
   internal suspend fun canReadChatSession(sessionKey: String): Boolean = ensureRuntime().chat.canReadSession(sessionKey)
 

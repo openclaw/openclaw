@@ -238,6 +238,7 @@ internal fun ChatScreen(
   val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
+  val subagentRoster by viewModel.chatSubagents.collectAsState()
   val sessionBranches by viewModel.chatSessionBranches.collectAsState()
   val sessionBranchesLoading by viewModel.chatSessionBranchesLoading.collectAsState()
   val sessionBranchSwitching by viewModel.chatSessionBranchSwitching.collectAsState()
@@ -832,6 +833,21 @@ internal fun ChatScreen(
       backEnabled = chatUnobscured,
       onOpenAutomation = onOpenAutomation,
     )
+  val subagents = subagentRoster?.takeIf { it.sessionKey == sessionKey }?.children.orEmpty()
+  val needsSubagents = activeSession?.hasActiveSubagentRun == true || messages.any { it.completedSubagents.isNotEmpty() }
+  LaunchedEffect(composerOwner, selectionGeneration, needsSubagents, healthOk) { if (needsSubagents && healthOk) viewModel.trackChatSubagents() }
+  var subagentRoute by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSubagentRoute?>(null) }
+  subagentRoute?.let { route ->
+    ChatSubagentsSheet(
+      route = route,
+      onRoute = { subagentRoute = it },
+      children = subagents,
+      groups = swarmGroups,
+      canStop = canWriteSessionSettings && gatewayConnectionDisplay.isConnected,
+      onStop = viewModel::stopChatSubagent,
+      readTranscript = viewModel::readChatSubagent,
+    )
+  }
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
@@ -868,7 +884,6 @@ internal fun ChatScreen(
         )
       }
     }
-    ChatSwarmProgress(groups = swarmGroups)
   }
   ChatMessageList(
     sessionKey = sessionKey,
@@ -884,6 +899,8 @@ internal fun ChatScreen(
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
     peers = peers,
+    subagents = subagents,
+    onOpenSubagent = { child -> subagentRoute = if (child == null) ChatSubagentRoute(list = true) else ChatSubagentRoute(child = child) },
     origins = origins,
     onReact =
       if (canReact) {
@@ -1023,6 +1040,11 @@ internal fun ChatScreen(
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
           }
         }
+        val live = subagents.filter { !it.state.finished }
+        ChatActivityPills(
+          subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },
+          swarm = swarmGroups.takeIf { it.isNotEmpty() }?.let { groups -> { groups.forEach { group -> ChatSwarmPill(group) { subagentRoute = ChatSubagentRoute(groupId = group.groupId) } } } },
+        )
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,

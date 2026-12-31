@@ -905,8 +905,8 @@ class ChatMessageViewsTest {
         ChatSystemNoticeRow(
           ChatTimelineItem.SystemNotice(
             key = "system-notice:1:0",
-            label = "System · restart recovery",
-            body = "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
+            label = "Gateway restarted",
+            body = "Gateway restarted during update.",
           ),
         )
         ChatSystemDividerRow(
@@ -920,9 +920,9 @@ class ChatMessageViewsTest {
       }
     }
 
-    composeRule.onNodeWithText("System · restart recovery").assertIsDisplayed()
+    composeRule.onNodeWithText("Gateway restarted").assertIsDisplayed()
     composeRule
-      .onNodeWithText("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
+      .onNodeWithText("Gateway restarted during update.")
       .assertIsDisplayed()
     composeRule.onNodeWithText("Context compacted · saved 875.3k tokens").assertIsDisplayed()
   }
