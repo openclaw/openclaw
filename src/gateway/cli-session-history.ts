@@ -409,10 +409,10 @@ export async function prepareCliSessionHistoryReader(
     indexCursorSource = params.pageCursor.source;
   } else if (
     cached.database &&
-    params.pageCursor &&
+    params.pageCursor?.tailId &&
     params.pageCursor.source !== indexCursorSource
   ) {
-    const end = index.ordinal(params.pageCursor.tailId ?? params.pageCursor.messageId);
+    const end = index.ordinal(params.pageCursor.tailId);
     if (end !== undefined && end + 1 < index.count) {
       const count = end + 1;
       if (cached.prefixKey?.count !== count) {

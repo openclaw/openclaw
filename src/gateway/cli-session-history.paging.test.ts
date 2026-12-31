@@ -430,9 +430,10 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-const modes = ["append", "late"];
+const modes = ["append", "late", "rewrite", "evict"];
 it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
+    using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
     const { scope, entry, readers, filePath } = fixture;
     const key = scope.sessionKey;
     await fixture.setEvents([
@@ -470,91 +471,35 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
       if ((offset > 0 && mode === "append") || (offset === 4 && mode === "late")) {
         await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);
       }
+      if (offset === 2 && mode === "rewrite") {
+        await fs.writeFile(filePath, (await fs.readFile(filePath, "utf8")).replace("Row 7", "Replacement"));
+        expect(await read(offset, size)).toMatchObject({ windowReset: true, messages: [] });
+        expect(() => work.publicationWindow(key, 7)).toThrow("No complete read");
+        return;
+      }
+      if (offset === 2 && mode === "evict") {
+        for (let i = 0; i < 8; i++) {
+          const nativeId = "native-eviction-" + i;
+          const other = await historyFixture(fixture.state, nativeId, "other-eviction-" + i);
+          try {
+            await other.setEvents([local("other-local", null, "Other local", 0, "user")]);
+            await fs.writeFile(path.join(path.dirname(filePath), nativeId + ".jsonl"), native("other-row", "Other", 1));
+            await fixture.owner.run(other.target.database, () => readNativePage(historyParams(other, fixture.homeDir, 1), other.readers));
+          } finally {
+            other.owner.close();
+          }
+        }
+      }
+      const before = builds.mock.calls.length;
       expect(await read(offset, size)).toMatchObject({
         messages: page.map((content) => ({ content })),
         ...(end <= size ? { hasMore: false } : { nextOffset: offset + size }),
       });
-    }
-    expect(work.publicationWindow(key, 7)).toBe(7);
-  });
-});
-
-it("continues an issued CLI cursor after index eviction", async () => {
-  await withPagingHistory("cli-eviction", async (fixture) => {
-    using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
-    const { scope, entry, readers, filePath } = fixture;
-    await fixture.setEvents([local("first", null, "First", 1, "user")]);
-    await fs.writeFile(filePath, native("second", "Second", 2));
-    const params = historyParams({ scope, entry }, fixture.homeDir, 1);
-    const read = () =>
-      fixture.owner.run(fixture.target.database, () =>
-        withCliReader(params, readers, async (cli) => {
-          const page = await readPreparedPage(params, cli);
-          cli.applyPagination(page);
-          return prepareChatHistoryResponsePage(page, params);
-        }),
-      );
-    await read();
-    await fs.appendFile(filePath, "\n" + native("third", "Third", 3));
-    const issued = await read();
-    const cursor = expectDefined(decodeChatHistoryPageCursor(issued.olderCursor), "issued cursor");
-    for (let index = 0; index < 8; index++) {
-      const nativeId = "native-eviction-" + index;
-      const other = await historyFixture(fixture.state, nativeId, "other-eviction-" + index);
-      try {
-        await other.setEvents([local("other-local", null, "Other local", 0, "user")]);
-        await fs.writeFile(
-          path.join(path.dirname(filePath), nativeId + ".jsonl"),
-          native("other-row", "Other", 1),
-        );
-        await fixture.owner.run(other.target.database, () =>
-          readNativePage(historyParams(other, fixture.homeDir, 1), other.readers),
-        );
-      } finally {
-        other.owner.close();
+      if (offset === 2 && mode === "evict") {
+        expect(builds.mock.calls.length).toBeGreaterThan(before);
       }
     }
-    const beforeContinuation = builds.mock.calls.length;
-    const continued = await fixture.owner.run(fixture.target.database, () =>
-      readNativePage({ ...params, messageId: cursor.messageId, pageCursor: cursor }, readers),
-    );
-    expect(builds.mock.calls.length).toBeGreaterThan(beforeContinuation);
-    expect(continued.windowReset).not.toBe(true);
-    expect(continued.messages.map(readChatHistoryMessageId)).toEqual(["second"]);
-  });
-});
-
-it("keeps the indexed cursor only when the merged history prefix survives", async () => {
-  await withPagingHistory("cli-append", async (fixture) => {
-    const { scope, entry, readers, filePath } = fixture;
-    await fixture.setEvents([local("first", null, "First", 1, "user")]);
-    const params = historyParams({ scope, entry }, fixture.homeDir, 1);
-    const read = (options: Partial<ChatHistoryPageParams> = {}) =>
-      fixture.owner.run(fixture.target.database, () =>
-        readNativePage({ ...params, ...options }, readers),
-      );
-    await fs.writeFile(filePath, native("second", "Second", 2));
-    const first = await read();
-    const source = first.anchor!.source;
-    const older = () =>
-      read({
-        messageId: "second",
-        pageCursor: { sessionId: scope.sessionId, messageId: "second", direction: "older", source },
-      });
-    await fs.appendFile(filePath, `\n${native("third", "Third", 3)}`);
-    expect((await read()).messages.map(readChatHistoryMessageId)).toEqual(["third"]);
-    expect((await older()).messages.map(readChatHistoryMessageId)).toEqual(["first"]);
-    await appendTranscriptMessage(scope, {
-      eventId: "fourth",
-      message: { role: "user", content: "Fourth", timestamp: 4 },
-    });
-    expect((await read()).messages.map(readChatHistoryMessageId)).toEqual(["fourth"]);
-    expect((await older()).messages.map(readChatHistoryMessageId)).toEqual(["first"]);
-    await fs.writeFile(filePath, native("second", "Edited", 2));
-    expect((await older()).windowReset).toBe(true);
-    const edited = await read();
-    await fs.writeFile(filePath, native("second", "Update", 2));
-    expect((await read()).anchor!.source).not.toBe(edited.anchor!.source);
+    expect(work.publicationWindow(key, 7)).toBe(7);
   });
 });
 

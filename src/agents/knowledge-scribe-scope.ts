@@ -20,7 +20,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 export type ConversationHistoryPage = {
   total: number;
   olderCursor?: string;
-  tailCursor?: string;
+  tailId?: string;
   readWindow?: string;
 };
 

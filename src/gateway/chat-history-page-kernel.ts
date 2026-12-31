@@ -93,7 +93,23 @@ export async function readChatHistoryPageKernel(
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;
+    const tail = pageCursor?.tailId
+      ? await options.readers.readSessionMessagesAroundIdWithStatsAsync(readScope, {
+          messageId: pageCursor.tailId,
+          historical: pageCursor.historical,
+          maxMessages: 1,
+          captureReadWindow: true,
+          allowResetArchiveFallback: true,
+          readOnly: options.readOnly,
+        })
+      : undefined;
+    if (tail && (!tail.found || tail.windowReset || !tail.displaySource ||
+      createTranscriptDisplaySource([tail.displaySource]) !== pageCursor?.source ||
+      tail.historical !== pageCursor?.historical)) {
+      return { messages: [], windowReset: true };
+    }
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
+      expectedReadWindow: tail?.readWindow,
       messageId,
       historical: pageCursor?.historical,
       maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
@@ -220,8 +236,14 @@ export async function readChatHistoryPageKernel(
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
       messages: await attachReplyMessages(projected),
-      ...(direction === "older" && oldestSeq !== undefined
-        ? { pagination: { offset: readPage.offset, totalMessages: readPage.totalMessages, rawPageMessages: cursorMessages.length } }
+      ...(pageCursor?.tailId && direction === "older" && oldestSeq !== undefined
+        ? {
+            pagination: {
+              offset: readPage.offset,
+              totalMessages: readPage.totalMessages,
+              rawPageMessages: cursorMessages.length,
+            },
+          }
         : {}),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
