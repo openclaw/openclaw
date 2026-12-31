@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -124,9 +125,9 @@ class ChatMessageViewsTest {
     composeRule.setContent {
       ClawDesignTheme {
         Column {
-          ChatManagedImage(
-            artifactId = "media://inbound/photo.jpg",
-            label = "Inbound photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Inbound photo", artifactId = "media://inbound/photo.jpg")) },
+            user = false,
             resolverReady = true,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -134,9 +135,9 @@ class ChatMessageViewsTest {
               null
             },
           )
-          ChatManagedImage(
-            artifactId = "managed-photo",
-            label = "Managed photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Managed photo", artifactId = "managed-photo")) },
+            user = false,
             resolverReady = true,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -174,9 +175,9 @@ class ChatMessageViewsTest {
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
         ClawDesignTheme {
-          ChatManagedImage(
-            artifactId = "media://inbound/photo.jpg",
-            label = "Resolved inbound photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Resolved inbound photo", artifactId = "media://inbound/photo.jpg")) },
+            user = false,
             resolverReady = ready.value,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -817,11 +818,8 @@ class ChatMessageViewsTest {
     }
 
     composeRule.onNode(hasContentDescription("OpenClaw") and hasText("Attachment")).assertIsDisplayed()
-    (1..4).forEach { index -> composeRule.onNodeWithText("redacted-$index.png").assertIsDisplayed() }
-    composeRule.onAllNodesWithText("redacted-5.png").assertCountEquals(0)
-    composeRule.onNodeWithText("Next images").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("redacted-5.png").assertIsDisplayed()
-    (1..4).forEach { index -> composeRule.onAllNodesWithText("redacted-$index.png").assertCountEquals(0) }
+    composeRule.onNodeWithText("redacted-1.png").assertIsDisplayed()
+    composeRule.onNodeWithText("Next images").assertDoesNotExist()
     assertEquals(0, artifactRequests)
   }
 

@@ -6318,9 +6318,9 @@ class ChatComposerLayoutTest {
             composeRule.onAllNodesWithContentDescription("image/jpeg").assertCountEquals(1)
             captureComposerProof("composer-photo")
             composeRule.onNodeWithContentDescription("image/jpeg").assertIsDisplayed().performClick()
-            composeRule.onNodeWithContentDescription(nativeString("Close image preview")).assertIsDisplayed()
-            composeRule.onNodeWithText("100%").assertIsDisplayed()
-            composeRule.onNodeWithContentDescription(nativeString("Close image preview")).performClick()
+            composeRule.onNodeWithContentDescription(nativeString("Back")).assertIsDisplayed()
+            composeRule.onNodeWithContentDescription(nativeString("Zoom in")).assertIsDisplayed()
+            composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
           } else {
             assertEquals("video/mp4", attachment.mimeType)
             assertEquals(Base64.getEncoder().encodeToString(videoBytes), attachment.base64)
