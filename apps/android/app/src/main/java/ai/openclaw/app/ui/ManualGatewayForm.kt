@@ -115,8 +115,8 @@ internal class ManualGatewayFormState(
   companion object {
     val Saver =
       listSaver<ManualGatewayFormState, String>(
-        save = { listOf(it.address, it.tlsChoice?.toString().orEmpty(), it.method.name) },
-        restore = { ManualGatewayFormState(it[0], it[1].toBooleanStrictOrNull(), GatewayCredentialMethod.valueOf(it[2])) },
+        save = { listOf(it.address, it.tlsChoice?.toString().orEmpty(), it.method.name, it.secureByDefault.toString()) },
+        restore = { ManualGatewayFormState(it[0], it[1].toBooleanStrictOrNull(), GatewayCredentialMethod.valueOf(it[2]), it[3].toBoolean()) },
       )
   }
 }

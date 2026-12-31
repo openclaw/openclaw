@@ -24,6 +24,7 @@ internal fun GatewaySwitchReviewScreen(
   onCancel: () -> Unit,
   onConnect: (String) -> Boolean,
 ) {
+  val firstShown = remember { address }
   var changed by remember { mutableStateOf(false) }
   SettingsPage(
     title = nativeString("Change Gateway"),
@@ -43,7 +44,7 @@ internal fun GatewaySwitchReviewScreen(
       },
     )
     SettingsCode(address)
-    if (changed) ConnectError(nativeString("The address changed. Check it again."))
+    if (changed || address != firstShown) ConnectError(nativeString("The address changed. Check it again."))
   }
 }
 
