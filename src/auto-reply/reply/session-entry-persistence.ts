@@ -12,6 +12,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 
 type PersistReplySessionEntryParams = {
   allowCreate?: boolean;
@@ -59,7 +60,11 @@ export async function persistReplySessionEntry(
   });
   try {
     persisted = await patchSessionEntryCore(
-      { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
+      {
+        agentId: parseAgentSessionKey(params.sessionKey)?.agentId ?? params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      },
       (_entry, { existingEntry }) => {
         commitEntry = existingEntry ?? params.initialEntry;
         if (!existingEntry && params.allowCreate === true) {
