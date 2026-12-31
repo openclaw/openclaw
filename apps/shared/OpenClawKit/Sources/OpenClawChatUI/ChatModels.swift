@@ -1556,7 +1556,8 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
 
     public let sessionKey: String
     public let sessionId: String?
-    public let messages: [AnyCodable]?
+    public internal(set) var messages: [AnyCodable]?
+    private(set) var stateRevision: StateRevision?
     public let thinkingLevel: String?
     public let sessionInfo: OpenClawChatSessionInfo?
     /// The same `sessionInfo` object read as a full row, so a chat outside the capped roster keeps its title.
@@ -1614,6 +1615,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         }
         self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
+        self.stateRevision = try values.decodeIfPresent(StateRevision.self, forKey: .stateRevision)
         self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
         self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)
         self.sessionInfo = if let sessionRow = self.sessionRow {
@@ -1635,7 +1637,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
+        case sessionKey, sessionId, messages, stateRevision, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
         case inFlightRunUnclipped
         case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
     }
