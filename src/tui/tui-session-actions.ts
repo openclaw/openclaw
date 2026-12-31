@@ -827,9 +827,13 @@ export function createSessionActions(context: SessionActionContext) {
         onHistoryStateChange?.("unavailable");
       }
       const retrying = retryAfterMs !== undefined;
-      chatLog.addSystem(
-        `history failed: ${formatTuiErrorMessage(err)}${retrying ? " — retrying automatically" : ""}`,
-      );
+      const failureNotice = `history failed: ${formatTuiErrorMessage(err)}${retrying ? " — retrying automatically" : ""}`;
+      if (retrying) {
+        chatLog.addPendingSystem("tui:history-retry-notice", failureNotice);
+      } else {
+        chatLog.dismissPendingSystem("tui:history-retry-notice");
+        chatLog.addSystem(failureNotice);
+      }
       tui.requestRender(true);
       return retrying ? { loaded: false, retrying: true } : { loaded: false };
     }

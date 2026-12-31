@@ -774,6 +774,7 @@ async function runConfiguredTui(
   let launchRetryNotice:
     | { text: string; message: string; sessionKey: string; agentId: string }
     | undefined;
+  const launchRetryNoticeId = "tui:launch-retry-notice";
   const addLaunchRetryNotice = (
     text: string,
     message: string,
@@ -784,7 +785,7 @@ async function runConfiguredTui(
       selection.sessionKey === state.currentSessionKey &&
       selection.agentId === state.currentAgentId
     ) {
-      chatLog.addSystem(text, { coalesceConsecutive: true });
+      chatLog.addPendingSystem(launchRetryNoticeId, text);
     }
   };
   const retireLaunchRetryNotice = (
@@ -798,6 +799,8 @@ async function runConfiguredTui(
       launchRetryNotice.message === message.trim()
     ) {
       launchRetryNotice = undefined;
+      chatLog.dismissPendingSystem(launchRetryNoticeId);
+      tui.requestRender();
     }
   };
   const restoreConnectionNotices = () => {
@@ -809,7 +812,7 @@ async function runConfiguredTui(
       launchRetryNotice.sessionKey === state.currentSessionKey &&
       launchRetryNotice.agentId === state.currentAgentId
     ) {
-      chatLog.addSystem(launchRetryNotice.text, { coalesceConsecutive: true });
+      chatLog.addPendingSystem(launchRetryNoticeId, launchRetryNotice.text);
     }
   };
   const newEditor = () => new CustomEditor(tui, editorTheme, screenReader);
@@ -1211,6 +1214,13 @@ async function runConfiguredTui(
       if (resolvedAlias) {
         if (visibleQueueScope) {
           busyQueue.migrateSession(visibleQueueScope, nextQueueScope);
+          if (
+            launchRetryNotice &&
+            launchRetryNotice.sessionKey === visibleQueueScope.sessionKey &&
+            launchRetryNotice.agentId === visibleQueueScope.agentId
+          ) {
+            launchRetryNotice = { ...launchRetryNotice, ...nextQueueScope };
+          }
         }
         if (nextEditor) {
           const draft = editor.getExpandedText();

@@ -1439,13 +1439,13 @@ describe("tui session actions", () => {
         .mockRejectedValueOnce(unavailableHistory())
         .mockResolvedValueOnce({ messages: [] });
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, state, addSystem, pendingHistoryRecovery, events } = createHarness({
+      const { loadHistory, state, chatLog, pendingHistoryRecovery, events } = createHarness({
         backend: { loadHistory: history },
         context: { onHistoryStateChange },
       });
       await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
       expect(history.mock.calls[0]?.[0].recovery).toBeUndefined();
-      expect(addSystem).toHaveBeenCalledWith(expect.stringContaining("retrying automatically"));
+      expect(renderChat(chatLog)).toContain("retrying automatically");
 
       const handlers = events();
       const delays = [2_000, 6_000, 8_000, 16_000, 120_000, 30_000];
@@ -1506,6 +1506,63 @@ describe("tui session actions", () => {
       expect(onHistoryStateChange).toHaveBeenLastCalledWith("unavailable");
       await vi.advanceTimersByTimeAsync(30_000);
       expect(history).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one retry notice during a sustained outage, then one final error", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      const history = vi.fn<TuiBackend["loadHistory"]>(async () => {
+        attempt += 1;
+        if (attempt <= 25) {
+          throw new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: `outage-${attempt}-end`,
+            details: { method: "chat.history" },
+            retryable: true,
+          });
+        }
+        throw new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: "history unavailable for good",
+          retryable: false,
+        });
+      });
+      const { loadHistory, chatLog, pendingHistoryRecovery } = createHarness({
+        mockChatMethods: [],
+        backend: { loadHistory: history },
+      });
+      for (let row = 0; row < 170; row += 1) {
+        chatLog.addUser(`kept history row ${row}`);
+      }
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      for (let failure = 1; failure < 25; failure += 1) {
+        const pending = pendingHistoryRecovery()?.result;
+        expect(pending).toBeDefined();
+        await vi.advanceTimersByTimeAsync(Math.min(2_000 * 2 ** (failure - 1), 30_000));
+        await expect(pending).resolves.toMatchObject({ loaded: false, retrying: true });
+      }
+      expect(history).toHaveBeenCalledTimes(25);
+      const duringOutage = renderChat(chatLog);
+      expect(duringOutage.match(/retrying automatically/g)).toHaveLength(1);
+      expect(duringOutage).toContain("outage-25-end");
+      expect(duringOutage).not.toContain("outage-1-end");
+      expect(duringOutage).toContain("kept history row 0");
+      expect(duringOutage).toContain("kept history row 169");
+
+      const pending = pendingHistoryRecovery()?.result;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(pending).resolves.toEqual({ loaded: false });
+      expect(history).toHaveBeenCalledTimes(26);
+      const afterTerminal = renderChat(chatLog);
+      expect(afterTerminal).not.toContain("retrying automatically");
+      expect(afterTerminal.match(/history unavailable for good/g)).toHaveLength(1);
+      expect(afterTerminal).toContain("kept history row 0");
+      expect(afterTerminal).toContain("kept history row 169");
+      expect(pendingHistoryRecovery()).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
