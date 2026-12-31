@@ -1046,6 +1046,13 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
         ]);
         return;
       }
+      const keptEntry = bounded.getEntry(kept);
+      if (keptEntry?.type !== "message") {
+        throw new Error("missing kept message");
+      }
+      const stored = await loadTranscriptEvents(target);
+      expect((await rewrite(bounded, kept, keptEntry.message)).changed).toBe(false);
+      expect(await loadTranscriptEvents(target)).toEqual(stored);
       const refused =
         "The saved chat was rewritten or moved to another branch. Refresh the chat and try again.";
       expect(() => bounded.branch(kept)).toThrow(refused);
