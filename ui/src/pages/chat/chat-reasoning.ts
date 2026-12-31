@@ -8,7 +8,10 @@ import type { AgentEventPayload, ChatReasoning } from "./tool-stream-contract.ts
 
 export type ChatReasoningHost = { chatReasoning?: ChatReasoning | null };
 
-function reconcilePersistedReasoning(host: ChatReasoningHost, messages: readonly unknown[]): void {
+export function reconcilePersistedReasoning(
+  host: ChatReasoningHost,
+  messages: readonly unknown[],
+): void {
   const reasoning = host.chatReasoning;
   if (!reasoning) {
     return;

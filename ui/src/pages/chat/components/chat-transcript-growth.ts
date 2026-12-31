@@ -27,8 +27,8 @@ export class TranscriptGrowth {
     return this.#column?.playState === "running";
   }
 
-  offset(content: HTMLElement): number {
-    return this.running ? Number.parseFloat(getComputedStyle(content).top) || 0 : 0;
+  offset(element: Element): number {
+    return this.running ? Number.parseFloat(getComputedStyle(element).top) || 0 : 0;
   }
 
   forget(): void {
@@ -43,7 +43,7 @@ export class TranscriptGrowth {
     this.#companions = [];
   }
 
-  follow(content: HTMLElement, screen: number): void {
+  follow(content: HTMLElement, screen: number, travel: number): void {
     const appeared = this.#appeared();
     const { bottom } = content.getBoundingClientRect();
     const heightFrom = (row: Element) => bottom - row.getBoundingClientRect().top;
@@ -58,11 +58,12 @@ export class TranscriptGrowth {
     if (
       grown >= 8 &&
       grown < screen &&
+      travel > 0 &&
       (previous?.streaming || this.arriving.size > 0) &&
       resolveScrollBehavior() === "smooth" &&
       document.getSelection()?.isCollapsed
     ) {
-      this.#ease(content, grown, appeared);
+      this.#ease(content, Math.min(grown, travel), appeared);
     }
   }
 
