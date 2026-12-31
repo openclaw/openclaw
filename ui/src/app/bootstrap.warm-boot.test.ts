@@ -242,8 +242,9 @@ describe("warm boot profile validation", () => {
     const runtime = bootstrapApplication();
     const agents = runtime.context.agents;
     expect(agents.state.agentsList).toBeNull();
-    expect(runtime.context.sessions.state.groupSettings).toEqual(record.groups);
-    expect(runtime.context.sessions.state.sectionOrder).toEqual(record.sectionOrder);
+    expect(runtime.context.sessions.state.groupSettings).toEqual([]);
+    expect(runtime.context.sessions.state.sectionOrder).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(BOOT_RECORD_PREFIX + record.scope)!)).toEqual(record);
     publish("connected");
     const pending = agents.ensureList();
     expect(agents.state.agentsList).toBeNull();

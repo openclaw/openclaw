@@ -185,8 +185,8 @@ export class ShellOwner
   private chatTitleContext(
     context: ApplicationContext,
     outboxScopeHost: StoredOutboxScopeHost,
+    sessionKey: string,
   ): string {
-    const sessionKey = this.activeSessionKey;
     const parsed = parseAgentSessionKey(sessionKey);
     const mainAgentId = isUiGlobalSessionKey(sessionKey)
       ? resolveUiKnownSelectedGlobalAgentId(outboxScopeHost)
@@ -511,8 +511,14 @@ export class ShellOwner
         : pageTitleForRoute(routeId, context.nativeDeviceSettings?.snapshot, () =>
             pluginPageLabel(context, this.routeState.location),
           );
-    if (isSessionRouteId(routeId) && this.activeSessionKey) {
-      primaryContext = this.chatTitleContext(context, outboxScopeHost) || primaryContext;
+    const sessionKey = this.routeState.renderedSessionKey;
+    if (
+      isSessionRouteId(routeId) &&
+      sessionKey &&
+      gatewayPresentationScope(context.gateway).readyOnce
+    ) {
+      primaryContext =
+        this.chatTitleContext(context, outboxScopeHost, sessionKey) || primaryContext;
     }
     const { phase } = context.gateway.snapshot;
     let title = formatDocumentTitle({

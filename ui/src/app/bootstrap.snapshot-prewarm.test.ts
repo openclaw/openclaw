@@ -39,10 +39,11 @@ it.each([
     expected: "agent:other:conversation",
   },
   { key: "agent:other:conversation", url: "/settings", expected: null },
+  { key: "agent:main:conversation", url: "/chat/main/12345678", expected: null },
   {
     key: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
     url: "/dashboard/main/mission-control",
-    expected: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
+    expected: "agent:main:mission-control",
   },
   {
     key: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",

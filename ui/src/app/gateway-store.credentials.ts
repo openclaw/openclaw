@@ -69,9 +69,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       return {
         offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
         offlineRecoveryScope:
-          canOwnWarmBoot && !credentialsChanged
-            ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)
-            : undefined,
+          canOwnWarmBoot && !credentialsChanged ? previousClient?.offlineRecoveryScope : undefined,
         url: connection.gatewayUrl,
         token: connection.token.trim() ? connection.token : undefined,
         bootstrapToken: connection.bootstrapToken.trim() ? connection.bootstrapToken : undefined,

@@ -4,11 +4,7 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { openControlUiDatabase } from "../lib/chat/control-ui-database.runtime.ts";
-import {
-  buildAgentMainSessionKey,
-  isDashboardSessionKey,
-  parseAgentSessionKey,
-} from "../lib/sessions/session-key.ts";
+import { buildAgentMainSessionKey, parseAgentSessionKey } from "../lib/sessions/session-key.ts";
 import { prewarmChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
@@ -36,24 +32,15 @@ function prewarmBootChat(
 ): void {
   const target = sessionRefFromPath(location.pathname, basePath, record.agents.mainKey);
   const path = location.pathname.slice(basePath.length).replace(/\/$/u, "");
-  if (!target && path !== "" && path !== "/chat") {
-    return finishBootFrame();
-  }
-  const savedDashboardCandidate =
-    target?.namespace === "dashboard" &&
-    target.kind === "literal" &&
-    target.slugCandidate &&
-    isDashboardSessionKey(lastSessionKey) &&
-    parseAgentSessionKey(lastSessionKey)?.agentId === target.agentId;
-  const sessionKey = savedDashboardCandidate
-    ? lastSessionKey
-    : target?.kind === "main"
+  const sessionKey =
+    target?.kind === "main"
       ? buildAgentMainSessionKey({ agentId: target.agentId, mainKey: record.agents.mainKey })
       : target?.kind === "literal"
         ? target.sessionKey
-        : lastSessionKey;
-  const parsedSession = parseAgentSessionKey(sessionKey);
-  if (!parsedSession || (target?.kind === "short" && parsedSession.agentId !== target.agentId)) {
+        : !target && (path === "" || path === "/chat")
+          ? lastSessionKey
+          : null;
+  if (!sessionKey || !parseAgentSessionKey(sessionKey)) {
     return finishBootFrame();
   }
   if (record.recoveryScope && document.documentElement.hasAttribute("data-openclaw-boot-chat")) {

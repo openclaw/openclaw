@@ -322,7 +322,7 @@ it("honors a draft cleared in another tab while the shell loads", async () => {
 });
 
 it.each(["before", "after"])(
-  "requests warm cursor history prepared %s hello before mounting the pane",
+  "leaves cached history prepared %s hello to the confirmed pane",
   async (timing) => {
     const warm = prepareWarmSnapshot();
     if (timing === "before") {
@@ -335,21 +335,8 @@ it.each(["before", "after"])(
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
     }
-    expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual(
-      expect.objectContaining({
-        method: "sessions.messages.subscribe",
-        params: expect.objectContaining({
-          key: "agent:main:warm",
-          initialHistory: {
-            limit: 80,
-            maxBytes: 262144,
-            toolResultMaxChars: 2000,
-            cursor: "warm-cursor",
-            knownState: { commands: "commands-1" },
-          },
-        }),
-      }),
-    );
+    expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
+    expect(warm.entry.prepared?.snapshot?.deltaCursor).toBe("warm-cursor");
     expect(runtime).toBeUndefined();
   },
 );

@@ -270,7 +270,7 @@ describe("warm admission ownership", () => {
     window.dispatchEvent(new Event("pagehide"));
     const { gateway, current } = createGatewayStoreTestStore({ settings });
     gateway.connect();
-    expect(current().testOptions.offlineRecoveryScope).toBe("account-a");
+    expect(current().testOptions.offlineRecoveryScope).toBeUndefined();
     expect(current().testOptions.offlineRecoveryAuth?.credential).toBe("");
     expect(current().testOptions.password).toBeUndefined();
     expect(current().testOptions.token).toBeUndefined();
@@ -304,7 +304,7 @@ describe("warm admission ownership", () => {
       const bytes = localStorage.getItem(key);
       try {
         gateway.connect(overrides);
-        expect(current().testOptions.offlineRecoveryScope).toBe(admitted ? "account-a" : undefined);
+        expect(current().testOptions.offlineRecoveryScope).toBeUndefined();
         const auth = current().testOptions.offlineRecoveryAuth;
         expect(auth?.credential).toBe(admitted ? saved.credential : undefined);
         const replacement = { ...saved, recoveryScope: replacementScope };

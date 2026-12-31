@@ -301,7 +301,6 @@ export function bootstrapApplication(
       !startsApplicationRouter ||
       (!usesBrowserDrawer(isMobileNavLayout()) &&
         navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
-    bootRecord,
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot
