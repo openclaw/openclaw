@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayModelProviderSummary
 import ai.openclaw.app.GatewayModelSummary
+import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.parseGatewayModels
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -47,8 +48,6 @@ class ProviderModelStatusTest {
       )
 
     assertEquals(listOf("openai", "byteplus"), rows.map { it.id })
-    assertEquals(1, rows.first { it.id == "openai" }.modelCount)
-    assertEquals(1, rows.first { it.id == "byteplus" }.modelCount)
     assertEquals(listOf("gpt-5.5"), rows.first { it.id == "openai" }.models.map { it.id })
     assertEquals(listOf("seed-1-8-251228"), rows.first { it.id == "byteplus" }.models.map { it.id })
     assertEquals(ProviderAvailability.Unknown, rows.first { it.id == "byteplus" }.availability)
@@ -93,7 +92,7 @@ class ProviderModelStatusTest {
       )
 
     assertEquals(ProviderAvailability.Unknown, rows.single().availability)
-    assertEquals("Unknown", rows.single().status)
+    assertEquals(ProviderReadiness.Unknown, rows.single().readiness)
     assertFalse(rows.single().ready)
   }
 
@@ -110,12 +109,16 @@ class ProviderModelStatusTest {
               profileCount = 1,
             ),
           ),
-        models = listOf(model(provider = "custom", id = "offline-model", available = false)),
+        models =
+          listOf(
+            model(provider = "custom", id = "offline-model", available = false),
+            model(provider = "expired", id = "signed-out", available = false).copy(unavailableReason = GatewayModelUnavailableReason.AuthFailed),
+          ),
       )
 
-    assertEquals(ProviderAvailability.Unavailable, rows.single().availability)
-    assertEquals("Needs attention", rows.single().status)
-    assertFalse(rows.single().ready)
+    assertEquals(listOf(ProviderAvailability.Unavailable, ProviderAvailability.Unavailable), rows.map { it.availability })
+    assertEquals(mapOf("custom" to ProviderReadiness.NeedsAttention, "expired" to ProviderReadiness.SignIn), rows.associate { it.id to it.readiness })
+    assertFalse(rows.any { it.ready })
   }
 
   @Test
@@ -162,18 +165,6 @@ class ProviderModelStatusTest {
     assertEquals("No configured models", configuredModelsCountText(0))
     assertEquals("1 configured model", configuredModelsCountText(1))
     assertEquals("2 configured models", configuredModelsCountText(2))
-    assertEquals(
-      "No configured models. Refresh to recheck availability.",
-      configuredModelsOverviewText(0),
-    )
-    assertEquals(
-      "1 configured model. Refresh to recheck availability.",
-      configuredModelsOverviewText(1),
-    )
-    assertEquals(
-      "2 configured models. Refresh to recheck availability.",
-      configuredModelsOverviewText(2),
-    )
   }
 
   @Test
@@ -186,31 +177,25 @@ class ProviderModelStatusTest {
     val model = parseGatewayModels(payload).single()
 
     assertTrue(model.supportsVideo)
-    assertEquals("video", modelCapabilities(model))
+    assertEquals("Text, video", modelInputs(model))
   }
 
   @Test
-  fun modelCapabilitiesLocalizeControlledLabelsWithoutChangingGatewayMetadata() {
-    val model =
-      model(
-        provider = "custom-provider",
-        id = "model/internal-id",
-        name = "Model Display Name",
-        supportsReasoning = true,
-        supportsVision = true,
-        supportsAudio = true,
-        supportsVideo = true,
-        supportsDocuments = true,
-        contextTokens = 128_000,
+  fun configuredModelsKeepIdenticalNamesApartAndSearchByIdOrInput() {
+    val entries =
+      configuredModelEntries(
+        listOf(
+          model(provider = "openai", id = "shared", name = "Shared", supportsReasoning = true, supportsDocuments = true, contextTokens = 1_048_576),
+          model(provider = "openrouter", id = "shared", name = "Shared", contextTokens = 128_000),
+          model(provider = "openrouter", id = "shared", name = "Shared", contextTokens = 128_000),
+        ),
       )
 
-    assertEquals(
-      "reasoning / image / audio / video / document / 128k context",
-      modelCapabilities(model),
-    )
-    assertEquals("custom-provider", model.provider)
-    assertEquals("model/internal-id", model.id)
-    assertEquals("Model Display Name", model.name)
+    assertEquals(3, entries.map { it.key }.toSet().size)
+    assertEquals(listOf("openai"), entries.filter { it.matches("documents") }.map { it.model.provider })
+    assertEquals(3, entries.count { it.matches("SHARED") })
+    assertEquals(listOf("Model ID" to "shared", "Context" to "1M tokens", "Input" to "Text, documents", "Reasoning" to "Supported"), entries.first().facts)
+    assertEquals("128K tokens", entries.last().facts[1].second)
   }
 
   private fun model(
