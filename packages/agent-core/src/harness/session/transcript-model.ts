@@ -7,7 +7,7 @@ export function isTranscriptArtifactProvider(provider: unknown): boolean {
 }
 
 /** Whether a model finished this reply, so it has seen everything before it. */
-function isCompletedModelReply(message: AgentMessage): boolean {
+export function isCompletedModelReply(message: AgentMessage): boolean {
   return (
     message.role === "assistant" &&
     !isTranscriptArtifactProvider(message.provider) &&

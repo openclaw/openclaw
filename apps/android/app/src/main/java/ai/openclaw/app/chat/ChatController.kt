@@ -627,6 +627,7 @@ class ChatController internal constructor(
     data class Applied(
       val branchState: ChatOutboxBranchState?,
       val purpose: HistoryRefreshPurpose,
+      val sessionId: String?,
     ) : HistoryRefreshResult
 
     data object Superseded : HistoryRefreshResult
@@ -890,7 +891,7 @@ class ChatController internal constructor(
   private val sessionBranchesRefreshGeneration = AtomicLong(0)
   private val sessionBranchSwitchGeneration = AtomicLong(0)
   private val sessionBranchSwitchClaimed = AtomicBoolean(false)
-  private val reconciledOutboxBranchScopes = ConcurrentHashMap.newKeySet<ReconciledOutboxBranchScope>()
+  private val reconciledOutboxSessionIds = ConcurrentHashMap<ReconciledOutboxBranchScope, String>()
   private val ambiguousMutationReconciliationStates = ConcurrentHashMap<ReconciledOutboxBranchScope, ChatOutboxBranchState>()
   private val outboxSessionMutationEventLock = Any()
   private val activeOutboxSessionMutations = ConcurrentHashMap<ReconciledOutboxBranchScope, ActiveOutboxSessionMutation>()
@@ -1379,7 +1380,7 @@ class ChatController internal constructor(
   }
 
   private fun clearOutboxBranchReconciliation() {
-    reconciledOutboxBranchScopes.clear()
+    reconciledOutboxSessionIds.clear()
     ambiguousMutationReconciliationStates.clear()
     synchronized(outboxSessionMutationEventLock) {
       activeOutboxSessionMutations.clear()
@@ -2167,15 +2168,16 @@ class ChatController internal constructor(
   private fun isOutboxBranchReconciled(
     gatewayScope: ChatCacheScope?,
     branchScope: ChatOutboxScope,
-  ): Boolean = reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxBranchScopes::contains) == true
+  ): Boolean = reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxSessionIds::containsKey) == true
 
   private fun markOutboxBranchReconciled(
     gatewayScope: ChatCacheScope?,
     branchScope: ChatOutboxScope,
+    sessionId: String? = null,
   ): Boolean {
     val key = reconciledOutboxBranchScope(gatewayScope, branchScope) ?: return false
     if (gatewayScope != currentCacheScope()) return false
-    reconciledOutboxBranchScopes.add(key)
+    reconciledOutboxSessionIds[key] = sessionId.orEmpty()
     return true
   }
 
@@ -2183,7 +2185,7 @@ class ChatController internal constructor(
     gatewayScope: ChatCacheScope?,
     branchScope: ChatOutboxScope,
   ) {
-    reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxBranchScopes::remove)
+    reconciledOutboxBranchScope(gatewayScope, branchScope)?.let(reconciledOutboxSessionIds::remove)
   }
 
   private fun releaseOutboxSessionMutation(
@@ -2495,7 +2497,7 @@ class ChatController internal constructor(
       if (!stateApplied) return false
       synchronized(gatewayScopeApplyLock) {
         if (!isCurrent()) return false
-        if (!markOutboxBranchReconciled(snapshot.gatewayScope, scope)) {
+        if (!markOutboxBranchReconciled(snapshot.gatewayScope, scope, _sessionId.value)) {
           return false
         }
         _sessionBranches.value = branches
@@ -5371,7 +5373,7 @@ class ChatController internal constructor(
                   history.messages,
                   appliedHistoryEntry.takeIf { appliedPurpose == HistoryRefreshPurpose.RestoreSession && history.sessionInfo != null },
                 )
-                HistoryRefreshResult.Applied(historyBranchState, appliedPurpose)
+                HistoryRefreshResult.Applied(historyBranchState, appliedPurpose, history.sessionId)
               }
             }
           } finally {
@@ -6609,6 +6611,7 @@ class ChatController internal constructor(
         val isVisibleScope =
           sameOutboxSession(branchScope.sessionKey, _sessionKey.value) &&
             branchScope.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase()
+        val sessionId: String?
         val activeTranscriptEntryIds =
           if (isVisibleScope) {
             val snapshot =
@@ -6618,6 +6621,7 @@ class ChatController internal constructor(
             val generation = historyLoadGeneration.incrementAndGet()
             val history = refreshHistoryForSessionAction(snapshot, generation, mutationReconciliationState) ?: continue
             savedState = history.branchState ?: continue
+            sessionId = history.sessionId
             _messages.value.mapNotNullTo(mutableSetOf()) { it.entryId }
           } else {
             val historyJson =
@@ -6627,6 +6631,7 @@ class ChatController internal constructor(
                 sessionRequestParams(sessionKey, branchScope.ownerAgentId).toString(),
               )
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
+            sessionId = history.sessionId
             if (mutationReconciliationState == null) {
               savedState = reconcileOutboxHistory(flushScope.gatewayId, branchScope, savedState, history) ?: continue
             }
@@ -6649,7 +6654,7 @@ class ChatController internal constructor(
             lastError = OUTBOX_BRANCH_CHANGED_ERROR,
           ) != null
         ) {
-          markOutboxBranchReconciled(flushScope, branchScope)
+          markOutboxBranchReconciled(flushScope, branchScope, sessionId)
           if (savedCandidate != null) ambiguousMutationReconciliationStates.remove(reconciliationKey, savedCandidate)
         }
       } catch (err: Throwable) {
@@ -6860,12 +6865,15 @@ class ChatController internal constructor(
       commandOutbox.claimForSendingIfAttempt(item.id, item.attemptVersion, retryCount, lastError, dispatchEpoch, sentSessionId)
     }.getOrNull()
 
-  private fun resendableSessionId(item: ChatOutboxItem): String? =
-    _sessionId.value?.takeIf {
-      gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) == true && !item.text.trimStart().startsWith("/") &&
-        sameOutboxSession(item.sessionKey, _sessionKey.value) &&
+  private fun resendableSessionId(item: ChatOutboxItem): String? {
+    if (gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) != true || item.text.trimStart().startsWith("/")) return null
+    val visible =
+      sameOutboxSession(item.sessionKey, _sessionKey.value) &&
         item.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)
-    }
+    if (visible) return _sessionId.value
+    val key = item.outboxScope()?.let { reconciledOutboxBranchScope(currentCacheScope(), it) } ?: return null
+    return reconciledOutboxSessionIds[key]?.takeIf { it.isNotEmpty() }
+  }
 
   private suspend fun queuedRenameConflict(
     item: ChatOutboxItem,
@@ -7504,7 +7512,7 @@ class ChatController internal constructor(
       val ownerAgentId = payload["agentId"].asStringOrNull()?.trim()?.lowercase()
       val eventGatewayScope = currentCacheScope()
       val matchingScopes =
-        reconciledOutboxBranchScopes
+        reconciledOutboxSessionIds.keys
           .filter { candidate ->
             candidate.gatewayScope == eventGatewayScope &&
               sameOutboxSession(candidate.branchScope.sessionKey, sessionKey) &&
@@ -7613,6 +7621,14 @@ class ChatController internal constructor(
         ?: entry?.ownerAgentId
         ?: payload.nonBlankString("agentId")
     val visibleOwner = resolveAgentIdForSessionKey(_sessionKey.value)
+    if (eventKey != null && entry?.sessionId != null) {
+      val gatewayScope = currentCacheScope()
+      reconciledOutboxSessionIds.keys
+        .filter {
+          it.gatewayScope == gatewayScope && it.branchScope.ownerAgentId == eventOwner &&
+            sameOutboxSession(it.branchScope.sessionKey, eventKey)
+        }.forEach { reconciledOutboxSessionIds.replace(it, entry.sessionId) }
+    }
     // Retire remembered choices for every agent before filtering updates to the visible session.
     if (entry?.archived == true && eventOwner != null) {
       synchronized(gatewayScopeApplyLock) {

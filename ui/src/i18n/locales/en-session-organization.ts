@@ -79,8 +79,6 @@ const enSessionOrganization = {
     transcriptSearchIndexing: "Results may be incomplete. Search again shortly.",
     transcriptSearchArchivedExcluded: sharedSessions.transcriptSearchArchivedExcluded,
     transcriptSearchEmpty: "No messages match your search.",
-    transcriptSearchEmptyRecent:
-      "No matching messages in recent history. Add a distinctive word to search older messages.",
     transcriptSearchMatches: "Message matches: {count}",
     transcriptSearchOtherForks: "Also in other forks: {count}",
     transcriptSearchTruncated: "More matches may exist. Refine your search.",

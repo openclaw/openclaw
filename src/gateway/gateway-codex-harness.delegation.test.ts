@@ -1,7 +1,22 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClient } from "./client.js";
-import { verifyManagedCodexDelegation } from "./gateway-codex-harness.delegation.live.test-support.js";
+import {
+  resolveNativeTakeoverModel,
+  verifyManagedCodexDelegation,
+} from "./gateway-codex-harness.delegation.live.test-support.js";
+
+it.each([
+  ["openai/gpt-5.6-luna", "openai/gpt-5.6-sol"],
+  [" openai /gpt-5.6-luna ", "openai/gpt-5.6-sol"],
+  ["OpenAI/gpt-5.6-luna", "openai/gpt-5.6-sol"],
+  ["OpenAI/gpt-5.6-terra", "openai/gpt-5.6-terra"],
+  ["openai/gpt-5.6-sol", "openai/gpt-5.6-sol"],
+  ["openai/gpt-5.6-terra", "openai/gpt-5.6-terra"],
+  ["other/gpt-5.6-luna", "other/gpt-5.6-luna"],
+])("selects the native takeover parent for %s", (requested, modelKey) => {
+  expect(resolveNativeTakeoverModel(requested)).toBe(modelKey);
+});
 
 const sessionKey = "agent:dev:parent";
 const childSessionKey = "agent:dev:subagent:child";

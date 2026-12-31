@@ -12,6 +12,7 @@ import {
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import { CodexAppServerClient } from "./client.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import {
@@ -30,18 +31,22 @@ import {
   threadStartResult,
   turnStartResult,
 } from "./run-attempt-test-harness.js";
+import { writeExistingBinding } from "./run-attempt.existing-binding.test-support.js";
 import { testCodexAppServerBindingStore } from "./session-binding.test-helpers.js";
 import {
+  createIsolatedCodexAppServerClient,
   getLeasedSharedCodexAppServerClient,
   retainSharedCodexAppServerClientIfCurrent,
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import {
+  createCodexTestModel,
   createInferenceReadyClientHarness,
   createCodexInferenceReadResponses,
   waitForHarnessRequest,
 } from "./test-support.js";
+import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import * as processSnapshot from "./transport-process-snapshot.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
@@ -102,6 +107,21 @@ function respondingHarness(results: Record<string, unknown> = responses()) {
       }
     },
   });
+}
+
+function localCatalogClient() {
+  const child = spawn(process.execPath, [
+    "-e",
+    `const { createInterface } = require("node:readline");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id !== undefined) {
+    const result = method === "initialize" ? ${JSON.stringify(responses().initialize)} : {};
+    process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+  }
+});`,
+  ]);
+  return CodexAppServerClient.fromTransport(child);
 }
 
 function completeTurn(harness: ReturnType<typeof createInferenceReadyClientHarness>) {
@@ -166,6 +186,101 @@ describe("Codex one-shot cleanup receipts", () => {
     expect(
       harness.writes.filter((line) => JSON.parse(line).method === "thread/unsubscribe"),
     ).toHaveLength(2);
+  });
+
+  it.each([
+    "ready",
+    "setup failure",
+    "timeout",
+    "disconnect",
+    "uncertain shutdown",
+    "denied",
+    "initialize timeout",
+    "initialize timeout with uncertain shutdown",
+    "initialize timeout outside the CLI",
+  ])("owns an isolated vision client through startup: %s", async (scenario) => {
+    const params = createParams(path.join(tempDir, "cold.jsonl"), path.join(tempDir, "workspace"));
+    const nonCli = scenario === "initialize timeout outside the CLI";
+    params.oneShotCliRun = !nonCli;
+    params.cleanupBundleMcpOnRunEnd = !nonCli;
+    params.disableTools = false;
+    params.model = createCodexTestModel("codex", ["text", "image"]);
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestModelSupportsTools(params, true);
+    const unconfirmed =
+      nonCli ||
+      scenario === "uncertain shutdown" ||
+      scenario === "initialize timeout with uncertain shutdown";
+    const disconnected = unconfirmed
+      ? respondingHarness().client
+      : scenario === "disconnect" || scenario === "initialize timeout"
+        ? localCatalogClient()
+        : undefined;
+    if (disconnected && scenario.startsWith("initialize timeout")) {
+      vi.spyOn(disconnected, "initialize").mockRejectedValueOnce(
+        new CodexAppServerStartupError("timed_out"),
+      );
+    }
+    setCodexTestToolFactory(params, () => {
+      disconnected?.close();
+      if (scenario === "setup failure") {
+        throw new Error("tool setup failed");
+      }
+      return [createRuntimeDynamicTool("message")];
+    });
+    setRuntimeConfigSnapshot({});
+    await writeExistingBinding(params.sessionFile, params.workspaceDir, {
+      rolloutPath: path.join(tempDir, "sessions", "existing.jsonl"),
+      dynamicToolsFingerprint: codexDynamicToolsFingerprint([]),
+    });
+    const harness = respondingHarness({
+      ...responses(),
+      "configRequirements/read": { requirements: null },
+      "thread/backgroundTerminals/list": { data: [], nextCursor: null },
+    });
+    const start = vi.spyOn(CodexAppServerClient, "start");
+    if (disconnected) {
+      start.mockResolvedValueOnce(disconnected);
+      if (unconfirmed) {
+        start.mockRejectedValueOnce(new Error("unexpected replacement after uncertain shutdown"));
+      }
+    } else if (scenario === "timeout") {
+      start.mockRejectedValueOnce(new CodexAppServerStartupError("timed_out"));
+    } else if (scenario === "denied") {
+      start.mockRejectedValueOnce(new Error("catalog access denied"));
+    }
+    start
+      .mockResolvedValueOnce(harness.client)
+      .mockRejectedValue(new Error("unexpected extra client"));
+    const run = runCodexAppServerAttempt(params, {
+      bindingStore: testCodexAppServerBindingStore,
+      ...(nonCli ? { clientFactory: createIsolatedCodexAppServerClient } : {}),
+    });
+    try {
+      if (unconfirmed) {
+        await expect(run).rejects.toThrow("Codex isolated client cleanup could not be confirmed");
+        expect(start).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === "denied") {
+        await expect(run).rejects.toThrow("catalog access denied");
+        expect(start).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === "setup failure") {
+        await expect(run).rejects.toThrow("tool setup failed");
+      } else {
+        await run.waitForTurnAccepted();
+        completeTurn(harness);
+        expectSuccessfulRun(await run);
+      }
+      expect(start).toHaveBeenCalledTimes(scenario === "timeout" || disconnected ? 2 : 1);
+      expect(harness.client.getCloseError()).toBeDefined();
+    } finally {
+      await disconnected?.closeAndWait();
+      harness.client.close();
+      await run.catch(() => undefined);
+    }
   });
 
   it("uses host-owned tools for strict one-shot Codex runs", async () => {

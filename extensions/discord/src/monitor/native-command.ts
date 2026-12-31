@@ -31,7 +31,7 @@ import { resolveDiscordAccountDmPolicy } from "../accounts.js";
 import { Command, type CommandInteraction, type CommandOptions } from "../internal/discord.js";
 import { resolveDiscordDmCommandAccess } from "./dm-command-auth.js";
 import { handleDiscordDmCommandDecision } from "./dm-command-decision.js";
-import { readDiscordInteractionPolicy } from "./live-policy-interaction.js";
+import { readWithinInteractionWait } from "./live-policy-interaction.js";
 import { dispatchDiscordNativeAgentReply } from "./native-command-agent-reply.js";
 import {
   buildDiscordCommandArgMenu,
@@ -121,7 +121,7 @@ export function createDiscordNativeCommand(
     cfg,
     resolveConfig: resolveCurrentConfig,
     authorizeChoiceContext: async (interaction) => {
-      const policy = await readDiscordInteractionPolicy(readPolicy);
+      const policy = await readWithinInteractionWait(readPolicy);
       if (!policy) {
         return false;
       }
