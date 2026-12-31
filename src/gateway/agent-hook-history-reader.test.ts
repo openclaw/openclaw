@@ -2,6 +2,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { buildAgentHookContext } from "../agents/harness/hook-context.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessage,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
@@ -9,6 +10,7 @@ import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sql
 import { projectAgentHookHistoryContext } from "../plugins/agent-hook-history.js";
 import { readCommandResetMessages } from "./agent-hook-history-reader.js";
 import {
+  expectMessageIds,
   historyTarget,
   messageEvent,
   withHistoryState,
@@ -106,6 +108,26 @@ it("keeps pages in order across an append and flags only the oversized message",
     run.abort(stopped);
     await expect(history.readPage({ maxMessages: 1, maxBytes: 1024 })).rejects.toBe(stopped);
     dispatch.dispose();
+  });
+});
+
+it("counts compaction markers at their exported size on Gateway reset", async () => {
+  const first = messageEvent("first", { role: "user", content: "hello" });
+  await withStoredChat([first], async (target) => {
+    let parentId = "first";
+    for (const id of ["a", "b", "c"]) {
+      await appendTranscriptEvent(target, {
+        type: "compaction",
+        id,
+        parentId,
+        firstKeptEntryId: "first",
+        summary: "Earlier context",
+        details: { note: "x".repeat(6 * 1024 * 1024) },
+      });
+      parentId = id;
+    }
+    const reset = await readGatewayBeforeResetPluginHookMessages(target);
+    expectMessageIds(reset, ["first", "a", "b", "c"]);
   });
 });
 

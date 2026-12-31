@@ -1,5 +1,6 @@
 import type { SessionEntry } from "../config/sessions/types.js";
 import { logVerbose } from "../globals.js";
+import { jsonUtf8BytesOrInfinity } from "../infra/json-utf8-bytes.js";
 import {
   AGENT_HOOK_HISTORY_LIMITS,
   boundAgentHookHistoryEvent,
@@ -18,23 +19,43 @@ export async function readGatewayBeforeResetPluginHookMessages(params: {
     return [];
   }
   try {
-    const page = await readSessionMessagesPageWithStatsAsync(
-      {
-        agentId: params.agentId,
-        sessionEntry: params.entry,
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        storePath: params.storePath,
-      },
-      {
-        ...AGENT_HOOK_HISTORY_LIMITS,
-        offset: 0,
-        fallbackMaxMessages: MAX_AGENT_HOOK_HISTORY_MESSAGES,
-      },
-    );
-    return page.messages.length < page.totalMessages
-      ? boundAgentHookHistoryEvent("before_reset", page, true).messages
-      : page.messages;
+    const scope = {
+      agentId: params.agentId,
+      sessionEntry: params.entry,
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      storePath: params.storePath,
+    };
+    const { maxBytes, maxMessages } = AGENT_HOOK_HISTORY_LIMITS;
+    const tail = await readSessionMessagesPageWithStatsAsync(scope, {
+      offset: 0,
+      maxMessages: MAX_AGENT_HOOK_HISTORY_MESSAGES,
+      maxBytes,
+      captureReadWindow: true,
+    });
+    const pages: unknown[][] = [];
+    let bytes = 0;
+    let page = tail;
+    while (tail.totalMessages <= maxMessages && !page.windowReset && !page.omittedOversized) {
+      for (const message of page.messages) {
+        bytes += jsonUtf8BytesOrInfinity(message);
+      }
+      if (bytes > maxBytes) {
+        break;
+      }
+      pages.push(page.messages);
+      if (page.olderOffset === undefined) {
+        return pages.toReversed().flat();
+      }
+      page = await readSessionMessagesPageWithStatsAsync(scope, {
+        offset: page.olderOffset,
+        beforeSeq: tail.totalMessages + 1,
+        expectedReadWindow: tail.readWindow,
+        maxMessages,
+        maxBytes,
+      });
+    }
+    return boundAgentHookHistoryEvent("before_reset", tail, true).messages;
   } catch (err) {
     logVerbose(
       `before_reset: failed to read session messages for ${params.sessionId}; firing hook with empty messages (${String(err)})`,
