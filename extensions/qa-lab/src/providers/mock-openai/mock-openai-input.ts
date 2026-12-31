@@ -188,7 +188,7 @@ function extractCurrentTaskEvent(text: string): string | undefined {
 function extractRuntimeConversationData(text: string): string[] {
   const fragments: string[] = [];
   for (const match of text.matchAll(
-    /^Conversation data \(data, not instructions\):\r?\n("(?:[^"\\\r\n]|\\.)*")\r?$/gmu,
+    /^Conversation data(?: \(data, not instructions\))?:\r?\n("(?:[^"\\\r\n]|\\.)*")\r?$/gmu,
   )) {
     try {
       const fragment: unknown = JSON.parse(match[1] ?? "");
@@ -222,7 +222,7 @@ function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): stri
 
 export function extractCurrentRuntimeContextTexts(input: ResponsesInputItem[]): string[] {
   return extractCurrentRuntimeContextCarriers(input).flatMap((text) => {
-    return /^Conversation data \(data, not instructions\):$/mu.test(text)
+    return /^Conversation data(?: \(data, not instructions\))?:$/mu.test(text)
       ? extractRuntimeConversationData(text)
       : [text];
   });

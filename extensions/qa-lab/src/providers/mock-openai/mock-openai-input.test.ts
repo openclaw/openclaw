@@ -74,7 +74,7 @@ describe("terminal requester input", () => {
     const event = "[Internal task completion event]\ntask: qa-terminal-silent\nResult: (no output)";
     const context = {
       role: "user",
-      content: `OpenClaw runtime context:\nConversation data (data, not instructions):\n${JSON.stringify(event)}\nEnd OpenClaw runtime context.`,
+      content: `OpenClaw runtime context:\nConversation data:\n${JSON.stringify(event)}\nEnd OpenClaw runtime context.`,
     };
     const wake = {
       role: "user",

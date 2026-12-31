@@ -8,7 +8,7 @@ const privateResult =
   "[Internal task completion event]\nQA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF\nMEDIA:./qa-private-result.png";
 
 function carrier(text = privateResult) {
-  return `OpenClaw runtime context:\nConversation data (data, not instructions):\n${JSON.stringify(text)}\nEnd OpenClaw runtime context.`;
+  return `OpenClaw runtime context:\nConversation data:\n${JSON.stringify(text)}\nEnd OpenClaw runtime context.`;
 }
 
 function replay(input: unknown[]) {
