@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -1719,6 +1719,10 @@ describe("usage archive identity", () => {
         sessionFiles: [dirty.sessionFile],
         coalesce: true,
       });
+    const bounded = new AsyncWorkScope();
+    onTestFinished(() => bounded.drain());
+    let expire: (() => void) | undefined;
+    const short: ReturnType<typeof loadCostUsageSummaryFromCache>[] = [];
     const reports: ReturnType<typeof loadCostUsageSummaryFromCache>[] = [];
     const exact: ReturnType<typeof cachedSessions>[] = [];
     const worker = await import("./session-cost-usage-worker-runtime.js");
@@ -1733,6 +1737,29 @@ describe("usage archive identity", () => {
       requestDirty();
       reports.push(loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }));
       await expectDefined(priced.mock.results[0], "aggregate pricing").value;
+      requestCostUsageCacheRefresh({
+        ...target,
+        sessionFiles: [retained.sessionFile],
+        coalesce: true,
+      });
+      using timer = vi.spyOn(globalThis, "setTimeout");
+      short.push(
+        bounded.track(() =>
+          loadCostUsageSummaryFromCache({
+            ...usageRange("main"),
+            publicationDeadline: createUsageCostPublicationDeadline(),
+          }),
+        ),
+      );
+      await expectDefined(priced.mock.results[1], "bounded pricing").value;
+      const [callback] = expectDefined(
+        timer.mock.calls.find(([, ms]) => ms !== undefined && ms > 5_000 && ms <= 10_000),
+        "aggregate publication deadline",
+      );
+      if (typeof callback !== "function") {
+        throw new Error("Expected a publication timer");
+      }
+      expire = () => callback();
       const reply = await run(prepared, { ...operation, maxFiles: 1 }, wait);
       await fs.rm(expired);
       return reply;
@@ -1752,6 +1779,14 @@ describe("usage archive identity", () => {
         }),
       );
       return reply;
+    });
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      if (operation.kind !== "refresh") {
+        throw new Error("Expected a queued replacement");
+      }
+      expectDefined(expire, "bounded aggregate deadline")();
+      await Promise.all(short);
+      return run(prepared, operation, wait);
     });
     await withWork(async (work) => {
       const detail = await work.track(() => {
@@ -1796,6 +1831,12 @@ describe("usage archive identity", () => {
         expect(aggregate).toMatchObject([{ totals: { totalTokens: 51 } }]);
         expect(aggregate[0]?.cacheStatus?.status).not.toBe("partial");
       }
+      expect(await Promise.all(short)).toMatchObject([
+        {
+          totals: { totalTokens: source === "removed" ? 34 : 51 },
+          cacheStatus: { status: source === "removed" ? "partial" : "fresh" },
+        },
+      ]);
     });
   });
 

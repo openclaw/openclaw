@@ -401,7 +401,6 @@ export async function executeUsageCostWorker(
     });
 
   if (operation.kind === "summary" || operation.kind === "overview") {
-    // Match the inventory's session identity: SQLite can replace a JSONL archive for the same agent.
     const uncovered =
       operation.kind === "summary" && operation.recheckArchives?.length
         ? new Set(operation.recheckArchives)
@@ -1452,8 +1451,6 @@ export async function executeUsageCostWorker(
         if (winner.sourcePath !== sessionFile) {
           archiveSources.set(sessionFile, winner.sourcePath);
         }
-        // A standalone retry can restore one half of an earlier deferred pair.
-        // Report its registered identity even if the selector itself won.
         if (winner.sessionId) {
           archiveSessionIds.set(winner.sourcePath, winner.sessionId);
         }

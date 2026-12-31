@@ -393,7 +393,7 @@ async function flushPendingUsageCostRefresh(
   const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
-  const missingArchivePaths = new Map<string, UsageCostWorkerSession | undefined>();
+  const missingArchivePaths = new Map<string, string | undefined>();
   const clearLoss = (file: string, publication: "pending" | "published", sessionId?: string) => {
     if (publication === "published") {
       missingArchivePaths.delete(file);
@@ -401,7 +401,10 @@ async function flushPendingUsageCostRefresh(
     for (const name of aliases(file)) {
       if (name !== file && missingArchivePaths.has(name)) {
         if (publication === "published") {
-          missingArchivePaths.set(name, { sessionFile: file, sessionId });
+          missingArchivePaths.set(name, file);
+          if (!requestedPaths) {
+            losses.recheckArchives.add(sessionId ?? file);
+          }
         }
         if (requestedPaths?.has(name)) {
           continue;
@@ -455,16 +458,7 @@ async function flushPendingUsageCostRefresh(
     }
     for (const file of files) {
       const survivor = missingArchivePaths.get(file);
-      if (
-        survivor !== undefined &&
-        !unreadable?.has(file) &&
-        !missingArchivePaths.has(survivor.sessionFile)
-      ) {
-        // A later batch can miss the same archive without checking its earlier replacement.
-        // Only the final aggregate inventory can confirm the session still counts.
-        if (!requestedPaths && !missingPaths?.has(file)) {
-          losses.recheckArchives.add(survivor.sessionId ?? survivor.sessionFile);
-        }
+      if (survivor !== undefined && !unreadable?.has(file) && !missingArchivePaths.has(survivor)) {
         continue;
       }
       if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
