@@ -413,7 +413,9 @@ describe("GatewayChatClient", () => {
   ])(
     "tries history once for recovery=$recovery and retryAfterMs=$retryAfterMs without sending local controls",
     async ({ recovery, retryAfterMs }) => {
-      const { request, client } = mockClient();
+      vi.useFakeTimers();
+      const data = { messages: [] };
+      const { request, client } = mockClient(data);
       const error = startupError("history unavailable", { method: "chat.history" }, retryAfterMs);
       request.mockRejectedValueOnce(error);
       const controller = new AbortController();
@@ -429,6 +431,14 @@ describe("GatewayChatClient", () => {
       expect(signal?.aborted).toBe(false);
       controller.abort();
       expect(signal?.aborted).toBe(true);
+
+      const reopened = client.loadHistory({ sessionKey: "main", limit: 20 });
+      await vi.advanceTimersByTimeAsync(retryAfterMs - 1);
+      expect(request).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(reopened).resolves.toEqual(data);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1]?.[1]).toEqual({ sessionKey: "main", limit: 20 });
     },
   );
 
