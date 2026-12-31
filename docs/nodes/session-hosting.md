@@ -70,6 +70,36 @@ openclaw node restart
 
 If the plugin is installed but disabled, run `openclaw plugins enable codex` before restarting. Then approve the node's updated command surface on the Gateway. Until then, the picker keeps the device unavailable for Codex because the command is missing from its `invocableCommands`. Or choose a model that uses the OpenClaw harness.
 
+### Start a session on a paired device from the CLI
+
+Use a session with its own workspace. You cannot dispatch an ordinary session that uses the agent's folder. This example uses the OpenClaw harness and assumes you can choose the device.
+
+Create an empty workspace for the `main` agent. Save the returned `key` and leave the first message until the device is ready.
+
+```bash
+openclaw gateway call sessions.create \
+  --params '{"agentId":"main","worktree":true,"worktreeSource":"empty"}'
+```
+
+Replace `<session-key>` with that key and `<device-id>` with the paired device ID from [`openclaw devices list`](/cli/devices). To let the Gateway pick a device, replace `"deviceId":"<device-id>"` with `"autoDevice":true`. The longer timeout gives the device time to start.
+
+```bash
+openclaw gateway call sessions.dispatch --timeout 1500000 \
+  --params '{"key":"<session-key>","deviceId":"<device-id>"}'
+```
+
+If the CLI times out, check the session before you retry. The timeout tells you when the CLI stopped waiting. The device may already be ready.
+
+```bash
+openclaw gateway call sessions.describe --params '{"key":"<session-key>"}'
+```
+
+Wait for `placement.state` in the dispatch response or `session.placement.state` in the description to show `active`. Then send the first message with [the same session key](/cli/agent).
+
+```bash
+openclaw agent --session-key '<session-key>' --message "List the files in this workspace."
+```
+
 ### Tools on hosted turns
 
 Hosted turns have the same tools and policy as Gateway-local turns, including `tools.fs.workspaceOnly`, `tools.exec.applyPatch.enabled`, and `tools.exec.applyPatch.allowModels`. File and process tools run on the node; tools such as web search, memory, and session discovery run on the Gateway.
