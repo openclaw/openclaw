@@ -438,9 +438,12 @@ export async function optimizeImageBufferForWebMedia(params: {
 }): Promise<WebMediaResult> {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
+  const declaredContentType = normalizeMimeType(params.contentType);
+  const probe = readImageProbeFromHeader(params.buffer);
   const isAnimatedWebp = isAnimatedWebpBuffer(params.buffer);
-  let originalContentType = isAnimatedWebp ? "image/webp" : (params.contentType ?? null);
-  if (originalContentType === "image/gif" || isAnimatedWebp) {
+  const isGif = probe?.format === "gif" || (!probe && declaredContentType === "image/gif");
+  let originalContentType = isAnimatedWebp ? "image/webp" : isGif ? "image/gif" : null;
+  if (isGif || isAnimatedWebp) {
     if (params.buffer.length > cap) {
       const format = isAnimatedWebp ? "Animated WebP" : "GIF";
       throw new ImageOptimizationLimitError(formatCapLimit(format, cap, params.buffer.length), cap);
@@ -448,12 +451,10 @@ export async function optimizeImageBufferForWebMedia(params: {
     assertImageSatisfiesHardDimensionPolicy(params.buffer, params.imageCompression);
   } else {
     originalContentType = (() => {
-      const { buffer, contentType, imageCompression: policy } = params;
+      const { buffer, imageCompression: policy } = params;
       if (buffer.length > cap) {
         return null;
       }
-      const declaredContentType = normalizeMimeType(contentType);
-      const probe = readImageProbeFromHeader(buffer);
       const actualContentType = probe ? `image/${probe.format}` : undefined;
       if (!probe || !isPreservableImageMime(actualContentType)) {
         return null;

@@ -50,4 +50,28 @@ describe("animated WebP delivery", () => {
       }
     },
   );
+
+  it("preserves header-detected GIF bytes and enforces hard limits", async () => {
+    const gif = Buffer.from(
+      "R0lGODlhGAAYAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAGAAYAAACFoSPqcvtD6OctNqLs968+w+G4kiWUwEAIfkEAAoAAAAsAAAAABgAGAAAAhaMj6nL7Q+jnLTai7PevPsPhuJIllMBADs=",
+      "base64",
+    );
+    for (const contentType of [undefined, "IMAGE/GIF; charset=binary", "image/png"]) {
+      const res = await optimizeImageBufferForWebMedia({
+        buffer: gif,
+        contentType,
+        fileName: "dance.png",
+        imageCompression: { models: [{ preferredSidePx: 12 }] },
+      });
+      expect(res).toMatchObject({ contentType: "image/gif", kind: "image", fileName: "dance.gif" });
+      expect(res.buffer.equals(gif)).toBe(true);
+    }
+    const overCap = optimizeImageBufferForWebMedia({ buffer: gif, maxBytes: gif.length - 1 });
+    await expect(overCap).rejects.toMatchObject({ name: "ImageOptimizationLimitError" });
+    await expect(overCap).rejects.toThrow(/^GIF exceeds /);
+    const imageCompression = { models: [{ maxPixels: 144 }] };
+    await expect(optimizeImageBufferForWebMedia({ buffer: gif, imageCompression })).rejects.toThrow(
+      /dimensions exceed model image limits/i,
+    );
+  });
 });
