@@ -35,7 +35,10 @@ function createInstallation() {
   return { dir, launcher, release };
 }
 
-function prepare(installation: ReturnType<typeof createInstallation>) {
+function prepare(
+  installation: ReturnType<typeof createInstallation>,
+  options?: { deadline: number; onWait: () => void },
+) {
   mocks.readOwner.mockResolvedValueOnce(undefined).mockResolvedValue({ state: "live" });
   return prepareGatewayRestartIntentLegacyProcess({
     env: { ...process.env, OPENCLAW_STATE_DIR: installation.dir },
@@ -43,6 +46,7 @@ function prepare(installation: ReturnType<typeof createInstallation>) {
     runtimePid: process.pid,
     readRuntime: async () => ({ status: "running", pid: process.pid }),
     assertCurrent: () => {},
+    ...options,
   });
 }
 
@@ -66,4 +70,14 @@ it.each(["previous", "serving"])(
 it("does not wait for the Gateway of another installation", async () => {
   mocks.packageRoot.mockResolvedValue(createInstallation().release("previous"));
   await expect(prepare(createInstallation())).resolves.toBeUndefined();
+});
+
+it("stops looking once the shared deadline has passed", async () => {
+  const installation = createInstallation();
+  mocks.packageRoot.mockResolvedValue(installation.release("serving"));
+  const onWait = vi.fn();
+  const looking = prepare(installation, { deadline: performance.now(), onWait });
+  mocks.readOwner.mockReset().mockResolvedValue(undefined);
+  await expect(looking).resolves.toBeUndefined();
+  expect(onWait).not.toHaveBeenCalled();
 });

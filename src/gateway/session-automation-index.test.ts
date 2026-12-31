@@ -41,6 +41,29 @@ afterEach(() => {
   registerSessionAutomationSource(null);
 });
 
+test("a paused temporary job warns only its creator until retirement", () => {
+  const creator = "agent:main:creator";
+  const paused = job({
+    id: "check",
+    enabled: false,
+    lifetime: "temporary",
+    state: {},
+    sessionTarget: "session:agent:main:other",
+    sourceConversation: { sessionKey: creator, sessionId: "original" },
+  });
+  registerJobs([paused]);
+  const original = { sessionId: "original" };
+  expect(sessionHasAutomation(creator, cfg, "main", original)).toBe(true);
+  expect(sessionHasAutomation(creator, cfg, "main", { sessionId: "replacement" })).toBe(false);
+  expect(
+    sessionHasAutomation(creator, cfg, "main", { ...original, lifecycleRevision: "replacement" }),
+  ).toBe(false);
+  expect(sessionHasAutomation("agent:main:other", cfg)).toBe(false);
+  paused.state.retiredAtMs = 10;
+  invalidateSessionAutomationIndex();
+  expect(sessionHasAutomation(creator, cfg, "main", original)).toBe(false);
+});
+
 test("unchanged bindings publish nothing, including shared bindings and in-place edits", () => {
   const first = job({ id: "a", sessionTarget: "main" });
   const second = job({ id: "b", sessionTarget: "main" });

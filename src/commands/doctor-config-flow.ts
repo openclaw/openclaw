@@ -130,7 +130,9 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   };
   let state: DoctorConfigMutationState = {
     cfg: baseCfg,
-    candidate: await retainHeartbeatMigrationInput(baseCfg, preflight.heartbeatMigrationSource),
+    candidate: await runWithCurrentPluginMetadata(baseCfg, () =>
+      retainHeartbeatMigrationInput(baseCfg, preflight.heartbeatMigrationSource),
+    ),
     pendingChanges: false,
     fixHints: [],
   };
@@ -573,14 +575,16 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
 
   const preRetiredConfigState = state;
-  state = await applyRetiredConfigStep({
-    state,
-    shouldRepair,
-    doctorFixCommand,
-    sourceConfig: snapshot.sourceConfig,
-    emitChanges: changesPanelSink.emit,
-    preflight,
-  });
+  state = await runWithCurrentPluginMetadata(state.candidate, () =>
+    applyRetiredConfigStep({
+      state,
+      shouldRepair,
+      doctorFixCommand,
+      sourceConfig: snapshot.sourceConfig,
+      emitChanges: changesPanelSink.emit,
+      preflight,
+    }),
+  );
 
   const finalized = await finalizeDoctorConfigFlow({
     ...state,

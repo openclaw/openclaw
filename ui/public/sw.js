@@ -194,6 +194,8 @@ async function reuseOfflineAsset(cache, asset, previous) {
   return false;
 }
 
+const failedAssetFetches = new WeakSet();
+
 async function cacheOfflineAsset(cache, asset, signal, previous) {
   try {
     if (await reuseOfflineAsset(cache, asset, previous)) {
@@ -204,12 +206,20 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
     }
     const url = new URL(asset.path, new URL(SCOPE_PATH, SCOPE_URL)).href;
     const response = await fetch(url, {
+      ...(failedAssetFetches.has(asset) ? { cache: "reload" } : {}),
       credentials: "same-origin",
       redirect: "error",
       integrity: asset.integrity,
       signal,
       priority: "low",
-    });
+    }).catch(() => null);
+    if (!response) {
+      if (!signal.aborted) {
+        failedAssetFetches.add(asset);
+      }
+      return false;
+    }
+    failedAssetFetches.delete(asset);
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
     }

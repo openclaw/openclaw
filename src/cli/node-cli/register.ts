@@ -11,6 +11,7 @@ import { inheritOptionFromParent } from "../command-options.js";
 import { formatInvalidPortOption } from "../error-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { getProgramContext } from "../program/program-context.js";
 import { addNodeCommandOptions, createNodeWorkerCommand } from "./command-options.js";
 import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
@@ -43,6 +44,7 @@ export function registerNodeCli(program: Command) {
         ["openclaw node restart", "Restart the installed node host service."],
       ])}\n\n${theme.muted("Docs:")} ${formatDocsLink("/cli/node", "docs.openclaw.ai/cli/node")}\n`,
   );
+  applyParentDefaultHelpAction(node.helpCommand(true));
 
   node.addCommand(
     createNodeWorkerCommand().action(async (opts: { desktopSharing?: boolean }) => {

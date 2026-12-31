@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveProfileLauncher } from "../cli/profile-launcher.js";
 import * as native from "../daemon/exec-file.js";
@@ -170,6 +172,77 @@ it.each(["npm", "pnpm"] as const)(
       await fs.writeFile(installedInfo, '{"buildId":"installed"}');
       await fs.writeFile(selectedInfo, '{"buildId":"selected"}');
       await expect(select("--version")).resolves.toBe(launcher);
+      const resolver = path.join(root, "dist", "cli", "profile-launcher.js");
+      await fs.mkdir(path.dirname(resolver), { recursive: true });
+      await fs.writeFile(
+        resolver,
+        `export { resolveProfileLauncher } from ${JSON.stringify(new URL("../cli/profile-launcher.ts", import.meta.url).href)};`,
+      );
+      vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", undefined);
+      vi.stubEnv("OPENCLAW_CONTAINER", undefined);
+      const rootUrl = pathToFileURL(root + path.sep);
+      const uid =
+        typeof process.geteuid === "function"
+          ? vi.spyOn(process, "geteuid").mockReturnValue(1000)
+          : undefined;
+      for (const selector of [[], ["--profile", "x"], ["--profile=x"]]) {
+        argv.mockReturnValue(["node", "openclaw", ...selector, "doctor", "--fix"]);
+        await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(true);
+      }
+      argv.mockReturnValue(["node", "openclaw", "--profile", "default", "doctor", "--fix"]);
+      await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      argv.mockReturnValue(["node", "openclaw", "--container", "demo", "doctor", "--fix"]);
+      await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      vi.stubEnv("OPENCLAW_CONTAINER", "demo");
+      argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
+      await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      vi.stubEnv("OPENCLAW_CONTAINER", undefined);
+      const stateDir = path.join(home, ".openclaw-x");
+      const profileDotEnv = path.join(stateDir, ".env");
+      const workspaceDotEnv = path.join(home, ".env");
+      const configPath = process.env.OPENCLAW_CONFIG_PATH;
+      const cwd = vi.spyOn(process, "cwd").mockReturnValue(home);
+      vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      try {
+        const redirect = `OPENCLAW_STATE_DIR=${path.join(home, "other-state")}\n`;
+        await fs.writeFile(profileDotEnv, redirect);
+        await fs.writeFile(workspaceDotEnv, redirect);
+        argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
+        await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+        expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+        for (const args of [
+          ["--profile", "x", "doctor", "--fix"],
+          ["--version"],
+          ["doctor", "--help"],
+          ["database", "status"],
+          ["agent", "exec", "--", "true"],
+          ["setup", "--explain-error", "example"],
+        ]) {
+          argv.mockReturnValue(["node", "openclaw", ...args]);
+          await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(true);
+        }
+        await fs.rm(profileDotEnv);
+        argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
+        await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(true);
+        expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+      } finally {
+        await fs.rm(profileDotEnv, { force: true });
+        await fs.rm(workspaceDotEnv, { force: true });
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+        cwd.mockRestore();
+      }
+      uid?.mockRestore();
+      if (process.geteuid && process.geteuid() !== 0) {
+        const entry = path.join(selected, "dist", "entry.js");
+        await fs.chmod(entry, 0o000);
+        try {
+          await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+        } finally {
+          await fs.chmod(entry, 0o644);
+        }
+      }
       await expect(select("gateway", "restart")).resolves.toBeNull();
       shell.mockReturnValue(undefined);
       await expect(select("--version")).resolves.toBeNull();
@@ -201,6 +274,9 @@ it.each(["npm", "pnpm"] as const)(
       expect(service).not.toHaveBeenCalled();
       const shared = path.join(home, ".openclaw", "git-install", "openclaw-launcher.mjs");
       await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBe(launcher);
+      await fs.writeFile(selectedPackage, original.replace(version, "2026.11.8"));
+      await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBe(launcher);
+      await fs.writeFile(selectedPackage, original);
       await fs.appendFile(launcher, "// local edit");
       await expect(resolveProfileLauncher(root + path.sep, shared)).resolves.toBeNull();
     }

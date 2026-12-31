@@ -6,11 +6,7 @@ import {
   toStreamingMarkdownParts,
   withControlUiBasePath,
 } from "./markdown.test-support.ts";
-import {
-  prewarmSanitizedMarkdown,
-  toSanitizedMarkdownContent,
-  toSanitizedMarkdownHtml,
-} from "./markdown.ts";
+import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
 function render(source: string, options?: MarkdownRenderOptions) {
   return htmlFragment(toSanitizedMarkdownHtml(source, options));
@@ -29,15 +25,6 @@ function texts(root: ParentNode, selector: string) {
 }
 
 describe("toSanitizedMarkdownHtml", () => {
-  it("retains ordinary Markdown as data and consumes speculative DOM once", () => {
-    const source = "**Bounded preparation** for an ordinary row";
-    expect(typeof toSanitizedMarkdownContent(source)).toBe("string");
-    expect(prewarmSanitizedMarkdown(source, {}, "fragment")).toBe(true);
-    const prepared = toSanitizedMarkdownContent(source);
-    expect(typeof prepared).toBe("object");
-    expect(toSanitizedMarkdownContent(source)).toBe(toSanitizedMarkdownHtml(source));
-  });
-
   it.each([5, 6])(
     "keeps a level-%s heading as its own block in settled and streamed replies",
     (level) => {

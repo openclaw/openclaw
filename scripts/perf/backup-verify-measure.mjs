@@ -32,6 +32,7 @@ async function measureSnapshot(sourcePath, mode) {
   const { evictLinuxFilePageCache } = await import("../lib/linux-page-cache.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backup-snapshot-"));
   const load = os.loadavg();
+  const ioStart = readIo("/proc/self/io");
   const started = performance.now();
   const cpuStart = process.cpuUsage();
   const measurements = [];
@@ -43,6 +44,11 @@ async function measureSnapshot(sourcePath, mode) {
     const receipt = await createVerifiedSqliteSnapshot({
       sourcePath,
       targetPath: path.join(dir, "output.sqlite"),
+      sourceIndex: {
+        table: "transcript_event_identities",
+        name: "idx_agent_transcript_event_identity_sequence",
+        columns: ["session_id", "seq"],
+      },
       validate(db) {
         readers.push({
           cacheKiB: -Number(db.prepare("PRAGMA cache_size").get()?.cache_size),
@@ -91,12 +97,12 @@ if not requests:
               stop = () => child.stdin.end();
             }
           }
-          start = { io: threadIo(), cpu: process.cpuUsage(), time: performance.now() };
+          start = { io: readIo(), cpu: process.cpuUsage(), time: performance.now() };
           return;
         }
         const wallMs = performance.now() - start.time;
         const cpu = process.cpuUsage(start.cpu);
-        const io = threadIo();
+        const io = readIo();
         const before = start.io;
         stop?.();
         stop = undefined;
@@ -114,6 +120,7 @@ if not requests:
     });
     const cpu = process.cpuUsage(cpuStart);
     const wallMs = performance.now() - started;
+    const ioEnd = readIo("/proc/self/io");
     if (measurements.length !== 2 || readers.length !== 2 || !receipt.sha256) {
       throw new Error("Incomplete snapshot measurement.");
     }
@@ -128,6 +135,13 @@ if not requests:
         cpuMs: (cpu.user + cpu.system) / 1000,
         readers,
         measurements,
+        diskReadBytes: ioStart && ioEnd ? ioEnd.read_bytes - ioStart.read_bytes : null,
+        writeBytes: ioStart && ioEnd ? ioEnd.write_bytes - ioStart.write_bytes : null,
+        cancelledWriteBytes:
+          Number.isSafeInteger(ioStart?.cancelled_write_bytes) &&
+          Number.isSafeInteger(ioEnd?.cancelled_write_bytes)
+            ? ioEnd.cancelled_write_bytes - ioStart.cancelled_write_bytes
+            : null,
         sha256: receipt.sha256,
         peakRssBytes: process.resourceUsage().maxRSS * 1024,
       }),
@@ -139,10 +153,10 @@ if not requests:
   }
 }
 
-function threadIo() {
+function readIo(file = "/proc/thread-self/io") {
   const buffer = Buffer.alloc(1024);
   try {
-    const fd = fs.openSync("/proc/thread-self/io", "r");
+    const fd = fs.openSync(file, "r");
     let bytes;
     try {
       bytes = fs.readSync(fd, buffer);
