@@ -47,6 +47,7 @@ export type AgentLifecycleTerminalBackstop = {
     extraData?: Record<string, unknown>,
   ) => void;
   getDeferredError: () => string | undefined;
+  readonly hasDeferredErrorObservation: boolean;
   getDeferredErrorObservation: (
     metadata?: Record<string, unknown>,
   ) => ReturnType<typeof projectChatErrorDetail>;
@@ -94,6 +95,7 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
 
 export function resolveEmbeddedLifecycleTerminalMetadata(
   meta: EmbeddedAgentRunResult["meta"],
+  terminal: Pick<AgentLifecycleTerminalBackstop, "hasDeferredErrorObservation"> | undefined,
   metadata = resolveAgentLifecycleTerminalMetadata(meta),
 ): Record<string, unknown> {
   const { error, agentMeta } = meta;
@@ -103,6 +105,7 @@ export function resolveEmbeddedLifecycleTerminalMetadata(
     error.reason !== "rate_limit" ||
     error.rateLimitResetAt === undefined ||
     !agentMeta ||
+    terminal?.hasDeferredErrorObservation ||
     Object.hasOwn(metadata, "errorObservation")
   ) {
     return metadata;
@@ -120,10 +123,13 @@ export function resolveEmbeddedLifecycleTerminalMetadata(
 
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
-  deferredError: string | undefined,
+  terminal:
+    | Pick<AgentLifecycleTerminalBackstop, "getDeferredError" | "hasDeferredErrorObservation">
+    | undefined,
   selectedFallback: string | undefined,
   metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
+  const deferredError = terminal?.getDeferredError();
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   const selectedError = deferredError ?? selectedFallback;
   if (recoveryError) {
@@ -147,7 +153,7 @@ export function resolveDeferredLifecycleTerminal(
   }
   return {
     error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
-    metadata: resolveEmbeddedLifecycleTerminalMetadata(result.meta, metadata),
+    metadata: resolveEmbeddedLifecycleTerminalMetadata(result.meta, terminal, metadata),
   };
 }
 
@@ -403,6 +409,9 @@ export function createAgentLifecycleTerminalBackstop(params: {
     capture,
     emit,
     getDeferredError: () => (state.kind === "pending" ? state.deferredError : undefined),
+    get hasDeferredErrorObservation() {
+      return state.kind === "pending" && Object.hasOwn(state.metadata, "errorObservation");
+    },
     getDeferredErrorObservation: (metadata) =>
       projectChatErrorDetail(
         metadata && Object.hasOwn(metadata, "errorObservation")

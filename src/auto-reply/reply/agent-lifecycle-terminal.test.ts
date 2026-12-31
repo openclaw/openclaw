@@ -47,7 +47,7 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.note({ stream: "lifecycle", data: { phase: "finishing", ...data } });
   }
 
-  it("preserves the reset on a deferred post-tool rate limit without replacing a selected observation", () => {
+  function postToolRateLimit() {
     const rateLimitResetAt = Date.now() + 3_200_000;
     const error = new Error("quota reached");
     const result = {
@@ -64,10 +64,16 @@ describe("createAgentLifecycleTerminalBackstop", () => {
         },
       },
     };
-    const deferred = resolveDeferredLifecycleTerminal(result, undefined, error.message, {
+    return { result, error, rateLimitResetAt };
+  }
+
+  it("preserves the reset on a deferred post-tool rate limit", () => {
+    const { result, error, rateLimitResetAt } = postToolRateLimit();
+    const terminal = createTerminal();
+    const deferred = resolveDeferredLifecycleTerminal(result, terminal, error.message, {
       replayInvalid: true,
     });
-    createTerminal().emit("error", error, deferred.metadata);
+    terminal.emit("error", error, deferred.metadata);
     expect(emitted().data).toMatchObject({
       phase: "error",
       replayInvalid: true,
@@ -78,11 +84,38 @@ describe("createAgentLifecycleTerminalBackstop", () => {
         rateLimitResetAt,
       },
     });
-    const selected = { errorObservation: { provider: "other", failoverReason: "auth" } };
-    expect(
-      resolveDeferredLifecycleTerminal(result, undefined, error.message, selected).metadata,
-    ).toEqual(selected);
   });
+
+  it("keeps the finishing observation ahead of a synthesized post-tool rate limit", () => {
+    const { result, error, rateLimitResetAt } = postToolRateLimit();
+    const terminal = createTerminal();
+    const errorObservation = {
+      provider: "fixture",
+      model: "fixture-model",
+      failoverReason: "rate_limit",
+      providerErrorCode: "rate_limit_exceeded",
+      httpStatus: 429,
+      rateLimitResetAt: rateLimitResetAt + 60_000,
+    };
+    finishing(terminal, { errorObservation });
+    const deferred = resolveDeferredLifecycleTerminal(result, terminal, error.message);
+    terminal.emit("error", error, deferred.metadata);
+    expect(emitted().data.errorObservation).toEqual(errorObservation);
+  });
+
+  it.each([{ provider: "other", failoverReason: "auth" }, undefined])(
+    "honors explicit observation replacement or suppression: %j",
+    (errorObservation) => {
+      const { result, error } = postToolRateLimit();
+      const terminal = createTerminal();
+      finishing(terminal, { errorObservation: { httpStatus: 429 } });
+      const deferred = resolveDeferredLifecycleTerminal(result, terminal, error.message, {
+        errorObservation,
+      });
+      terminal.emit("error", error, deferred.metadata);
+      expect(emitted().data.errorObservation).toEqual(errorObservation);
+    },
+  );
 
   it.each([
     {
