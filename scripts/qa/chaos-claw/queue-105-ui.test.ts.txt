@@ -27,6 +27,80 @@ function visible(m: unknown) {
   if (Array.isArray(r.content) && r.content.every(x => x?.type === "text" && typeof x.text === "string"))
     return r.content.map(x => x.text).join("");
 }
+type ProviderKind = "amber"|"blue"|"label"|"completion-check"|"repeated-amber"|"repeated-blue"|"ambiguous"|"unknown";
+
+function providerKind(raw: unknown): ProviderKind {
+  const data=rec(raw);
+  const input=typeof data?.input==="string" ? [{role:"user",content:data.input}] : data?.input;
+  if(!Array.isArray(input) || !input.length)return "unknown";
+  // A trailing tool result or assistant item does not turn an earlier card into a new user request.
+  const last=rec(input.at(-1));
+  if(last?.role!=="user" || (last.type!==undefined && last.type!=="message"))return "unknown";
+  const parts=typeof last.content==="string" ? [{type:"input_text",text:last.content}] : last.content;
+  if(!Array.isArray(parts) || !parts.length)return "unknown";
+  if(parts.some(p=>rec(p)?.type!=="input_text" || typeof rec(p)?.text!=="string"))return "ambiguous";
+  const blocks=parts.map(p=>(p.text as string).trim()).filter(Boolean);
+  // The Responses adapter can relocate a Runtime line into its own input_text block.
+  if(blocks.length>1 && /^Runtime: (?:[a-z_]+=[^\r\n|]+)(?: \| [a-z_]+=[^\r\n|]+)*$/u.test(blocks.at(-1)!) &&
+      !prompts.some(p=>blocks.at(-1)!.includes(p)))blocks.pop();
+  let current=blocks.join("\n").replaceAll("\r\n","\n").trim();
+  const stamp=/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})? [A-Za-z0-9+:/_-]+\]\s*/u;
+  // Remove only complete stock wrappers; never search serialized metadata or replay for the answer key.
+  for(let i=0;i<8;i++){
+    let next=current.replace(stamp,"");
+    if(next===current){
+      const ctx=/^Conversation info: ⟦openclaw:ctx⟧\n\x60{3}json\n([^\n]+)\n\x60{3}\n\n/u.exec(current);
+      if(ctx){
+        try{if(!rec(JSON.parse(ctx[1]!)))return "ambiguous";}catch{return "ambiguous";}
+        next=current.slice(ctx[0].length);
+      }else if(/^\[(?:Recent chat messages - for context|Chat messages since your last reply - for context)\]\n/u.test(current)){
+        const boundary="\n\n[Current message - respond to this]\n", at=current.indexOf(boundary);
+        if(at<0 || at!==current.lastIndexOf(boundary))return "ambiguous";
+        next=current.slice(at+boundary.length);
+      }else if(/^OpenClaw (?:assembled context|runtime context) for this turn:\n/u.test(current)){
+        const boundary="\n\nCurrent user request:\n", at=current.indexOf(boundary);
+        if(at<0 || at!==current.lastIndexOf(boundary))return "ambiguous";
+        if(current.startsWith("OpenClaw assembled context") && !current.slice(0,at).endsWith("</conversation_context>"))return "ambiguous";
+        next=current.slice(at+boundary.length);
+      }else{
+        const prefix=/^\[Queued messages while agent was busy\]\n\n---\nQueued #1(?: \(from [^\n()]+\))?\n/u;
+        next=current.replace(prefix,"").replace(/^\[Current message - respond to this\]\s*\n/u,"");
+      }
+    }
+    if(next===current)break;
+    current=next.trim();
+  }
+  current=current.replace(/\nCurrent time: [^\n]+ \([^)]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u,"").trim();
+  let envelope: Record<string,unknown>|undefined;
+  if(current.startsWith("{")){try{envelope=rec(JSON.parse(current));}catch{/* not a complete envelope */}}
+  if(envelope && Object.keys(envelope).length===1 && typeof envelope.conversationLabelSource==="string")return "label";
+  const labelInstruction=(x:unknown)=>typeof x==="string" && x.includes('Label only the text in the "conversationLabelSource" field');
+  if(labelInstruction(data?.instructions) || input.some(item=>{
+    const m=rec(item);
+    return (m?.role==="developer" || m?.role==="system") && (labelInstruction(m.content) ||
+      (Array.isArray(m.content) && m.content.some(b=>rec(b)?.type==="input_text" && labelInstruction(rec(b)?.text))));
+  }))return "ambiguous";
+  const control=current.replace(/^\[System\]\s*/u,"");
+  if(control==="Continue unfinished work from the current results. If nothing can advance, don’t repeat the status." ||
+    (control.startsWith("Your previous reply was delivered. The latest plan you saved still has unfinished steps.") &&
+     control.endsWith("Do not invent completion or new authority.") && !prompts.some(p=>current.includes(p))))return "completion-check";
+  if(current===prompts[0] || current===prompts[1]){
+    // More than one authored user item since the preceding assistant is not an isolated card turn.
+    for(let i=input.length-2;i>=0;i--){
+      const prior=rec(input[i]);
+      if(prior?.role==="assistant")break;
+      if(prior?.role==="user"){
+        const c=prior.content;
+        const text=typeof c==="string"?c:Array.isArray(c) && c.every(x=>rec(x)?.type==="input_text" && typeof rec(x)?.text==="string")
+          ? c.map(x=>x.text).join("\n"):"";
+        if(!text.trimStart().startsWith("OpenClaw runtime context:\n"))return "ambiguous";
+      }
+    }
+    return current===prompts[0]?"amber":"blue";
+  }
+  return prompts.some(p=>current.includes(p)) || current.includes("conversationLabelSource") ? "ambiguous":"unknown";
+}
+
 async function until<T>(read: () => Promise<T | undefined>, ms = 20_000) {
   const end = performance.now() + ms;
   do { const v = await read(); if (v !== undefined) return v; await delay(50); } while (performance.now() < end);
@@ -55,6 +129,10 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     senderReplaced:null as Bit, viewerReplaced:null as Bit, senderClosed:null as Bit, viewerClosed:null as Bit,
     senderDecodeError:null as Bit, viewerDecodeError:null as Bit, viewerNavigated:null as Bit,
   };
+  const kinds:Array<ProviderKind|"pending">=[];
+  const senderSocket={preArm:{opened:0,replaced:0,closed:0,decodeErrors:0},postArm:{opened:0,replaced:0,closed:0,decodeErrors:0}};
+  let armedOnce=false, providerMismatch=false, cleaning=false, amberHeader:string|undefined, sameProviderSession:Bit=null;
+  const cleanupProvider=Promise.withResolvers<void>();
   let blueWireId:string|undefined;
   let readSender:(()=>Promise<boolean|null>)|undefined, readViewer:(()=>Promise<boolean|null>)|undefined;
   let readDocument:(()=>Promise<Record<string,unknown>>)|undefined;
@@ -68,18 +146,42 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
   let closeServer:(()=>Promise<unknown>)|undefined;
   try {
     const provider = await listenChatProvider((req, res) => {
-      if(diag.providerRequests!==null)diag.providerRequests=Math.min(3,diag.providerRequests+1);
+      if(cleaning){res.end();return;}
+      const slot=kinds.length;
+      if(slot<3)kinds.push("pending");
+      diag.providerRequests=Math.min(3,(diag.providerRequests??0)+1);
+      if(slot>=2)providerMismatch=true;
       void (async () => {
-        const data = rec(JSON.parse(await bodyText(req)));
-        const last = Array.isArray(data?.input) && data.input.filter(x => x.role === "user").at(-1);
-        const n = calls.length;
-        calls.push(last && JSON.stringify(last.content).includes(prompts[n] ?? "not-a-turn") ? n : -1);
-        if(n===1)diag.bluePromptMatch=calls[n]===1;
-        need(n < 2 && req.method === "POST" && req.url === "/v1/responses", "provider-control");
-        res.once("finish", () => { finishes[n] = ++tick; });
-        await releases[n]!.promise;
-        writeOpenAiResponsesText(res, { text: answers[n]!, messageId: "msg-" + n, responseId: "resp-" + n });
-      })().catch(() => { diag.providerError=true; badWire = true; res.destroy(); });
+        let kind:ProviderKind="unknown";
+        try{
+          const body:unknown=JSON.parse(await bodyText(req));
+          if(req.method==="POST" && req.url==="/v1/responses")kind=providerKind(body);
+        }catch{diag.providerError=true;}
+        if(cleaning){res.end();return;}
+        if(kinds.slice(0,slot).includes("pending") && (kind==="amber" || kind==="blue"))kind="ambiguous";
+        if(kind==="amber" && kinds.slice(0,slot).includes("amber"))kind="repeated-amber";
+        if(kind==="blue" && kinds.slice(0,slot).includes("blue"))kind="repeated-blue";
+        if(slot<3)kinds[slot]=kind;
+        const card=kind==="amber" ? 0 : kind==="blue" ? 1 : null;
+        const header=req.headers.session_id;
+        if(slot===0 && kind==="amber" && typeof header==="string" && header.length)amberHeader=header;
+        if(slot===1){
+          diag.bluePromptMatch=kind==="blue";
+          if(amberHeader && typeof header==="string" && header.length)sameProviderSession=header===amberHeader;
+        }
+        const valid=card!==null && card===slot && calls.length===slot &&
+          (card===0 || (kinds[0]==="amber" && admitted && releaseAmber>0 && finishes[0]>0));
+        if(!valid)providerMismatch=true;
+        if(calls.length<3)calls.push(valid && !providerMismatch ? card! : -1);
+        if(providerMismatch || card===null){
+          await cleanupProvider.promise;res.end();return;
+        }
+        // Select by classified card; the arrival slot is only a two-request sequence check.
+        res.once("finish", () => { if(!cleaning)finishes[card] = ++tick; });
+        await releases[card]!.promise;
+        if(cleaning || providerMismatch){res.end();return;}
+        writeOpenAiResponsesText(res, { text: answers[card]!, messageId: "msg-" + card, responseId: "resp-" + card });
+      })().catch(() => { providerMismatch=true;diag.providerError=true;badWire=true;res.destroy(); });
     });
     diag.providerRequests=0;diag.providerError=false;diag.stage="provider-listening";
     const server = await startChatGatewayServer(() => createChatGatewayInstance({
@@ -106,13 +208,18 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       const pending = new Map<string, {source: string; prompt: number}>();
       const replacement=recipient?"viewerReplaced":"senderReplaced", closed=recipient?"viewerClosed":"senderClosed";
       const decodeError=recipient?"viewerDecodeError":"senderDecodeError";
-      const decode=<T,>(f:()=>T)=>{try{return f();}catch(err){diag[decodeError]=true;throw err;}};
+      const socketEvent=(k:keyof typeof senderSocket.preArm)=>{
+        if(recipient || (armedOnce && !observed))return;
+        const period=observed?senderSocket.postArm:senderSocket.preArm;
+        period[k]=Math.min(8,period[k]+1);
+      };
+      const decode=<T,>(f:()=>T)=>{try{return f();}catch(err){socketEvent("decodeErrors");diag[decodeError]=true;throw err;}};
       let sockets = 0;
       p.on("websocket", ws => {
         const frames = new ControlUiWebSocketFrames();
         diag[replacement]??=false;diag[closed]??=false;diag[decodeError]??=false;
-        if (++sockets > 1) {diag[replacement]=true;if(observed)badWire=true;}
-        ws.on("close", () => { frames.dispose(); diag[closed]=true;if(observed)badWire=true; });
+        socketEvent("opened");if (++sockets > 1) {socketEvent("replaced");diag[replacement]=true;if(observed)badWire=true;}
+        ws.on("close", () => { frames.dispose(); socketEvent("closed");diag[closed]=true;if(observed)badWire=true; });
         ws.on("framesent", ({payload}) => {
           try {
             decode(()=>frames.sent(payload));
@@ -252,7 +359,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       const writerNow=id(await conn(sender)),readerNow=id(await conn(viewer)),s=await dom.evaluate(d=>d.sample());
       return {writerNow,readerNow,wireIntact:!badWire,documentIntact:!s.lost,frames:s.samples};
     };
-    observed = true;diag.stage="observers-ready";
+    observed = true;armedOnce=true;diag.stage="observers-ready";
     phase = "admission";
     await controls.composer.fill(prompts[0]!); await controls.send.click();diag.stage="amber-submitted";
     const amber=await until(async()=>viewWire[0] && calls.length===1 ? viewWire[0] : undefined);
@@ -289,7 +396,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     releaseAmber=++tick; releases[0]!.resolve();diag.stage="amber-released";
     diag.providerWait="pending";
     try {
-      await until(async()=>{if(terminals.some(t=>t.source===blue))wrong("early-terminal");return calls.length===2 ? true:undefined;});
+      await until(async()=>{need(!providerMismatch,"unclassified-provider");if(terminals.some(t=>t.source===blue))wrong("early-terminal");return calls.length===2 ? true:undefined;});
       diag.providerWait="ok";diag.stage="second-provider-count";
     } catch(err) {
       diag.providerWait=err instanceof Error && err.message==="observation-timeout"?"timeout":"error";
@@ -314,6 +421,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     need(!held.lost && !badWire,"recipient-continuity");
     need(held.samples>0,"no-held-frame"); e.held=held;diag.stage="held-frame";
     if(held.early || held.peak)wrong("early-bubble");
+    need(!providerMismatch && kinds.length===2 && kinds[0]==="amber" && kinds[1]==="blue","card-identity");
     releaseBlue=++tick; releaseMs=Date.now(); releases[1]!.resolve();diag.stage="blue-released";
     phase="settlement";
     const postFinal=blueTerminal.promise.then(async()=>({h:await history(),s:await store()}));
@@ -377,7 +485,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     if([endH,endS,finalH,finalS].some(j=>j.user!==sj.user || j.answer!==sj.answer))wrong("unstable-row");
     need(!badWire && sendWire.length===1 && viewWire.length===1 && calls.length===2,"send-count");
     Object.assign(e,{releaseBlue,finishes,calls,terminals,held,screen,hj,sj,endH,endS,wait:waited.status});
-    e.continuity=await continuity(); need(!badWire,"recipient-continuity"); outcome="pass";diag.stage="pass";
+    e.continuity=await continuity(); need(!providerMismatch && !badWire,"recipient-continuity"); outcome="pass";diag.stage="pass";
   } catch {
     if(admitted && failure && observed && !badWire && continuity){
       try { e.continuity=await continuity(); } catch { badWire=true; }
@@ -385,10 +493,13 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     outcome=admitted && failure && e.continuity && !badWire ? "fail" : "inconclusive";
     throw new Error("queue-105-ui: "+outcome+" at "+phase);
   } finally {
-    if (badWire && outcome!=="pass") outcome="inconclusive";
+    if(providerMismatch || (badWire && outcome!=="pass")) outcome="inconclusive";
     observed=false;
     const casePayload=JSON.stringify({outcome,phase,failure,admitted,releaseMs,releaseBlue,finishes,calls:calls.slice(0,3),terminals:terminals.slice(0,8),...e});
-    const frozen={...diag,amberFinished:diag.providerRequests===null?null:finishes[0]>0,
+    const frozen={...diag,providerKinds:diag.providerRequests===null?null:[...kinds],sameProviderSession,
+      providerMismatch:diag.providerRequests===null?null:providerMismatch,
+      senderPreArm:diag.senderClosed===null?null:{...senderSocket.preArm},senderPostArm:armedOnce?{...senderSocket.postArm}:null,
+      amberFinished:diag.providerRequests===null?null:finishes[0]>0,
       secondProviderArrived:diag.providerRequests===null?null:diag.providerRequests>=2,
       amberReleased:releaseAmber!==0,blueReleased:releaseBlue!==0};
     const [writerSame,readerSame,doc]=await Promise.all([bounded(readSender),bounded(readViewer),bounded(readDocument)]);
@@ -398,7 +509,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       const data=JSON.stringify({snapshot:{...frozen,writerSame,readerSame,doc},proof});
       if(Buffer.byteLength(data)<=4096)await writeFile("/trial/diagnostic.json",data,{flag:"wx",mode:0o600});
     } catch { /* Diagnostic capture cannot change the trial verdict. */ } finally {
-      for(const gate of releases)gate.resolve();
+      cleaning=true;cleanupProvider.resolve();for(const gate of releases)gate.resolve();
       try { await browser?.close(); } finally { await closeServer?.(); }
     }
     await writeFile("/trial/case.json",casePayload,{flag:"wx",mode:0o600});

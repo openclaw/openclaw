@@ -11,7 +11,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "8e784d8505b27a41d9e8710346e109ee520359e4"
+PARENT = "0345a79751a935883d4d43bdf9cda2c8a221589f"
+FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
 PULL_FAILED_HEAD = "00b69c7e2dfa05466b4094343930d78979d29782"
 AUTH_FAILED_HEAD = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
@@ -212,9 +213,15 @@ def exit_diagnostics(data, result):
     need(stage in stages,"unknown diagnostic stage")
     flags=("blueFollowup blueRequestMatch blueSubmittedMatch blueAcceptedMatch blueSessionMatch historySessionMatch "
            "pendingReceipt queuedUserRow admissionAmberHeld amberFinished secondProviderArrived bluePromptMatch providerError "
-           "senderReplaced viewerReplaced senderClosed viewerClosed senderDecodeError viewerDecodeError viewerNavigated "
+           "viewerReplaced viewerClosed viewerDecodeError viewerNavigated sameProviderSession providerMismatch "
            "writerSame readerSame amberReleased blueReleased").split()
     out={k:tri(d.get(k)) for k in flags}
+    kinds=d.get("providerKinds")
+    allowed={"pending","amber","blue","label","completion-check","repeated-amber","repeated-blue","ambiguous","unknown"}
+    out["providerKinds"]=kinds if isinstance(kinds,list) and len(kinds)<=3 and all(type(k) is str and k in allowed for k in kinds) else None
+    for phase in ("senderPreArm","senderPostArm"):
+        sock=d.get(phase)
+        out[phase]={k:count(sock.get(k),8) for k in ("opened","replaced","closed","decodeErrors")} if type(sock) is dict else None
     out["stage"]=stage
     wait=d.get("providerWait");out["providerWait"]=wait if wait in ("not-started","pending","ok","timeout","error") else None
     for k in ("heldHistory","heldStorage"):
@@ -254,7 +261,9 @@ def trial(status):
                 signedParent=PARENT,prerequisiteRun=build["prerequisiteRun"],prerequisiteZipSha256=build["prerequisiteZipSha256"],
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),outputHashes=build["outputsSha256"],
                 suite=SUITE,title=TITLE,outcome="inconclusive",reason="incomplete-observation")
-    result.update(priorUiRun="52866515432",priorUiHead=PARENT,priorUiArtifact="18288843353",
+    result.update(priorUiRun="52866515432",priorUiHead=FIRST_UI_HEAD,priorUiArtifact="18288843353",
+                  priorIdentityRun="52869712531",priorIdentityHead=PARENT,priorIdentityArtifact="18291395226",
+                  priorIdentityZipSha256="8e602ab6810c1f395ebe7df5e76aeb3cc66d1ca66fb9b59be3e6d6cd8f3052e6",
                   priorUiZipSha256="7f78fe55c959335bdb341729920570dcba395639bdf60cd9ba2f0cab39c9a489",diagnostics=None)
     try:
         exit_diagnostics(data,result)
@@ -356,6 +365,13 @@ def trial(status):
         c=select(d["continuity"],"writerNow readerNow wireIntact documentIntact frames")
         need(c["writerNow"]==d["writer"] and c["readerNow"]==d["reader"] and c["wireIntact"] is True and
              c["documentIntact"] is True and number(c["frames"]),"unverified continuity")
+        if d["outcome"] in ("pass","fail"):
+            check="provider-identity"
+            pd=result.get("diagnostics") or {}
+            kinds=pd.get("providerKinds")
+            need(pd.get("providerMismatch") is False and
+                 (kinds==["amber","blue"] or (d["outcome"]=="fail" and kinds==["amber"])) and
+                 len(kinds)==pd["providerRequests"],"unqualified provider requests")
         if d["outcome"]=="fail":
             check="failure-witness"
             need(status==1 and case["status"]==suite["status"]=="failed" and report["success"] is False and
@@ -471,6 +487,8 @@ def trial(status):
                           finals=[select(f,"source key state body at") for f in finals],held=held,rendered=s,continuity=c,committed=row,caseSha256=digest(data/"case.json",8192))
     except (OSError,ValueError,KeyError,TypeError,IndexError,RecursionError):
         result.update(outcome="inconclusive",reason=check)
+    if result["outcome"]=="inconclusive" and (result.get("diagnostics") or {}).get("providerMismatch") is True:
+        result["reason"]="provider-identity"
     if result["outcome"]!="inconclusive":
         result.pop("verifiedAdmission",None)  # Already present with the original verdict witnesses.
     elif result["reason"]=="observation-continuity" and d.get("outcome")=="inconclusive" and not d.get("failure"):
