@@ -16,9 +16,7 @@ import {
 } from "../../tts/provider-registry.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import {
-  resolveChosenTtsProvider,
   resolveConfiguredSpeechProviders,
-  resolveConfiguredTtsProviderIds,
   resolvePreparedTtsProvider,
 } from "../../tts/tts-provider-resolution.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
@@ -45,23 +43,13 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
     preparedTtsPreferences: await prepareTtsPreferences(),
   });
   let speechProviders = listSpeechProviders(cfg);
-  const chosenProvider = resolveChosenTtsProvider(settings.config, settings.prefs);
-  const selection = {
-    ...settings,
-    chosenProvider,
-    configuredProviderIds: resolveConfiguredTtsProviderIds(
-      settings.config,
-      chosenProvider,
-      speechProviders,
-    ),
-  };
   const configuredByProvider = new Map(
     await Promise.all(
       speechProviders.map(
         async (entry) =>
           [
             entry.id,
-            await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, selection),
+            await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, settings),
           ] as const,
       ),
     ),
@@ -74,22 +62,17 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
   speechProviders = await resolveConfiguredSpeechProviders(cfg, speechProviders, (id) =>
     getSpeechProvider(id, cfg),
   );
-  selection.configuredProviderIds = resolveConfiguredTtsProviderIds(
-    settings.config,
-    chosenProvider,
-    speechProviders,
-  );
   await Promise.all(
     speechProviders.map(async (entry) => {
       if (!configuredByProvider.has(entry.id)) {
         configuredByProvider.set(
           entry.id,
-          await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, selection),
+          await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, settings),
         );
       }
     }),
   );
-  return { configuredByProvider, provider, settings: selection, speechProviders };
+  return { configuredByProvider, provider, settings, speechProviders };
 }
 
 function setTtsEnabledHandler(enabled: boolean): GatewayRequestHandler {

@@ -666,8 +666,6 @@ export function isTtsProviderConfigured(
 type SpeechSelection = {
   prefs: TtsUserPrefs;
   agentDir?: string;
-  chosenProvider?: TtsProvider;
-  configuredProviderIds?: ReadonlySet<TtsProvider>;
 };
 
 function resolveSpeechProviderConfiguration(
@@ -683,18 +681,14 @@ function resolveSpeechProviderConfiguration(
   if (!resolvedProvider) {
     return undefined;
   }
-  const chosenProvider =
-    selection && Object.hasOwn(selection, "chosenProvider")
-      ? selection.chosenProvider
-      : resolveChosenTtsProvider(config, selection?.prefs, registry);
+  const chosenProvider = resolveChosenTtsProvider(config, selection?.prefs, registry);
   const persona = resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {});
-  const configuredProviderIds =
-    selection?.configuredProviderIds ??
-    resolveConfiguredTtsProviderIds(config, chosenProvider, undefined, registry);
   return {
     provider: resolvedProvider,
     allowSavedKey:
-      configuredProviderIds.has(resolvedProvider.id) &&
+      (chosenProvider === resolvedProvider.id ||
+        resolveConfiguredSpeechVoiceModelRefs(effectiveCfg, [resolvedProvider], registry).length >
+          0) &&
       (persona?.fallbackPolicy !== "fail" ||
         resolvePersonaProviderConfig(persona, resolvedProvider) !== undefined),
     context: {
