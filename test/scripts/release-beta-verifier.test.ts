@@ -717,7 +717,7 @@ syncBuiltinESMExports();
     expect(text).not.toMatch(/password|token=|synthetic-secret/u);
   });
 
-  it("lists every core and plugin beta floor violation together", async () => {
+  it("verifies latest despite missing or stale core and plugin beta tags", async () => {
     const latest = "2026.9.3";
     const fixture = workflowFixture({}, true, undefined, {
       version: latest,
@@ -731,41 +731,29 @@ syncBuiltinESMExports();
       },
     });
 
-    const verification = verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
-    await expect(verification).rejects.toThrow(
-      "openclaw: beta=2026.9.1, latest=2026.9.3\n" +
-        "@openclaw/gateway-client: beta=2026.9.1, latest=2026.9.3\n" +
-        "@openclaw/demo: beta=2026.9.3-beta.1, latest=2026.9.3\n" +
-        "@openclaw/other: beta=<missing>, latest=2026.9.3",
-    );
-    await expect(verification).rejects.toThrow("npm dist-tag add <pkg>@<latest> beta");
+    const lines = await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
+    expect(lines).toContain(`openclaw npm OK: ${latest} (latest)`);
+    expect(lines).toContain("plugin npm OK: 2");
   });
 
-  it.each([false, true])(
-    "rejects a core package with invalid beta readback (empty: %s)",
-    async (empty) => {
+  it.each(["openclaw", "@openclaw/gateway-client", "@openclaw/demo"])(
+    "still rejects stale latest for %s",
+    async (name) => {
       const latest = "2026.9.7";
-      const name = "@openclaw/gateway-client";
       const fixture = workflowFixture({}, true, undefined, {
         version: latest,
         distTag: "latest",
-        corePackages: [name],
-        emptyDistTags: empty ? name : undefined,
+        corePackages: ["@openclaw/gateway-client"],
         tags: {
-          openclaw: { latest, beta: latest },
-          [name]: { latest, beta: "2026.9.3" },
+          openclaw: { latest },
+          "@openclaw/gateway-client": { latest },
+          "@openclaw/demo": { latest },
+          [name]: { latest: "2026.9.3" },
         },
       });
-      fixture.args.skipPostpublish = false;
-
       await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
-        empty
-          ? `npm view ${name}@${latest} dist-tags returned invalid JSON`
-          : `${name}: beta=2026.9.3, latest=${latest}`,
+        `${name}: npm dist-tag latest points to 2026.9.3`,
       );
-      expect(readDiagnostic(fixture.rootDir)).toMatchObject({
-        stages: { coreNpm: { state: "failure" }, postpublish: { state: "unattempted" } },
-      });
       expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
     },
   );
@@ -898,12 +886,16 @@ syncBuiltinESMExports();`,
     const latest = "2026.9.3";
     const fixture = workflowFixture({}, true, undefined, {
       version: latest,
-      distTag: "latest",
+      distTag: "extended-stable",
       npm12: true,
       tags: {
-        openclaw: { latest, beta: coreStale ? "2026.9.1" : latest },
-        "@openclaw/a-plugin": { latest, beta: pluginStale ? "2026.9.3-beta.1" : latest },
-        "@openclaw/z-healthy": { latest, beta: latest },
+        openclaw: { "extended-stable": latest, latest, beta: coreStale ? "2026.9.1" : latest },
+        "@openclaw/a-plugin": {
+          "extended-stable": latest,
+          latest,
+          beta: pluginStale ? "2026.9.3-beta.1" : latest,
+        },
+        "@openclaw/z-healthy": { "extended-stable": latest, latest, beta: latest },
       },
     });
 

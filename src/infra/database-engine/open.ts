@@ -178,6 +178,9 @@ export function openEngineStore(ref: {
       requireSealedSchema: readOnly,
     });
   let admittedVersion = schema.version;
+  const { version: currentVersion, postgresWithdrawal } = schema;
+  const isOutdated = (version: number) =>
+    version < currentVersion || version === postgresWithdrawal?.version;
   try {
     const publishSearch = schema.search
       ? admitPostgresSearch(
@@ -196,7 +199,7 @@ export function openEngineStore(ref: {
         undefined,
         true,
       );
-    } else if (!known || (known.engine === "postgres" && known.version < schema.version)) {
+    } else if (!known || (known.engine === "postgres" && isOutdated(known.version))) {
       admitPostgresCapabilities(db);
       let migration: ReturnType<typeof beginUpdatePostgresMigration>;
       let assertMigrationCurrent: (() => void) | undefined;
@@ -233,10 +236,14 @@ export function openEngineStore(ref: {
                 `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
               );
             }
-            if (Number(meta.version) < schema.version) {
+            if (isOutdated(Number(meta.version))) {
               if (ref.existingVersion) {
-                const source = schema.postgresMigrations?.find(
-                  (step) => step.version === Number(meta.version) + 1,
+                const source = (
+                  Number(meta.version) === schema.postgresWithdrawal?.version
+                    ? schema.postgresWithdrawal
+                    : schema.postgresMigrations?.find(
+                        (step) => step.version === Number(meta.version) + 1,
+                      )
                 )?.fromSchema;
                 if (!source) {
                   throw new Error("Missing PostgreSQL source schema for inspection");
@@ -287,7 +294,7 @@ export function openEngineStore(ref: {
       admittedVersion = admit(false).version;
       ref.admitPostgres?.(db, false);
     }
-    if (!known || (known.engine === "postgres" && known.version < schema.version)) {
+    if (!known || (known.engine === "postgres" && isOutdated(known.version))) {
       publishSqliteDatabaseAdmission(anchor, admissionKey, {
         engine: "postgres",
         ...identity,

@@ -25,6 +25,7 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
@@ -47,6 +48,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { handleSessionStateSessionDeleted } from "../../sessions/session-state-events.js";
 import { removeSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
+import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
@@ -61,6 +63,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store
 import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/session-placement-lifecycle.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { removeDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
+import { reconcileSessionAutomations } from "./sessions-automation-lifecycle.js";
 import {
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
@@ -412,12 +415,14 @@ async function deleteGatewaySessionInScope(
     ];
     let drain: SessionLifecycleDrain | undefined;
     let worktreePreserved: PreservedSessionWorktree | undefined;
+    let automationPause: SessionsDeleteResult["automationPause"];
     let published = false;
     const publishDeletion = (deletion: Awaited<ReturnType<typeof deleteSessionEntryLifecycle>>) => {
       const response: SessionsDeleteResult = {
         ok: true,
         key: target.canonicalKey,
         deleted: deletion.deleted,
+        ...(automationPause ? { automationPause } : {}),
         archived: deletion.archivedTranscripts.map((entry) => entry.archivedPath),
         ...(purge
           ? {
@@ -597,6 +602,34 @@ async function deleteGatewaySessionInScope(
             }
             if (result.deleted) {
               await retirement.retire();
+              if (
+                initialDeleteEntry &&
+                result.deletedSessionId &&
+                isSameSessionOccurrence(initialDeleteEntry, {
+                  sessionId: result.deletedSessionId,
+                  lifecycleRevision: postCleanupEntry?.lifecycleRevision,
+                })
+              ) {
+                automationPause = await reconcileSessionAutomations({
+                  action: "delete",
+                  cfg,
+                  context,
+                  callerCanManageCron:
+                    client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
+                  sessions: new Map([
+                    [
+                      target.canonicalKey,
+                      {
+                        agentId: target.agentId,
+                        storePath,
+                        sessionId: initialDeleteEntry.sessionId,
+                        lifecycleRevision: initialDeleteEntry.lifecycleRevision,
+                        assertCurrent: assertExternalCurrent,
+                      },
+                    ],
+                  ]),
+                });
+              }
               emitGatewaySessionEndPluginHook({
                 cfg,
                 sessionKey: target.canonicalKey ?? key,

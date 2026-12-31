@@ -182,7 +182,7 @@ Stop the Gateway, then run `openclaw doctor --fix`.
 
 Check quiet hours, mute settings, and the agent filter first. Then check the Gateway's `gateway/web-push` logs. They show the endpoint host and the HTTP status or refusal reason. Review these logs before you share them.
 
-HTTP 404 and 410 mean the browser's subscription is dead, and OpenClaw removes it. Enable notifications again in that browser. OpenClaw does not retry a failed notification.
+HTTP 404 and 410 mean the browser's subscription is dead, and OpenClaw removes it. Enable notifications again in that browser. OpenClaw does not retry a failed notification. To avoid reusing a stale connection, the Gateway closes idle pooled connections to the push service after 15 seconds and opens a fresh connection for the next send.
 
 ### A chat app account says Not delivered
 

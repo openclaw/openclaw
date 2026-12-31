@@ -25,6 +25,8 @@ import {
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
@@ -438,26 +440,31 @@ async function generateDashboardSessionTitle(params: {
     params.abortSignal?.throwIfAborted();
     return result === ABSOLUTE_DEADLINE_EXPIRED ? null : result;
   };
-  let title = await attempt();
-  if (!title && retryAfter && !budget.expired) {
-    const ready = retryAfter;
-    await params.onBeforeRetry?.();
-    const result = await budget.wait(() =>
-      racePromiseWithAbortSignal(ready, params.abortSignal, (signal) => signal.reason).then(
-        () => true,
-      ),
-    );
-    params.assertCurrent?.();
-    params.abortSignal?.throwIfAborted();
-    if (result !== ABSOLUTE_DEADLINE_EXPIRED) {
-      title = await attempt();
+  const generate = async () => {
+    let title = await attempt();
+    if (!title && retryAfter && !budget.expired) {
+      const ready = retryAfter;
+      await params.onBeforeRetry?.();
+      const result = await budget.wait(() =>
+        racePromiseWithAbortSignal(ready, params.abortSignal, (signal) => signal.reason).then(
+          () => true,
+        ),
+      );
+      params.assertCurrent?.();
+      params.abortSignal?.throwIfAborted();
+      if (result !== ABSOLUTE_DEADLINE_EXPIRED) {
+        title = await attempt();
+      }
     }
-  }
-  if (title) {
-    return title;
-  }
-  params.onFallback?.();
-  return null;
+    if (title) {
+      return title;
+    }
+    params.onFallback?.();
+    return null;
+  };
+  return isDiagnosticsEnabled(params.cfg)
+    ? runWithBackgroundCompletionTrace("conversation-label", generate, (title) => title === null)
+    : generate();
 }
 
 export async function prepareDashboardSessionTitle(params: {

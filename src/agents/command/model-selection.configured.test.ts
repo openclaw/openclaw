@@ -807,4 +807,32 @@ describe("command selection with session routing", () => {
       expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["strict explicit turn", { thinkOnce: "off" as const, isSubagentLane: false }, true],
+    ["persisted default turn", { isSubagentLane: false }, undefined],
+    ["subagent spawn turn", { thinkOnce: "off" as const, isSubagentLane: true }, undefined],
+    [
+      "normalized explicit turn",
+      {
+        thinkOnce: "off" as const,
+        isSubagentLane: false,
+        opts: { message: "hello", allowModelOverride: false, normalizeThinkingLevelOverride: true },
+      },
+      undefined,
+    ],
+    [
+      "closest explicit turn",
+      {
+        thinkOnce: "off" as const,
+        isSubagentLane: false,
+        opts: { message: "hello", allowModelOverride: false, thinkingOnceClosest: true },
+      },
+      undefined,
+    ],
+  ])("sets strictPrimaryThinking only for %s", async (_label, overrides, expected) => {
+    const fixture = createFixture();
+    const selected = await fixture.select(overrides);
+    expect(selected.strictPrimaryThinking).toBe(expected);
+  });
 });

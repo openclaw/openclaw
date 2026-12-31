@@ -191,7 +191,7 @@ struct ChatHistoryDividerRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(self.accessibilityLabel)
-        case .compaction, .reset:
+        case .compaction, .idleCompaction, .reset:
             #if os(iOS)
             ChatSystemRules(spacing: 12, thickness: 0.5) {
                 Text(self.caption)
@@ -1225,7 +1225,7 @@ extension ChatMessageBubble {
                 self.assistantText(prose, color: color)
                     .environment(\.openClawChatFragmentCodeOffsets, offsets[index])
             case let .plugin(id, name):
-                self.pluginTile?(id, name)
+                self.pluginTile?.content(id, name)
             case let .attachments(range):
                 let carousel = self.message.role.lowercased() == "assistant" && range.count > 1 &&
                     self.message.content[range].allSatisfy { AttachmentRow.rendersImage($0, sentPhotos: false) }

@@ -5,6 +5,7 @@ export type NodeInvokeRequestPayload = {
   id: string;
   nodeId: string;
   command: string;
+  traceparent?: string;
   paramsJSON?: string | null;
   timeoutMs?: number | null;
   idempotencyKey?: string | null;
