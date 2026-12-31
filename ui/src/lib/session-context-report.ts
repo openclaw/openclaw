@@ -19,7 +19,7 @@ type SessionContextReportTarget = {
   sessionId?: string;
   model?: string;
   provider?: string;
-  used: number;
+  used?: number;
 };
 export type SessionCostTotal = {
   usd: number;
@@ -43,7 +43,7 @@ type Entry = {
   target: SessionContextReportTarget;
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
-  accepted?: number;
+  accepted?: number | null;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
@@ -176,7 +176,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         entry.resolved = entry.target === target;
-        entry.accepted = usage && !settling ? target.used : undefined;
+        entry.accepted = usage && !settling ? (target.used ?? null) : undefined;
         if (sameInstance && (settling || unhydrated) && entry.resolved) {
           retryLater(key, entry);
         } else {
@@ -296,7 +296,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       const entry = entries.get(key);
       const snapshot =
         entry && gatewayPresentationScope(gateway).key === scope ? entry.snapshot : empty();
-      return snapshot.cost && !(entry?.resolved && entry.accepted === target.used)
+      return snapshot.cost && !(entry?.resolved && entry.accepted === (target.used ?? null))
         ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
         : snapshot;
     },

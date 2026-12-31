@@ -62,7 +62,15 @@ function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
 function mountPage(
   gateway: ContextGateway,
   key = "first",
-  options: { empty?: boolean; compact?: boolean; messages?: readonly unknown[] } = {},
+  options: {
+    empty?: boolean;
+    compact?: boolean;
+    messages?: readonly unknown[];
+    identity?: Pick<
+      GatewaySessionRow,
+      "model" | "modelProvider" | "activeModel" | "activeModelProvider"
+    >;
+  } = {},
 ) {
   return mountSolid(() => (
     <ChatContextPanel
@@ -77,6 +85,7 @@ function mountPage(
           key: `agent:main:${key}`,
           kind: "direct",
           sessionId: key,
+          ...options.identity,
           ...(options.empty
             ? {}
             : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
@@ -522,6 +531,45 @@ it.each([
       "openclaw-panel-empty-state button",
     );
     expect(button?.textContent === "Retry").toBe(retry);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("keeps the meter without showing estimates from an older route", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(
+    usage("first", "first", { ...report, provider: "older-provider", model: "older-model" }),
+  );
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", {
+    identity: { model: "current-model", modelProvider: "current-provider" },
+  });
+  try {
+    await expect.poll(() => view.container.textContent).toContain("No matching context report");
+    const meter = view.getByRole("meter", { name: "Context" });
+    expect(meter.getAttribute("aria-valuenow")).toBe("50000");
+    expect(meter.getAttribute("aria-valuemax")).toBe("100000");
+    expect(view.container.querySelector("[data-context-category]")).toBeNull();
+    expect(view.container.textContent).not.toContain("Send a message to capture one");
+  } finally {
+    view.unmount();
+  }
+});
+
+it("shows report estimates without inventing a meter when context-window usage is unavailable", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", {
+    empty: true,
+    messages: [{ role: "user", content: "Already ran" }],
+  });
+  try {
+    await expect.poll(() => categoryButton(view.container, "files")?.disabled).toBe(false);
+    expect(view.queryByRole("meter")).toBeNull();
+    expect(view.container.textContent).toContain("Context-window usage is unavailable");
+    categoryButton(view.container, "files").click();
+    flush();
+    expect(view.container.textContent).toContain("AGENTS.md");
   } finally {
     view.unmount();
   }

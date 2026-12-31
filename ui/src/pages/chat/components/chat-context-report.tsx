@@ -35,7 +35,7 @@ export type ContextReportProps = {
   gateway: ApplicationGateway;
   session: GatewaySessionRow;
   agentId?: string;
-  used: number;
+  used?: number;
   presented?: boolean;
 };
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
