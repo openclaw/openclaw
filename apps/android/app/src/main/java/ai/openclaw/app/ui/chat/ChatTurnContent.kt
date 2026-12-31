@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatPeer
@@ -184,6 +185,10 @@ internal fun ChatBubble(
   val collapsibleUserText = shouldUseUserMessageDisclosure(isUser, displayableContent)
   var userMessageExpanded by rememberSaveable(messageId, messageText) { mutableStateOf(false) }
   val heldPhoto = displayableContent.firstOrNull { it.type == "image" }
+  val attachmentExport = LocalChatAttachmentExport.current
+  val attachments = remember(displayableContent) { displayableContent.toAttachmentDescriptors() }
+  // Files carry their own Download button; photos, audio and video are saved from the message menu.
+  val savable = remember(displayableContent) { displayableContent.filter { it.type != "file" || it.isAudioAttachment() || it.isVideoAttachment() }.toAttachmentDescriptors() }
   val messageSpeech = speechState?.takeIf { it.messageId == messageId }
   val canListen = !live && messageId != null && normalizedRole == "assistant" && messageText.isNotBlank()
   val toggleListen: (() -> Unit)? =
@@ -219,6 +224,13 @@ internal fun ChatBubble(
           },
         user = isUser,
         onReadFull = onReadFull,
+        mediaActions =
+          if (attachmentExport == null || savable.isEmpty()) {
+            emptyList()
+          } else {
+            listOf(ChatMessageAction(R.drawable.ic_symbol_download, nativeString("Save to device")) { attachmentExport.save(savable) })
+          },
+        onShareMedia = attachmentExport?.takeIf { attachments.isNotEmpty() }?.let { export -> { export.share(attachments) } },
         modifier = modifier.foundMessage(found, onFoundShown),
         content = body,
       )
@@ -267,7 +279,6 @@ internal fun ChatBubble(
           resolverReady = inlineWidgetResolverReady,
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
-          loadMedia = loadMediaArtifact,
           photoSlots = photoSlots,
         )
       } else {
@@ -302,6 +313,7 @@ internal fun ChatBubble(
                   loadMedia = loadMediaArtifact,
                   resolverReady = inlineWidgetResolverReady,
                 )
+                part.toAttachmentDescriptor()?.let { ChatAttachmentStatus(it) }
               }
 
               part.isAudioAttachment() || part.isVideoAttachment() -> {

@@ -21,11 +21,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +66,9 @@ private enum class HeldMessagePage {
   Details,
   Reactions,
 }
+
+/** Opens the actions of the message around a part that has its own tap, such as a photo or a file. Null when it has none. */
+internal val LocalChatHoldMessage = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** Holding a message opens a sheet with a preview of it and only the actions it supports. */
 @Composable
@@ -152,9 +157,11 @@ internal fun ChatMessageActionHost(
   // The sheet outlives this row, so it reads the newest state the row had.
   val held by rememberUpdatedState(HeldMessage(author, text, !user, photo, details, reactions, quotes, actions, moreActions))
   val open = { page: HeldMessagePage -> readers.open { onDismiss -> HeldMessageSheet(held, page, onDismiss) } }
+  val currentOpen by rememberUpdatedState(open)
+  val holdMessage = remember { { currentOpen(HeldMessagePage.Actions) } }
   Layout(
     content = {
-      Box { content() }
+      CompositionLocalProvider(LocalChatHoldMessage provides holdMessage) { Box { content() } }
       if (!reactions?.summaries.isNullOrEmpty()) ChatReactionMark(reactions, onUserMessage = user) { open(HeldMessagePage.Reactions) }
     },
     modifier =

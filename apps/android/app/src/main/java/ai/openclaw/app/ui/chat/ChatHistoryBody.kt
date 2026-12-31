@@ -202,6 +202,7 @@ internal fun ChatMessageList(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   inboundMediaBasePath: String?,
   embedScriptsAllowed: Boolean,
+  attachmentExport: ChatAttachmentExportUi,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -326,7 +327,14 @@ internal fun ChatMessageList(
       }
       LaunchedEffect(originalRequest) { originalRequest?.let { openOriginal(it.entryId) } }
       val readers = remember(fullMessageOwner) { ChatReaders(onQuoteText) }
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
+      val context = LocalContext.current
+      val openFile = remember(readers, attachmentExport, context) { { path: String -> readers.openSessionFile(context, attachmentExport, path) } }
+      CompositionLocalProvider(
+        LocalChatReaderNavigation provides readerScroll.navigation,
+        LocalChatReaders provides readers,
+        LocalChatAttachmentExport provides attachmentExport,
+        LocalChatFileLinks provides openFile,
+      ) {
         readers.Sheet()
         ChatMessageDisclosure(
           messages = messages,

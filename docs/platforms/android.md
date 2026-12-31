@@ -172,6 +172,8 @@ openclaw gateway call node.list --params "{}"
 
 Tap the microphone to dictate. Switching apps stops dictation and keeps the preview in your draft. Long-press for **Record voice note**. Attach files via **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
 
+Tap a file in chat to read or open it. Its download button saves a copy to **Downloads** without replacing files that are already there. Hold a message with a photo, video or audio for **Save to device** and **Share**. Files over 100 MiB are refused.
+
 | Limit               | Value                                                                  |
 | ------------------- | ---------------------------------------------------------------------- |
 | Documents and audio | 8 MiB per file                                                         |
@@ -180,7 +182,7 @@ Tap the microphone to dictate. Switching apps stops dictation and keeps the prev
 | Assistant images    | 12 MiB download                                                        |
 | Image previews      | 4 per message; **Next images** / **Previous images** reach the rest    |
 
-The offline queue budget does not raise these limits. A file within the limit must still be a supported type.
+The offline queue budget does not raise these limits. A file within the limit must still be supported.
 
 ### Reactions
 

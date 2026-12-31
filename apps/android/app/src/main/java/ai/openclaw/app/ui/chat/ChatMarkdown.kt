@@ -149,6 +149,8 @@ fun ChatMarkdown(
       inlineCodeColor = ClawTheme.colors.codeText,
       linkColor = textColor,
       baseCallout = bodyStyle,
+      onOpenFile = LocalChatFileLinks.current,
+      fileLabelColor = textColor,
     )
 
   val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars)
@@ -597,6 +599,11 @@ private fun AnnotatedString.Builder.appendLinkNode(
       textDecoration = TextDecoration.Underline,
     )
   if (destination.isEmpty() || !isSafeMarkdownLinkDestination(destination)) {
+    val filePath = styles.onOpenFile?.let { chatFileLinkPath(destination) }
+    if (filePath != null) {
+      appendChatFileLink(filePath, buildPlainText(link.firstChild), styles.fileLabelColor, styles.onOpenFile)
+      return
+    }
     // Drop unsafe schemes while preserving visible link text.
     appendInlineNode(link.firstChild, styles)
     return
@@ -1118,6 +1125,8 @@ private data class InlineStyles(
   val inlineCodeColor: Color,
   val linkColor: Color,
   val baseCallout: TextStyle,
+  val onOpenFile: ((String) -> Unit)? = null,
+  val fileLabelColor: Color = Color.Unspecified,
 )
 
 /**
@@ -1157,7 +1166,23 @@ internal fun ChatMarkdownText(
           }
         }
     }
-  Text(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+  if (!text.hasChatFileLinks()) {
+    Text(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+    return
+  }
+  var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+  Text(
+    text = text,
+    style = style,
+    color = color,
+    modifier = modifier.chatFileLinkLabels(text, color) { layout },
+    textAlign = textAlign,
+    inlineContent = swatches,
+    onTextLayout = {
+      layout = it
+      onTextLayout(it)
+    },
+  )
 }
 
 private val hexColorRegex = Regex("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
