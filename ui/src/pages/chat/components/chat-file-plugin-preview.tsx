@@ -48,6 +48,7 @@ export function FilePluginPreview(props: {
   name: string;
   source?: FilePreviewSource | FileSidebarContent | string;
   active?: boolean;
+  onFailure?: () => void;
   present?: (preview: Element) => Element;
   children?: Element;
 }) {
@@ -68,7 +69,10 @@ export function FilePluginPreview(props: {
       {({ file, renderer }) => {
         const [bytes, setBytes] = createSignal<Uint8Array>();
         const [failed, setFailed] = createSignal(false);
-        const fail = () => setFailed(true);
+        const fail = () => {
+          setFailed(true);
+          props.onFailure?.();
+        };
         onSettled(() => {
           if (typeof file !== "string" && "content" in file) {
             const encoded = new TextEncoder().encode(file.content);
