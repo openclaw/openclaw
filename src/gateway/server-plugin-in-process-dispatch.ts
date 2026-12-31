@@ -411,6 +411,7 @@ export async function dispatchGatewayMethodInProcessRaw(
         resolved.assertInvocationCurrent,
       ]),
       sessionMutationCommitGuard,
+      ...(options?.exactReload ? { exactReload: options.exactReload } : {}),
       expectedSessionMutationTarget: options?.expectedSessionMutationTarget,
       questionCallerRead: readQuestionDispatchCapability(options?.prepareDispatchCurrent)
         ?.callerRead,

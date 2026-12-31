@@ -384,6 +384,15 @@ export async function reloadGatewayPlugins(
             }
           }
         }
+        if (
+          request?.exactReload &&
+          (changedPluginIds.size !== 1 ||
+            !changedPluginIds.has(request.exactReload) ||
+            params.changedPaths.length ||
+            params.restartServiceIds?.size)
+        ) {
+          throw new Error("Reload would change more than the approved plugin.");
+        }
         pluginRuntimeGeneration.assertBuildsRetired(changedPluginIds);
         const drainPluginIds = new Set(resourceHandoffIds);
         for (const entry of previousRegistry.runtimeLifecycles) {
@@ -450,6 +459,12 @@ export async function reloadGatewayPlugins(
             }
           }
           memoryReplacement = services.prepareMemory(previousRegistry, nextRegistry);
+          if (
+            request?.exactReload &&
+            [...memoryReplacement.restartPluginIds].some((id) => id !== request.exactReload)
+          ) {
+            throw new Error("Reload would restart another plugin's memory services.");
+          }
           for (const sidecar of sidecarReplacements) {
             await sidecar.drain();
           }

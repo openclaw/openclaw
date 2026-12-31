@@ -205,7 +205,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
     name: "sessions",
     description: sandboxRenameOnly
       ? "Rename a session created by the requesting operator with patch and label (empty string clears it). Default target: current session. Another session requires sessionKey and expectedSessionId from sessions_list. Archive and restore are unavailable in this authority context. No other session actions or settings."
-      : `cloud_profiles lists configured cloud profiles; pass profileId for their OS and machine choices. owner_profiles lists canonical human profile IDs; optional githubAccountIds resolves verified account mappings. Session settings, ownership, ${stopAllowed ? "stop, " : ""}reset, delete, and custom sidebar groups: patch label/icon/group/status, pin, archive/restore, snooze/wake, model/thinking override. patch with group files sessions into a group; targets applies the same patch to up to 100 visible sessions; group_list shows the catalog; group_set replaces the whole ordered catalog; group_rename/group_delete change one group everywhere. assign_owner hands responsibility to a human or agent, not access. Report unresolved ownership separately and continue independently authorized work. reset/delete visible sessions. Turns without owner authority are limited when the action runs.`,
+      : `cloud_profiles lists configured cloud profiles; pass profileId for their OS and machine choices. owner_profiles lists canonical human profile IDs; optional githubAccountIds resolves verified account mappings. Session settings, ownership, ${stopAllowed ? "stop, " : ""}reset, delete, and custom sidebar groups: patch label/icon/group/status, pin, archive/restore, snooze/wake, model/thinking override. patch with group files sessions into a group; targets applies the same patch to up to 100 visible sessions; group_list shows the catalog; group_set replaces the whole ordered catalog; group_rename/group_delete change one group everywhere. assign_owner hands responsibility to a human or agent, not access. Report unresolved ownership separately and continue independently authorized work. reset/delete visible sessions. Turns without owner authority are limited when the action runs. delegate: in a new Control UI chat, ask the Gateway owner to approve fixed steps once. Supply timeoutMs and either delayMs or another same-agent dashboard sessionKey and expectedSessionId. Only that session can resume_task with taskId. Owner can revoke_task in the original chat.`,
     parameters: sandboxRenameOnly
       ? SessionRenameToolSchema
       : resolveSessionsToolSchema(stopAllowed),
@@ -219,6 +219,22 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         Object.keys(params).every((key) => Object.hasOwn(SessionRenameToolSchema.properties, key));
       if (sandboxRenameOnly && !restrictedRename) {
         throw new ToolAuthorizationError("This sandbox session tool only permits renaming");
+      }
+      if (action === "delegate" || action === "resume_task" || action === "revoke_task") {
+        if (opts.sandboxed || !stopAllowed || (controlOnly && action !== "resume_task")) {
+          throw new ToolAuthorizationError("Task delegation is unavailable in this session");
+        }
+        const { runSessionTask } = await import("./sessions-tool-task.js");
+        return await runSessionTask(opts, params, signal, async (key) => {
+          const target = await resolvePatchTarget(opts, key, gatewayRequest);
+          if (
+            target.isRequesterSession ||
+            target.agentId !== target.requesterAgentId ||
+            target.key !== key
+          ) {
+            throw new ToolInputError("Use another visible dashboard session on this agent");
+          }
+        });
       }
       if (action === "stop" && !stopAllowed) {
         throw new ToolAuthorizationError(

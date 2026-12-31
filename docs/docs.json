@@ -2422,6 +2422,7 @@
                   "concepts/session-pruning",
                   "concepts/session-state",
                   "concepts/session-tool",
+                  "concepts/session-tasks",
                   {
                     "group": "Memory",
                     "pages": [

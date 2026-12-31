@@ -111,9 +111,20 @@ function lifecycleHandler<T>(
       let newlyInstalled: readonly string[] | undefined;
       captured = capturePluginRuntimeApplications((change) => {
         beforePersistentApply();
+        const exactReload = invocation.exactReload;
+        if (
+          exactReload &&
+          (change.reason !== "reload" ||
+            change.pluginIds.length !== 1 ||
+            change.pluginIds[0] !== exactReload ||
+            !change.expectedSourceDigests?.[exactReload])
+        ) {
+          throw new Error("Plugin reload exceeds the approved task.");
+        }
         newlyInstalled = change.newInstall ? change.pluginIds : undefined;
         return applyCapturedRuntime({
           ...change,
+          ...(exactReload ? { exactReload } : {}),
           assertInvokerOwned: () => {
             beforePersistentApply();
             change.assertInvokerOwned?.();

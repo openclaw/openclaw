@@ -36,6 +36,7 @@ type InProcessGatewayDispatchOptions = {
   assertPreparationCurrent?: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
   sessionMutationCommitGuard?: () => void;
+  exactReload?: string;
   expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   assertCreatedInputSourceCurrent?: () => void;
   timeoutMs?: number;
@@ -223,6 +224,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               methodRegistry: options.methodRegistry,
               onHandlerStart: options.onHandlerStart,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
+              ...(options.exactReload ? { exactReload: options.exactReload } : {}),
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
               expectedSessionMutationTarget: options.expectedSessionMutationTarget,
               ...(options.hasCurrentClientAuthority

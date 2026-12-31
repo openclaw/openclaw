@@ -38,6 +38,7 @@ export type GatewayReloadPlan = {
     operationId: string;
     waitForDrain?: boolean;
     drainSignal?: AbortSignal;
+    exactReload?: string;
     expectedSourceDigests?: Readonly<Record<string, string>>;
     reloadGroups?: readonly (readonly string[])[];
     metadata?: PluginMetadataSnapshot;

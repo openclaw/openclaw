@@ -549,6 +549,33 @@ it.each(["mixed", "serialized", "overlap", "shared package", "all busy", "wait"]
   },
 );
 
+it("rejects a wider delegated reload before either plugin stops", async () => {
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    exactReload: "first",
+  });
+  await expect(
+    fixture.reload(undefined, ["first"], ["plugins.entries.sibling.enabled"]),
+  ).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: "Reload would change more than the approved plugin.",
+    }),
+    details: { committed: false },
+  });
+  fixture.expectServices({ firstStop: 0, siblingStop: 0 });
+  expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+});
+
+it("commits a delegated reload of just the approved plugin", async () => {
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    exactReload: "first",
+  });
+  await fixture.reload();
+  expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
+  expectSiblingRetained(fixture);
+});
+
 it("validates expanded replacement targets before draining their live owners", () =>
   verifyExpandedReplacementTargets(createRecoveryFixture));
 

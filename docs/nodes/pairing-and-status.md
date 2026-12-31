@@ -60,28 +60,6 @@ home-volume disk capacity every 60 seconds. `openclaw nodes status` and
 Windows omits load averages. For the `hostStats` fields, see
 [Node host stats](/gateway/protocol/presence#node-host-stats).
 
-## Check a command later
-
-If a node is reconnecting, start a new Control UI conversation and ask: “In two minutes, check
-once whether my laptop is connected and advertises `camera.list`. Don't run it.”
-
-The `nodes` tool's `check_later` action asks the signed-in Gateway owner to
-confirm the exact device ID, command name, delay and expiry with admin access. Choose **Allow once**
-to schedule the check. It verifies the ID against the Gateway inventory before asking. It never contacts the device.
-The result appears in the same conversation without starting a model turn or
-granting another session access. An advertised command can still require approval.
-
-Type `/stop` in the original conversation to cancel pending work, including other work in that chat. The check
-doesn't survive a Gateway restart. It also stops if the conversation is reset,
-access is withdrawn, configuration changes or the check expires. In these cases no result is posted. If the node is no longer paired, the result is unavailable.
-
-| Field           | Type    | Default  | Meaning                                                                                                                               |
-| --------------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `node`          | String  | Required | Exact device ID from `nodes status`, not an alias or SSH machine.                                                                     |
-| `invokeCommand` | String  | Required | Name to look for, never executed.                                                                                                     |
-| `delayMs`       | Integer | Required | Milliseconds to wait after approval.                                                                                                  |
-| `timeoutMs`     | Integer | Required | Lifetime after approval. Must exceed `delayMs` and be at most one hour. Approval waits up to the lesser of this value and 15 minutes. |
-
 ## Version skew and upgrade order
 
 Upgrade the Gateway first, then each node.

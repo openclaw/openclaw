@@ -480,6 +480,7 @@ export type GatewayRequestOptions = {
    * opaque approval commit callbacks are removed after an announced ordinary stable release window.
    */
   sessionMutationCommitGuard?: () => void;
+  exactReload?: string;
   signal?: AbortSignal;
   hasCurrentClientAuthority?: () => boolean;
 };

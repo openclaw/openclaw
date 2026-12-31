@@ -88,6 +88,7 @@ type AgentToolGatewayRequest = Pick<
   agentRunTracking?: GatewayAgentRunTaskOwner;
   agentToolCaller?: TrustedAgentToolCaller;
   sessionCreation?: TrustedSessionCreation;
+  exactReload?: string;
   sessionMutationCommitGuard?: () => void;
 };
 
@@ -263,7 +264,7 @@ async function callAgentToolGatewayRequestBound<T>(
         assertCurrent,
       );
     }
-    if (request.sessionMutationCommitGuard) {
+    if (request.sessionMutationCommitGuard || request.exactReload) {
       throw new Error("Guarded session control requires its admitted in-process Gateway.");
     }
     if (readInProcessSessionDeliveryGeneration(request.params)) {
@@ -368,6 +369,7 @@ async function callAgentToolGatewayRequestBound<T>(
     ...(request.signal && forwardAbortSignal && !completion ? { signal: request.signal } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(boundGateway ? { resolveGatewayContext: boundGateway.resolve } : {}),
+    ...(request.exactReload ? { exactReload: request.exactReload } : {}),
     ...(assertMutationCurrent ? { sessionMutationCommitGuard: assertMutationCurrent } : {}),
   };
   return await runBoundInProcessGatewayCall(

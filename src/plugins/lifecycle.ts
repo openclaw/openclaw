@@ -133,6 +133,7 @@ export type PluginLifecycleRuntimeApply = (params: {
   newInstall?: true;
   waitForDrain?: boolean;
   drainSignal?: AbortSignal;
+  exactReload?: string;
   expectedSourceDigests?: Readonly<Record<string, string>>;
   reloadGroups?: readonly (readonly string[])[];
   metadata?: PluginMetadataSnapshot;

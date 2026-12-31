@@ -68,7 +68,11 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
     operatorAuthority: captured.operatorAuthority,
     signal: captured.signal,
     release: captured.release,
-    async dispatch(options: { assertCurrent: () => void; signal: AbortSignal }) {
+    async dispatch(options: {
+      assertCurrent: () => void;
+      signal: AbortSignal;
+      exactReload?: string;
+    }) {
       captured.assertCurrent();
       if (dispatched) {
         throw new Error("Gateway request continuation already dispatched");
@@ -79,6 +83,7 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
         callAgentToolGatewayRequest({
           method: fixed.method,
           params: fixed.params,
+          ...(options.exactReload ? { exactReload: options.exactReload } : {}),
           sessionMutationCommitGuard: options.assertCurrent,
           ...(fixed.method === "node.describe"
             ? { assertDispatchCurrent: options.assertCurrent }

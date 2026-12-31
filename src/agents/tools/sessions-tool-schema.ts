@@ -13,6 +13,9 @@ import {
 import { requesterProfileSchema, stringEnum } from "../schema/typebox.js";
 
 const ACTIONS = [
+  "delegate",
+  "resume_task",
+  "revoke_task",
   "cloud_profiles",
   "patch",
   "stop",
@@ -31,6 +34,49 @@ const SessionsToolSchema = Type.Object(
   {
     user: requesterProfileSchema({ defaultToTurnOwner: true }),
     action: stringEnum(ACTIONS, { description: "Action" }),
+    taskId: Type.Optional(
+      Type.String({
+        description: "resume_task or revoke_task: exact approved task ID. No other arguments.",
+      }),
+    ),
+    steps: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            action: stringEnum(["check_node", "reload_plugin"]),
+            node: Type.Optional(Type.String({ description: "check_node: exact paired node ID" })),
+            command: Type.Optional(
+              Type.String({ description: "check_node: advertised command, never invoked" }),
+            ),
+            pluginId: Type.Optional(
+              Type.String({
+                description: "reload_plugin: exact enabled external plugin ID, last step only",
+              }),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          minItems: 1,
+          maxItems: 4,
+          description: "delegate: fixed steps in order; a failed check stops the task.",
+        },
+      ),
+    ),
+    delayMs: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description:
+          "delegate: automatic delay after approval instead of sessionKey and expectedSessionId.",
+      }),
+    ),
+    timeoutMs: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: 3600000,
+        description: "delegate: required lifetime after approval; must exceed delayMs.",
+      }),
+    ),
     profileId: Type.Optional({
       ...SessionMoveProfileTargetSchema.properties.profileId,
       description: "cloud_profiles: return OS and machine choices for this configured profile.",
