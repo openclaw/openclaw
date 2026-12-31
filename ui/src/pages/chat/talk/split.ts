@@ -148,7 +148,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       },
     });
     let prefix = "";
-    const queued: Array<{ start: number; text: string; withdraw: AbortController }> = [];
+    const queued: Array<{ paragraph: boolean; text: string; withdraw: AbortController }> = [];
     const enqueue = (text: string, final: boolean) => {
       if (this.closed) {
         return;
@@ -157,32 +157,51 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         if (!final) {
           return;
         }
+        const parts = Array.from(segmentReply(text)).filter((part) => part.segment.trim());
+        let start = 0;
         let kept = 0;
-        let unchanged = 0;
-        for (const { index, segment } of segmentReply(text)) {
-          if (!segment.trim()) {
+        let leading = 0;
+        for (const [index, clip] of queued.entries()) {
+          if (index && !clip.paragraph) {
             continue;
           }
-          if (queued[kept]?.text !== segment.trim()) {
+          let count = 0;
+          while (
+            count < parts.length &&
+            queued[index + count]?.text === parts[count]?.segment.trim()
+          ) {
+            count += 1;
+          }
+          if (index === 0) {
+            leading = count;
+          }
+          if (count > kept) {
+            start = index;
+            kept = count;
+          }
+          if (kept === parts.length || kept >= queued.length - index - 1) {
             break;
           }
-          kept += 1;
-          unchanged = index + segment.length;
+        }
+        for (const item of queued.splice(Math.min(leading, start), start)) {
+          item.withdraw.abort();
         }
         for (const item of queued.splice(kept)) {
           item.withdraw.abort();
         }
-        prefix = text.slice(0, unchanged);
+        const last = parts[kept - 1];
+        prefix = last ? text.slice(0, last.index + last.segment.length) : "";
       }
       const remainder = text.slice(prefix.length);
       for (const { index, segment } of segmentReply(remainder)) {
         if (!final && index + segment.length === remainder.length) {
           break;
         }
+        const paragraph = prefix.endsWith("\n\n");
         prefix += segment;
         if (segment.trim()) {
           const withdraw = new AbortController();
-          queued.push({ start: prefix.length - segment.length, text: segment.trim(), withdraw });
+          queued.push({ paragraph, text: segment.trim(), withdraw });
           output.enqueue({ text: segment.trim(), signal: withdraw.signal });
         }
       }
@@ -191,30 +210,15 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     let committed = "";
     const reply = this.send(message, (text) => {
       if (!text) {
-        if (streamed) {
-          committed = `${streamed}\n\n`;
-        }
+        committed = streamed;
         return;
       }
-      streamed = committed + text;
+      if (committed && !/[\p{Sentence_Terminal}…]["'”’)]*$/u.test(committed)) {
+        return;
+      }
+      streamed = committed ? `${committed}\n\n${text}` : text;
       enqueue(streamed, false);
     }).then((answer) => {
-      const matchesQueue = prefix.length > 0 && streamed.startsWith(prefix);
-      const droppedProgress = matchesQueue && answer && streamed.endsWith(`\n\n${answer}`);
-      if (droppedProgress) {
-        const offset = streamed.length - answer.length;
-        const first = queued.findIndex((item) => item.start === offset);
-        if (first > 0) {
-          let overlap = 0;
-          while (overlap < first && queued[overlap]?.text === queued[first + overlap]?.text) {
-            overlap += 1;
-          }
-          for (const item of queued.splice(overlap, first)) {
-            item.withdraw.abort();
-          }
-          prefix = prefix.slice(offset);
-        }
-      }
       enqueue(answer, true);
       output.close();
     });

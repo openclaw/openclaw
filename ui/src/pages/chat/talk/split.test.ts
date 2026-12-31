@@ -28,7 +28,10 @@ const tracks: Array<{ stop: ReturnType<typeof vi.fn> }> = [];
 const audios: FakeAudio[] = [];
 const states: ChatRealtimeState[] = [];
 let speechStarted = createDeferred();
-const createSpeechObjectUrl = vi.fn(() => "blob:synthetic-speech");
+const clips = new Map<string, string>();
+const createSpeechObjectUrl = vi.fn(
+  (blob: Blob | MediaSource) => `blob:${blob instanceof Blob ? blob.type : ""}`,
+);
 const sessionKey = "agent:local:main";
 const transcript = "Tell me something local";
 const config = (provider?: string) => ({
@@ -61,8 +64,10 @@ class FakeAudioContext {
 }
 
 class FakeAudio extends EventTarget {
+  readonly played: string[] = [];
   play = vi.fn(async () => {
     if (this.src.startsWith("blob:")) {
+      this.played.push(expectDefined(clips.get(this.src), "speech clip"));
       speechStarted.resolve();
     }
   });
@@ -77,6 +82,7 @@ class FakeAudio extends EventTarget {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  clips.clear();
   createSpeechObjectUrl.mockClear();
   speechStarted = createDeferred();
   processors.length = tracks.length = audios.length = 0;
@@ -157,7 +163,9 @@ function harness(provider?: string) {
     }
     if (method === "talk.speak" || method === "tts.speak") {
       speech.resolve();
-      return { audioBase64: "UklGRg==", mimeType: "audio/wav" };
+      const mimeType = `audio/test-${clips.size}`;
+      clips.set(`blob:${mimeType}`, String(payload?.text));
+      return { audioBase64: "UklGRg==", mimeType };
     }
     if (method === "talk.session.appendAudio" || method === "chat.abort") {
       return { ok: true };
@@ -504,6 +512,81 @@ it("withdraws pending progress before keeping the streamed answer", async () => 
     { text: "See you." },
   ]);
   expect(audio.play).toHaveBeenCalledTimes(4);
+  await h.nextCapture.promise;
+});
+
+it("holds an unfinished instruction across a clear", async () => {
+  const h = harness();
+  await startStream(h, "Leave the door");
+  streamDelta(h, "");
+  streamDelta(h, "Check again.");
+  await vi.advanceTimersByTimeAsync(0);
+  h.answer("Leave the door closed.\n\nCheck again.");
+  const audio = await finishPlayback();
+  expect(audio.played).toEqual(["Leave the door closed.", "Check again."]);
+  await h.nextCapture.promise;
+});
+
+it("keeps the playing opening after a clear and a later correction", async () => {
+  const h = harness();
+  await startStream(h, "Checking.");
+  streamDelta(h, "");
+  streamDelta(h, "Opening sentence. The answer is 41. Working");
+  await speechStarted.promise;
+  const audio = expectDefined(audios[0], "speech playback");
+  if (audio.played[0] === "Checking.") {
+    await finishPlayback(1);
+  }
+  expect(audio.played.at(-1)).toBe("Opening sentence.");
+  const final = "Opening sentence. The answer is 42. Here is why.";
+  streamDelta(h, final);
+  h.answer(final);
+  await finishPlayback(5);
+  expect(audio.played.filter((clip) => clip !== "Checking.")).toEqual([
+    "Opening sentence.",
+    "The answer is 42.",
+    "Here is why.",
+  ]);
+  await h.nextCapture.promise;
+});
+
+it("keeps both playing and played sentences when the repeated tail is held", async () => {
+  const h = harness();
+  const answer = "Try again. Keep going.";
+  await startStream(h, `${answer}\n\n${answer}`);
+  await speechStarted.promise;
+  const audio = await finishPlayback(1);
+  expect(audio.played).toEqual(["Try again.", "Keep going."]);
+  h.answer(answer);
+  await finishPlayback();
+  expect(audio.played).toEqual(["Try again.", "Keep going."]);
+  await h.nextCapture.promise;
+});
+
+it.each([
+  ["Leave the door", "Leave the door\n\nCheck again.", ["Leave the door", "Check again."]],
+  ["Leave the door", "Check again.", ["Check again."]],
+  ["Checking.", "Checking.\n\nCheck again.", ["Checking.", "Check again."]],
+])("resolves cleared text %s against %s", async (start, final, expected) => {
+  const h = harness();
+  await startStream(h, start);
+  streamDelta(h, "");
+  streamDelta(h, "Check again.");
+  await vi.advanceTimersByTimeAsync(0);
+  h.answer(final);
+  const audio = await finishPlayback();
+  expect(audio.played).toEqual(expected);
+  await h.nextCapture.promise;
+});
+
+it("replaces the first pending answer after a progress clear", async () => {
+  const h = harness();
+  await startStream(h, "Checking.");
+  streamDelta(h, "");
+  streamDelta(h, "Wrong answer. Working");
+  h.answer("Right answer. Done.");
+  const audio = await finishPlayback();
+  expect(audio.played).toEqual(["Right answer.", "Done."]);
   await h.nextCapture.promise;
 });
 
