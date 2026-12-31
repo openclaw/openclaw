@@ -209,7 +209,7 @@ export type ChatQueueDisplayItem = ChatQueueItem & {
 };
 
 export type ChatQueueItem = {
-  recordingResult?: "local" | "refused" | "unsaved";
+  recordingResult?: "local" | "refused" | "rejected" | "unsaved";
   id: string;
   storageScope?: string;
   asyncQuestionItemId?: string;

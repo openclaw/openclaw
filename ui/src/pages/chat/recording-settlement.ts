@@ -1,3 +1,4 @@
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -13,7 +14,7 @@ import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { matchesRecording, recordingKey, recordingRequest } from "./recording-binding.ts";
 
 const pending = new WeakMap<object, Map<string, Promise<boolean>>>();
-export function settleRecording(host: ChatHost, item: ChatQueueItem) {
+export function settleRecording(host: ChatHost, item: ChatQueueItem, error?: unknown) {
   const client = host.client,
     run = item.sendRunId;
   if (!client || !host.connected || !run) {
@@ -60,6 +61,13 @@ export function settleRecording(host: ChatHost, item: ChatQueueItem) {
       }
       return true;
     }
+    const rejected =
+      !clip?.recordingBinding &&
+      !clip?.recordingRevision?.startsWith("rc1.") &&
+      item.sendAttempts === 1 &&
+      error instanceof GatewayRequestError &&
+      error.gatewayCode === "INVALID_REQUEST" &&
+      !error.retryable;
     const retry =
       status === "not-sent" &&
       clip?.recordingBinding &&
@@ -72,7 +80,9 @@ export function settleRecording(host: ChatHost, item: ChatQueueItem) {
             ? "refused"
             : owner.hasVolatile(host, item.id)
               ? "unsaved"
-              : "local",
+              : rejected
+                ? "rejected"
+                : "local",
           sendState: "failed",
           sendError: undefined,
           waitingForInjection: undefined,

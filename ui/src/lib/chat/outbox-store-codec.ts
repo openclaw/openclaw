@@ -468,7 +468,11 @@ export function normalizeStoredQueueItem(
       entry.recordingResult === "refused"
     ) {
       item.recordingResult =
-        clip.recordingBinding && entry.recordingResult === "refused" ? "refused" : "local";
+        !clip.recordingBinding && entry.recordingResult === "rejected"
+          ? "rejected"
+          : clip.recordingBinding && entry.recordingResult === "refused"
+            ? "refused"
+            : "local";
       item.sendState = "failed";
     } else {
       item.sendState = "held";

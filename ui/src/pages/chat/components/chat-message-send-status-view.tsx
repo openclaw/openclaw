@@ -113,7 +113,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         id={props.status!.id}
         callback={
           recording()
-            ? recording() === "local"
+            ? recording() === "local" || recording() === "rejected"
               ? props.actions.onDiscardQueuedMessage
               : undefined
             : discard()
@@ -130,7 +130,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     if (recording() === "local") {
       return t("chat.queue.savedRecording");
     }
-    if (recording() === "refused") {
+    if (recording() === "refused" || recording() === "rejected") {
       return t("chat.queue.notSent");
     }
     if (recording()) {

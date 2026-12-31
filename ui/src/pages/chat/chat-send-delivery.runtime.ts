@@ -365,9 +365,9 @@ export async function sendPreparedChatQueueItem(
           "complete",
         );
       const voice = attachments.find((clip) => clip.recordedAudio);
-      const settle = async () => {
+      const settle = async (error?: unknown) => {
         const { settleRecording } = await import("./recording-settlement.ts");
-        return (await settleRecording(host, sendingItem))
+        return (await settleRecording(host, sendingItem, error))
           ? ("failed" as const)
           : ("pending" as const);
       };
@@ -686,7 +686,7 @@ export async function sendPreparedChatQueueItem(
       } catch (err) {
         if (voice && requestConnectionIsCurrent()) {
           finishSending();
-          return await settle();
+          return await settle(err);
         }
         if (!requestConnectionIsCurrent()) {
           return "pending";

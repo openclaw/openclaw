@@ -35,7 +35,7 @@ type LocalUserMessageInput = {
   mentions?: readonly HumanMention[];
   createdAt: number;
   pending?: {
-    recording?: "local" | "refused" | "unsaved" | "pending";
+    recording?: ChatQueueItem["recordingResult"] | "pending";
     checkDelivery?: boolean;
     reconciling?: boolean;
     error?: string;

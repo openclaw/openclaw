@@ -298,7 +298,7 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
-  recording?: "local" | "refused" | "unsaved" | "pending";
+  recording?: ChatQueueItem["recordingResult"] | "pending";
   recordingDownload?: { href: string; name: string };
   checkDelivery?: true;
   reconciling?: true;
@@ -330,7 +330,8 @@ export function readPendingSendStatus(
     return null;
   }
   const blocks =
-    metadata.recording === "local" && presentation === "footer"
+    (metadata.recording === "local" || metadata.recording === "rejected") &&
+    presentation === "footer"
       ? asRecord(message)?.content
       : undefined;
   const clip = Array.isArray(blocks)
@@ -348,6 +349,7 @@ export function readPendingSendStatus(
       ? { recordingDownload: { href, name: attachment.label } }
       : {}),
     ...(metadata.recording === "local" ||
+    metadata.recording === "rejected" ||
     metadata.recording === "unsaved" ||
     metadata.recording === "refused" ||
     metadata.recording === "pending"
