@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
 
@@ -39,10 +41,14 @@ function imageRuntime(...fixtures: ProviderFixture[]) {
   }
   return {
     requests,
-    run: (params: Partial<GenerateImageParams>) =>
+    run: (
+      params: Partial<GenerateImageParams>,
+      operatorAuthority?: ReturnType<typeof createTestOperatorAuthority>,
+    ) =>
       generateImage(
         { cfg: {}, prompt: "draw a cat", ...params },
         {
+          operatorAuthority,
           getProvider: (id) => providers.find((provider) => provider.id === id),
           listProviders: () => providers,
           log: { warn() {} },
@@ -52,6 +58,35 @@ function imageRuntime(...fixtures: ProviderFixture[]) {
 }
 
 describe("image-generation runtime", () => {
+  it.each([false, true])(
+    "checks the resolved model before dispatch (fallback=%s)",
+    async (fallback) => {
+      const { run, requests } = imageRuntime({
+        id: "sample",
+        resolveModelAlias: (model) => (model === "preview" ? "stable" : model),
+      });
+      const authority = (allowed: string) =>
+        createTestOperatorAuthority({
+          profileId: "guest",
+          scopes: ["operator.write"],
+          modelPolicy: prepareOperatorModelPolicy({
+            cfg: {},
+            policy: { sourceAgent: "main", allow: [`sample/${allowed}`] },
+            manifestPlugins: [],
+          }),
+        });
+      const params = fallback
+        ? { cfg: imageConfig("sample/other", ["sample/preview"]) }
+        : { modelOverride: "sample/preview" };
+      await expect(run(params, authority("preview"))).rejects.toThrow(
+        "Your operator role cannot use this model.",
+      );
+      expect(requests).toHaveLength(0);
+      await run(params, authority("stable"));
+      expect(requests.map((request) => request.model)).toEqual(["stable"]);
+    },
+  );
+
   it.each(["grok-imagine-image-unknown", "xai/"])(
     "rejects unknown explicit model %s",
     async (modelOverride) => {

@@ -366,10 +366,11 @@ describe("image generation live provider filter coverage", () => {
     };
     const stable = "google/gemini-3.1-flash-image";
     expect((await resolveLiveImageProvider(entry, {})).providerModel).toBe(stable);
-    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(`${stable}-preview`);
-    expect((await resolveLiveImageProvider(entry, cfg, `openrouter/${stable}`)).providerModel).toBe(
-      stable,
-    );
+    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(stable);
+    const preview = `${stable}-preview`;
+    expect(
+      (await resolveLiveImageProvider(entry, cfg, `openrouter/${preview}`)).providerModel,
+    ).toBe(preview);
   });
 
   it("fails filtered sweeps when no requested provider is attempted", () => {

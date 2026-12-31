@@ -149,6 +149,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   getProvider: (providerId: string) => TProvider | undefined;
+  resolveModelAlias?: (candidate: ParsedProviderModelRef) => string;
   prepareCandidate: (
     candidate: ParsedProviderModelRef,
     provider: TProvider,
@@ -176,6 +177,10 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
         getProviderEnvVars: params.getProviderEnvVars,
       }),
     );
+  }
+  const resolveAlias = params.resolveModelAlias;
+  if (resolveAlias) {
+    candidates = candidates.map((candidate) => ({ ...candidate, model: resolveAlias(candidate) }));
   }
   const policy = params.operatorAuthority?.modelPolicy;
   if (policy) {

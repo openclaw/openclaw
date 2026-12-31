@@ -39,9 +39,7 @@ type ImageRequest = Parameters<
   ReturnType<typeof buildOpenRouterImageGenerationProvider>["generateImage"]
 >[0];
 function generateImage(overrides: Partial<ImageRequest> = {}) {
-  const provider = buildOpenRouterImageGenerationProvider(
-    overrides.cfg?.models?.providers?.openrouter?.baseUrl,
-  );
+  const provider = buildOpenRouterImageGenerationProvider();
   if (!provider.defaultModel) {
     throw new Error("expected an OpenRouter default image model");
   }
@@ -73,8 +71,8 @@ describe("openrouter image generation provider", () => {
     resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openrouter-key" });
   });
 
-  function imageRuntime(baseUrl?: string) {
-    const provider = buildOpenRouterImageGenerationProvider(baseUrl);
+  function imageRuntime() {
+    const provider = buildOpenRouterImageGenerationProvider();
     provider.isConfiguredAsync = async () => true;
     return (params: Partial<GenerateImageParams>) =>
       runImage(
@@ -87,20 +85,17 @@ describe("openrouter image generation provider", () => {
       );
   }
 
-  it.each([true, false])(
-    "uses the current default after switching to hosted=%s",
-    async (hosted) => {
-      const custom = customConfig();
-      const run = imageRuntime(hosted ? custom.models.providers.openrouter.baseUrl : undefined);
+  it("keeps the stable default across endpoint changes with a retained provider", async () => {
+    const run = imageRuntime();
+    const model = "google/gemini-3.1-flash-image";
+    for (const hosted of [true, false, true]) {
+      postJsonRequestMock.mockClear();
       if (hosted) {
         respond({ data: [{ b64_json: "cG5n" }] });
       } else {
         respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
       }
-      const result = await run({ cfg: hosted ? {} : custom });
-      const model = hosted
-        ? "google/gemini-3.1-flash-image"
-        : "google/gemini-3.1-flash-image-preview";
+      const result = await run({ cfg: hosted ? {} : customConfig() });
       expect(result.model).toBe(model);
       expect(postRequest()).toMatchObject({
         url: hosted
@@ -108,8 +103,15 @@ describe("openrouter image generation provider", () => {
           : "https://custom.openrouter.test/api/v1/chat/completions",
         body: { model },
       });
-    },
-  );
+    }
+  });
+
+  it("preserves explicit preview selections on custom endpoints", async () => {
+    const model = "google/gemini-3.1-flash-image-preview";
+    respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+    await imageRuntime()({ cfg: customConfig(), modelOverride: `openrouter/${model}` });
+    expect(postRequest()).toMatchObject({ body: { model } });
+  });
 
   function savedImage(primary: string, fallbacks: string[] = []) {
     return { cfg: { agents: { defaults: { mediaModels: { image: { primary, fallbacks } } } } } };
@@ -187,7 +189,7 @@ describe("openrouter image generation provider", () => {
       ],
     });
     postJsonRequestMock.mockImplementationOnce((request) => {
-      expect(request).toMatchObject({ body: { model: "google/gemini-3.1-flash-image-preview" } });
+      expect(request).toMatchObject({ body: { model: "google/gemini-3.1-flash-image" } });
       return response;
     });
     const result = await generateImage({
@@ -209,7 +211,7 @@ describe("openrouter image generation provider", () => {
       url: "https://custom.openrouter.test/api/v1/chat/completions",
       headers,
       body: {
-        model: "google/gemini-3.1-flash-image-preview",
+        model: "google/gemini-3.1-flash-image",
         messages: [{ role: "user", content }],
         modalities: ["image", "text"],
         n: 2,
@@ -229,7 +231,7 @@ describe("openrouter image generation provider", () => {
   });
 
   it.each([
-    { model: "", expected: "google/gemini-3.1-flash-image-preview" },
+    { model: "", expected: "google/gemini-3.1-flash-image" },
     { model: "google/gemini-3-pro-image-preview", expected: "google/gemini-3-pro-image-preview" },
     { model: "google/gemini-3.1-flash-image", expected: "google/gemini-3.1-flash-image" },
   ])("uses the custom endpoint selection for model '$model'", async ({ model, expected }) => {

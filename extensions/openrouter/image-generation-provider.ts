@@ -21,8 +21,8 @@ import { normalizeOpenRouterBaseUrl, OPENROUTER_BASE_URL } from "./provider-cata
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
-const HOSTED_GEMINI = ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"] as const;
-const CUSTOM_GEMINI = [`${HOSTED_GEMINI[0]}-preview`, `${HOSTED_GEMINI[1]}-preview`] as const;
+const STABLE_GEMINI = ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"] as const;
+const PREVIEW_GEMINI = [`${STABLE_GEMINI[0]}-preview`, `${STABLE_GEMINI[1]}-preview`] as const;
 const SUPPORTED_ASPECT_RATIOS = [
   "1:1",
   "2:3",
@@ -186,31 +186,22 @@ function buildImageConfig(req: ImageGenerationRequest, model: string): Record<st
   return imageConfig;
 }
 
-function resolveImageRoute(baseUrl?: string) {
-  const canonicalBaseUrl = normalizeOpenRouterBaseUrl(baseUrl?.trim() || OPENROUTER_BASE_URL);
-  return { canonicalBaseUrl, gemini: canonicalBaseUrl ? HOSTED_GEMINI : CUSTOM_GEMINI };
+function hostedImageBaseUrl(baseUrl?: string) {
+  return normalizeOpenRouterBaseUrl(baseUrl?.trim() || OPENROUTER_BASE_URL);
 }
 
-function imageModelCatalog(baseUrl?: string) {
-  const { canonicalBaseUrl, gemini } = resolveImageRoute(baseUrl);
-  return {
-    defaultModel: gemini[0],
-    models: [
-      ...(canonicalBaseUrl ? HOSTED_GEMINI : []),
-      ...CUSTOM_GEMINI,
-      "openai/gpt-5.4-image-2",
-    ],
-  };
-}
-
-export function buildOpenRouterImageGenerationProvider(
-  configuredBaseUrl?: string,
-): ImageGenerationProvider {
+export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvider {
   return {
     id: "openrouter",
     label: "OpenRouter",
-    ...imageModelCatalog(configuredBaseUrl),
-    resolveModelCatalog: (cfg) => imageModelCatalog(cfg.models?.providers?.openrouter?.baseUrl),
+    defaultModel: STABLE_GEMINI[0],
+    models: [...STABLE_GEMINI, ...PREVIEW_GEMINI, "openai/gpt-5.4-image-2"],
+    resolveModelAlias(model, cfg) {
+      if (!hostedImageBaseUrl(cfg.models?.providers?.openrouter?.baseUrl)) {
+        return model;
+      }
+      return STABLE_GEMINI.find((id) => `${id}-preview` === model) ?? model;
+    },
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "openrouter", ...ctx }),
     capabilities: {
       generate: {
@@ -242,11 +233,8 @@ export function buildOpenRouterImageGenerationProvider(
           jsonContentType: false,
         });
 
-      const { canonicalBaseUrl, gemini } = resolveImageRoute(baseUrl);
-      const requested = normalizeOptionalString(req.model) ?? gemini[0];
-      const model = canonicalBaseUrl
-        ? (HOSTED_GEMINI.find((id) => `${id}-preview` === requested) ?? requested)
-        : requested;
+      const canonicalBaseUrl = hostedImageBaseUrl(baseUrl);
+      const model = normalizeOptionalString(req.model) ?? STABLE_GEMINI[0];
       const imageConfig = buildImageConfig(req, model);
       const aspectRatio = normalizeOptionalString(req.aspectRatio);
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: MAX_IMAGE_RESULTS });
