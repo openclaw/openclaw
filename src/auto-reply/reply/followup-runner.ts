@@ -267,6 +267,58 @@ export function createFollowupRunner(
       });
       if (admission.kind === "skipped") {
         operation = admission.operation;
+        const recorder = queued.userTurnTranscriptRecorder;
+        if (
+          admission.reason === "lifecycle-invalidated" &&
+          recorder?.getPendingInputMessage?.() &&
+          !recorder.hasPersisted()
+        ) {
+          const notice =
+            "OpenClaw did not run your queued message. This chat changed before it could start. Send it again.";
+          try {
+            recorder.markBlocked();
+            recorder.finishPendingInput?.("cancelled", "failed");
+            await recorder.waitForPendingInputSettlement?.();
+          } catch (settlementError) {
+            defaultRuntime.error?.(
+              `followup queue: pending input settlement failed: ${formatErrorMessage(settlementError)}`,
+            );
+          }
+          if (queued.run.sessionKey) {
+            const storePath =
+              queued.controllerInput?.target?.storeScope ??
+              defaults.storePath ??
+              resolveSessionStorePathCore(queued.run.config.session?.store, {
+                agentId: queued.run.agentId,
+              });
+            try {
+              const current = storePath
+                ? await readSessionEntryInWorker({
+                    storePath,
+                    sessionKey: queued.run.sessionKey,
+                  })
+                : undefined;
+              await recordGatewaySessionRunFailure({
+                target: {
+                  agentId: queued.run.agentId,
+                  sessionKey: queued.run.sessionKey,
+                  sessionId: current?.sessionId ?? queued.run.sessionId,
+                  storePath,
+                },
+                runId:
+                  queued.sourceTurnId ??
+                  queued.messageId ??
+                  `${queued.run.sessionId}:${queued.enqueuedAt}`,
+                error: notice,
+                notice,
+              });
+            } catch (recordingError) {
+              defaultRuntime.error?.(
+                `followup queue: withheld outcome recording failed: ${formatErrorMessage(recordingError)}`,
+              );
+            }
+          }
+        }
         disposition =
           admission.reason === "aborted" && hasSurvivingSources()
             ? { kind: "retry", error: queued.abortSignal?.reason }
@@ -443,8 +495,34 @@ export function createFollowupRunner(
         queued.operatorAuthority?.signal?.aborted === true ||
         refusal !== undefined ||
         causes.some((cause) => cause instanceof CronDeliveryAuthorityError);
+      const recorder = queued.userTurnTranscriptRecorder;
+      const unrecoverableQueuedInputCause = !authorityLost
+        ? causes.find((cause) => {
+            if (!(cause instanceof Error)) {
+              return false;
+            }
+            return (
+              cause.message === "Session reader validation is no longer current" ||
+              cause.message === "session changed before durable user-turn admission" ||
+              cause.message ===
+                "User turn transcript identity changed before its admitted storage write"
+            );
+          })
+        : undefined;
+      const unrecoverableQueuedInput =
+        Boolean(recorder?.getPendingInputMessage?.()) &&
+        !recorder?.hasPersisted() &&
+        unrecoverableQueuedInputCause instanceof Error;
+      if (unrecoverableQueuedInput) {
+        refusalNotice =
+          unrecoverableQueuedInputCause.message ===
+          "session changed before durable user-turn admission"
+            ? "OpenClaw did not run your queued message. This chat changed before it could start. Send it again."
+            : "OpenClaw did not run your queued message. OpenClaw couldn't save it. Send it again.";
+      }
       if (
         !authorityLost &&
+        !unrecoverableQueuedInput &&
         ((queued.run.internalEventExecution &&
           (executionEntered ||
             (queued.controllerClaim ?? queued.controllerInput?.claim)?.retryBeforeExecution !==
@@ -459,14 +537,14 @@ export function createFollowupRunner(
         completion = queued.run.internalEventExecution
           ? { kind: "failed", error: formatErrorMessage(error) }
           : resolveFollowupCompletion({ kind: "aborted", reason: "user" });
-      } else if (authorityLost || disposition.kind === "consumed") {
+      } else if (authorityLost || unrecoverableQueuedInput || disposition.kind === "consumed") {
         disposition = { kind: "consumed" };
-        withheld = authorityLost;
+        withheld = authorityLost || unrecoverableQueuedInput;
         withheldError = error;
         completion = {
           kind: "failed",
           error: formatErrorMessage(error),
-          ...(authorityLost
+          ...(authorityLost || unrecoverableQueuedInput
             ? {
                 notice:
                   refusalNotice ??
@@ -474,6 +552,17 @@ export function createFollowupRunner(
               }
             : {}),
         };
+        if (unrecoverableQueuedInput) {
+          try {
+            recorder?.markBlocked();
+            recorder?.finishPendingInput?.("cancelled", "failed");
+            await recorder?.waitForPendingInputSettlement?.();
+          } catch (settlementError) {
+            defaultRuntime.error?.(
+              `followup queue: pending input settlement failed: ${formatErrorMessage(settlementError)}`,
+            );
+          }
+        }
         if (!withheld) {
           defaultRuntime.error?.(
             `followup queue: input withheld; refusing replay: ${formatRawErrorMessage(error)}`,

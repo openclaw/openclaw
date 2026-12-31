@@ -530,7 +530,18 @@ export function createUserTurnTranscriptRecorder(
             },
           });
         if (pendingInput?.state === "queued" && pendingInput.runAsync) {
-          return await pendingInput.runAsync(persist);
+          try {
+            return await pendingInput.runAsync(persist);
+          } catch (error) {
+            if (
+              pendingInput.state === "queued" &&
+              error instanceof Error &&
+              error.message === "Session reader validation is no longer current"
+            ) {
+              return await pendingInput.runAsync(persist);
+            }
+            throw error;
+          }
         }
         return await (pendingInput
           ? withSessionPendingInputPersistence(pendingInput, persist)

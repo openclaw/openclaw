@@ -544,7 +544,9 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+send** invitation, your messages always wait their turn. If a queued message can no longer
+start because this chat changed or OpenClaw could not save it, the chat shows a failure
+notice. Send the message again.
 
 <a id="send-and-history-semantics" />
 
