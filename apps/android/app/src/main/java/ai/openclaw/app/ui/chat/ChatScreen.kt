@@ -82,6 +82,7 @@ import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawAgentAvatar
+import ai.openclaw.app.ui.design.ClawIcons
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPrimaryButton
@@ -172,7 +173,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Difference
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -1929,7 +1929,7 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
-              onOpenSideChat?.let { add(FoldAwareMenuItem("side-chat", nativeString("Side Chat"), it, Icons.Default.Forum)) }
+              onOpenSideChat?.let { add(FoldAwareMenuItem("side-chat", nativeString("Side Chat"), it, ClawIcons.SideChat)) }
               add(
                 FoldAwareMenuItem(
                   "refresh",

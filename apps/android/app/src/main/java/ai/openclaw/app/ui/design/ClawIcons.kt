@@ -170,6 +170,13 @@ internal object ClawIcons {
 
   val Chat: ImageVector by outline("MessageSquare", "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z")
 
+  val SideChat: ImageVector by outline(
+    "SideChat",
+    "M17 3.7A3 3 0 0 0 14.3 2H5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 1.8 2.75V17",
+    "M10 7h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3v3l-4-3h-5a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3Z",
+    "M11 11h7M11 15h4",
+  )
+
   val Threads: ImageVector get() = About
 }
 
