@@ -1697,7 +1697,8 @@ class MainViewModel internal constructor(
   fun setCronJobEnabled(
     id: String,
     enabled: Boolean,
-  ): Unit = ensureRuntime().setCronJobEnabled(id = id, enabled = enabled)
+    configRevision: String?,
+  ): Unit = ensureRuntime().setCronJobEnabled(id = id, enabled = enabled, configRevision = configRevision)
 
   fun updateCronJob(
     original: GatewayCronJobDetail,
