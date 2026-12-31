@@ -30,6 +30,7 @@ const enApprovals = {
     reviewOnly: en.execApproval.reviewOnly,
     viewOnly: "View only",
     offline: "Disconnected",
+    gone: "Expired or no longer available",
     decisionUnconfirmed:
       "Couldn’t confirm your decision. Refresh to check its status before trying again.",
     deny: "Deny",
@@ -87,7 +88,6 @@ const enApprovals = {
     creatorOnlyDecision: "Only the session creator can decide this request.",
     approvedHere: "Approved here",
     deniedHere: "Denied here",
-    resolvedElsewhere: "Decision already recorded",
     resolvedElsewhereDescription:
       "A decision was already recorded, either elsewhere or by an earlier attempt.",
     approved: "Approved",

@@ -5,6 +5,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type {
+  ApprovalSnapshot,
   PluginApprovalPresentationScope,
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
@@ -294,19 +295,68 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
+export const APPROVAL_OUTCOME_LABELS = {
+  pending: "approvalPage.pending",
+  allowed: "approvalHistory.statuses.allowed",
+  denied: "approvalHistory.statuses.denied",
+  expired: "approvalHistory.statuses.expired",
+  cancelled: "approvalHistory.statuses.cancelled",
+  gone: "execApproval.gone",
+} satisfies Record<ApprovalSnapshot["status"] | "gone", string>;
+
+export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
+
+function parseApprovalOutcome(
+  result: unknown,
+  id: string,
+): { status: ApprovalOutcome; decision: unknown } | null {
+  const approval = isRecord(result) ? result.approval : undefined;
+  if (!isRecord(approval) || approval.id !== id) {
+    return null;
+  }
+  const { status, decision } = approval;
+  return status === "pending" ||
+    status === "allowed" ||
+    status === "denied" ||
+    status === "expired" ||
+    status === "cancelled"
+    ? { status, decision }
+    : null;
+}
+
+export async function readApprovalOutcome(
+  client: NonNullable<ExecApprovalPromptState["client"]>,
+  id: string,
+): Promise<ApprovalOutcome> {
+  try {
+    const recorded = parseApprovalOutcome(await client.request("approval.get", { id }), id);
+    if (!recorded) {
+      throw new Error("The Gateway returned an invalid approval record");
+    }
+    return recorded.status;
+  } catch (error) {
+    if (isStaleApprovalResolutionError(error)) {
+      return "gone";
+    }
+    throw error;
+  }
+}
+
 export async function resolveApprovalRequest(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
-): Promise<void> {
+): Promise<ApprovalOutcome | null> {
   const approvalTiming = beginControlUiInteraction("approval_resolve");
   try {
-    await client.request("approval.resolve", {
+    const result = await client.request("approval.resolve", {
       id: approval.id,
       kind: approval.kind,
       decision,
     });
     approvalTiming?.finish("ok");
+    const recorded = parseApprovalOutcome(result, approval.id);
+    return recorded && recorded.decision !== decision ? recorded.status : null;
   } catch (err) {
     const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {

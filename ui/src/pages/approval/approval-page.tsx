@@ -361,6 +361,7 @@ function createApprovalPage(
         activeLookup = undefined;
       }
       if (isCurrentOperation(client, generation, id)) {
+        state.resolvingDecision = null;
         completion.resolve();
         schedulePoll();
         notify();
@@ -438,7 +439,6 @@ function createApprovalPage(
           result.approval.presentation.kind !== kind ||
           !appliedDecisionMatches(result, decision)
         ) {
-          state.requestError = "connection";
           shouldRecoverCanonicalState = true;
         } else {
           state.approval = result.approval;
@@ -452,9 +452,13 @@ function createApprovalPage(
         if (!isCurrentDecision()) {
           return;
         }
-        state.requestError = isUnavailableApprovalError(error) ? "unavailable" : "connection";
+        if (isUnavailableApprovalError(error)) {
+          state.requestError = "unavailable";
+        } else {
+          shouldRecoverCanonicalState = true;
+        }
       } finally {
-        if (isCurrentDecision()) {
+        if (isCurrentDecision() && !shouldRecoverCanonicalState) {
           state.resolvingDecision = null;
           schedulePoll();
           notify();

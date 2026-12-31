@@ -7,18 +7,22 @@ import { registerListener } from "../../../src/shared/listeners.js";
 import type { NodeListNode } from "../../../src/shared/node-list-types.js";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { clampText } from "../lib/format.ts";
 import { showToast } from "../lib/toast.ts";
 import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
+  APPROVAL_OUTCOME_LABELS,
   canDecideApproval,
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
   enqueueExecApprovalPrompt,
-  isStaleApprovalResolutionError,
   parseApprovalRequestedEvent,
   parseApprovalResolvedEvent,
+  readApprovalOutcome,
   resolveApprovalRequest,
+  type ApprovalOutcome,
   type ExecApprovalPromptState,
+  type ExecApprovalRequest,
 } from "./exec-approval.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -77,6 +81,7 @@ export function createApplicationOverlays(
     grantGeneration: number;
     id: string;
   } | null = null;
+  let unsettledApproval: ExecApprovalRequest | null = null;
   type PairingModule = typeof import("./overlays-pairing.ts");
   let pairing: ReturnType<PairingModule["createOverlayPairing"]> | null = null;
   const promptState: ExecApprovalPromptState = {
@@ -119,6 +124,52 @@ export function createApplicationOverlays(
     activeClient === client &&
     gateway.snapshot.client === client &&
     gateway.snapshot.phase === "connected";
+
+  const presentApprovalOutcome = (approval: ExecApprovalRequest, outcome: ApprovalOutcome) => {
+    if (outcome !== "pending") {
+      clearResolvedExecApprovalPrompt(promptState, approval.id);
+    }
+    showToast({
+      severity: "info",
+      message: t("execApproval.decisionRequest", {
+        decision: t(APPROVAL_OUTCOME_LABELS[outcome]),
+        command: clampText(approval.request.command, 80),
+      }),
+    });
+  };
+
+  const readBackDecision = async () => {
+    const approval = unsettledApproval;
+    const client = activeClient;
+    const epoch = connectedEpoch;
+    if (!approval || !client) {
+      return;
+    }
+    const isCurrent = () =>
+      unsettledApproval === approval && epoch === connectedEpoch && isCurrentClient(client);
+    for (const retryDelayMs of [1_000, 2_000, 0]) {
+      if (!isCurrent()) {
+        return;
+      }
+      const outcome = await readApprovalOutcome(client, approval.id).catch(() => null);
+      if (!isCurrent()) {
+        return;
+      }
+      if (outcome || !retryDelayMs) {
+        unsettledApproval = null;
+        if (outcome) {
+          presentApprovalOutcome(approval, outcome);
+        } else {
+          promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionUnconfirmed"));
+        }
+        publish();
+        return;
+      }
+      await new Promise((resolve) => {
+        globalThis.setTimeout(resolve, retryDelayMs);
+      });
+    }
+  };
 
   function refreshApprovalNodeNames() {
     const nodeIds = new Set(
@@ -241,6 +292,14 @@ export function createApplicationOverlays(
     if (accessTransition.adminRevoked || identityChanged || (!connected && !reconnectingDraft)) {
       pairing?.close();
     }
+    if (
+      identityChanged ||
+      !next.client ||
+      accessTransition.reviewChanged ||
+      accessTransition.grantRevoked
+    ) {
+      unsettledApproval = null;
+    }
     if (identityChanged || !next.client) {
       promptState.execApprovalQueue = [];
       promptState.execApprovalErrors.clear();
@@ -277,6 +336,7 @@ export function createApplicationOverlays(
     }
     if (connectedSourceChanged) {
       connectedEpoch += 1;
+      void readBackDecision();
     }
     if (
       (connectedSourceChanged || accessTransition.reviewChanged) &&
@@ -397,7 +457,6 @@ export function createApplicationOverlays(
       if (!active || promptState.execApprovalBusy || disposed) {
         return;
       }
-      const isProjectedApproval = active === projectedApproval;
       if (!client || gateway.snapshot.phase !== "connected") {
         promptState.execApprovalErrors.set(active.id, t("sessionsView.actionRequiresConnection"));
         publish();
@@ -412,6 +471,9 @@ export function createApplicationOverlays(
       }
       promptState.execApprovalBusy = true;
       promptState.execApprovalErrors.delete(active.id);
+      if (unsettledApproval?.id === active.id) {
+        unsettledApproval = null;
+      }
       const operation = {
         client,
         epoch: connectedEpoch,
@@ -429,30 +491,24 @@ export function createApplicationOverlays(
         isCurrentClient(operation.client);
       publish();
       try {
-        await resolveApprovalRequest(client, active, decision);
+        const outcome = await resolveApprovalRequest(client, active, decision);
         if (!isCurrentOperation()) {
           return;
         }
-        clearResolvedExecApprovalPrompt(promptState, active.id);
-      } catch (error) {
-        if (isStaleApprovalResolutionError(error)) {
-          if (!isCurrentOperation()) {
-            return;
-          }
+        if (outcome) {
+          presentApprovalOutcome(active, outcome);
+        } else {
           clearResolvedExecApprovalPrompt(promptState, active.id);
-          const currentClient = activeClient;
-          const epoch = connectedEpoch;
-          if (currentClient && isCurrentOperation()) {
-            await refreshApprovals.refresh(currentClient, epoch);
-          }
-          return;
         }
+      } catch {
         if (
-          isCurrentOperation() &&
-          (isProjectedApproval ||
-            promptState.execApprovalQueue.some((entry) => entry.id === active.id))
+          !disposed &&
+          activeClient === client &&
+          operation.accessGeneration === approvalAccessGeneration &&
+          operation.grantGeneration === approvalGrantGeneration
         ) {
-          promptState.execApprovalErrors.set(active.id, `Approval failed: ${formatUiError(error)}`);
+          unsettledApproval = active;
+          await readBackDecision();
         }
       } finally {
         if (approvalDecision === operation) {

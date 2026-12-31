@@ -83,9 +83,6 @@ function decisionLabel(decision: ApprovalDecision, presentation: ApprovalPresent
 }
 
 function terminalTitle(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
-  if (origin === "elsewhere" && (approval.status === "allowed" || approval.status === "denied")) {
-    return t("approvalPage.resolvedElsewhere");
-  }
   if (origin === "here" && approval.status === "allowed") {
     return t("approvalPage.approvedHere");
   }
