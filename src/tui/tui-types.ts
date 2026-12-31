@@ -220,6 +220,7 @@ export type TuiStateAccess = {
   currentSessionKey: string;
   currentSessionId: string | null;
   sessionGeneration?: number;
+  readonly sessionGenerationSignal?: AbortSignal;
   sessionProjection?: SessionProjectionState;
   activeChatRunId: string | null;
   pendingSubmit: TuiPendingSubmit | null;

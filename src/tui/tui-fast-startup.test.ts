@@ -342,6 +342,88 @@ describe("runTui progressive non-blocking startup", () => {
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
   });
 
+  it.each(["event", "snapshot"])(
+    "adopts a replacement chat from a reconnect %s without waiting for stale history",
+    async (source) => {
+      const session = "agent:main:main";
+      const prior = { key: session, sessionId: "old", updatedAt: 1 };
+      const latest = { key: session, sessionId: "new", updatedAt: 2 };
+      const stalled = createDeferredCore<unknown>();
+      const current = {
+        sessionId: latest.sessionId,
+        messages: [{ role: "assistant", content: "replacement history" }],
+      };
+      const loadHistory = vi
+        .fn<TuiBackend["loadHistory"]>()
+        .mockResolvedValueOnce({
+          sessionInfo: prior,
+          messages: [{ role: "assistant", content: "prior history" }],
+        })
+        .mockImplementationOnce(async () => (source === "event" ? stalled.promise : current))
+        .mockResolvedValue({ ...current, sessionInfo: latest });
+      const ctrl = createControlledBackend({
+        loadHistory,
+        describeSession: vi.fn(async () => ({ session: latest })),
+      });
+      connectGateway.mockResolvedValueOnce(ctrl.backend);
+      const run = runTui({ config: {}, session });
+      await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
+      const term = terminalRef.current!;
+      try {
+        ctrl.resolveAgents();
+        ctrl.backend.onConnected?.();
+        await vi.waitFor(() => expect(term.renderedText()).toContain("prior history"));
+        ctrl.backend.onDisconnected?.("lost connection");
+        ctrl.backend.onConnected?.();
+        await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
+        if (source === "event") {
+          const signal = loadHistory.mock.calls[1]![0].signal;
+          expect(signal?.aborted).toBe(false);
+          ctrl.backend.onEvent?.({
+            event: "session.message",
+            payload: {
+              sessionKey: session,
+              sessionId: latest.sessionId,
+              updatedAt: latest.updatedAt,
+              messageId: "replacement-user",
+              message: { role: "user", content: "new prompt" },
+              session: latest,
+            },
+          });
+          expect(signal?.aborted).toBe(true);
+          await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(3), { timeout: 3_000 });
+          expect(loadHistory.mock.calls[2]![0]).toMatchObject({
+            sessionKey: session,
+            recovery: true,
+          });
+        }
+        await vi.waitFor(() => expect(term.renderedText()).toContain("replacement history"));
+        expect(loadHistory).toHaveBeenCalledTimes(source === "event" ? 3 : 2);
+        stalled.resolve({
+          sessionInfo: prior,
+          messages: [{ role: "assistant", content: "stale result" }],
+        });
+        term.emitInput("after rotation");
+        term.emitInput("\r");
+        await vi.waitFor(() =>
+          expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              sessionKey: session,
+              sessionId: latest.sessionId,
+              message: "after rotation",
+            }),
+          ),
+        );
+        expect(term.renderedText()).not.toContain("stale result");
+      } finally {
+        stalled.resolve({});
+        term.emitInput("\u0003");
+        term.emitInput("\u0003");
+        await run;
+      }
+    },
+  );
+
   it("exits cleanly on Ctrl+C during pending background hydration with zero unhandled rejections", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);

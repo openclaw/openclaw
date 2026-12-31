@@ -609,6 +609,7 @@ async function runConfiguredTui(
   let currentSessionKey = "";
   let currentSessionId: string | null = null;
   const sessionGenerations = new Map<string, number>();
+  let sessionGenerationLifetime = new AbortController();
   const sessionIds = new Map<string, string>();
   const generationKey = () => JSON.stringify([currentAgentId, currentSessionKey]);
   const state: TuiStateAccess & { sessionGeneration: number } = {
@@ -653,6 +654,9 @@ async function runConfiguredTui(
       }
       currentSessionId = value;
     },
+    get sessionGenerationSignal() {
+      return sessionGenerationLifetime.signal;
+    },
     get sessionGeneration() {
       const key = generationKey();
       return sessionGenerations.get(key) ?? 0;
@@ -660,6 +664,9 @@ async function runConfiguredTui(
     set sessionGeneration(value: number) {
       if (value > this.sessionGeneration) {
         sessionGenerations.set(generationKey(), value);
+        const previous = sessionGenerationLifetime;
+        sessionGenerationLifetime = new AbortController();
+        previous.abort();
         clearSessionBtw();
       }
     },

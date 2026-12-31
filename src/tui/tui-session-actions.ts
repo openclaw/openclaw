@@ -108,6 +108,12 @@ export function createSessionActions(context: SessionActionContext) {
   let historyRetryDelayMs = initialHistoryRetryMs;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
 
+  // A recreated chat retires its pending reads, but the selected key still owns recovery.
+  const historyReadSignal = () => {
+    const generation = state.sessionGenerationSignal;
+    return generation ? AbortSignal.any([historyLoad.signal, generation]) : historyLoad.signal;
+  };
+
   const cancelHistoryLoad = (recovering = false) => {
     historyLoad.abort();
     historyLoad = new AbortController();
@@ -344,7 +350,7 @@ export function createSessionActions(context: SessionActionContext) {
 
   const runRefreshSessionInfo = async () => {
     const selection = captureTuiSessionSelection(state);
-    const { signal } = historyLoad;
+    const signal = historyReadSignal();
     const sessionGeneration = state.sessionGeneration ?? 0;
     const isCurrentRefresh = () =>
       !signal.aborted &&
@@ -468,7 +474,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     const selection = captureTuiSessionSelection(state);
-    const sessionGeneration = state.sessionGeneration ?? 0;
+    let sessionGeneration = state.sessionGeneration ?? 0;
     const ownsSelection = () => !signal.aborted && matchesTuiSessionSelection(state, selection);
     const isCurrentLoad = () =>
       ownsSelection() && (state.sessionGeneration ?? 0) === sessionGeneration;
@@ -491,17 +497,21 @@ export function createSessionActions(context: SessionActionContext) {
       return { loaded: false, superseded: true };
     };
     try {
-      const read = await readTuiSessionHistory({
-        client,
-        signal,
-        recovery,
-        sessionKey: selection.sessionKey,
-        agentId: selection.agentId,
-        homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
-        limit: opts.historyLimit ?? 200,
-        pendingRunId: state.pendingSubmit?.runId,
-        isCurrent: isCurrentLoad,
-      });
+      const readSignal = historyReadSignal();
+      const read = await racePromiseWithAbortSignal(
+        readTuiSessionHistory({
+          client,
+          signal: readSignal,
+          recovery,
+          sessionKey: selection.sessionKey,
+          agentId: selection.agentId,
+          homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
+          limit: opts.historyLimit ?? 200,
+          pendingRunId: state.pendingSubmit?.runId,
+          isCurrent: isCurrentLoad,
+        }),
+        readSignal,
+      );
       if (!read || !isCurrentLoad()) {
         return superseded();
       }
@@ -550,7 +560,10 @@ export function createSessionActions(context: SessionActionContext) {
         clearMissingUsage: Boolean(historySessionInfo),
       });
       if (!sessionInfo) {
-        await refreshSessionInfo();
+        // The snapshot itself may adopt a new ID before an older Gateway supplies metadata.
+        sessionGeneration = state.sessionGeneration ?? 0;
+        const metadataSignal = historyReadSignal();
+        await racePromiseWithAbortSignal(refreshSessionInfo(), metadataSignal);
         if (!isCurrentLoad()) {
           return superseded();
         }
