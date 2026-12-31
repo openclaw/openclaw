@@ -55,7 +55,7 @@ read_when:
     }
     ```
 
-    An agent's own value, under `agents.entries.<id>.tools.message.crossContext`, wins over the global one.
+    An agent's own value, under `agents.entries.<id>.tools.message.crossContext`, wins over the global one. If the error names `confineChatTypes`, see [Confine only some conversation types](/gateway/security/tool-permissions#confine-only-some-conversation-types) instead.
 
   </Accordion>
 

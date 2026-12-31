@@ -419,6 +419,9 @@ const MessageToolConfigSchema = z
       .strictObject({
         allowWithinProvider: z.boolean().optional(),
         allowAcrossProviders: z.boolean().optional(),
+        confineChatTypes: z
+          .array(z.union([z.literal("direct"), z.literal("group"), z.literal("channel")]))
+          .optional(),
         marker: z
           .strictObject({
             enabled: z.boolean().optional(),

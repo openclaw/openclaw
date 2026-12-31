@@ -74,7 +74,34 @@ To keep an agent in its current conversation, turn both off:
 
 For one agent, put the same `message` block under `agents.entries.<agentId>.tools`.
 
-These settings cover sends, replies, edits, deletes, and new threads. They do not cover reads, admin actions, CLI commands, or shell access. See [Tool policy](/gateway/config-tools/tool-policy).
+### Confine only some conversation types
+
+To stop group turns from sending to other chats while DM turns still can, list the types to confine (`direct`, `group`, or `channel`) in `confineChatTypes`. It is empty by default, and leaving it empty changes nothing.
+
+```json5
+{
+  tools: {
+    message: {
+      crossContext: {
+        confineChatTypes: ["group", "channel"],
+      },
+    },
+  },
+}
+```
+
+This is a check on the destination, not a conversation boundary. A turn from a listed type may name only the chat, group, or channel it came from as the destination. The check adds to the two `allow*` settings and never loosens them. A global list applies to every agent: an agent's own list can add types but not remove them.
+
+- **Threads and topics:** the list alone does not restrict them. A group and its forum topics count as one destination. With `allowWithinProvider: false`, another topic stays refused as before. A Discord thread is a channel of its own.
+- **`/tools/invoke`:** a call bound to a conversation by its headers is checked too. Unless the headers name a DM in a form the channel recognizes, any listed type applies to it.
+- **Unknown source:** a turn with no conversation type or no current conversation, such as some automations, is not checked.
+
+Outside this setting:
+
+- **Feishu replies:** a reply goes to the chat that holds the answered message, whatever destination the request names.
+- **Mattermost reactions from `/tools/invoke`:** they name a post by id alone, so the channel that holds it is not checked.
+
+These settings cover sends, replies, edits, deletes, and new threads. `confineChatTypes` also covers reactions and unsends. None of them cover reads, admin actions, CLI commands, shell access, or other tools that can post elsewhere, such as `sessions_send` and scheduled jobs. See [Tool policy](/gateway/config-tools/tool-policy).
 
 ## Node execution (`system.run`)
 

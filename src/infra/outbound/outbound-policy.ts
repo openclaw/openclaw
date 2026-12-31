@@ -1,14 +1,19 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  normalizeOptionalStringifiedId,
+} from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
   ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
+import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
@@ -83,12 +88,19 @@ export function resolveEffectiveMessageToolsConfig(params: {
     return globalConfig;
   }
   const crossContext = mergeMessagePolicy(globalConfig?.crossContext, agentConfig.crossContext);
+  const confineChatTypes = [
+    ...new Set([
+      ...(globalConfig?.crossContext?.confineChatTypes ?? []),
+      ...(agentConfig.crossContext?.confineChatTypes ?? []),
+    ]),
+  ];
   return {
     ...globalConfig,
     ...agentConfig,
     crossContext: crossContext
       ? {
           ...crossContext,
+          ...(confineChatTypes.length > 0 ? { confineChatTypes } : {}),
           marker: mergeMessagePolicy(
             globalConfig?.crossContext?.marker,
             agentConfig.crossContext?.marker,
@@ -128,27 +140,86 @@ export function enforceMessageActionAllowlist(params: {
   );
 }
 
+function resolveConfinementReason(
+  crossContext: MessageToolsConfig["crossContext"],
+  toolContext: InternalChannelThreadingToolContext | undefined,
+): string | undefined {
+  const confinedTypes = crossContext?.confineChatTypes;
+  if (!confinedTypes?.length) {
+    return undefined;
+  }
+  const sourceType = toolContext?.currentChatType;
+  const routing = sourceType === undefined ? toolContext?.inferredRoutingChatType : undefined;
+  const chatType = sourceType ?? routing?.chatType;
+  if (chatType !== undefined && confinedTypes.includes(chatType)) {
+    return ` tools.message.crossContext.confineChatTypes keeps ${chatType} turns in their current conversation.`;
+  }
+  return routing && !routing.confirmed
+    ? ` tools.message.crossContext.confineChatTypes confines this call because the kind of the conversation its headers bind could not be confirmed (its target reads as ${chatType ?? "unknown"}).`
+    : undefined;
+}
+
+function sharesCurrentConversation(
+  channel: ChannelId,
+  target: string,
+  toolContext: ChannelThreadingToolContext | undefined,
+): boolean {
+  const toBase = (value: string) =>
+    resolveBaseConversationId(channel, normalizeTarget(channel, value) ?? value);
+  return [toolContext?.currentChannelId, toolContext?.currentMessagingTarget].some(
+    (current) =>
+      current?.trim() &&
+      matchesCurrentTarget({
+        channel,
+        target: toBase(target),
+        toolContext: {
+          ...toolContext,
+          currentChannelId: toBase(current),
+          currentMessagingTarget: undefined,
+        },
+        matchesToolContextTarget: getChannelPlugin(channel)?.threading?.matchesToolContextTarget,
+      }),
+  );
+}
+
+function readNativeChatIds(
+  channel: ChannelId,
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+): string[] {
+  const keys = ["channelId", "chatId", "chat_id", "roomId", "room_id"];
+  if (action === "react" && !getChannelPlugin(channel)?.threading?.buildToolContext) {
+    keys.push("threadId");
+  }
+  return keys.flatMap((key) => normalizeOptionalStringifiedId(args[key]) ?? []);
+}
+
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
-  toolContext?: ChannelThreadingToolContext;
+  toolContext?: InternalChannelThreadingToolContext;
   cfg: OpenClawConfig;
   agentId?: string | null;
 }): void {
-  if (!resolveChannelMessageActionFacts(params.action)?.crossContext) {
+  const messageConfig = resolveEffectiveMessageToolsConfig(params);
+  const confinement = resolveConfinementReason(messageConfig?.crossContext, params.toolContext);
+  const confinesReaction =
+    confinement !== undefined && (params.action === "react" || params.action === "unsend");
+  if (!resolveChannelMessageActionFacts(params.action)?.crossContext && !confinesReaction) {
     return;
   }
 
-  const messageConfig = resolveEffectiveMessageToolsConfig(params);
   const currentProvider = params.toolContext?.currentChannelProvider;
-  const allowWithinProvider = messageConfig?.crossContext?.allowWithinProvider !== false;
-  const allowAcrossProviders = messageConfig?.crossContext?.allowAcrossProviders !== false;
+  const allowWithinProvider =
+    !confinement && messageConfig?.crossContext?.allowWithinProvider !== false;
+  const allowAcrossProviders =
+    !confinement && messageConfig?.crossContext?.allowAcrossProviders !== false;
 
   if (currentProvider && currentProvider !== params.channel) {
     if (!allowAcrossProviders) {
       throw new MessageActionDeniedError(
-        `Cross-context messaging denied: action=${params.action} target provider "${params.channel}" while bound to "${currentProvider}".`,
+        `Cross-context messaging denied: action=${params.action} target provider "${params.channel}" while bound to "${currentProvider}".${confinement ?? ""}`,
         "message_cross_context_denied",
         "message-cross-context:provider",
       );
@@ -208,21 +279,35 @@ export function enforceCrossContextPolicy(params: {
         aliasSpec,
       })
     : undefined;
-  const deniedTarget = [target, aliasTarget].find(
-    (candidate): candidate is string =>
-      candidate !== undefined &&
-      isCrossContextTarget({
-        channel: params.channel,
-        target: candidate,
-        toolContext: params.toolContext,
-      }),
-  );
+  const nativeTargets =
+    confinement && !aliasTarget
+      ? readNativeChatIds(params.channel, params.action, params.args)
+      : [];
+  const switchDenies =
+    messageConfig?.crossContext?.allowWithinProvider === false && !confinesReaction;
+  const leavesConversation = (candidate: string) =>
+    confinement !== undefined &&
+    !sharesCurrentConversation(params.channel, candidate, params.toolContext);
+  const isCrossContext = (candidate: string) =>
+    isCrossContextTarget({
+      channel: params.channel,
+      target: candidate,
+      toolContext: params.toolContext,
+    });
+  const deniedTarget =
+    [target, aliasTarget].find(
+      (candidate): candidate is string =>
+        candidate !== undefined &&
+        isCrossContext(candidate) &&
+        (switchDenies || leavesConversation(candidate)),
+    ) ??
+    nativeTargets.find((candidate) => isCrossContext(candidate) && leavesConversation(candidate));
   if (!deniedTarget) {
     return;
   }
 
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).${leavesConversation(deniedTarget) ? confinement : ""}`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );

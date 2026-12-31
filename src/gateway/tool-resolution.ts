@@ -82,6 +82,8 @@ import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
+import { resolveEffectiveMessageToolsConfig } from "../infra/outbound/outbound-policy.js";
+import { inferRoutingChatType } from "../infra/outbound/targets.js";
 import { logWarn } from "../logger.js";
 import { loadManifestContractSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
@@ -397,6 +399,15 @@ export async function resolveGatewayScopedTools(
     wrapBeforeToolCallHook: false,
     agentAccountId: params.accountId,
   });
+  const boundChannelId = params.currentChannelId ?? params.agentTo;
+  const confinedChatTypes = resolveEffectiveMessageToolsConfig({
+    cfg: params.cfg,
+    agentId: sessionAgentId,
+  })?.crossContext?.confineChatTypes;
+  const inferredRoutingChatType =
+    surface === "http" && messageProvider && boundChannelId && confinedChatTypes?.length
+      ? inferRoutingChatType(messageProvider, boundChannelId)
+      : undefined;
   const delegatedExecPolicy = projectAgentToolsExecPolicy({
     options: { config: params.cfg, exec: params.execOverrides, sessionPermissionPolicy },
     execConfig: resolveExecToolConfig({ cfg: params.cfg, agentId: policyAgentId }),
@@ -481,7 +492,8 @@ export async function resolveGatewayScopedTools(
     agentTo: params.agentTo,
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
-    currentChannelId: params.currentChannelId ?? params.agentTo,
+    currentChannelId: boundChannelId,
+    ...(inferredRoutingChatType ? { inferredRoutingChatType } : {}),
     currentMessagingTarget: params.currentMessagingTarget,
     nativeChannelId: surface === "loopback" ? params.nativeChannelId : undefined,
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
