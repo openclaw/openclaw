@@ -21,7 +21,7 @@ type Roster = {
 
 // Real Gateway: a session-targeted cron turn held at the model is that chat's run.
 it(
-  "keeps cron turns visible, stoppable, quiet, and able to answer accepted steering",
+  "keeps cron turns visible, stoppable, quiet, and separate from queued human replies",
   { timeout: 180_000 },
   async ({ signal }) => {
     await withOpenClawTestState(kernelGatewayTestStateOptions("cron-session-stop"), async () => {
@@ -32,6 +32,7 @@ it(
       let release = createDeferredCore();
       let finished = createDeferredCore();
       let cronPrompt = "CRON_HOLD";
+      let cronToolSettled = false;
       let deliveredSteer = false;
       let steerMarker: string | undefined;
       let steerReply = "NO_REPLY";
@@ -55,6 +56,7 @@ it(
         },
         respond: async (body, _sessionId, response) => {
           if (steerMarker && body.includes(steerMarker)) {
+            expect(cronToolSettled).toBe(true);
             deliveredSteer ||= body.includes("function_call_output");
             return steerReply;
           }
@@ -69,6 +71,10 @@ it(
             return undefined;
           }
           if (cronPrompt.startsWith("CRON_HOLD_STEERING")) {
+            if (body.includes("function_call_output")) {
+              cronToolSettled = true;
+              return "NO_REPLY";
+            }
             writeToolCall(response, "session_status", {});
             return undefined;
           }
@@ -181,39 +187,52 @@ it(
           expect(afterQuiet.lastMessagePreview).toBe(beforeQuiet.lastMessagePreview);
 
           for (const scenario of [
-            { marker: "SILENT", reply: "NO_REPLY", expected: "No answer was returned." },
+            // Ordinary WebChat allows deliberate silence, but not an empty answer.
+            { marker: "SILENT", reply: "NO_REPLY", expected: undefined },
+            { marker: "EMPTY", reply: "", expected: "No answer was returned." },
             {
               marker: "ANSWER",
               reply: "Here is the steered answer.",
               expected: "Here is the steered answer.",
             },
           ]) {
+            // An explicit steer is queued behind an automation, not injected into it.
+            steerMarker = undefined;
+            const humanChat = await createChat();
+            cronToolSettled = false;
             deliveredSteer = false;
             steerMarker = `PERSON_STEER_${scenario.marker}`;
             steerReply = scenario.reply;
-            await startHeldCronTurn(chat, `CRON_HOLD_STEERING_${scenario.marker}`);
+            await startHeldCronTurn(humanChat, `CRON_HOLD_STEERING_${scenario.marker}`);
             const accepted = await fixture.client.request<{ runId: string }>("chat.send", {
-              sessionKey: chat,
+              sessionKey: humanChat,
               message: `${steerMarker} Please answer this now.`,
               queueMode: "steer",
               deliver: false,
               idempotencyKey: randomUUID(),
             });
             expect(accepted.runId).toBeTruthy();
+            expect(deliveredSteer).toBe(false);
             release.resolve();
             await settled();
-            expect(deliveredSteer).toBe(true);
-            await expect
-              .poll(
-                async () => {
-                  const history = await fixture.client.request<History>("chat.history", {
-                    sessionKey: chat,
-                  });
-                  return JSON.stringify(history.messages);
-                },
-                { timeout: 10_000 },
-              )
-              .toContain(scenario.expected);
+            await expect.poll(() => deliveredSteer, { timeout: 10_000 }).toBe(true);
+            const readHistory = async () => {
+              const history = await fixture.client.request<History>("chat.history", {
+                sessionKey: humanChat,
+              });
+              return JSON.stringify(history.messages);
+            };
+            if (scenario.expected === undefined) {
+              await expect(
+                fixture.client.request("agent.wait", { runId: accepted.runId, timeoutMs: 10_000 }),
+              ).resolves.toMatchObject({ status: "ok" });
+              const history = await readHistory();
+              expect(history).toContain(steerMarker);
+              expect(history).not.toContain("NO_REPLY");
+              expect(history).not.toContain("No answer was returned.");
+            } else {
+              await expect.poll(readHistory, { timeout: 10_000 }).toContain(scenario.expected);
+            }
           }
           expect(fixture.errors).toEqual([]);
         },
