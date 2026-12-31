@@ -152,7 +152,6 @@ async function listEnabledConfigurableManifestPlugins(params: {
     workspaceDir: params.workspaceDir,
     env: process.env,
   });
-  // Activation is a local projection; skipping must preserve the caller's authored config.
   const autoEnabled = applyPluginAutoEnable({
     config: params.config,
     env: process.env,
@@ -160,7 +159,6 @@ async function listEnabledConfigurableManifestPlugins(params: {
     discovery: snapshot.discovery,
   });
   const normalized = normalizePluginsConfig(autoEnabled.config.plugins);
-  // Legacy allowlists include bundled providers without widening policy for other owners.
   const bundledConfig = withBundledPluginEnablementCompat({
     config: autoEnabled.config,
     env: process.env,
