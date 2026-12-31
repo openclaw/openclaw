@@ -93,6 +93,27 @@ describe("embedding provider runtime resolution", () => {
     );
   });
 
+  it("preserves a configured api mapping ahead of the canonical provider fallback", () => {
+    const ollama = createCapabilityAdapter("ollama");
+    mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
+      providerId === "ollama" ? ollama : undefined,
+    );
+    const mappingCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", mappingCfg)).toBe(ollama);
+    expectCapabilityLookup("ollama", mappingCfg);
+  });
+
   it("prefers an exact plugin adapter over a configured OpenAI-compatible alias", () => {
     const adapter = createCapabilityAdapter("tenant-embeddings");
     mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>

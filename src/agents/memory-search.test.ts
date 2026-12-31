@@ -562,6 +562,30 @@ describe("memory search config", () => {
     });
   });
 
+  it("keeps a configured Ollama mapping ahead of the canonical core spelling", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "OpenAI-Compatible",
+          outputDimensionality: 4,
+        },
+      },
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfig(cfg, "main")?.model).toBe("nomic-embed-text");
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "OpenAI-Compatible")).toBeNull();
+  });
+
   it("keeps inherited memory media policy out of provider-only text embeddings", () => {
     const cfg = asConfig({
       memory: {
@@ -1123,6 +1147,102 @@ describe("memory search config", () => {
     expect(resolved?.remote).toMatchObject({
       baseUrl: "https://resource.openai.azure.com/openai",
       headers: { "api-version": "2025-01-01-preview" },
+    });
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+  });
+
+  it("retains inherited Azure credentials when provider and Memory headers select the same api-version", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          model: "embedding/bge-m3",
+          remote: {
+            baseUrl: "https://resource.openai.azure.com/openai",
+            apiKey: "shared-azure-key",
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: {
+                  headers: { "api-version": "2025-01-01-preview" },
+                },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://resource.openai.azure.com/openai",
+            headers: { "API-Version": "2025-01-01-preview" },
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://resource.openai.azure.com/openai",
+      apiKey: "shared-azure-key",
+      headers: { "api-version": "2025-01-01-preview" },
+    });
+  });
+
+  it("withholds inherited Azure credentials when a Memory header overrides the provider api-version", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          model: "embedding/bge-m3",
+          remote: {
+            baseUrl: "https://resource.openai.azure.com/openai",
+            apiKey: "shared-azure-key",
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: {
+                  headers: { "API-Version": "2026-02-01-preview" },
+                },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://resource.openai.azure.com/openai",
+            headers: { "api-version": "2025-01-01-preview" },
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://resource.openai.azure.com/openai",
+      headers: { "API-Version": "2026-02-01-preview" },
     });
     expect(resolved?.remote?.apiKey).toBeUndefined();
   });

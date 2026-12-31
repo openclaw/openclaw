@@ -32,13 +32,13 @@ export function getEmbeddingProvider(
   cfg?: OpenClawConfig,
 ): EmbeddingProviderAdapter | undefined {
   const lookupIds = [id];
-  const normalizedProviderId = normalizeProviderId(id);
-  if (normalizedProviderId && normalizedProviderId !== id) {
-    lookupIds.push(normalizedProviderId);
-  }
   const configuredProviderId = resolveConfiguredGenericEmbeddingProviderId(id, cfg);
-  if (configuredProviderId) {
+  if (configuredProviderId && configuredProviderId !== id) {
     lookupIds.push(configuredProviderId);
+  }
+  const normalizedProviderId = normalizeProviderId(id);
+  if (normalizedProviderId && !lookupIds.includes(normalizedProviderId)) {
+    lookupIds.push(normalizedProviderId);
   }
   for (const providerId of lookupIds) {
     const registered = getRegisteredEmbeddingProvider(providerId);

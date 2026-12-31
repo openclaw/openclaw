@@ -1,10 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
-import {
-  normalizeEmbeddingBaseUrl,
-  resolveEmbeddingDestinationKey,
-} from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
+import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -21,6 +17,7 @@ import {
   stripOpenAICompatibleEmbeddingModelPrefix,
 } from "../plugins/embedding-provider-config.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
+import { resolveOpenAICompatibleEmbeddingDestination } from "../plugins/openai-compatible-embedding-request.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -131,14 +128,7 @@ function resolveProviderOnlyEmbeddingAdapter(
   if (normalizeProviderId(providerId) === "none") {
     return undefined;
   }
-  const adapter = getMemoryEmbeddingProvider(providerId, cfg);
-  if (adapter) {
-    return adapter;
-  }
-  const normalizedProviderId = normalizeProviderId(providerId);
-  return normalizedProviderId === providerId
-    ? undefined
-    : getMemoryEmbeddingProvider(normalizedProviderId, cfg);
+  return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
 function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): boolean {
@@ -183,24 +173,30 @@ function resolveConfiguredProviderBaseUrl(
   return baseUrl || undefined;
 }
 
-function resolveEmbeddingRouteDestination(
-  baseUrl: string | undefined,
-  adapterId: string | undefined,
-  headers?: Record<string, string>,
-): string | undefined {
-  const trimmed = normalizeOptionalString(baseUrl);
+function resolveEmbeddingRouteDestination(params: {
+  cfg: OpenClawConfig;
+  providerId: string;
+  baseUrl: string | undefined;
+  adapterId: string | undefined;
+  headers?: Record<string, unknown>;
+}): string | undefined {
+  const trimmed = normalizeOptionalString(params.baseUrl);
   if (!trimmed) {
     return undefined;
   }
-  const normalized =
-    adapterId === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID
-      ? normalizeEmbeddingBaseUrl(trimmed)
-      : trimmed;
-  const targetUrl =
-    adapterId === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID && headers
-      ? resolveAzureApiVersionRequestTarget({ url: normalized, headers }).url
-      : normalized;
-  return resolveEmbeddingDestinationKey(targetUrl);
+  if (params.adapterId === OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID) {
+    const configured = resolveConfiguredOpenAICompatibleProvider({
+      config: params.cfg,
+      provider: params.providerId,
+    });
+    return resolveOpenAICompatibleEmbeddingDestination({
+      baseUrl: trimmed,
+      providerBaseUrl: configured?.config.baseUrl,
+      providerHeaders: configured?.config.headers,
+      remoteHeaders: params.headers,
+    });
+  }
+  return resolveEmbeddingDestinationKey(trimmed);
 }
 
 function canShareEmbeddingDestination(
@@ -390,11 +386,13 @@ function produceMemorySearchConfig(
     const selectedRemoteBase = normalizeOptionalString(selectedRemoteBaseUrl);
     const selectedRemoteHeaders = overrideRemote?.headers ?? candidateInheritedRemote?.headers;
     const selectedBaseUrl = selectedRemoteBase ?? resolveConfiguredProviderBaseUrl(provider, cfg);
-    const selectedDestination = resolveEmbeddingRouteDestination(
-      selectedBaseUrl,
-      primaryAdapter?.id,
-      selectedRemoteHeaders,
-    );
+    const selectedDestination = resolveEmbeddingRouteDestination({
+      cfg,
+      providerId: provider,
+      baseUrl: selectedBaseUrl,
+      adapterId: primaryAdapter?.id,
+      headers: selectedRemoteHeaders,
+    });
     if (selectedRemoteBase !== undefined && selectedDestination === undefined) {
       throw new Error(
         "Invalid memory.search.remote.baseUrl: the saved Memory endpoint is not a valid URL.",
@@ -411,11 +409,13 @@ function produceMemorySearchConfig(
       const defaultBaseUrl =
         normalizeOptionalString(defaultRemote?.baseUrl) ??
         resolveConfiguredProviderBaseUrl(defaultProviderId, cfg);
-      const defaultDestination = resolveEmbeddingRouteDestination(
-        defaultBaseUrl,
-        defaultAdapterId,
-        defaultRemote?.headers,
-      );
+      const defaultDestination = resolveEmbeddingRouteDestination({
+        cfg,
+        providerId: defaultProviderId,
+        baseUrl: defaultBaseUrl,
+        adapterId: defaultAdapterId,
+        headers: defaultRemote?.headers,
+      });
       inheritedRemote =
         canShareEmbeddingDestination(defaultAdapterId, primaryAdapter?.id) &&
         defaultDestination !== undefined &&
@@ -565,16 +565,20 @@ export function resolveMemorySearchConfigForProvider(
     overrides?.remote?.baseUrl === undefined &&
     savedRouterBaseUrl !== undefined;
   const stripsProviderDefaults = usesSeparateProviderDefaults && !keepsInheritedSharedRouter;
-  const savedDestination = resolveEmbeddingRouteDestination(
-    savedRouterBaseUrl,
-    requestedAdapter?.id,
-    defaults?.remote?.headers,
-  );
-  const providerOnlyDestination = resolveEmbeddingRouteDestination(
-    resolveConfiguredProviderBaseUrl(memoryProvider, cfg),
-    requestedAdapter?.id,
-    overrides?.remote?.headers,
-  );
+  const savedDestination = resolveEmbeddingRouteDestination({
+    cfg,
+    providerId: memoryProvider,
+    baseUrl: savedRouterBaseUrl,
+    adapterId: requestedAdapter?.id,
+    headers: defaults?.remote?.headers,
+  });
+  const providerOnlyDestination = resolveEmbeddingRouteDestination({
+    cfg,
+    providerId: memoryProvider,
+    baseUrl: resolveConfiguredProviderBaseUrl(memoryProvider, cfg),
+    adapterId: requestedAdapter?.id,
+    headers: overrides?.remote?.headers,
+  });
   const withholdRemoteCredentials =
     stripsProviderDefaults &&
     overrides?.remote !== undefined &&

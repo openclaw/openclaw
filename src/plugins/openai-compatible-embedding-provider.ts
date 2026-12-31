@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { extractEmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
-import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
 import { normalizeEmbeddingBaseUrl } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import { readEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
 import {
@@ -44,6 +43,10 @@ import type {
   EmbeddingProviderAdapter,
   EmbeddingProviderCreateOptions,
 } from "./embedding-provider-types.js";
+import {
+  resolveOpenAICompatibleEmbeddingHeaders,
+  resolveOpenAICompatibleEmbeddingRequestTarget,
+} from "./openai-compatible-embedding-request.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const EMBEDDING_ERROR_BODY_MAX_CHARS = 1_000;
@@ -52,7 +55,7 @@ const EMBEDDING_ERROR_TRUNCATED_SUFFIX = "... [truncated]";
 type OpenAICompatibleEmbeddingClient = {
   providerId: string;
   baseUrl: string;
-  endpointUrl: string;
+  requestTarget: { url: string; headers: Record<string, string> };
   headers: Record<string, string>;
   authHeaderName?: string;
   ssrfPolicy?: SsrFPolicy;
@@ -128,39 +131,6 @@ function resolveRequestInputType(
     return client.documentInputType ?? client.inputType;
   }
   return client.inputType;
-}
-
-function buildHeaders(params: {
-  apiKey: string | undefined;
-  provider: Record<string, unknown> | undefined;
-  remote: Record<string, unknown> | undefined;
-}): Record<string, string> {
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    "content-type": "application/json",
-  };
-  for (const [path, extra] of [
-    ["models.providers.*.headers", params.provider],
-    ["memory.search.remote.headers", params.remote],
-  ] as const) {
-    for (const [name, rawValue] of Object.entries(extra ?? {})) {
-      const normalizedName = name.trim().toLowerCase();
-      if (!normalizedName) {
-        continue;
-      }
-      const value = normalizeResolvedSecretInputString({
-        value: rawValue,
-        path: `${path}.${normalizedName}`,
-      });
-      if (value) {
-        headers[normalizedName] = value;
-      }
-    }
-  }
-  if (params.apiKey && !headers.authorization) {
-    headers.authorization = `Bearer ${params.apiKey}`;
-  }
-  return headers;
 }
 
 function isSensitiveHeaderName(name: string): boolean {
@@ -331,10 +301,7 @@ async function postEmbeddingRequest(params: {
       context,
       inputCount: input.length,
     });
-    const target = resolveAzureApiVersionRequestTarget({
-      url: client.endpointUrl,
-      headers: client.headers,
-    });
+    const target = client.requestTarget;
     return await withRemoteHttpResponse({
       url: target.url,
       init: {
@@ -394,24 +361,21 @@ async function createOpenAICompatibleEmbeddingClient(
   const remoteBaseUrl = normalizeOptionalString(options.remote?.baseUrl);
   const providerBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
   const baseUrl = normalizeBaseUrl(remoteBaseUrl ?? providerBaseUrl);
-  const {
-    embeddingProviderOwnsDestination,
-    resolveEmbeddingEndpointUrl,
-    resolveEmbeddingProviderSsrFPolicy,
-  } = await import("../plugin-sdk/memory-core-host-engine-embeddings.js");
-  const providerOwnsDestination =
-    providerBaseUrl !== undefined && embeddingProviderOwnsDestination({ baseUrl, providerBaseUrl });
+  const { resolveEmbeddingProviderSsrFPolicy } =
+    await import("../plugin-sdk/memory-core-host-engine-embeddings.js");
   const model = normalizeModel(options.model, options.provider);
   const inputType = normalizeOptionalString(options.inputType);
   const queryInputType = normalizeOptionalString(options.queryInputType);
   const documentInputType = normalizeOptionalString(options.documentInputType);
-  const headers = buildHeaders({
-    apiKey: normalizeResolvedSecretInputString({
+  const { providerOwnsDestination, headers } = resolveOpenAICompatibleEmbeddingHeaders({
+    baseUrl,
+    providerBaseUrl,
+    providerHeaders: configuredProvider?.headers,
+    remoteHeaders: options.remote?.headers,
+    remoteApiKey: normalizeResolvedSecretInputString({
       value: options.remote?.apiKey,
       path: "memory.search.remote.apiKey",
     }),
-    provider: providerOwnsDestination ? configuredProvider?.headers : undefined,
-    remote: options.remote?.headers,
   });
   if (providerOwnsDestination && !headers.authorization) {
     const providerApiKey = await resolveConfiguredProviderApiKey({
@@ -426,7 +390,7 @@ async function createOpenAICompatibleEmbeddingClient(
   return {
     providerId,
     baseUrl,
-    endpointUrl: resolveEmbeddingEndpointUrl(baseUrl, "embeddings"),
+    requestTarget: resolveOpenAICompatibleEmbeddingRequestTarget({ baseUrl, headers }),
     headers,
     authHeaderName:
       providerOwnsDestination && configuredProvider?.request?.auth?.mode === "header"
