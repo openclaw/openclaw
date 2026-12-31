@@ -5,10 +5,41 @@ import type { ChatMessageGetResult } from "../../packages/gateway-protocol/src/s
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import {
+  createCurrentUserProfileMessageProjector,
   projectChatDisplayMessage,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
-import type { SessionTranscriptPageReader } from "./session-transcript-read.types.js";
+import { projectForwardedMessages } from "./chat-display-projection.history.js";
+import type {
+  ReadSessionMessageByIdResult,
+  SessionTranscriptMessageBatch,
+  SessionTranscriptPageReader,
+} from "./session-transcript-read.types.js";
+
+export function projectReplyPreview(
+  result: ReadSessionMessageByIdResult,
+  batch: SessionTranscriptMessageBatch,
+  readers: Pick<SessionTranscriptPageReader, "subagentCoordination">,
+): ReadSessionMessageByIdResult {
+  if (!batch.replyPreview || !result.message || result.oversized) {
+    return result;
+  }
+  const projected = projectChatDisplayMessage(result.message, {
+    maxChars: 500,
+    includePluginSteering: batch.replyPreview.includePluginSteering,
+    subagentCoordination: readers.subagentCoordination,
+    resolveCronJobName: () => undefined,
+  });
+  if (!projected) {
+    return { ...result, message: undefined };
+  }
+  const preview = { ...projected };
+  delete preview.provider;
+  delete preview.model;
+  return jsonUtf8Bytes(preview) > 8 * 1024
+    ? { ...result, oversized: true, message: undefined }
+    : { ...result, message: structuredClone(preview) };
+}
 
 export async function projectChatHistoryWithReplies(
   messages: Record<string, unknown>[],
@@ -98,31 +129,28 @@ export async function attachChatHistoryReplyMessages(
       },
       {
         messageIds,
+        replyPreview: { includePluginSteering: params.includePluginSteering },
         options: {
           allowResetArchiveFallback: true,
           historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
         },
       },
     );
-    for (const [index, original] of originals.entries()) {
-      const projected = original.message
-        ? projectChatDisplayMessage(original.message, {
-            maxChars: 500,
-            includePluginSteering: params.includePluginSteering,
-            subagentCoordination: options.readers.subagentCoordination,
-            resolveCronJobName: options.resolveCronJobName,
-            ...(options.deferProfileDisplay
-              ? {}
-              : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
-          })
+    const profile =
+      !options.deferProfileDisplay && options.resolveCurrentUserProfileDisplay
+        ? createCurrentUserProfileMessageProjector(options.resolveCurrentUserProfileDisplay)
         : undefined;
-      const preview = projected ? { ...projected } : undefined;
-      if (preview) {
-        delete preview.provider;
-        delete preview.model;
+    for (const [index, original] of originals.entries()) {
+      const message = asOptionalRecord(original.message);
+      let preview = message;
+      if (preview && options.resolveCronJobName) {
+        preview = projectForwardedMessages([preview], options.resolveCronJobName)[0];
+      }
+      if (preview && profile) {
+        preview = profile(preview);
       }
       const reply: ChatMessageGetResult =
-        original.oversized || (preview && jsonUtf8Bytes(preview) > 8 * 1024)
+        original.oversized || (preview && preview !== message && jsonUtf8Bytes(preview) > 8 * 1024)
           ? { ok: false, unavailableReason: "oversized" }
           : preview
             ? { ok: true, message: preview }

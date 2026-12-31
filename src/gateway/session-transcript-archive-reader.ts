@@ -42,6 +42,7 @@ import {
   parseTranscriptRecord,
 } from "./session-transcript-record-parser.js";
 import {
+  EXACT_READ_GROUP_SIZE,
   SOURCE_PAGE_MAX_BYTES,
   SOURCE_PAGE_MAX_MESSAGES,
 } from "./session-transcript-source-pages.js";
@@ -306,6 +307,10 @@ export class ArchivedTranscriptReader {
   async readByIds(
     messageIds: readonly string[],
     historyVisibility?: { sessionStartedAt?: number },
+    project?: (
+      result: ReadSessionMessageByIdResult,
+      id: string,
+    ) => Promise<ReadSessionMessageByIdResult>,
   ) {
     const matches = new Map<string, ReadSessionMessageByIdResult>();
     const resolved = await this.resolveIndexedPath();
@@ -320,9 +325,27 @@ export class ArchivedTranscriptReader {
         selected.push(entry);
       }
     }
-    if (!selected.length) {
-      return matches;
+    for (let start = 0; start < selected.length; start += EXACT_READ_GROUP_SIZE) {
+      const group = await this.readExactGroup(
+        filePath,
+        index,
+        selected.slice(start, start + EXACT_READ_GROUP_SIZE),
+        historyVisibility,
+      );
+      for (const [id, result] of group) {
+        matches.set(id, project ? await project(result, id) : result);
+      }
     }
+    return matches;
+  }
+
+  private async readExactGroup(
+    filePath: string,
+    index: SessionTranscriptIndex,
+    selected: IndexedTranscriptEntry[],
+    historyVisibility?: { sessionStartedAt?: number },
+  ) {
+    const matches = new Map<string, ReadSessionMessageByIdResult>();
     const entries = await readIndexedTranscriptEntries(
       filePath,
       index,

@@ -88,6 +88,18 @@ it("keeps empty and reset-archive lookup results without creating a missing data
     });
     expect(await archived("archived", { currentOnly: true, maxBytes: 1024 })).toEqual(absent);
     expect(
+      await readSessionMessagesByIdsAsync(scope, {
+        messageIds: ["archived-announce", "archived", "archived-pair", "missing"],
+        options: { allowResetArchiveFallback: true, historyVisibility: { sessionStartedAt: 2000 } },
+        replyPreview: {},
+      }),
+    ).toMatchObject([
+      { found: false, historyHidden: true },
+      { found: true, message: { content: "Retained reset message" } },
+      { found: false, historyHidden: true },
+      absent,
+    ]);
+    expect(
       await archived("archived-pair", { historyVisibility: { sessionStartedAt: 2000 } }),
     ).toEqual({ ...absent, historyHidden: true });
     expect(
@@ -106,6 +118,41 @@ it("keeps empty and reset-archive lookup results without creating a missing data
     await expect(readSessionMessageCountAsync(scope)).rejects.toThrow();
     await expect(readSessionMessageByIdAsync(scope, "archived")).rejects.toThrow();
     expect(fs.readFileSync(scope.storePath, "utf8")).toBe("unreadable database");
+  }));
+
+it("returns bounded previews across large original payloads before worker transfer", () =>
+  withHistoryState(async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "large-replies",
+      sessionKey: "agent:main:large-replies",
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env }),
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const ids = ["a", "b", "c"];
+    for (const [index, id] of ids.entries()) {
+      await appendTranscriptMessage(scope, {
+        eventId: id,
+        parentId: ids[index - 1] ?? null,
+        message: { role: "assistant", content: id.repeat(2 * 1024 * 1024) },
+      });
+    }
+    const messageIds = ids.toReversed();
+    const previews = await readSessionMessagesByIdsAsync(scope, {
+      messageIds,
+      options: { historyVisibility: {} },
+      replyPreview: {},
+    });
+    expect(previews).toMatchObject(
+      messageIds.map((id) => ({
+        found: true,
+        oversized: false,
+        message: { content: `${id.repeat(500)}\n...(truncated)...`, __openclaw: { id } },
+      })),
+    );
+    for (const result of previews) {
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(8192);
+    }
   }));
 
 it("reads process-held incognito history by its key or explicit sentinel path", () =>

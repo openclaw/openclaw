@@ -297,7 +297,7 @@ it("pages past native interrupts without consuming an identical canonical human 
         native("before", "Earlier reply", 1_000),
         userRow("interrupt", [{ type: "text", text }], 1_500),
         userRow("native-human", text, 2_001, "sdk"),
-        native("after", "Later reply", 3_000),
+        native("after", "L".repeat(16_000), 3_000),
         userRow(
           "tool-interrupt",
           [{ type: "text", text: "[Request interrupted by user for tool use]" }],
@@ -317,6 +317,18 @@ it("pages past native interrupts without consuming an identical canonical human 
           { content: text, __openclaw: { id: "human", externalId: "native-human" } },
         ]);
         expect([...older.messages, ...latest.messages].map(cli.sequence)).toEqual([1, 2, 3, 4]);
+        expect(
+          await cli.readers.readSessionMessagesByIdsAsync(scope, {
+            messageIds: ["after", "human", "missing", "before"],
+            options: { historyVisibility: {} },
+            replyPreview: {},
+          }),
+        ).toMatchObject([
+          { found: true, message: { content: `${"L".repeat(500)}\n...(truncated)...` } },
+          { found: true, message: { content: text } },
+          { found: false },
+          { found: true, message: { content: "Earlier reply" } },
+        ]);
         const raw = await cli.readers.readRecentSessionMessagesWithStatsAsync(scope, {
           maxMessages: 10,
         });

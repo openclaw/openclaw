@@ -166,6 +166,8 @@ export type DisplayableActiveEvent = {
   event_json: string;
 };
 
+type SelectedEvent = Omit<DisplayableActiveEvent, "event_json"> & { serialized_bytes: number };
+
 export function readDisplayableActiveEventsById(
   projection: CurrentTranscriptProjection,
   eventIds: readonly string[],
@@ -182,17 +184,14 @@ export function readDisplayableActiveEventsById(
       : query.where("identity.event_id", "in", sqliteStringSet(eventIds)),
   ).rows;
   const missing = new Set(eventIds);
-  const selected = new Map<
-    number,
-    { id: string; row: Omit<DisplayableActiveEvent, "event_json"> }
-  >();
+  const selected = new Map<string, SelectedEvent>();
   for (const row of indexed) {
     if (row.event_id === null || !missing.delete(row.event_id)) {
       continue;
     }
     assertTranscriptNavigationValid(row.navigation_valid);
     if (maxBytes === undefined || row.serialized_bytes <= maxBytes) {
-      selected.set(row.event_seq, { id: row.event_id, row });
+      selected.set(row.event_id, row);
     }
   }
   if (projection.hasUnindexedPrefix && missing.size) {
@@ -207,14 +206,12 @@ export function readDisplayableActiveEventsById(
         (row.message_position !== null || isVisibleHistoryNonMessageEvent(row.event)) &&
         (maxBytes === undefined || row.serialized_bytes - 1 <= maxBytes)
       ) {
-        selected.set(row.event_seq, {
-          id,
-          row: {
-            event_seq: row.event_seq,
-            active_position: row.active_position,
-            message_position: row.message_position,
-            event_type: typeof row.event.type === "string" ? row.event.type : null,
-          },
+        selected.set(id, {
+          event_seq: row.event_seq,
+          serialized_bytes: row.serialized_bytes - 1,
+          active_position: row.active_position,
+          message_position: row.message_position,
+          event_type: typeof row.event.type === "string" ? row.event.type : null,
         });
       }
       if (!missing.size) {
@@ -222,11 +219,26 @@ export function readDisplayableActiveEventsById(
       }
     }
   }
+  return selected;
+}
+
+export function materializeDisplayableActiveEvents(
+  projection: CurrentTranscriptProjection,
+  selected: ReadonlyMap<string, SelectedEvent>,
+  ids: readonly string[],
+) {
+  const bySeq = new Map<number, string>();
+  for (const id of ids) {
+    const row = selected.get(id);
+    if (row) {
+      bySeq.set(row.event_seq, id);
+    }
+  }
   const results = new Map<string, DisplayableActiveEvent>();
-  if (selected.size) {
-    for (const event of readSnapshotEventRows(projection, [...selected.keys()])) {
-      const { id, row } = selected.get(event.seq)!;
-      results.set(id, { ...row, event_json: readTranscriptPayload(event) });
+  if (bySeq.size) {
+    for (const event of readSnapshotEventRows(projection, [...bySeq.keys()])) {
+      const id = bySeq.get(event.seq)!;
+      results.set(id, { ...selected.get(id)!, event_json: readTranscriptPayload(event) });
     }
   }
   return results;

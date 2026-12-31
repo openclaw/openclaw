@@ -350,7 +350,7 @@ it("prepares one admitted navigation for distinct reply previews and their visib
   for (const [index, id] of ids.entries()) {
     await appendMessage(id, ids[index - 1] ?? "answer", {
       role: "assistant",
-      content: `Original ${id}`,
+      content: index === 0 ? "z".repeat(2 * 1024 * 1024) : `Original ${id}`,
       __openclaw: { runId: `run-${index}` },
     });
   }
@@ -388,7 +388,15 @@ it("prepares one admitted navigation for distinct reply previews and their visib
           replyToMessage:
             replyToId === "missing"
               ? { ok: false, unavailableReason: "not_found" }
-              : { ok: true, message: { content: `Original ${replyToId}` } },
+              : {
+                  ok: true,
+                  message: {
+                    content:
+                      replyToId === "target-0"
+                        ? `${"z".repeat(500)}\n...(truncated)...`
+                        : `Original ${replyToId}`,
+                  },
+                },
         },
       })),
     );

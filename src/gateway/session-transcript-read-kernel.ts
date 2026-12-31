@@ -7,7 +7,8 @@ import {
 } from "../config/sessions/session-accessor.sqlite-history-projection.js";
 import {
   readRecentSessionTranscriptHistoryEventsFromProjection,
-  readSessionTranscriptHistoryEventsByIdsFromProjection,
+  prepareExactHistoryRead,
+  type ExactHistoryRead,
   readSessionTranscriptHistoryEventLookupFromProjection,
   readSessionTranscriptHistoryEventPageFromProjection,
   readSessionTranscriptHistoryAnchorPageFromProjection,
@@ -42,6 +43,7 @@ import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
+import { projectReplyPreview } from "./chat-history-reply-messages.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import {
   readChatHistoryMessageId,
@@ -149,16 +151,18 @@ function filterSessionMessagesMatchingId(messages: unknown[], messageId: string)
   );
 }
 
-function selectSessionTranscriptProjection<Selection extends SessionTranscriptProjectionSelection>(
+type PageSelection = Exclude<SessionTranscriptProjectionSelection, { kind: "by-id" | "by-ids" }>;
+
+function selectSessionTranscriptProjection<Selection extends PageSelection>(
   projection: CurrentTranscriptProjection,
   selection: Selection,
   sessionFile?: string,
 ): SessionTranscriptProjectionSelectionResults[Selection["kind"]];
 function selectSessionTranscriptProjection(
   projection: CurrentTranscriptProjection,
-  selection: SessionTranscriptProjectionSelection,
+  selection: PageSelection,
   sessionFile?: string,
-): SessionTranscriptProjectionSelectionResults[SessionTranscriptProjectionSelection["kind"]] {
+): SessionTranscriptProjectionSelectionResults[PageSelection["kind"]] {
   switch (selection.kind) {
     case "recent-text":
       return readRecentTranscriptConversationText(
@@ -224,53 +228,6 @@ function selectSessionTranscriptProjection(
         totalMessages: page.totalMessages,
         transcriptPath: sessionFile,
       };
-    }
-    case "by-id":
-    case "by-ids": {
-      const { messageIds, options } =
-        selection.kind === "by-id"
-          ? { messageIds: [selection.messageId], options: selection.options }
-          : selection.batch;
-      const visibility = options?.historyVisibility;
-      const events = readSessionTranscriptHistoryEventsByIdsFromProjection(
-        projection,
-        messageIds,
-        options,
-        visibility
-          ? (candidate) =>
-              isPreSessionStartAssistantMessage(
-                sqliteMessageEventWithSeq(candidate),
-                visibility.sessionStartedAt,
-              )
-          : undefined,
-      );
-      const results: ReadSessionMessageByIdResult[] = [];
-      for (const event of events) {
-        if (!event) {
-          results.push({ found: false, oversized: false });
-          continue;
-        }
-        results.push({
-          found: true,
-          message: sqliteMessageEventWithSeq(event),
-          ...(visibility
-            ? {
-                historyContext: {
-                  displaySource: event.displayPosition?.source,
-                  ...(event.preceding
-                    ? { precedingMessage: sqliteMessageEventWithSeq(event.preceding) }
-                    : {}),
-                },
-              }
-            : {}),
-          oversized: false,
-          seq: event.seq,
-          ...(event.serializedBytes !== undefined
-            ? { serializedBytes: event.serializedBytes }
-            : {}),
-        });
-      }
-      return selection.kind === "by-id" ? results[0]! : results;
     }
     case "source": {
       if (selection.options.mode === "probe-active-ids") {
@@ -421,22 +378,53 @@ export async function filterSessionMessageHistoryVisibility(
   return result;
 }
 
-export async function filterSessionMessagesHistoryVisibility(
-  results: ReadSessionMessageByIdResult[],
+export function createExactMessageProjector(
   scope: SessionTranscriptReadScope,
   batch: SessionTranscriptMessageBatch,
   readers: SessionTranscriptPageReader,
 ) {
-  for (const [index, result] of results.entries()) {
-    results[index] = await filterSessionMessageHistoryVisibility(
-      result,
-      scope,
-      batch.messageIds[index]!,
-      batch.options.historyVisibility,
+  return async (result: ReadSessionMessageByIdResult, id: string) =>
+    projectReplyPreview(
+      await filterSessionMessageHistoryVisibility(
+        result,
+        scope,
+        id,
+        batch.options.historyVisibility,
+        readers,
+      ),
+      batch,
       readers,
     );
-  }
-  return results;
+}
+
+function readExactGroup(
+  projection: CurrentTranscriptProjection,
+  select: ExactHistoryRead,
+  start: number,
+  visibility: SessionTranscriptMessageByIdOptions["historyVisibility"],
+): ReadSessionMessageByIdResult[] {
+  return select(projection, start).map((event) => {
+    if (!event) {
+      return { found: false, oversized: false };
+    }
+    return {
+      found: true,
+      message: sqliteMessageEventWithSeq(event),
+      ...(visibility
+        ? {
+            historyContext: {
+              displaySource: event.displayPosition?.source,
+              ...(event.preceding
+                ? { precedingMessage: sqliteMessageEventWithSeq(event.preceding) }
+                : {}),
+            },
+          }
+        : {}),
+      oversized: false,
+      seq: event.seq,
+      ...(event.serializedBytes !== undefined ? { serializedBytes: event.serializedBytes } : {}),
+    };
+  });
 }
 
 export function createSessionTranscriptReader(access: SessionTranscriptReadAccess) {
@@ -490,18 +478,25 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     );
   }
 
-  async function readSnapshotIfPresent<Selection extends SessionTranscriptProjectionSelection>(
+  function readSnapshotIfPresent<Selection extends PageSelection>(
     target: ResolvedTranscriptReadTarget,
     selection: Selection,
     options?: SessionTranscriptReadOptions,
-  ): Promise<SessionTranscriptProjectionSelectionResults[Selection["kind"]] | undefined> {
+  ) {
+    return withSnapshotIfPresent(
+      target,
+      (projection) => selectSessionTranscriptProjection(projection, selection, target.sessionFile),
+      options,
+    );
+  }
+
+  async function withSnapshotIfPresent<T>(
+    target: ResolvedTranscriptReadTarget,
+    read: (projection: CurrentTranscriptProjection) => T,
+    options?: SessionTranscriptReadOptions,
+  ): Promise<T | undefined> {
     try {
-      return await access.readSnapshot(
-        target,
-        (projection) =>
-          selectSessionTranscriptProjection(projection, selection, target.sessionFile),
-        options,
-      );
+      return await access.readSnapshot(target, read, options);
     } catch (error) {
       if (
         error instanceof SessionTranscriptStorageUnavailableError &&
@@ -558,53 +553,74 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     messageId: string,
     opts?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean },
   ): Promise<ReadSessionMessageByIdResult> {
-    const target = await access.resolveTarget(scope);
-    const found = await readSnapshotIfPresent(target, { kind: "by-id", messageId, options: opts });
-    const selected = found?.found
-      ? found
-      : opts?.allowResetArchiveFallback === true && !opts.currentOnly
-        ? await archivedTranscriptReader(target).readById(messageId, opts.historyVisibility)
-        : { found: false, oversized: false };
-    return filterSessionMessageHistoryVisibility(
-      selected,
-      scope,
-      messageId,
-      opts?.historyVisibility,
-      {
-        ...reader,
-        subagentCoordination: access.subagentCoordination,
-      },
-    );
+    const results = await readSessionMessagesByIdsAsync(scope, {
+      messageIds: [messageId],
+      options: opts ?? {},
+    });
+    return results[0]!;
   }
 
   async function readSessionMessagesByIdsAsync(
     scope: SessionTranscriptReadScope,
     batch: SessionTranscriptMessageBatch,
+    signal?: AbortSignal,
   ): Promise<ReadSessionMessageByIdResult[]> {
     const target = await access.resolveTarget(scope);
     const { messageIds, options } = batch;
-    const results: ReadSessionMessageByIdResult[] =
-      (await readSnapshotIfPresent(target, { kind: "by-ids", batch })) ??
-      messageIds.map(() => ({ found: false, oversized: false }));
-    if (options.allowResetArchiveFallback && !options.currentOnly) {
-      const missing = messageIds.filter((_, index) => !results[index]!.found);
-      if (missing.length) {
-        const archived = await archivedTranscriptReader(target).readByIds(
-          missing,
-          options.historyVisibility,
-        );
-        for (const [index, id] of messageIds.entries()) {
-          const original = archived.get(id);
-          if (original) {
-            results[index] = original;
-          }
-        }
-      }
-    }
-    return filterSessionMessagesHistoryVisibility(results, scope, batch, {
+    const visibility = options.historyVisibility;
+    const project = createExactMessageProjector(scope, batch, {
       ...reader,
       subagentCoordination: access.subagentCoordination,
     });
+    const results: ReadSessionMessageByIdResult[] = [];
+    const missing: string[] = [];
+    let select: ExactHistoryRead | undefined;
+    for (let start = 0; start < messageIds.length;) {
+      signal?.throwIfAborted();
+      const group = await withSnapshotIfPresent(target, (projection) => {
+        select ??= prepareExactHistoryRead(
+          projection,
+          messageIds,
+          options,
+          visibility?.sessionStartedAt !== undefined
+            ? (candidate) =>
+                isPreSessionStartAssistantMessage(
+                  sqliteMessageEventWithSeq(candidate),
+                  visibility.sessionStartedAt,
+                )
+            : undefined,
+        );
+        return readExactGroup(projection, select, start, visibility);
+      });
+      if (!group) {
+        for (const id of messageIds.slice(start)) {
+          missing.push(id);
+          results.push({ found: false, oversized: false });
+        }
+        break;
+      }
+      for (const result of group) {
+        const id = messageIds[start++]!;
+        if (!result.found) {
+          missing.push(id);
+        }
+        results.push(await project(result, id));
+      }
+    }
+    if (options.allowResetArchiveFallback && !options.currentOnly && missing.length) {
+      const archived = await archivedTranscriptReader(target).readByIds(
+        missing,
+        visibility,
+        project,
+      );
+      for (const [index, id] of messageIds.entries()) {
+        const original = archived.get(id);
+        if (original) {
+          results[index] = original;
+        }
+      }
+    }
+    return results;
   }
 
   async function readSessionMessagesMatchingIdAsync(

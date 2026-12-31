@@ -45,6 +45,7 @@ export type SessionTranscriptMessageByIdOptions = (
 
 export type SessionTranscriptMessageBatch = {
   messageIds: readonly string[];
+  replyPreview?: { includePluginSteering?: boolean };
   options: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean };
 };
 

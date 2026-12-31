@@ -313,7 +313,7 @@ describe("memory actor history", () => {
     const batch = await read("by-ids", {
       batch: { messageIds: messageIdsToRead, options: { historyVisibility: {} } },
     });
-    expect(batch.results).toMatchObject([
+    expect([...batch.groups()].flat()).toMatchObject([
       {
         found: true,
         seq: 2,
@@ -614,7 +614,7 @@ describe("memory actor history", () => {
       admission: { ...anchor, role: "user", logicalTurnId: "turn" },
       batch: { messageIds: ["old", "new"], options: {} },
     });
-    expect(batch.results).toMatchObject([{ found: true }, { found: false }]);
+    expect([...batch.groups()].flat()).toMatchObject([{ found: true }, { found: false }]);
   });
 });
 

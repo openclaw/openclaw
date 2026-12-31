@@ -33,6 +33,7 @@ import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
 } from "./session-accessor.types.js";
+import { MemoryHistoryBatch } from "./session-actor-memory-history-batch.js";
 import type { SessionActorMemoryHistoryReads } from "./session-actor-memory-history-contract.js";
 import {
   readMemoryVisibilityInputs,
@@ -447,10 +448,10 @@ export function readSessionActorMemoryProjection(
           }
         }
       }
-      return {
-        results: messageIds.map(lookup),
-        inputs: readMemoryVisibilityInputs(navigation, runIds),
-      };
+      return new MemoryHistoryBatch(
+        messageIds.map(lookup),
+        readMemoryVisibilityInputs(navigation, runIds),
+      );
     }
     case "lookup":
       return {

@@ -8,10 +8,11 @@ import { createChatHistoryRecoveryProjection } from "./chat-display-projection.c
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import { prepareSessionHistorySubagentFacts } from "./session-history-delta-visibility.js";
 import {
+  createExactMessageProjector,
   filterSessionMessageHistoryVisibility,
-  filterSessionMessagesHistoryVisibility,
 } from "./session-transcript-read-kernel.js";
 import type {
+  ReadSessionMessageByIdResult,
   SessionTranscriptReader,
   SessionTranscriptVisitor,
   SubagentCoordinationDisplayResolver,
@@ -207,20 +208,26 @@ export function createSessionActorTranscriptReader(
         return batch.messageIds.map(() => ({ found: false, oversized: false }));
       }
       const captured = structuredClone(batch);
-      const { results, inputs } = await memory.read("session.history.by-ids", { batch: captured });
-      signal?.throwIfAborted();
-      memory.assertCurrent();
-      const messages: unknown[] = [];
-      for (const result of results) {
-        if (result.message) {
-          messages.push(result.message);
+      const selected = await memory.read("session.history.by-ids", { batch: captured });
+      const project = createExactMessageProjector(scope, captured, reader);
+      const results: ReadSessionMessageByIdResult[] = [];
+      for (const group of selected.groups()) {
+        signal?.throwIfAborted();
+        memory.assertCurrent();
+        const messages: unknown[] = [];
+        for (const result of group) {
+          if (result.message) {
+            messages.push(result.message);
+          }
+          if (result.historyContext?.precedingMessage) {
+            messages.push(result.historyContext.precedingMessage);
+          }
         }
-        if (result.historyContext?.precedingMessage) {
-          messages.push(result.historyContext.precedingMessage);
+        await prepareVisibility(messages, selected.inputs);
+        for (const result of group) {
+          results.push(await project(result, captured.messageIds[results.length]!));
         }
       }
-      await prepareVisibility(messages, inputs);
-      await filterSessionMessagesHistoryVisibility(results, scope, captured, reader);
       signal?.throwIfAborted();
       memory.assertCurrent();
       return results;
