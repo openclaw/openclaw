@@ -244,9 +244,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   if (conversationScribe && attempt.completionCheck) {
     attempt.completionCheck.conversationScribe ??= conversationScribe;
   }
-  const conversationScribeToolBindings = conversationScribe
-    ? createConversationScribeToolBindings(() => conversationScribe)
-    : undefined;
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
@@ -522,6 +519,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     readDelegationConfig = readToolPolicyConfig(options),
   ) => {
     assertCurrent();
+    let history: AnyAgentTool | undefined;
+    const conversationScribeToolBindings = conversationScribe
+      ? createConversationScribeToolBindings(
+          () => conversationScribe,
+          () => history,
+        )
+      : undefined;
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
     const policy = effectiveOptions.sessionPermissionPolicy;
     const resourceSnapshot = skillResourceSnapshot(options);
@@ -531,6 +535,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         )
       : undefined;
     return {
+      capture: (tools: AnyAgentTool[]) => {
+        if (conversationScribe) {
+          history = tools.find((tool) => tool.name === "sessions_history");
+        }
+        return tools;
+      },
       options: {
         ...effectiveOptions,
         onReadAudio: recordingReader?.capture,
@@ -695,12 +705,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         loadSkillLibrarySelection(skillResourceSnapshot(options)?.librarySelections ?? []),
         bindingOptions?.nativeLocalExecution,
       );
-      return bindCreatedTools(
-        withToolConstructionScope(() =>
-          createOpenClawCodingToolsInternal(inputs.options, inputs.skillReadResources),
+      return inputs.capture(
+        bindCreatedTools(
+          withToolConstructionScope(() =>
+            createOpenClawCodingToolsInternal(inputs.options, inputs.skillReadResources),
+          ),
+          bindingOptions,
+          inputs.options.exactToolGrant,
         ),
-        bindingOptions,
-        inputs.options.exactToolGrant,
       );
     },
     createToolSurfaceAsync: async (options, bindingOptions) => {
@@ -728,14 +740,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           },
         ),
       );
-      return bindCreatedTools(sourceTools, bindingOptions, inputs.options.exactToolGrant);
+      return inputs.capture(
+        bindCreatedTools(sourceTools, bindingOptions, inputs.options.exactToolGrant),
+      );
     },
     openToolLoopback: async (requested) => {
       assertActive();
-      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const { hostOwnedTools, excludedTools, toolCallsAllowed } = requested ?? {};
       const options = {
         hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
         excludedTools: excludedTools && [...excludedTools],
+        ...(toolCallsAllowed ? { toolCallsAllowed } : {}),
       };
       if (denyToolCalls || requiredWorkspace) {
         return undefined;

@@ -73,6 +73,7 @@ struct ChatSideChatVisit: Identifiable {
             },
             transcriptCache: store,
             outbox: store)
+        self.model.agentPresentation = appModel.chatAgentPresentation()
         self.model.statusStrip.toasts = appModel.toasts
     }
 }

@@ -63,6 +63,14 @@ export function readHiddenWakeSource(
   return sourceTool === "exec" || sourceTool === "restart" ? sourceTool : undefined;
 }
 
+export function isHiddenSessionEventInput(provenance: InputProvenance | undefined): boolean {
+  return (
+    readHiddenWakeSource(provenance) !== undefined ||
+    (provenance?.kind === "internal_system" &&
+      (provenance.sourceTool === "cron_failure_repair" || provenance.sourceTool === "tool_handoff"))
+  );
+}
+
 export function isProgressCardRefreshInputProvenance(
   provenance: InputProvenance | undefined,
 ): boolean {

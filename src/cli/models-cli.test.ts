@@ -185,6 +185,32 @@ describe("models cli", () => {
   });
 
   it.each([
+    ["paste-token", ""],
+    ["paste-token", "   "],
+    ["paste-api-key", ""],
+    ["paste-api-key", "   "],
+  ] as const)(
+    "rejects blank %s --profile-id %j during option parsing",
+    async (subcommand, profileId) => {
+      const program = new Command()
+        .enablePositionalOptions()
+        .exitOverride()
+        .configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      registerModelsCli(program);
+      await expect(
+        program.parseAsync(
+          ["models", "auth", subcommand, "--provider", "openai", "--profile-id", profileId],
+          { from: "user" },
+        ),
+      ).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--profile-id must not be blank",
+      });
+      expect(mocks.modelsAuthLoginCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     [
       "models --agent poe set anthropic/claude-sonnet-4-6",
       "Remove --agent",
@@ -219,13 +245,15 @@ describe("models cli", () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it("selects the image model field for set-image", async () => {
-    await runModelsCommand("models set-image openai/gpt-image-1");
-    expect(mocks.modelsSetCommand).toHaveBeenCalledWith(
-      "openai/gpt-image-1",
-      defaultRuntime,
-      "imageModel",
-    );
+  it.each([
+    ["models set-image fixture/tiny", "imageModel", false],
+    ["models --json set fixture/tiny", "model", true],
+    ["models set-image fixture/tiny --json", "imageModel", true],
+  ] as const)("selects the field and output for %s", async (args, field, json) => {
+    await runModelsCommand(args);
+    expect(mocks.modelsSetCommand).toHaveBeenCalledWith("fixture/tiny", defaultRuntime, field, {
+      json,
+    });
   });
 
   it("shows help for models auth without error exit", async () => {

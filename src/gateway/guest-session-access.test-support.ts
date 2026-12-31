@@ -1,13 +1,19 @@
 import { X509Certificate } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
+import { expectDefined } from "@openclaw/normalization-core";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import * as lifecycleRuntime from "../cli/gateway-cli/lifecycle.runtime.js";
 import { prepareGatewayRestartIteration } from "../cli/gateway-cli/run-loop-startup.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAccountCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
+import { loadCronStore, saveCronStore } from "../cron/store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -349,6 +355,7 @@ async function startInvitedGuestGateway(
       await disconnectGatewayClient(invited);
       await disconnectGatewayClient(sender);
       await disconnectGatewayClient(gateway.client);
+      markGatewayRestartDraining();
       await gateway.server.close({
         reason: "participation restart proof",
         restartExpectedMs: 1_500,
@@ -361,6 +368,74 @@ async function startInvitedGuestGateway(
       sender = await connectSender();
       invited = await connectInvited();
       await gateway.server.startupSettled;
+    },
+    async saveGuestAutomation(sessionKey: string, definition: object = {}) {
+      const added = await sender.request<{ id: string; job?: { id: string } }>(
+        "cron.add",
+        {
+          name: "Garden",
+          agentId: "main",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
+          delivery: { mode: "none" },
+          ...definition,
+        },
+        { signal },
+      );
+      const id = added.job?.id ?? added.id;
+      const entry = expectDefined(
+        await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }),
+        "invited session",
+      );
+      await this.restart(async () => {
+        const storePath = state.statePath("cron", "jobs.json");
+        const store = await loadCronStore(storePath);
+        const job = expectDefined(
+          store.jobs.find((saved) => saved.id === id),
+          "saved automation",
+        );
+        job.ownerProfileId = carol.id;
+        job.sourceConversation = {
+          sessionKey,
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision,
+        };
+        job.createdActor = {
+          type: "human",
+          source: "profile",
+          id: alice.id,
+          delegatedBy: { type: "human", source: "profile", id: carol.id },
+        };
+        job.owner = { agentId: "main", sessionKey, accountId: "default" };
+        job.scheduledToolPolicy = createAccountCronScheduledToolPolicy({
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "default",
+        });
+        job.toolsAllowProvenance = {
+          version: 1,
+          source: "final-executable-surface",
+          callerOrigin: { kind: "external", channel: "webchat" },
+        };
+        job.scopeLimit = invitedScopes;
+        job.accessSource = { kind: "gateway" };
+        job.guestLimit = {
+          kind: "send",
+          profileId: carol.id,
+          sessionKey,
+          tools: options.invitedTools ?? [],
+          permission: "workspace",
+          source: captureSessionParticipationSource(
+            sessionKey,
+            { agentId: "main", canonicalKey: sessionKey, entry },
+            state.workspaceDir,
+          ),
+        };
+        await saveCronStore(storePath, store);
+      });
+      return id;
     },
     async connectCreator(device: string, caps: string[], onEvent: (event: GatewayEvent) => void) {
       const client = await connectGatewayClient({

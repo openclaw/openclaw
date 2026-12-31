@@ -141,6 +141,15 @@ it.each([
   },
 );
 
+it.each([
+  ["v2026.12.21-beta.1+build.2", "2026.12.21-beta.1%2Bbuild.2"],
+  ["vnext", "vnext"],
+  ["v1.2.3-a.tgz", "v1.2.3-a.tgz"],
+])("strips the v prefix only from exact registry versions (%s)", async (target, expected) => {
+  registryReply(expected, { json: { version: "2026.12.21" } });
+  await expect(packageTarget({ target })).resolves.toMatchObject({ version: "2026.12.21" });
+});
+
 it("reads the target's unpacked size from both metadata readers", async () => {
   mockHttp.intercept({
     url: "https://registry.npmjs.org/openclaw/2026.11.9",
