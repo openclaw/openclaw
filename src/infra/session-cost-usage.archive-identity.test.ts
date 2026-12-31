@@ -700,6 +700,22 @@ describe("usage archive identity", () => {
     await expectTotal("main", 17);
     await expectDiscovery("worker", sessionId, workerArchive);
     await expectTotal("worker", 100);
+
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    const recheck = vi
+      .spyOn(worker, "runUsageCostWorker")
+      .mockImplementationOnce((prepared, op, wait) => {
+        if (op.kind !== "summary") {
+          throw new Error("Expected an aggregate summary");
+        }
+        return run(prepared, { ...op, recheckArchives: [sessionId] }, wait);
+      });
+    await expectFreshTotal(
+      loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      17,
+    );
+    expect(recheck).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the first billing path order when timeline timestamps tie", async () => {
@@ -1687,7 +1703,7 @@ describe("usage archive identity", () => {
     },
   );
 
-  it("keeps aggregate coverage when only a different dirty file joined before deferral", async () => {
+  it.for(["kept", "removed"] as const)("rechecks a %s archive source", async (source) => {
     const lead = await archiveFixture();
     const retained = await archiveFixture();
     const dirty = await archiveFixture();
@@ -1723,6 +1739,9 @@ describe("usage archive identity", () => {
     });
     spy.mockImplementationOnce(async (prepared, operation, wait) => {
       const reply = await run(prepared, operation, wait);
+      if (source === "removed") {
+        await fs.rm(retained.sessionFile);
+      }
       requestDirty();
       requestCostUsageCacheRefresh({ ...target, sessionFiles: [expired] });
       exact.push(
@@ -1746,7 +1765,10 @@ describe("usage archive identity", () => {
           requestRefresh: false,
         });
       });
-      expect(detail.summaries).toMatchObject([{ totalTokens: 17 }, { totalTokens: 17 }]);
+      expect(detail.summaries).toMatchObject([
+        { totalTokens: 17 },
+        source === "removed" ? null : { totalTokens: 17 },
+      ]);
       const aggregate = await Promise.all(reports);
       expect(await Promise.all(exact)).toMatchObject([
         { summaries: [null], cacheStatus: { status: "partial" } },
@@ -1766,8 +1788,14 @@ describe("usage archive identity", () => {
         files: [dirty.sessionFile, expired],
         result: { type: "fulfilled", value: { missingTranscripts: [expired] } },
       });
-      expect(aggregate).toMatchObject([{ totals: { totalTokens: 51 } }]);
-      expect(aggregate[0]?.cacheStatus?.status).not.toBe("partial");
+      if (source === "removed") {
+        expect(aggregate).toMatchObject([
+          { totals: { totalTokens: 34 }, cacheStatus: { status: "partial" } },
+        ]);
+      } else {
+        expect(aggregate).toMatchObject([{ totals: { totalTokens: 51 } }]);
+        expect(aggregate[0]?.cacheStatus?.status).not.toBe("partial");
+      }
     });
   });
 

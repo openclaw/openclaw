@@ -64,7 +64,7 @@ const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
 type UsageCostPublicationReader = {
-  resolve: (source: UsageCostRefreshState, published?: string) => void;
+  resolve: (source: UsageCostRefreshState, published?: string, sessionId?: string) => void;
   linkArchives: (entries: Iterable<readonly [string, string]>) => void;
   reject: Deferred["reject"];
 };
@@ -108,12 +108,12 @@ class UsageCostPublication {
     }
   }
 
-  resolve(published?: string): void {
+  resolve(published?: string, sessionId?: string): void {
     for (const reader of this.readers) {
       if (published !== undefined && published !== this.file) {
         reader.linkArchives([[this.file, published]]);
       }
-      reader.resolve(this.state, published);
+      reader.resolve(this.state, published, sessionId);
     }
   }
 
@@ -131,6 +131,7 @@ type UsageCostPublicationSources = {
   unreadable?: Set<string>;
   archives?: ReadonlyMap<string, string>;
   missingPaths?: ReadonlyMap<string, string | undefined>;
+  archiveSessionIds?: ReadonlyMap<string, string>;
 };
 
 type UsageCostRefreshState = {
@@ -302,7 +303,15 @@ function collectMissingTranscripts() {
       );
     }
   }
-  return { missing, archives, handleMissing, record, filterMissing, pendingReplacement: false };
+  return {
+    missing,
+    archives,
+    recheckArchives: new Set<string>(),
+    handleMissing,
+    record,
+    filterMissing,
+    pendingReplacement: false,
+  };
 }
 
 function usagePublicationFiles(
@@ -384,15 +393,15 @@ async function flushPendingUsageCostRefresh(
   const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
-  const missingArchivePaths = new Map<string, string | undefined>();
-  const clearLoss = (file: string, publication: "pending" | "published") => {
+  const missingArchivePaths = new Map<string, UsageCostWorkerSession | undefined>();
+  const clearLoss = (file: string, publication: "pending" | "published", sessionId?: string) => {
     if (publication === "published") {
       missingArchivePaths.delete(file);
     }
     for (const name of aliases(file)) {
       if (name !== file && missingArchivePaths.has(name)) {
         if (publication === "published") {
-          missingArchivePaths.set(name, file);
+          missingArchivePaths.set(name, { sessionFile: file, sessionId });
         }
         if (requestedPaths?.has(name)) {
           continue;
@@ -408,10 +417,10 @@ async function flushPendingUsageCostRefresh(
   let remaining = 0;
   const reader: UsageCostPublicationReader = {
     linkArchives,
-    resolve(source, file) {
+    resolve(source, file, sessionId) {
       if (file !== undefined) {
         if (lost.size || missingArchivePaths.size) {
-          clearLoss(file, "published");
+          clearLoss(file, "published", sessionId);
         }
         if (archives.has(file)) {
           join(new Set([file]), source);
@@ -426,22 +435,36 @@ async function flushPendingUsageCostRefresh(
   function recordLoss(
     files: string[],
     source: UsageCostRefreshState,
-    { unreadable, archives: selected, missingPaths }: UsageCostPublicationSources,
+    {
+      unreadable,
+      archives: selected,
+      missingPaths,
+      archiveSessionIds,
+    }: UsageCostPublicationSources,
   ) {
     linkArchives(selected);
     for (const [absent, survivor] of missingPaths ?? []) {
-      missingArchivePaths.set(absent, survivor);
+      missingArchivePaths.set(absent, undefined);
       if (requestedPaths?.has(absent)) {
         lost.set(absent, lost.get(absent) ?? "missing");
       }
       if (survivor !== undefined) {
         linkArchives([[absent, survivor]]);
-        clearLoss(survivor, "published");
+        clearLoss(survivor, "published", archiveSessionIds?.get(survivor));
       }
     }
     for (const file of files) {
       const survivor = missingArchivePaths.get(file);
-      if (survivor !== undefined && !unreadable?.has(file) && !missingArchivePaths.has(survivor)) {
+      if (
+        survivor !== undefined &&
+        !unreadable?.has(file) &&
+        !missingArchivePaths.has(survivor.sessionFile)
+      ) {
+        // A later batch can miss the same archive without checking its earlier replacement.
+        // Only the final aggregate inventory can confirm the session still counts.
+        if (!requestedPaths && !missingPaths?.has(file)) {
+          losses.recheckArchives.add(survivor.sessionId ?? survivor.sessionFile);
+        }
         continue;
       }
       if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
@@ -600,6 +623,7 @@ async function loadAggregateCostUsageSummary(
     prepared.config,
     prepared.agentDir,
   );
+  const losses = collectMissingTranscripts();
   const run = async () => {
     const result = await runUsageCostWorker(prepared, {
       pricingFingerprint,
@@ -607,6 +631,7 @@ async function loadAggregateCostUsageSummary(
       endMs: params.endMs,
       dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
       kind: "summary",
+      ...(losses.recheckArchives.size ? { recheckArchives: [...losses.recheckArchives] } : {}),
     });
     if (result.kind !== "summary" || !result.summary.cacheStatus) {
       throw new Error("Usage worker returned an invalid aggregate summary");
@@ -614,7 +639,6 @@ async function loadAggregateCostUsageSummary(
     return result;
   };
   let busy = false;
-  const losses = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
   if (refreshFirst || params.requestRefresh === false) {
     await flushPendingUsageCostRefresh(prepared, losses);
@@ -660,7 +684,7 @@ async function loadAggregateCostUsageSummary(
   }
   const { summary } = result;
   const cacheStatus = summary.cacheStatus!;
-  if (losses.missing.size > 0) {
+  if (losses.missing.size > 0 || result.archiveCoverageLost) {
     cacheStatus.status = "partial";
   } else if (
     busy ||
@@ -1363,7 +1387,8 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
-            onArchiveSources: (archives, missingPaths) => {
+            onArchiveSources: (archives, missingPaths, archiveSessionIds) => {
+              sources.archiveSessionIds = archiveSessionIds;
               sources.archives = archives;
               sources.missingPaths = missingPaths;
             },
@@ -1465,7 +1490,10 @@ async function runQueuedUsageCostRefresh(
                 continue;
               }
               state.dirtySessionFiles.delete(file);
-              state.readingSessionFiles.get(file)?.resolve(sources.archives?.get(file) ?? file);
+              const published = sources.archives?.get(file) ?? file;
+              state.readingSessionFiles
+                .get(file)
+                ?.resolve(published, sources.archiveSessionIds?.get(published));
               state.readingSessionFiles.delete(file);
             }
           }

@@ -77,7 +77,11 @@ export type UsageCostWorkerOperation =
       kind: "inventory";
       minMtimeMs?: number;
     }
-  | ({ kind: "summary"; pricingFingerprint: string } & UsageCostWorkerRange)
+  | ({
+      kind: "summary";
+      pricingFingerprint: string;
+      recheckArchives?: string[];
+    } & UsageCostWorkerRange)
   | {
       kind: "sessions";
       pricingFingerprint: string;
@@ -142,6 +146,7 @@ export type UsageCostWorkerResult =
   | {
       kind: "summary";
       summary: CostUsageSummary;
+      archiveCoverageLost?: boolean;
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
@@ -169,6 +174,7 @@ export type UsageCostWorkerResult =
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: string[];
       archiveSources?: Map<string, string>;
+      archiveSessionIds?: Map<string, string>;
       missingArchivePaths?: Map<string, string | undefined>;
       disappearedDuringScan?: string[];
       forkRecount?: string[];

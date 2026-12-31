@@ -401,7 +401,12 @@ export async function executeUsageCostWorker(
     });
 
   if (operation.kind === "summary" || operation.kind === "overview") {
-    return projectUsageCostQuartersInWorker({
+    // Match the inventory's session identity: SQLite can replace a JSONL archive for the same agent.
+    const uncovered =
+      operation.kind === "summary" && operation.recheckArchives?.length
+        ? new Set(operation.recheckArchives)
+        : undefined;
+    const result = await projectUsageCostQuartersInWorker({
       operation,
       access,
       inventory: async () =>
@@ -410,7 +415,10 @@ export async function executeUsageCostWorker(
             ...access,
             storePath: location.storePath,
           })
-        ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
+        ).map((source) => {
+          uncovered?.delete(source.sessionId ?? source.sourcePath);
+          return { sessionFile: source.sourcePath, sessionId: source.sessionId };
+        }),
       readFreshness,
       isCacheStore,
       readCache: readCacheOrEmpty,
@@ -422,6 +430,9 @@ export async function executeUsageCostWorker(
       },
       throwIfCancelled: checkProgress,
     });
+    return result.kind === "summary" && uncovered?.size
+      ? { ...result, archiveCoverageLost: true }
+      : result;
   }
   if (operation.kind === "sessions") {
     const result = await projectUsageCostSessionsInWorker({
@@ -1408,6 +1419,7 @@ export async function executeUsageCostWorker(
   const missingTranscripts: string[] = [];
   const unreadableSelectors: string[] = [];
   const archiveSources = new Map<string, string>();
+  const archiveSessionIds = new Map<string, string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
     const displaced = new Map<string, string>();
@@ -1436,8 +1448,15 @@ export async function executeUsageCostWorker(
         continue;
       }
       const winner = filesByPath.get(file.filePath)!;
-      if (winner.kind === "jsonl" && winner.sourcePath !== sessionFile) {
-        archiveSources.set(sessionFile, winner.sourcePath);
+      if (winner.kind === "jsonl") {
+        if (winner.sourcePath !== sessionFile) {
+          archiveSources.set(sessionFile, winner.sourcePath);
+        }
+        // A standalone retry can restore one half of an earlier deferred pair.
+        // Report its registered identity even if the selector itself won.
+        if (winner.sessionId) {
+          archiveSessionIds.set(winner.sourcePath, winner.sessionId);
+        }
       }
       if (unreadableRollups.has(file.filePath)) {
         unreadableSelectors.push(sessionFile);
@@ -1484,7 +1503,10 @@ export async function executeUsageCostWorker(
     changed,
     ...(disappearedDuringScan.size ? { disappearedDuringScan: [...disappearedDuringScan] } : {}),
     ...(missingTranscripts.length ? { missingTranscripts } : {}),
-    ...(archiveSources.size || missingArchivePaths.size ? { archiveSources } : {}),
+    ...(archiveSources.size || missingArchivePaths.size || archiveSessionIds.size
+      ? { archiveSources }
+      : {}),
+    ...(archiveSessionIds.size ? { archiveSessionIds } : {}),
     ...(missingArchivePaths.size ? { missingArchivePaths } : {}),
     ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
     ...(unreadable.size
