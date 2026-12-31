@@ -52,6 +52,36 @@ describe("doctor chat search text repair", () => {
       .map((hit) => hit.messageId)
       .toSorted();
 
+  async function seedDecomposedHistory(count: number) {
+    const text = (index: number) => `Saved 경비정산-${index}.pdf`;
+    runOpenClawAgentWriteTransaction((writer) => {
+      appendTranscriptEventsInTransaction(
+        writer,
+        { ...databaseOptions, sessionId: "bulk", sessionKey: "agent:main:bulk" },
+        [
+          { type: "session", version: 3, id: "bulk", timestamp: "2026-12-01T00:00:00Z" },
+          ...Array.from({ length: count }, (_, index) => ({
+            type: "message" as const,
+            id: `bulk-${index}`,
+            parentId: index === 0 ? null : `bulk-${index - 1}`,
+            message: { role: "user", content: text(index) },
+          })),
+        ],
+      );
+    }, databaseOptions);
+    await waitForSessionTranscriptIndexReconcile(databaseOptions);
+    runOpenClawAgentWriteTransaction((writer) => {
+      withSqliteDatabaseWriteScope(writer.db, [sqliteSessionIdWriteScope("bulk")], () => {
+        const restore = writer.db.prepare(
+          "UPDATE session_transcript_fts SET text = ? WHERE message_id = ?",
+        );
+        for (let index = 0; index < count; index++) {
+          restore.run(text(index).normalize("NFD"), `bulk-${index}`);
+        }
+      });
+    }, databaseOptions);
+  }
+
   beforeEach(async () => {
     state = await createOpenClawTestState({
       layout: "state-only",
@@ -125,33 +155,7 @@ describe("doctor chat search text repair", () => {
 
   it("repairs a large decomposed history one bounded page at a time", async () => {
     const count = 1_300;
-    const text = (index: number) => `Saved 경비정산-${index}.pdf`;
-    runOpenClawAgentWriteTransaction((writer) => {
-      appendTranscriptEventsInTransaction(
-        writer,
-        { ...databaseOptions, sessionId: "bulk", sessionKey: "agent:main:bulk" },
-        [
-          { type: "session", version: 3, id: "bulk", timestamp: "2026-12-01T00:00:00Z" },
-          ...Array.from({ length: count }, (_, index) => ({
-            type: "message" as const,
-            id: `bulk-${index}`,
-            parentId: index === 0 ? null : `bulk-${index - 1}`,
-            message: { role: "user", content: text(index) },
-          })),
-        ],
-      );
-    }, databaseOptions);
-    await waitForSessionTranscriptIndexReconcile(databaseOptions);
-    runOpenClawAgentWriteTransaction((writer) => {
-      withSqliteDatabaseWriteScope(writer.db, [sqliteSessionIdWriteScope("bulk")], () => {
-        const restore = writer.db.prepare(
-          "UPDATE session_transcript_fts SET text = ? WHERE message_id = ?",
-        );
-        for (let index = 0; index < count; index++) {
-          restore.run(text(index).normalize("NFD"), `bulk-${index}`);
-        }
-      });
-    }, databaseOptions);
+    await seedDecomposedHistory(count);
     const decomposedRows = () =>
       indexRows().filter((row) => row.text.normalize("NFC") !== row.text).length;
     const remaining = [decomposedRows()];
@@ -173,5 +177,20 @@ describe("doctor chat search text repair", () => {
       expect(remaining[step - 1]! - remaining[step]!).toBeLessThanOrEqual(512);
     }
     expect(await search("경비정산-1299.pdf")).toEqual(["bulk-1299"]);
+  });
+
+  it("stops updating a store after its first failed write", async () => {
+    await seedDecomposedHistory(1_300);
+    const before = indexRows();
+    const write = vi
+      .spyOn(agentDatabase, "runOpenClawAgentWriteTransaction")
+      .mockImplementation(() => {
+        throw new Error("database is locked");
+      });
+
+    await health(true);
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(indexRows()).toEqual(before);
   });
 });

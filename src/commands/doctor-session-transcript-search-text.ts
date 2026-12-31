@@ -15,7 +15,6 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../infra/sqlite-database-admission.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import { beginUpdateDoctorHistoricalScan } from "../infra/update-doctor-scan-receipts.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
@@ -42,16 +41,7 @@ type SessionTranscriptSearchTextParams = {
 };
 
 function scanParams(params: SessionTranscriptSearchTextParams) {
-  const env = params.env ?? process.env;
-  return {
-    cfg: params.cfg,
-    env,
-    cleanScanIdentity: (target: { agentId: string; storePath: string }) => [
-      "session-transcript-search-text-nfc:v1",
-      target.agentId,
-      target.storePath,
-    ],
-  };
+  return { cfg: params.cfg, env: params.env ?? process.env };
 }
 
 function* searchTextRepairPages(
@@ -114,15 +104,7 @@ export async function checkSessionTranscriptSearchTextRepairPending(
   }
   const scan = scanParams(params);
   return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(scan.env)], () => {
-    const targets = listDoctorSessionTranscriptTargets(scan).flatMap((candidate) => {
-      const receipt = beginUpdateDoctorHistoricalScan(
-        candidate.sqlitePath,
-        scan.cleanScanIdentity(candidate),
-      );
-      return receipt?.reused
-        ? []
-        : [receipt ? { ...candidate, sqlitePath: receipt.databasePath } : candidate];
-    });
+    const targets = listDoctorSessionTranscriptTargets(scan);
     return decideDoctorPendingFromLiveStores(
       targets.map((target) => target.sqlitePath),
       () => {
@@ -157,17 +139,7 @@ export async function noteSessionTranscriptSearchTextHealth(
   let foundSessions = 0;
   let foundRows = 0;
   let repairedRows = 0;
-  for (const candidate of listDoctorSessionTranscriptTargets(scan)) {
-    const receipt = beginUpdateDoctorHistoricalScan(
-      candidate.sqlitePath,
-      scan.cleanScanIdentity(candidate),
-    );
-    if (receipt?.reused) {
-      receipt.complete();
-      continue;
-    }
-    const target = receipt ? { ...candidate, sqlitePath: receipt.databasePath } : candidate;
-    let clean = true;
+  for (const target of listDoctorSessionTranscriptTargets(scan)) {
     const sessions = new Set<string>();
     let database: DatabaseSync | undefined;
     try {
@@ -179,7 +151,6 @@ export async function noteSessionTranscriptSearchTextHealth(
           sessions.add(repair.sessionId);
         }
         if (!params.shouldRepair) {
-          clean = false;
           continue;
         }
         try {
@@ -195,16 +166,15 @@ export async function noteSessionTranscriptSearchTextHealth(
             },
           );
         } catch (error) {
-          clean = false;
           note(
-            `- Failed to update chat search text for ${countLabel(page.length, "message")} (${target.agentId}): ${formatErrorMessage(error)}`,
+            `- Stopped updating chat search text for ${target.agentId} after a write failed: ${formatErrorMessage(error)}`,
             NOTE_TITLE,
           );
+          break;
         }
       }
     } catch (error) {
       signal?.throwIfAborted();
-      clean = false;
       note(
         `- Failed to inspect chat search text for ${target.agentId} (${target.sqlitePath}): ${formatErrorMessage(error)}`,
         NOTE_TITLE,
@@ -213,9 +183,6 @@ export async function noteSessionTranscriptSearchTextHealth(
       database?.close();
     }
     foundSessions += sessions.size;
-    if (clean) {
-      receipt?.complete();
-    }
   }
   if (params.shouldRepair && repairedRows > 0) {
     note(
