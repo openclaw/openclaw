@@ -4,6 +4,7 @@ import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../../agents/embedded-agent-messaging.types.js";
+import type { AgentDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
@@ -179,6 +180,7 @@ export type SessionEventOptions = {
   createIfMissing?: true;
   assertAcceptanceCurrent?: () => void;
   onAdopted?: () => void | Promise<void>;
+  onCompleted?: (result: AgentDeliveryEvidence) => void;
   occurrences?: readonly SystemEvent[];
   scheduledAutomation?: ScheduledSessionAutomation;
   preserveOccurrenceOnRejection?: true;

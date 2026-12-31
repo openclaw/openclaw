@@ -3,6 +3,7 @@ import {
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
+  sentNothing,
 } from "./delivery-evidence.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
 
@@ -110,5 +111,30 @@ describe("hasVisibleAgentPayload attachment recursion", () => {
     expect(hasVisibleAgentPayload(result)).toBe(false);
     b.mediaUrl = "https://example.com/b.png";
     expect(hasVisibleAgentPayload(result)).toBe(true);
+  });
+});
+
+describe("sentNothing", () => {
+  const ran = (agentHarnessId: string, ...tools: string[]) => ({
+    meta: { agentMeta: { agentHarnessId }, toolSummary: { calls: tools.length, tools } },
+  });
+  it.each([
+    ["no tools", ran("openclaw"), true],
+    ["other tools", ran("copilot", "read"), true],
+    ["a listed inner read", ran("openclaw", "read", "dispatch_action", "exec"), true],
+    ["a listed inner message call", ran("openclaw", "message", "dispatch_action"), false],
+    ["a reaction", ran("openclaw", "message"), false],
+    ...["exec", "wait", "dispatch_action", "mcp__openclaw__dispatch_action"].map(
+      (tool) => [`${tool} hiding its inner calls`, ran("copilot", tool), false] as const,
+    ),
+    [
+      "a sent message",
+      { ...ran("openclaw"), messagingToolSentTexts: ["hi"], didSendViaMessagingTool: true },
+      false,
+    ],
+    ["a source reply", { ...ran("openclaw"), didDeliverSourceReplyViaMessageTool: true }, false],
+    ["an agent that doesn't report its tools", { meta: {} }, false],
+  ] as const)("%s", (_name, result, expected) => {
+    expect(sentNothing(result)).toBe(expected);
   });
 });

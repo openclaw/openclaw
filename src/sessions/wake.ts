@@ -77,6 +77,7 @@ export type OwedWake = {
     | "deliveryContext"
     | "media"
     | "onAdopted"
+    | "onCompleted"
     | "privateCompletion"
     | "replyExpectation"
     | "resumesRunId"
@@ -415,6 +416,11 @@ async function gather(
         onAdopted: async () => {
           for (const options of shared) {
             await options.onAdopted?.();
+          }
+        },
+        onCompleted: (result) => {
+          for (const options of shared) {
+            options.onCompleted?.(result);
           }
         },
         subagentCompletions:

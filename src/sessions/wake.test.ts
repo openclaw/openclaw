@@ -135,6 +135,7 @@ function owed(
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
     helper?: SessionEventOptions["replyExpectation"];
+    onCompleted?: SessionEventOptions["onCompleted"];
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -156,6 +157,7 @@ function owed(
     options: options.helper
       ? {
           replyExpectation: options.helper,
+          onCompleted: options.onCompleted,
           subagentCompletions: [{ runId: id, sessionKey: id, label: id }],
         }
       : options.request && withExecRequestOwners({}, [options.request]),
@@ -206,10 +208,17 @@ test("helpers' results share a turn, but not with a command's result", async () 
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   owed("command 1", { request });
   owed("command 2", { request });
-  owed("helper 1", { helper: "optional" });
-  owed("helper 2", { helper: "optional" });
+  const told: string[] = [];
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    options.onCompleted?.({});
+    return readsRow(text, options);
+  });
+  for (const id of ["helper 1", "helper 2"]) {
+    owed(id, { helper: "optional", onCompleted: () => told.push(id) });
+  }
   await vi.advanceTimersByTimeAsync(2_000);
 
+  expect(told).toEqual(["helper 1", "helper 2"]);
   expect(
     mocks.enqueue.mock.calls.map(([text, options]) => [
       text,

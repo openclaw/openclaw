@@ -3,7 +3,7 @@ import {
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import { resultsBeingRead } from "./subagent-delivery-state.js";
+import { resultsBeingRead, resultsReadSilently } from "./subagent-delivery-state.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
@@ -166,9 +166,14 @@ export const startSubagentAnnounceCleanupFlow = (
       return;
     }
     resultsBeingRead.delete(entry.runId);
+    const consumedPrivately = resultsReadSilently.delete(entry.runId);
     if (owesResult()) {
       await commit((draft) => {
-        draft.delivery = { status: "delivered", deliveredAt: Date.now() };
+        draft.delivery = {
+          status: "delivered",
+          deliveredAt: Date.now(),
+          ...(consumedPrivately && { consumedPrivately }),
+        };
       });
     }
     await finalizeSubagentCleanup(context, entry, cleanupGeneration, stateContext);

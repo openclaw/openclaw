@@ -1,8 +1,12 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
+import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "../code-mode-control-tools.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "../core-tool-facts.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../delivery-evidence-values.js";
 import type { ReplyDeliveryState } from "../reply-completion.js";
+import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
 export { hasVisibleAgentPayload } from "./message-visibility.js";
 
@@ -37,7 +41,9 @@ export type AgentDeliveryEvidence = {
     terminalReplyExpectation?: unknown;
     toolSummary?: {
       calls?: unknown;
+      tools?: unknown;
     };
+    agentMeta?: { agentHarnessId?: unknown };
   };
 };
 
@@ -192,5 +198,26 @@ export function hasOutboundDeliveryEvidence(result: AgentDeliveryEvidence): bool
   return (
     hasCommittedOutboundDeliveryEvidence(result) ||
     asPositiveFiniteNumber(result.meta?.toolSummary?.calls) !== undefined
+  );
+}
+
+const TOOLS_THAT_RUN_TOOLS: ReadonlySet<string> = new Set([
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+  TOOL_CALL_RAW_TOOL_NAME,
+]);
+
+export function sentNothing(result: AgentDeliveryEvidence & SourceReplyDeliveryEvidence): boolean {
+  const { agentMeta, toolSummary } = result.meta ?? {};
+  const tools = Array.isArray(toolSummary?.tools) ? toolSummary.tools : [];
+  const listsInnerCalls = agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID;
+  return (
+    agentMeta !== undefined &&
+    !hasCommittedSourceReplyDeliveryEvidence(result) &&
+    !hasMessagingToolDeliveryEvidence(result) &&
+    !tools.some((tool) => {
+      const name = typeof tool === "string" ? stripOpenClawMcpToolPrefix(tool) : "";
+      return name === "message" || (!listsInnerCalls && TOOLS_THAT_RUN_TOOLS.has(name));
+    })
   );
 }

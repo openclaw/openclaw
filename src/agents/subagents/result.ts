@@ -30,6 +30,7 @@ import {
   normalizeMessageChannel,
 } from "../../utils/message-channel.js";
 import { captureOwedRequesterTarget } from "../bash-tools.exec-notify.js";
+import { sentNothing } from "../embedded-agent-runner/delivery-evidence.js";
 import { formatAgentInternalEventsForPrompt } from "../internal-events.js";
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import { resolveSubagentRequesterAgentId } from "../subagent-requester-owner.js";
@@ -42,7 +43,11 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "./completion/subagent-completion-instructions.js";
-import { isSubagentDeliveryClosed, resultsBeingRead } from "./registry/subagent-delivery-state.js";
+import {
+  isSubagentDeliveryClosed,
+  resultsBeingRead,
+  resultsReadSilently,
+} from "./registry/subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "./registry/subagent-registry-execution-cleanup.js";
 import {
@@ -309,6 +314,11 @@ export function wakeForSubagentResult(
       onAdopted: () => {
         if (subagentRuns.has(subagent.runId)) {
           resultsBeingRead.add(subagent.runId);
+        }
+      },
+      onCompleted: (turn) => {
+        if (staysPrivate(subagent) && resultsBeingRead.has(subagent.runId) && sentNothing(turn)) {
+          resultsReadSilently.add(subagent.runId);
         }
       },
     },

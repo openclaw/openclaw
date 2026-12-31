@@ -278,8 +278,10 @@ it("hands a helper's result to its ACP parent", { timeout: 180_000 }, async () =
     await expect
       .poll(() => subagentRuns.get(runId)?.delivery?.status, { timeout: 30_000 })
       .toBe("delivered");
+    const consumedPrivately = subagentRuns.get(runId)?.delivery?.consumedPrivately;
     subagentRuns.delete(runId);
     return {
+      consumedPrivately,
       sessionKey,
       resultText,
       turns: agent.turns.filter((turn) => turn.sessionKey === sessionKey),
@@ -308,6 +310,7 @@ it("hands a helper's result to its ACP parent", { timeout: 180_000 }, async () =
   );
   expect.soft(declined.turns).toEqual([]);
   expect.soft(declined.native).toBe(1);
+  expect.soft(declined.consumedPrivately).toBeUndefined();
   expect.soft(count(declined.history, "The built-in agent read it.")).toBe(1);
 
   for (const [name, requesterSourcePolicy] of Object.entries({
@@ -327,6 +330,16 @@ it("hands a helper's result to its ACP parent", { timeout: 180_000 }, async () =
   expect.soft(hidden.turns).toHaveLength(1);
   expect.soft(hidden.history).not.toContain("Only for the parent.");
   expect.soft(hidden.live).not.toContain("Only for the parent.");
+  expect.soft(hidden.consumedPrivately).toBeUndefined();
+
+  const readByBuiltIn = await finishHelper(
+    "private-declined",
+    "unused",
+    { completionTarget: "parent" },
+    (sessionKey) => agent.declining.add(sessionKey),
+  );
+  expect.soft(readByBuiltIn.native).toBe(1);
+  expect.soft(readByBuiltIn.consumedPrivately).toBe(true);
 
   const silent = await finishHelper("silent", "NO_REPLY");
   expect.soft(silent.turns).toHaveLength(1);

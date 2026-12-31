@@ -1133,6 +1133,7 @@ export function enqueueSessionEventForHost(
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
               reportFinished = options.execDelivery?.reportRoute !== undefined;
+              options.onCompleted?.(deliveryEvidence);
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
