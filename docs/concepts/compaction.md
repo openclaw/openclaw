@@ -82,7 +82,7 @@ At the automatic token threshold, the chat pauses while the model writes the che
 
 Earlier work, decisions and holds rely on the checkpoint. A summary can miss details, including proof that an action already happened. Check the saved conversation before repeating an action.
 
-With `0`, OpenClaw does not prepare or use background summaries. If it cannot identify a safe place to start fresh, it leaves the conversation intact. Manual compaction, model switches, shortened history, saved-history limits and overflow recovery use their usual rules. You can still search the full chat or rewind to before the checkpoint.
+With `0`, OpenClaw does not prepare summaries in the background for automatic compaction. If it cannot identify a safe place to start fresh, it leaves the conversation intact. Manual compaction and model switches can still request a warm summary. Sessions with a `session_before_compact` hook keep the usual cut so the hook can refer to an existing entry. Shortened history, saved-history limits and overflow recovery use their usual rules. You can still search the full chat or rewind to before the checkpoint.
 
 To switch back, remove the setting or use a positive number. Do this before downgrading to a version that rejects `0`. Existing checkpoints stay in the chat.
 

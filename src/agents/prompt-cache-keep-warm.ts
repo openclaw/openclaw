@@ -92,6 +92,7 @@ import {
   canStartKeptHistory,
   coversCompactionTrigger,
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
+  isBackgroundSummaryDisabled,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
@@ -359,8 +360,9 @@ async function readPlan(
   const model =
     previous ?? resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry }).model;
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
+  const summaryDisabled = ahead ? isIdleSummaryDisabled : isBackgroundSummaryDisabled;
   const idleEnabled =
-    !isIdleSummaryDisabled(cfg) &&
+    !summaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
     (ahead || readOwedNotesSource(entry) === undefined);
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
@@ -800,6 +802,7 @@ function guardWarmRequest(
   expiresAt: number,
   kind: "keep-warm" | "idle summary",
   onRequest?: () => void,
+  summaryDisabled = isBackgroundSummaryDisabled,
 ) {
   let started = false;
   let expired = false;
@@ -815,7 +818,7 @@ function guardWarmRequest(
       if (kind === "idle summary" && started) {
         return;
       }
-      if (kind === "idle summary" && isIdleSummaryDisabled(getRuntimeConfig())) {
+      if (kind === "idle summary" && summaryDisabled(getRuntimeConfig())) {
         expired = true;
         throw new Error("Background summaries were turned off before sending.");
       }
@@ -914,7 +917,7 @@ async function summarizeIdleSession(params: {
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
-  onUsage?: (usage: HistoryUsage) => void;
+  compacting?: CompactingRequest;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const { nearHistoryGuard } = params;
@@ -1001,11 +1004,17 @@ async function summarizeIdleSession(params: {
         );
         stallTimer.unref();
       };
-      const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
-        sentAt = Date.now();
-        noteProgress();
-        params.onAttempt?.(preparation);
-      });
+      const guard = guardWarmRequest(
+        model.provider,
+        expiresAt,
+        "idle summary",
+        () => {
+          sentAt = Date.now();
+          noteProgress();
+          params.onAttempt?.(preparation);
+        },
+        params.compacting ? isIdleSummaryDisabled : isBackgroundSummaryDisabled,
+      );
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -1026,7 +1035,7 @@ async function summarizeIdleSession(params: {
           assertCallerCurrent: guard.assertCallerCurrent,
           onExecutionPhase: guard.onExecutionPhase,
           onModelProgress: noteProgress,
-          onReplyUsage: params.onUsage,
+          onReplyUsage: params.compacting?.onUsage,
         },
         async (settled) => settled,
       ).finally(() => clearTimeout(stallTimer));
@@ -1442,7 +1451,7 @@ async function processCandidate(
     state.held.get(key, target) === heldNow &&
     current &&
     !writing?.signal.aborted &&
-    !isIdleSummaryDisabled(getRuntimeConfig()) &&
+    !isBackgroundSummaryDisabled(getRuntimeConfig()) &&
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
@@ -1726,7 +1735,7 @@ async function writeEarlySummary(
     nearHistoryGuard,
     onAttempt: (cut) => tracked.onAttempt(source.entryId, cut),
     onProgress: tracked.onProgress,
-    onUsage: compacting?.onUsage,
+    compacting,
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {
@@ -1803,7 +1812,8 @@ export async function startEarlySummary(
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  const disabled = compacting ? isIdleSummaryDisabled : isBackgroundSummaryDisabled;
+  if (disabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return undefined;
   }
   for (const [paused, until] of state.earlyPausedUntil) {
@@ -1889,7 +1899,7 @@ export async function startEarlySummary(
       return false;
     })
     .finally(() => summary.end("early"));
-  return ready && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
+  return ready && !disabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 
 /**

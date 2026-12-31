@@ -174,13 +174,21 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     );
   });
 
-  it("installs automatic request-boundary compaction on an enabled user turn", async () => {
+  it.each([false, true])("anchors automatic compaction (retry=%s)", async (internal) => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
     input.attempt.trigger = "user";
+    input.attempt.skipPreparedUserTurnMessage = internal;
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "inspect" },
+      target: () => undefined,
+    });
+    input.attempt.userTurnTranscriptRecorder = recorder;
+    using boundary = vi.spyOn(requestBoundary, "createRequestBoundaryCompaction");
 
     await runEmbeddedAttemptPromptPhase(input, promptState);
 
+    expect(boundary.mock.calls[0]?.[0].userTurnRecorder).toBe(recorder);
     expect(mocks.handlePromptError).not.toHaveBeenCalled();
     expect(mocks.submitPrompt).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),

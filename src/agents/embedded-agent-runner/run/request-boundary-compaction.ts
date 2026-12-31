@@ -30,6 +30,7 @@ import type { FailoverError } from "../../failover/error.js";
 import type { ModelSwitch } from "../../harness/context-handoff.js";
 import {
   coversCompactionTrigger,
+  isBackgroundSummaryDisabled,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
@@ -315,7 +316,7 @@ export function createRequestBoundaryCompaction(params: {
       idleKey &&
       sessionKey &&
       isPromptCacheKeepWarmSessionKey(sessionKey) &&
-      !isIdleSummaryDisabled(params.postCompaction?.config) &&
+      !isBackgroundSummaryDisabled(params.postCompaction?.config) &&
       params.session.sessionManager.isNearHistoryGuard(historyLimits)
     ) {
       promptCacheKeepWarmState.nearHistoryGuard.add(idleKey);
@@ -492,7 +493,7 @@ export function createRequestBoundaryCompaction(params: {
             ? manager.fitsHistoryGuardFrom(running.sent.firstKeptEntryId, historyLimits)
             : coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens)) &&
           manager[sessionManagerReadTranscriptEntry](running.sent.throughEntryId) &&
-          !isIdleSummaryDisabled(params.postCompaction?.config)
+          !isBackgroundSummaryDisabled(params.postCompaction?.config)
         ) {
           const waitedFrom = Date.now();
           const announced = params.session[agentSessionAnnounceCompaction](
@@ -614,7 +615,9 @@ export function createRequestBoundaryCompaction(params: {
           ? previousRoute.provider !== idle.route.provider ||
             previousRoute.model !== idle.route.model
           : model.provider !== idle.route.provider || model.id !== idle.route.model;
-        const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
+        const disabled = previousRoute
+          ? isIdleSummaryDisabled(params.postCompaction?.config)
+          : isBackgroundSummaryDisabled(params.postCompaction?.config);
         const guardNeedsNewSummary =
           guardDroppedHistory ||
           (historyGuard.shouldCompact &&

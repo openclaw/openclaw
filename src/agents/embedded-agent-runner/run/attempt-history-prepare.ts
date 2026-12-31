@@ -45,7 +45,7 @@ import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
   appliesOwnIdleSummary,
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
-  isIdleSummaryDisabled,
+  isBackgroundSummaryDisabled,
   readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
 import {
@@ -533,7 +533,7 @@ export async function prepareEmbeddedAttemptHistory(
       const viewTarget = cacheReadFork
         ? attempt.sessionForkRequest?.sourceTarget
         : sessionManager.getSessionTarget();
-      const held = isIdleSummaryDisabled(attempt.config)
+      const held = isBackgroundSummaryDisabled(attempt.config)
         ? undefined
         : promptCacheKeepWarmState.held.get(
             promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
@@ -704,7 +704,7 @@ export async function prepareEmbeddedAttemptHistory(
         view?.opensIdle === true &&
         !cacheReadFork &&
         compactionEnabled &&
-        !isIdleSummaryDisabled(attempt.config) &&
+        !isBackgroundSummaryDisabled(attempt.config) &&
         readOwedNotesSource(sessionEntry) === undefined &&
         attempt.operation !== "settled-tool-finalization" &&
         attempt.trigger !== "memory" &&

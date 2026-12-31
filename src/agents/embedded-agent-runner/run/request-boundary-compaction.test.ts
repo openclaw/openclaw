@@ -80,6 +80,7 @@ import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { createCompactionExtension } from "../../sessions/agent-session-loop-resource-loader.test-support.js";
 import {
   agentSessionRunWarmCompaction,
   type AgentSessionEvent,
@@ -2915,6 +2916,16 @@ describe("warm text compaction at the request boundary", () => {
     const entry = f.sessionManager.getBranch().find((e) => e.type === "compaction");
     expect(entry?.firstKeptEntryId).toBe(entry?.id);
     expect(f.session.messages.map((m) => m.role)).toEqual(["compactionSummary"]);
+  });
+
+  it("respects the proposed cut returned by a compaction hook with no stored input", async () => {
+    const f = await fixture({ config: freshConfig, extension: createCompactionExtension() });
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(f.session.messages[0]).toMatchObject({
+      role: "compactionSummary",
+      summary: "condensed history",
+    });
+    expect(requests).toHaveLength(0);
   });
 
   it("keeps a persisted retry even without an admission receipt", async () => {

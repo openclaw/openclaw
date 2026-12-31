@@ -479,10 +479,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   private async summarizeAndCommit(
-    options: CompactionWorkOptions,
+    requested: CompactionWorkOptions,
     billed: BilledReply[],
   ): Promise<CompactionWorkOutcome> {
-    const isManual = options.mode === "manual";
+    const isManual = requested.mode === "manual";
     const assertContextReplacementActive = this.assertContextReplacementActive;
     const onContextReplaced = this.onContextReplaced;
     if (!this.model) {
@@ -499,6 +499,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
     // Extension handlers may edit the event's entries, so only they need a writable branch.
     const hasCompactHandlers = this.currentExtensionRunner.hasHandlers("session_before_compact");
+    const options =
+      hasCompactHandlers && requested.freshStart
+        ? { ...requested, freshStart: undefined }
+        : requested;
     const pathEntries = hasCompactHandlers
       ? this.sessionManager.getBranch()
       : this.sessionManager[sessionManagerReadTranscriptBranch]();

@@ -1217,16 +1217,18 @@ describe("keep-warm eligibility", () => {
     });
   });
 
-  it.each(["near its limit", "after a model switch"])(
+  it.each(["near its limit", "after a model switch", "after a model switch with fresh starts"])(
     "summarizes an ultrafast chat %s from its cache",
     async (reason) => {
       await withWarmSession("keep-warm-ultrafast-summary", async (session) => {
         const { seed, storePath, workspaceDir } = session;
-        const switched = reason === "after a model switch";
+        const switched = reason.startsWith("after a model switch");
+        const fresh = reason.endsWith("fresh starts");
         const name = switched ? "switched" : "limit";
         const target = { agentId: "main", sessionKey: `agent:main:dashboard:${name}`, storePath };
         await seed(name, {
           promptTokens: 150_000,
+          signedReasoning: fresh ? 160_000 : undefined,
           ...(switched ? {} : { fastMode: "ultrafast" as const }),
         });
         await upsertSessionEntryCore(target, {
@@ -1235,7 +1237,7 @@ describe("keep-warm eligibility", () => {
           totalTokensFresh: true,
           totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
         });
-        await mockWorker(workspaceDir, { keepRecentTokens: 100 });
+        await mockWorker(workspaceDir, { keepRecentTokens: fresh ? 0 : 100 });
         mockForkPin();
         const text = checkpointText({ Goal: "Answer the greeting." });
         const fork = vi
@@ -2324,6 +2326,11 @@ describe("keep-warm eligibility", () => {
       nativeMemory: true,
       group: true,
       slot: "summary",
+    },
+    {
+      name: "fresh start at the model limit",
+      explicitCompaction: { keepRecentTokens: 0 },
+      slot: "ping",
     },
     { name: "idle compaction off", idleOff: true, slot: "ping" },
     {
