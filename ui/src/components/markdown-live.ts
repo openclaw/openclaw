@@ -2,6 +2,7 @@ import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
 import {
+  countCodeBlockLines,
   encodeCodeBlockCopyPayload,
   markdownCodeBlockCopyText,
   markdownCodeBlockExpandLabels,
@@ -187,15 +188,6 @@ function renderTableTail(
 const TOP_LEVEL_OPEN_FENCE_RE = /^(`{3,}|~{3,})([^\n]*)$/u;
 const BLOCK_ART_CHAR_RE = /[▀▄█]/u;
 
-function countCodeLines(text: string): number {
-  let lines = 1;
-  let index = -1;
-  while ((index = text.indexOf("\n", index + 1)) >= 0 && index < text.length - 1) {
-    lines += 1;
-  }
-  return lines;
-}
-
 function countNewlines(text: string): number {
   let count = 0;
   let index = -1;
@@ -211,6 +203,7 @@ function renderOpenFenceTail(
   options: string,
   initialMath: number,
   state: NonNullable<ReturnType<typeof streamingMarkdownState>>,
+  continuedOpenFence: boolean,
 ): MarkdownContent | undefined {
   if (env.progressBars || env.humanMentions.length) {
     state.fence = undefined;
@@ -223,7 +216,9 @@ function renderOpenFenceTail(
   }
   const cached = state.fence;
   const previous =
-    cached?.options === options && input.startsWith(cached.markdown) ? cached : undefined;
+    continuedOpenFence && cached?.options === options && input.startsWith(cached.markdown)
+      ? cached
+      : undefined;
   let lang: string;
   let bodyStart: number;
   if (previous) {
@@ -254,7 +249,7 @@ function renderOpenFenceTail(
   let lineCount: number;
   if (previous) {
     if (!previous.rawBody) {
-      lineCount = countCodeLines(code);
+      lineCount = countCodeBlockLines(code);
     } else if (!deltaRaw) {
       lineCount = previous.lineCount;
     } else {
@@ -264,7 +259,7 @@ function renderOpenFenceTail(
       lineCount = previous.lineCount + addedBreaks + prevEndedBreak - nextEndedBreak;
     }
   } else {
-    lineCount = countCodeLines(code);
+    lineCount = countCodeBlockLines(code);
   }
   const { wrapperClass, hiddenLineCount } = markdownCodeBlockLayoutFromLines(lineCount, lang);
   const interactive = env.codeBlockInteraction === "interactive";
@@ -340,11 +335,11 @@ export function toStreamingMarkdownDomParts(
   const truncated = truncateText(rawInput, MARKDOWN_CHAR_LIMIT);
   const input = appendMarkdownTruncationNotice(truncated);
 
-  const { boundary: candidateBoundary, tailRepairStart } = splitStableStreamingMarkdown(
-    input,
-    streamKey,
-    truncated.text.length,
-  );
+  const {
+    boundary: candidateBoundary,
+    tailRepairStart,
+    continuedOpenFence,
+  } = splitStableStreamingMarkdown(input, streamKey, truncated.text.length);
   let boundary = candidateBoundary;
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
@@ -424,7 +419,14 @@ export function toStreamingMarkdownDomParts(
       : undefined;
   const fence =
     state && tailRepairStart === null && tail.length <= MARKDOWN_PARSE_LIMIT
-      ? renderOpenFenceTail(tail, env, renderKey, mathBudget.rendered, state)
+      ? renderOpenFenceTail(
+          tail,
+          env,
+          renderKey,
+          mathBudget.rendered,
+          state,
+          Boolean(continuedOpenFence),
+        )
       : undefined;
   if (state && !fence) {
     state.fence = undefined;

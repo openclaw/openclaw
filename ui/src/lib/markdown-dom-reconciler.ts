@@ -631,13 +631,14 @@ export class MarkdownDomReconciler {
       root.canonical = undefined;
     }
     const syncAttr = (node: RenderedNode, name: string, value: string) => {
-      node.element!.setAttribute(name, value);
-      const existing = node.attributes.find((entry) => entry[0] === name);
-      if (existing) {
-        existing[1] = value;
-      } else {
-        node.attributes.push([name, value]);
+      const next: [string, string][] = node.attributes.map(([key, current]) =>
+        key === name ? [key, value] : [key, current],
+      );
+      if (!next.some(([key]) => key === name)) {
+        next.push([name, value]);
       }
+      patchAttributes(node.element!, node.attributes, next);
+      node.attributes = next;
       node.canonical = undefined;
     };
     if (root.tag === "div" && root.element && prevFence.wrapperClass !== fence.wrapperClass) {

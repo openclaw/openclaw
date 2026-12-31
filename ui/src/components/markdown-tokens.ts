@@ -4,6 +4,7 @@ import { t } from "../i18n/index.ts";
 import {
   markdownCodeBlockCopyText,
   markdownCodeBlockCopyAttributes,
+  markdownCodeBlockExpandLabels,
   markdownCodeBlockLayout,
   markdownCodeClass,
   highlightCodeHtml,
@@ -172,6 +173,7 @@ export function renderMarkdownTokens(
         : pre,
     );
     if (interactive && hidden) {
+      const { ariaLabel, text: hiddenText } = markdownCodeBlockExpandLabels(hidden);
       wrapper.append(
         element(
           "button",
@@ -179,19 +181,12 @@ export function renderMarkdownTokens(
             type: "button",
             class: "code-block-expand",
             "data-markdown-key": "expand",
-            "aria-label": t(
-              hidden === 1 ? "chat.codeBlock.showHiddenLine" : "chat.codeBlock.showHiddenLines",
-              { count: String(hidden) },
-            ),
+            "aria-label": ariaLabel,
             "aria-expanded": "false",
           },
           [
             element("span", { class: "code-block-chevron", "aria-hidden": "true" }),
-            element("span", {}, [
-              t(hidden === 1 ? "chat.codeBlock.hiddenLine" : "chat.codeBlock.hiddenLines", {
-                count: String(hidden),
-              }),
-            ]),
+            element("span", {}, [hiddenText]),
           ],
         ),
       );

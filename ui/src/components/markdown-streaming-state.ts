@@ -6,6 +6,7 @@ const STREAMING_CACHE_LIMIT = 8;
 export type StreamingMarkdownSplit = {
   boundary: number;
   tailRepairStart: number | null;
+  continuedOpenFence?: boolean;
 };
 
 export type StreamingMarkdownCursor = {

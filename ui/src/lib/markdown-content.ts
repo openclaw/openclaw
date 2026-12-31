@@ -53,9 +53,6 @@ export function sameMarkdownContent(before: MarkdownContent, next: MarkdownConte
     if ("fence" in before && "fence" in next) {
       return before.fence.version === next.fence.version;
     }
-    if ("table" in before && "table" in next) {
-      return before.table.version === next.table.version;
-    }
   }
   return markdownContentHtml(before) === markdownContentHtml(next);
 }

@@ -617,4 +617,84 @@ describe("streaming open fenced code blocks", () => {
       recB.dispose();
     }
   });
+
+  it("falls back when a fence closes and opens another fence with a link reference definition", () => {
+    const options = { codeBlockInteraction: "interactive" as const };
+    const host = document.createElement("div");
+    const refHost = document.createElement("div");
+    const rec = new MarkdownDomReconciler(host);
+    const ref = new MarkdownDomReconciler(refHost);
+    try {
+      const first = "```ts\na\n";
+      const second = first + "```\n\n[x]: /url\n\n```py\nb";
+      rec.update(
+        "refdef-fence",
+        first,
+        toStreamingMarkdownDomParts(first, options, "refdef-fence"),
+      );
+      rec.update(
+        "refdef-fence",
+        second,
+        toStreamingMarkdownDomParts(second, options, "refdef-fence"),
+      );
+      ref.update("refdef-ref", second, toStreamingMarkdownDomParts(second, options));
+      expect(host.innerHTML.replaceAll("<!---->", "")).toBe(
+        refHost.innerHTML.replaceAll("<!---->", ""),
+      );
+      expect(host.querySelectorAll("pre code")).toHaveLength(2);
+    } finally {
+      rec.dispose();
+      ref.dispose();
+    }
+  });
+
+  it("preserves interaction classes across the 300-line threshold and skips token rendering on steady appends", () => {
+    const options = { codeBlockInteraction: "interactive" as const };
+    const host = document.createElement("div");
+    const rec = new MarkdownDomReconciler(host);
+    try {
+      let source =
+        "```ts\n" + Array.from({ length: 299 }, (_, i) => `const v${i} = ${i};\n`).join("");
+      rec.update(
+        "long-preserve",
+        source,
+        toStreamingMarkdownDomParts(source, options, "long-preserve"),
+      );
+      const wrapper = host.querySelector(".code-block-wrapper")!;
+      wrapper.classList.add("is-expanded", "is-wrapped");
+      const tokenSpy = vi.spyOn(markdownTokens, "renderMarkdownTokens");
+      try {
+        for (let step = 0; step < 5; step++) {
+          source += `const extra${step} = ${step};\n`;
+          rec.update(
+            "long-preserve",
+            source,
+            toStreamingMarkdownDomParts(source, options, "long-preserve"),
+          );
+        }
+        expect(tokenSpy).not.toHaveBeenCalled();
+      } finally {
+        tokenSpy.mockRestore();
+      }
+      expect(wrapper.classList.contains("code-block-wrapper--long")).toBe(true);
+      expect(wrapper.classList.contains("is-expanded")).toBe(true);
+      expect(wrapper.classList.contains("is-wrapped")).toBe(true);
+    } finally {
+      rec.dispose();
+    }
+  });
+
+  it("keeps tab-indented literal code blocks intact across resumed scans", () => {
+    const first = "\ta\n\n\t```ts\n\tb\n";
+    const second = first + "\tc\n";
+    const keyed1 = toStreamingMarkdownDomParts(first, {}, "tab-literal");
+    const keyed2 = toStreamingMarkdownDomParts(second, {}, "tab-literal");
+    const unkeyed2 = toStreamingMarkdownDomParts(second, {});
+    expect(keyed1.map(markdownContentHtml).join("")).toBe(
+      toStreamingMarkdownDomParts(first, {}).map(markdownContentHtml).join(""),
+    );
+    expect(keyed2.map(markdownContentHtml).join("")).toBe(
+      unkeyed2.map(markdownContentHtml).join(""),
+    );
+  });
 });

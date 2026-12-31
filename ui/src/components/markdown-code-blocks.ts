@@ -262,15 +262,8 @@ export function renderMarkdownCodeBlock(
   const jsonSource =
     !blockArt && highlight !== false ? (options.json ?? parseMarkdownJson(text, lang)) : null;
   const tree = jsonSource ? renderMarkdownJsonTree(jsonSource) : "";
-  const hiddenCount = { count: String(hiddenLineCount) };
-  const expandLabel = t(
-    hiddenLineCount === 1 ? "chat.codeBlock.showHiddenLine" : "chat.codeBlock.showHiddenLines",
-    hiddenCount,
-  );
-  const hiddenLabel = t(
-    hiddenLineCount === 1 ? "chat.codeBlock.hiddenLine" : "chat.codeBlock.hiddenLines",
-    hiddenCount,
-  );
+  const { ariaLabel: expandLabel, text: hiddenLabel } =
+    markdownCodeBlockExpandLabels(hiddenLineCount);
   const expandButton = hiddenLineCount
     ? `<button type="button" class="code-block-expand" data-markdown-key="expand" aria-label="${escapeHtml(expandLabel)}" aria-expanded="false"><span class="code-block-chevron" aria-hidden="true"></span><span>${escapeHtml(hiddenLabel)}</span></button>`
     : "";
@@ -316,7 +309,7 @@ export function markdownCodeBlockCopyAttributes(text: string) {
   };
 }
 
-function countCodeBlockLines(text: string): number {
+export function countCodeBlockLines(text: string): number {
   let lines = 1;
   let index = -1;
   while ((index = text.indexOf("\n", index + 1)) >= 0 && index < text.length - 1) {

@@ -231,6 +231,7 @@ function scanStableStreamingMarkdown(
   );
   let resumeCursor = cursor;
   let rawTail = false;
+  let fenceClosedDuringScan = false;
 
   while (index < markdownLocal.length) {
     const nextLineBreak = markdownLocal.indexOf("\n", index);
@@ -261,6 +262,7 @@ function scanStableStreamingMarkdown(
     if (openFence) {
       if (isFenceClose(line, openFence)) {
         openFence = null;
+        fenceClosedDuringScan = true;
         lastLiteralOffset = lineEnd;
         if (detailsStack.length === 0) {
           boundary = lineEnd;
@@ -366,8 +368,17 @@ function scanStableStreamingMarkdown(
     boundary = Math.min(boundary, containerOffset);
   }
 
+  const continuedOpenFence = Boolean(
+    cursor.openFence &&
+    !cursor.openFence.container &&
+    openFence === cursor.openFence &&
+    !fenceClosedDuringScan &&
+    containerOffset === null &&
+    !hasLinkReferenceDefinition &&
+    boundary === cursor.boundary,
+  );
   let lastLiteralEnd = lastLiteralOffset;
-  if (!(cursor.openFence && openFence)) {
+  if (!continuedOpenFence) {
     for (const region of ensureCodeRegions()) {
       if (!region.block) {
         continue;
@@ -377,6 +388,9 @@ function scanStableStreamingMarkdown(
       }
       lastLiteralEnd = Math.max(lastLiteralEnd, region.end);
     }
+    if (boundary < resumeCursor.boundary) {
+      resumeCursor = { ...resumeCursor, boundary };
+    }
   }
 
   return {
@@ -385,6 +399,7 @@ function scanStableStreamingMarkdown(
     result: {
       boundary,
       tailRepairStart: openFence || mathCloser ? null : Math.max(boundary, lastLiteralEnd),
+      continuedOpenFence,
     },
   };
 }
