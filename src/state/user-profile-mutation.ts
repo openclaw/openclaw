@@ -24,6 +24,7 @@ export type UserProfileMutationPublication = {
   before: Array<[string, ProfileDisplayRow | undefined]>;
   after: Array<[string, ProfileDisplayRow | undefined]>;
   emailBindings: UserProfileEmailBindingChange[];
+  modelAccountLinks?: string[];
   githubConnections?: UserGitHubConnectionCommit;
 };
 export type UserProfileMutationContext = {
@@ -31,6 +32,7 @@ export type UserProfileMutationContext = {
   before(db: EngineConnection, ...profileIds: string[]): void;
   authority(...profileIds: string[]): void;
   identity(...profileIds: string[]): void;
+  modelAccountLinks(profileId: string): void;
   publish(...profileIds: string[]): void;
   publishGitHubConnections?(receipt: UserGitHubConnectionCommit): void;
 };

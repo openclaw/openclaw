@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type {
   GatewaySessionRow,
   ModelAuthStatusResult,
@@ -297,6 +297,13 @@ describe("retained input navigation", () => {
     expect(historyState.chatMessages).toEqual([]);
   });
 
+  it("keeps the queue's announcement region ready before the first message waits", () => {
+    const container = renderChatView({ messages: [], queue: [] });
+    const region = container.querySelector('.chat-queue-live[aria-live="polite"]');
+    expect(region).not.toBeNull();
+    expect(region?.childElementCount).toBe(0);
+  });
+
   it("hides the retained queue copy represented by pending custody without hiding an identical new send", async () => {
     const historyState = makeChatHost({ currentSessionId: "retained-input-session" });
     const message = {
@@ -343,6 +350,7 @@ describe("retained input navigation", () => {
       "before",
       "new",
     ]);
+    expect(rows[0]?.closest('[aria-live="polite"]')?.classList).toContain("chat-queue-live");
     const grips = [...container.querySelectorAll<HTMLButtonElement>(".chat-queue__grip")];
     expect(grips).toHaveLength(2);
     expect(grips.every((grip) => grip.disabled)).toBe(true);
@@ -2559,7 +2567,7 @@ describe("chat transcript rendering", () => {
     // 47. A 498-char filename stays pending (no 2-char fragment) when a 491-char failure + "Done."
     // leaves only 2 chars, and announces in full once the failure clears.
     const long498Name = `${"q".repeat(494)}.pdf`;
-    const failure491Label = `${"x".repeat(491 - failureSuffix.length)}`;
+    const failure491Label = "x".repeat(491 - failureSuffix.length);
     render([
       earlier,
       {
@@ -7038,84 +7046,107 @@ describe("chat transcript rendering", () => {
     };
   };
 
-  it("keeps restored workspace previews beyond 64 newer saved messages quiet when resolved later", async () => {
-    const {
-      makeIsolatedChatProps,
-      renderChatPropsInto,
-      loadAssistantAttachmentAvailability,
-      resolveAssistantAttachmentAvailability,
-    } = await loadPreviewTestHelpers();
-    let resolveOldRestoredFetch: ((response: Response) => void) | undefined;
-    const oldRestoredImage = "/workspace/.openclaw/tmp/proof/old-restored-project.png";
-    const oldRestoredFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolveOldRestoredFetch = resolve;
-        }),
-    );
-    try {
-      const oldRestoredHost = createComposerContainer();
-      const oldRestoredTranscript = createTestTranscript();
-      const earlierMsg = {
-        id: "old-restored-earlier",
-        __openclaw: { id: "old-restored-earlier" },
-        role: "assistant",
-        stopReason: "stop",
-        content: [{ type: "text", text: "Earlier saved message." }],
-      };
-      const oldRestoredMsg = {
-        id: "chat-old-restored-preview",
-        __openclaw: { id: "chat-old-restored-preview" },
-        model: "gateway-injected",
-        role: "assistant",
-        stopReason: "stop",
-        content: [{ type: "text", text: `Earlier chart.\nMEDIA:${oldRestoredImage}` }],
-      };
-      const newerSaved = Array.from({ length: 66 }, (_, index) => ({
-        id: `old-restored-newer-${index}`,
-        __openclaw: { id: `old-restored-newer-${index}` },
-        role: "assistant",
-        stopReason: "stop",
-        content: [{ type: "text", text: `Saved reply ${index}.` }],
-      }));
-      const initialSaved = [earlierMsg, oldRestoredMsg, ...newerSaved];
-      const oldRestoredProps = makeIsolatedChatProps({
-        sessionKey: "agent:main:old-restored-preview",
-        selectedSession: undefined,
-        transcript: oldRestoredTranscript,
-        messages: initialSaved,
-        toolMessages: [],
-        queue: [],
-        streamSegments: [],
-      });
-      renderChatPropsInto(oldRestoredHost, oldRestoredProps);
-      await waitForElement(oldRestoredHost, ".chat-virtual-row");
-      const oldRestoredRegion = expectDefined(
-        oldRestoredHost.querySelector(".chat-transcript-announcement"),
-        "old restored preview live region",
+  it.each([false, true])(
+    "keeps restored workspace previews beyond 64 newer saved messages quiet (repeated last ID: %s)",
+    async (repeated) => {
+      const {
+        makeIsolatedChatProps,
+        renderChatPropsInto,
+        loadAssistantAttachmentAvailability,
+        resolveAssistantAttachmentAvailability,
+      } = await loadPreviewTestHelpers();
+      let resolveOldRestoredFetch: ((response: Response) => void) | undefined;
+      const oldRestoredImage = `/workspace/.openclaw/tmp/proof/old-restored-project-${repeated}.png`;
+      const oldRestoredFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveOldRestoredFetch = resolve;
+          }),
       );
-      expect(oldRestoredRegion.textContent).toBe("");
+      try {
+        const oldRestoredHost = createComposerContainer();
+        const oldRestoredTranscript = createTestTranscript();
+        const earlierMsg = {
+          id: "old-restored-earlier",
+          __openclaw: { id: "old-restored-earlier" },
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "Earlier saved message." }],
+        };
+        const oldRestoredMsg = {
+          id: "chat-old-restored-preview",
+          __openclaw: { id: "chat-old-restored-preview" },
+          model: "gateway-injected",
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: `Earlier chart.\nMEDIA:${oldRestoredImage}` }],
+        };
+        const newerSaved = Array.from({ length: 66 }, (_, index) => ({
+          id: `old-restored-newer-${index}`,
+          __openclaw: { id: `old-restored-newer-${index}` },
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: `Saved reply ${index}.` }],
+        }));
+        const initialSaved = [earlierMsg, oldRestoredMsg, ...newerSaved];
+        if (repeated) {
+          initialSaved.push({
+            ...earlierMsg,
+            content: [{ type: "text", text: "Last saved reply." }],
+          });
+        }
+        const [messages, setMessages] = createSignal<unknown[]>(initialSaved);
+        const oldRestoredProps = makeIsolatedChatProps({
+          sessionKey: "agent:main:old-restored-preview",
+          selectedSession: undefined,
+          transcript: oldRestoredTranscript,
+          messages: initialSaved,
+          toolMessages: [],
+          queue: [],
+          streamSegments: [],
+        });
+        Object.defineProperty(oldRestoredProps, "messages", {
+          configurable: true,
+          enumerable: true,
+          get: () => messages(),
+        });
+        renderChatPropsInto(oldRestoredHost, oldRestoredProps);
+        await waitForElement(oldRestoredHost, ".chat-virtual-row");
+        const oldRestoredRegion = expectDefined(
+          oldRestoredHost.querySelector(".chat-transcript-announcement"),
+          "old restored preview live region",
+        );
+        expect(oldRestoredRegion.textContent).toBe("");
 
-      const oldRestoredOpts = {
-        sessionKey: "agent:main:old-restored-preview",
-        agentId: "main",
-        messageId: "chat-old-restored-preview",
-      };
-      resolveAssistantAttachmentAvailability(oldRestoredImage, oldRestoredOpts);
-      resolveOldRestoredFetch?.(
-        new Response(JSON.stringify({ available: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
-      await loadAssistantAttachmentAvailability(oldRestoredImage, oldRestoredOpts);
-      flush();
-      expect(oldRestoredRegion.textContent).toBe("");
-      oldRestoredHost.remove();
-    } finally {
-      oldRestoredFetchSpy.mockRestore();
-    }
-  });
+        const oldRestoredOpts = {
+          sessionKey: "agent:main:old-restored-preview",
+          agentId: "main",
+          messageId: "chat-old-restored-preview",
+        };
+        resolveAssistantAttachmentAvailability(oldRestoredImage, oldRestoredOpts);
+        resolveOldRestoredFetch?.(
+          new Response(JSON.stringify({ available: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+        expect(
+          await loadAssistantAttachmentAvailability(oldRestoredImage, oldRestoredOpts),
+        ).toMatchObject({ status: "available" });
+        flush();
+        expect(oldRestoredRegion.textContent).toBe("");
+        setMessages([
+          ...initialSaved,
+          { ...earlierMsg, content: [{ type: "text", text: "Fresh live reply." }] },
+        ]);
+        flush();
+        expect(oldRestoredRegion.textContent).toBe("Fresh live reply.");
+        oldRestoredHost.remove();
+      } finally {
+        oldRestoredFetchSpy.mockRestore();
+      }
+    },
+  );
 
   it("preserves same-ID workspace previews added before Find opens", async () => {
     const {
@@ -9131,82 +9162,92 @@ describe("chat transcript rendering", () => {
     }
   });
 
-  it("announces a late in-place delivery on an older repeated-ID row after its caption finished with no pending cues", async () => {
-    const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
-    const host = createComposerContainer();
-    const transcript = createTestTranscript();
-    const savedBase = {
-      id: "repeated-id-late-delivery",
-      __openclaw: { id: "repeated-id-late-delivery" },
-      role: "assistant",
-      stopReason: "stop",
-      content: [{ type: "text", text: "Saved baseline." }],
-    };
-    const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
-    const props = makeIsolatedChatProps({
-      sessionKey: "agent:main:repeated-id-late-delivery",
-      selectedSession: undefined,
-      transcript,
-      messages: [savedBase],
-      toolMessages: [],
-      queue: [],
-      streamSegments: [],
-    });
-    Object.defineProperties(props, {
-      messages: { enumerable: true, configurable: true, get: () => messages() },
-    });
-    renderChatPropsInto(host, props);
-    await waitForElement(host, ".chat-virtual-row");
-    const region = expectDefined(
-      host.querySelector(".chat-transcript-announcement"),
-      "repeated-id late delivery live region",
-    );
-    expect(region.textContent).toBe("");
+  it.each(["First repeated reply.", "First repeated reply, revised."])(
+    "announces only the new file on an older repeated-ID row with caption %s",
+    async (caption) => {
+      const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
+      const host = createComposerContainer();
+      const transcript = createTestTranscript();
+      const savedBase = {
+        id: "repeated-id-late-delivery",
+        __openclaw: { id: "repeated-id-late-delivery" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Saved baseline." }],
+      };
+      const [messages, setMessages] = createSignal<unknown[]>([savedBase]);
+      const props = makeIsolatedChatProps({
+        sessionKey: "agent:main:repeated-id-late-delivery",
+        selectedSession: undefined,
+        transcript,
+        messages: [savedBase],
+        toolMessages: [],
+        queue: [],
+        streamSegments: [],
+      });
+      Object.defineProperties(props, {
+        messages: { enumerable: true, configurable: true, get: () => messages() },
+      });
+      renderChatPropsInto(host, props);
+      await waitForElement(host, ".chat-virtual-row");
+      const region = expectDefined(
+        host.querySelector(".chat-transcript-announcement"),
+        "repeated-id late delivery live region",
+      );
+      expect(region.textContent).toBe("");
 
-    // 1) Repeated-ID older row announces its caption with no pending cues.
-    const olderRepeated = {
-      id: "repeated-id-late-delivery",
-      __openclaw: { id: "repeated-id-late-delivery" },
-      role: "assistant",
-      stopReason: "stop",
-      content: [{ type: "text", text: "First repeated reply." }],
-    };
-    setMessages([savedBase, olderRepeated]);
-    flush();
-    expect(region.textContent).toBe("First repeated reply.");
+      // 1) Repeated-ID older row announces its caption with no pending cues.
+      const olderRepeated = {
+        id: "repeated-id-late-delivery",
+        __openclaw: { id: "repeated-id-late-delivery" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "First repeated reply." }],
+      };
+      setMessages([savedBase, olderRepeated]);
+      flush();
+      expect(region.textContent).toBe("First repeated reply.");
 
-    // 2) Append a newer reply.
-    const newerReply = {
-      id: "repeated-id-late-delivery-newer",
-      __openclaw: { id: "repeated-id-late-delivery-newer" },
-      role: "assistant",
-      stopReason: "stop",
-      content: [{ type: "text", text: "Second reply." }],
-    };
-    setMessages([savedBase, olderRepeated, newerReply]);
-    flush();
-    expect(region.textContent).toBe("Second reply.");
+      // 2) Append a newer reply.
+      const newerReply = {
+        id: "repeated-id-late-delivery-newer",
+        __openclaw: { id: "repeated-id-late-delivery-newer" },
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Second reply." }],
+      };
+      setMessages([savedBase, olderRepeated, newerReply]);
+      flush();
+      expect(region.textContent).toBe("Second reply.");
 
-    // 3) Deliver summary.pdf in place on the older repeated-ID row -> announces summary.pdf.
-    const olderRepeatedWithPdf = {
-      ...olderRepeated,
-      content: [
-        { type: "text", text: "First repeated reply." },
-        {
-          type: "attachment",
-          attachment: {
-            kind: "document",
-            label: "summary.pdf",
-            url: "/api/chat/media/outgoing/agent%3Amain%3Arepeated-id-late-delivery/s-1/full",
+      // 3) Deliver summary.pdf in place on the older repeated-ID row -> announces summary.pdf.
+      const olderRepeatedWithPdf = {
+        ...olderRepeated,
+        content: [
+          { type: "text", text: caption },
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: "summary.pdf",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Arepeated-id-late-delivery/s-1/full",
+            },
           },
-        },
-      ],
-    };
-    setMessages([savedBase, olderRepeatedWithPdf, newerReply]);
-    flush();
-    expect(region.textContent).toBe("summary.pdf");
-    host.remove();
-  });
+        ],
+      };
+      setMessages([savedBase, olderRepeatedWithPdf, newerReply]);
+      flush();
+      expect(region.textContent).toBe("summary.pdf");
+      setMessages([
+        savedBase,
+        { ...olderRepeatedWithPdf },
+        { ...newerReply, content: [{ type: "text", text: "Another edit." }] },
+      ]);
+      flush();
+      expect(region.textContent).not.toContain("First repeated reply");
+      host.remove();
+    },
+  );
 
   it("announces a late delivery on a repeated-ID provisional row when replacing its MEDIA directive changes its text digest", async () => {
     const { makeIsolatedChatProps, renderChatPropsInto } = await loadPreviewTestHelpers();
@@ -11842,6 +11883,8 @@ describe("chat model controls", () => {
   );
 
   it("keeps the newest speed selection when an older patch fails late", async () => {
+    const firstSent = createDeferred<boolean>();
+    const secondSent = createDeferred<boolean>();
     const pendingPatches: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
     const operations: Promise<boolean>[] = [];
     let canonical: GatewaySessionRow = {
@@ -11891,6 +11934,7 @@ describe("chat model controls", () => {
               },
               reject,
             });
+            (pendingPatches.length === 1 ? firstSent : secondSent).resolve(fastMode);
           });
         },
       },
@@ -11912,13 +11956,20 @@ describe("chat model controls", () => {
 
     const first = switchChatSetting(host, { kind: "fastMode", value: "on" });
     operations.push(first);
-    await waitForFast(() => expect(pendingPatches).toHaveLength(1));
+    // The first write can load the mutation runtime. Wait for dispatch before racing it.
+    await expect(
+      awaitGateBeforeSettlement(firstSent.promise, first, "Speed on skipped sessions.patch"),
+    ).resolves.toBe(true);
+    expect(pendingPatches).toHaveLength(1);
     const second = switchChatSetting(host, { kind: "fastMode", value: "off" });
     operations.push(second);
 
     pendingPatches[0]?.reject(new Error("boom"));
     await expect(first).resolves.toBe(false);
-    await waitForFast(() => expect(pendingPatches).toHaveLength(2));
+    await expect(
+      awaitGateBeforeSettlement(secondSent.promise, second, "Speed off skipped sessions.patch"),
+    ).resolves.toBe(false);
+    expect(pendingPatches).toHaveLength(2);
     pendingPatches[1]?.resolve();
     await expect(second).resolves.toBe(true);
 

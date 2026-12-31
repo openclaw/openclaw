@@ -27,6 +27,26 @@ import { saveCronStoreInDatabase } from "./save.kernel.js";
 import type { CronSchedulerOperations, CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 import { runCronSchedulerInWorker, stopCronSchedulerInWorker } from "./scheduler-actor.worker.js";
 
+const maintenanceFailure = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("../../state/openclaw-state-db.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/openclaw-state-db.js")>();
+  const writeTransactionWithMaintenanceFailure: typeof actual.runOpenClawStateWriteTransaction = (
+    operation,
+    options,
+    transactionOptions,
+  ) => {
+    if (
+      maintenanceFailure.enabled &&
+      transactionOptions?.operationLabel === "cron.schedule-unowned"
+    ) {
+      throw new Error("database is locked");
+    }
+    return actual.runOpenClawStateWriteTransaction(operation, options, transactionOptions);
+  };
+  return { ...actual, runOpenClawStateWriteTransaction: writeTransactionWithMaintenanceFailure };
+});
+
 const now = Date.parse("2026-10-11T12:00:00.000Z");
 const minute = 60_000;
 const snapshot: CronSchedulerSnapshot = {
@@ -692,6 +712,19 @@ it("defers missed isolated and main-session work for two minutes without blockin
   expect(jobIds(scheduler.tick(now + 125_000, 125_000).accepted)).toEqual(["main-session"]);
 });
 
+it("runs late-wake overflow after its stagger while an immediate agent turn is still running", () => {
+  const scheduler = storedScheduler("late-wake-agent-overflow", [
+    job("agent", now - 2 * minute, {
+      payload: { kind: "agentTurn", message: "synthetic long wake" },
+    }),
+    job("watch", now - minute),
+  ]);
+  expect(scheduler.start(now - 3 * minute, immediate(1)).accepted).toEqual([]);
+  expect(jobIds(scheduler.tick(now, 3 * minute).accepted)).toEqual(["agent"]);
+  expect(scheduler.job("watch").state.nextRunAtMs).toBe(now + 5_000);
+  expect(jobIds(scheduler.tick(now + 5_000, 3 * minute + 5_000).accepted)).toEqual(["watch"]);
+});
+
 it("retains a persisted paced occurrence across actor and database restart", async () => {
   const pacedAtMs = now + 30 * minute;
   const scheduler = singleJobScheduler("paced", pacedAtMs, {
@@ -987,4 +1020,56 @@ it("backs off one deferred occurrence through restart and runs it once when admi
   expect(scheduler.job("waiting").state.lastRunStatus).toBe("ok");
   expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
   expect(scheduler.receipts()).toHaveLength(1);
+});
+
+it("keeps committed launches when post-claim timer maintenance fails", () => {
+  const scheduler = storedScheduler("maintenance-failure", [
+    job("due", now),
+    job("repair", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+      state: {},
+    }),
+  ]);
+  maintenanceFailure.enabled = true;
+  let started: ReturnType<typeof scheduler.start>;
+  try {
+    started = scheduler.start(now);
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(jobIds(started.launches)).toEqual(["due"]);
+  expect(scheduler.job("due").state.runningAtMs).toBe(now);
+  expect(scheduler.receipts().map((receipt) => receipt.job_id)).toEqual(["due"]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  expect(started.logs).toContainEqual({
+    level: "warn",
+    fields: { err: "Error: database is locked" },
+    message: "cron timer maintenance failed after claims committed; retrying on a later tick",
+  });
+  const ticked = scheduler.tick(now + minute, minute);
+  expect(jobIds(ticked.launches)).toEqual([]);
+  expect(scheduler.receipts()).toHaveLength(1);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
+});
+
+it("still rejects maintenance failures when no launches were committed", () => {
+  const repair = job("repair", now, {
+    schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+    state: {},
+  });
+  const scheduler = storedScheduler("maintenance-only-failure", [repair]);
+  expect(jobIds(scheduler.start(now).launches)).toEqual([]);
+  scheduler.save([repair]);
+  maintenanceFailure.enabled = true;
+  try {
+    expect(() => scheduler.tick(now + minute, minute)).toThrow("database is locked");
+    expect(() => scheduler.refresh()).toThrow("database is locked");
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(scheduler.receipts()).toHaveLength(0);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  const recovered = scheduler.tick(now + 2 * minute, 2 * minute);
+  expect(jobIds(recovered.launches)).toEqual([]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
 });

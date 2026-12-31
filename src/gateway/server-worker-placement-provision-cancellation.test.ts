@@ -30,6 +30,7 @@ import {
   setupSessionFixture,
 } from "./server-worker-placement-provision-cancellation.test-support.js";
 import {
+  PLACEMENT_CREATED_AT_MS,
   REQUEST as FIXTURE_REQUEST,
   seedActivePlacement,
 } from "./worker-environments/placement-dispatch-test-fixtures.js";
@@ -495,7 +496,10 @@ describe("dispatch Stop before provider allocation", () => {
         }),
       );
       workspace.preflight.mockResolvedValue(undefined);
-      const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
+      const placements = createWorkerSessionPlacementStore({
+        database: support.testState.stateDb,
+        now: () => PLACEMENT_CREATED_AT_MS,
+      });
       const harness = await createHarness(support.testState.stateDb, placements);
       const environments = {
         ...support.createService(support.createProvider()),

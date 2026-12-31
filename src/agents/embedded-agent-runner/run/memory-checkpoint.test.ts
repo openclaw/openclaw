@@ -53,6 +53,29 @@ describe("buildAttemptMemoryCheckpoint", () => {
     });
   });
 
+  it("hands over the speed of the turn, or of the answer before a model switch", async () => {
+    const hook = vi.fn(async () => "flushed");
+    const checkpoint = buildAttemptMemoryCheckpoint(
+      {
+        beforeRecoveryCompaction: hook,
+        sessionId: "session-1",
+        provider: "openai",
+        modelId: "gpt-5.6-luna",
+      },
+      5,
+      undefined,
+      () => false,
+    );
+    await checkpoint?.();
+    await checkpoint?.({ provider: "openai", model: "gpt-5.6", fastMode: "ultrafast" });
+    await checkpoint?.({ provider: "openai", model: "gpt-5.6" });
+    expect(hook.mock.calls).toMatchObject([
+      [{ servedSpeed: { provider: "openai", model: "gpt-5.6-luna", fastMode: false } }],
+      [{ servedSpeed: { provider: "openai", model: "gpt-5.6", fastMode: "ultrafast" } }],
+      [{ servedSpeed: { provider: "openai", model: "gpt-5.6" } }],
+    ]);
+  });
+
   it("combines the turn and attempt signals so either one cancels the flush", () => {
     const turn = new AbortController();
     const attempt = new AbortController();

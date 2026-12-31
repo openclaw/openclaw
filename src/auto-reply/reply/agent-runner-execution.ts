@@ -21,6 +21,7 @@ import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
+import { suspendSession } from "../../agents/session-suspension.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -42,6 +43,7 @@ import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
+  readHiddenWakeSource,
 } from "../../sessions/input-provenance.js";
 import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
@@ -191,12 +193,15 @@ async function executeAgentTurnInternalLoop(
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      privateParentCompletion:
+        params.followupRun.run.internalEventExecution?.privateParentCompletion,
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
       sessionEventRequesterOrigin: params.followupRun.run.internalEventExecution?.requesterOrigin,
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
       resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
+      wakeSource: readHiddenWakeSource(params.followupRun.run.inputProvenance),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -422,6 +427,7 @@ async function executeAgentTurnInternalLoop(
 
   let subagentContinuationPrepared = false;
   while (true) {
+    fallbackCycleState.cliSlotSuspension = undefined;
     try {
       await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
@@ -489,6 +495,9 @@ async function executeAgentTurnInternalLoop(
       });
       if (action.kind !== "retry") {
         cycle = action;
+        if (action.kind === "final" && fallbackCycleState.cliSlotSuspension) {
+          void suspendSession(fallbackCycleState.cliSlotSuspension);
+        }
       } else {
         if (action.liveModelSwitchError) {
           for (const run of new Set([params.followupRun.run, runnableRun, effectiveRun])) {
@@ -580,21 +589,27 @@ async function executeAgentTurnInternalLoop(
   }
   const groupChat = isNonDirectConversationContext(params.sessionCtx);
   const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
-  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
-    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null, code?: string) =>
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, code, groupChat) : copy;
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
-      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+      const metadata = getReplyPayloadMetadata(payload);
+      if (metadata?.providerNoticeSentence) {
+        continue;
+      }
+      const failure = metadata?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
       if (payload.isError && copy && (failure || copy !== payload.text)) {
-        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason, failure?.code);
       }
     }
   }
-  const hasNonErrorContent = runResult.payloads?.some(
-    (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
+  const hasPreservedContent = runResult.payloads?.some((payload) =>
+    payload.isError
+      ? getReplyPayloadMetadata(payload)?.providerNoticeSentence
+      : !payload.isReasoning && hasOutboundReplyContent(payload, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasPreservedContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

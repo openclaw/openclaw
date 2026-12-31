@@ -115,7 +115,7 @@ export type TranscriptAnnouncement = {
   mediaOptions?: AnnouncementMediaAvailabilityOptions;
   availabilitySettlement?: LocalAttachmentSettlementSnapshot;
   sideChat?: boolean;
-  resolveProjectedMessage?: (partKey: string) => unknown | undefined;
+  resolveProjectedMessage?: (partKey: string) => unknown;
 };
 
 type ChatRenderItem = SystemEventRenderItem;
@@ -935,7 +935,7 @@ function collectRunProgressAttachments(
 export function findProjectedMessageByKey(
   items: readonly ChatRenderItem[],
   partKey: string,
-): unknown | undefined {
+): unknown {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
     if (!item) {
@@ -1300,10 +1300,6 @@ function receiptKeyForPart(part: AnnouncementPart): string {
   return part.key;
 }
 
-function sourceIndexByKey(messages: readonly unknown[], sourceKey: string): number {
-  return messages.findIndex((message) => transcriptMessageSourceKey(message) === sourceKey);
-}
-
 type PendingPartDelta = {
   part: AnnouncementPart;
   isPrimary: boolean;
@@ -1319,7 +1315,12 @@ type PendingPartDelta = {
 export class TranscriptAnnouncementState {
   private initialized = false;
   private replyReceipts = new Map<string, ReplyReceipt>();
-  private savedHistoryTailKey: string | null = null;
+  private savedHistoryTail: {
+    message: unknown;
+    rowKey: string;
+    sourceKey: string | null;
+    occurrence: number;
+  } | null = null;
   private savedHistoryBaselineEstablished = false;
   private deferredHistoryBaselines = new Map<string, unknown>();
   private seenAssistantMessages = new Map<string, unknown>();
@@ -1335,6 +1336,32 @@ export class TranscriptAnnouncementState {
   private lastMessage: unknown;
   current: { text: string } | null = null;
 
+  private savedHistoryBoundary(
+    messages: readonly unknown[],
+    identities?: readonly ResolvedMessageRowIdentity[],
+  ): number {
+    const tail = this.savedHistoryTail;
+    if (!tail) {
+      return -1;
+    }
+    const retained = messages.indexOf(tail.message);
+    if (retained >= 0) {
+      return retained;
+    }
+    const rows = identities ?? resolveMessageRowIdentities(messages);
+    let occurrence = 0;
+    let fallback = -1;
+    for (const [index, row] of rows.entries()) {
+      if (row.rowKey === tail.rowKey) {
+        return index;
+      }
+      if (tail.sourceKey && row.sourceKey === tail.sourceKey && ++occurrence === tail.occurrence) {
+        fallback = index;
+      }
+    }
+    return fallback;
+  }
+
   private seedSavedHistoryBaselines(messages: readonly unknown[]): void {
     this.deferredHistoryBaselines.clear();
     this.seenAssistantMessages.clear();
@@ -1343,11 +1370,20 @@ export class TranscriptAnnouncementState {
     this.pendingLocalEarlierRowKeys.clear();
     this.lastBaselineMessages = messages;
     this.lastBaselineMessagesLength = messages.length;
-    const tail = messages.at(-1);
-    this.savedHistoryTailKey = tail ? transcriptMessageSourceKey(tail) : null;
     this.savedHistoryBaselineEstablished = true;
     const start = Math.max(0, messages.length - MAX_TRACKED_REPLY_RECEIPTS);
     const identities = resolveMessageRowIdentities(messages);
+    const tail = identities.at(-1);
+    this.savedHistoryTail = tail
+      ? {
+          message: messages.at(-1),
+          rowKey: tail.rowKey,
+          sourceKey: tail.sourceKey,
+          occurrence: tail.isUniqueSource
+            ? 1
+            : identities.filter((row) => row.sourceKey === tail.sourceKey).length,
+        }
+      : null;
     for (let i = start; i < messages.length; i += 1) {
       const message = messages[i];
       if (asOptionalRecord(message)?.role !== "assistant") {
@@ -1430,7 +1466,7 @@ export class TranscriptAnnouncementState {
     >();
     const previousMessages = !isTargetedOnly ? options?.previousMessages : undefined;
     let prevIdentities: ResolvedMessageRowIdentity[] | null = null;
-    let prevByRowKey: Map<string, unknown | null> | null = null;
+    let prevByRowKey: Map<string, unknown> | null = null;
     const ensurePrevIdentities = (): ResolvedMessageRowIdentity[] | null => {
       if (!previousMessages) {
         return null;
@@ -1462,13 +1498,30 @@ export class TranscriptAnnouncementState {
       ) {
         return undefined;
       }
+      const previousPosition = nativeHistoryMessagePosition(prevMsg);
+      const currentPosition = nativeHistoryMessagePosition(message);
+      if (
+        previousPosition &&
+        currentPosition &&
+        (previousPosition.source !== currentPosition.source ||
+          previousPosition.rawSeq !== currentPosition.rawSeq)
+      ) {
+        return undefined;
+      }
       const prevHadDirective = projectStableMessageMedia(prevMsg).hasUnsettledDirective;
       const prevProse = assistantEarlierRowAnnouncement(prevMsg, mediaOptions)?.prose ?? "";
       const currProse = assistantEarlierRowAnnouncement(message, mediaOptions)?.prose ?? "";
-      if (!prevHadDirective && prevProse && currProse && prevProse !== currProse) {
-        return undefined;
-      }
       let sharesAttachmentLineage = false;
+      if (!prevHadDirective && identity.sourceKey && prevProse && prevProse !== currProse) {
+        const previous = assistantMessageMediaAnnouncements(prevMsg, mediaOptions);
+        const current = assistantMessageMediaAnnouncements(message, mediaOptions);
+        sharesAttachmentLineage =
+          newlyDeliveredAttachments(deliveredKeys(previous.delivered), current.delivered).length >
+            0 ||
+          newlyAddedFailures({ failures: failureKeys(previous.failures) }, current.failures)
+            .length > 0 ||
+          subtractKeyMultiset(localCandidateKeys(message), localCandidateKeys(prevMsg)).length > 0;
+      }
       if (!prevHadDirective && !prevProse && currProse) {
         const prevMedia = assistantMessageMediaAnnouncements(prevMsg, mediaOptions);
         const currMedia = assistantMessageMediaAnnouncements(message, mediaOptions);
@@ -1494,7 +1547,7 @@ export class TranscriptAnnouncementState {
       index: number,
       identity: ResolvedMessageRowIdentity,
       message: unknown,
-    ): unknown | undefined => {
+    ): unknown => {
       if (!previousMessages) {
         return undefined;
       }
@@ -1599,8 +1652,7 @@ export class TranscriptAnnouncementState {
       }
     }
     const presentPendingPartKeys = new Set<string>();
-    const savedHistoryBoundary =
-      this.savedHistoryTailKey !== null ? sourceIndexByKey(messages, this.savedHistoryTailKey) : -1;
+    const savedHistoryBoundary = this.savedHistoryBoundary(messages, identities);
     const coveredPartKeys = options?.coveredPartKeys;
     for (const i of candidateIndices) {
       const message = messages[i];
@@ -1907,15 +1959,12 @@ export class TranscriptAnnouncementState {
     if (messagesChanged) {
       this.lastBaselineMessages = messages;
       this.lastBaselineMessagesLength = messages.length;
-      if (
-        this.savedHistoryTailKey !== null &&
-        sourceIndexByKey(messages, this.savedHistoryTailKey) < 0
-      ) {
+      if (this.savedHistoryTail !== null && this.savedHistoryBoundary(messages) < 0) {
         this.deferredHistoryBaselines.clear();
         this.seenAssistantMessages.clear();
         this.pendingEarlierRowKeys.clear();
         this.pendingLocalEarlierRowKeys.clear();
-        this.savedHistoryTailKey = null;
+        this.savedHistoryTail = null;
         this.savedHistoryBaselineEstablished = false;
       }
     }
@@ -2252,8 +2301,8 @@ export class TranscriptAnnouncementState {
             };
           }
           this.recordReceipt(receiptKey, previous);
-        } else if (this.savedHistoryTailKey !== null) {
-          const boundary = sourceIndexByKey(messages, this.savedHistoryTailKey);
+        } else if (this.savedHistoryTail !== null) {
+          const boundary = this.savedHistoryBoundary(messages);
           const position = boundary >= 0 ? sourceIndex(messages, part.source) : -1;
           if (position >= 0 && position <= boundary) {
             previous = {

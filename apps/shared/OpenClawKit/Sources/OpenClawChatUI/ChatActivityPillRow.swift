@@ -42,14 +42,14 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
         let isRestoredDraft = self.status?.id == OpenClawChatStatus.restoredDraftID
         let hasActivities = self.viewModel.replyTarget != nil || !self.pills.isEmpty
         VStack(alignment: .leading, spacing: ChatActivityPillMetrics.spacing) {
-            if !isRestoredDraft || hasActivities {
-                self.scrollingPills(status: isRestoredDraft ? nil : self.status)
-            }
             if isRestoredDraft, let status = self.status {
                 ChatStatusStripFace(status: status, hasActivityRow: hasActivities)
                     .frame(width: self.column.columnWidth)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .clipped()
+            }
+            if !isRestoredDraft || hasActivities {
+                self.scrollingPills(status: isRestoredDraft ? nil : self.status)
             }
         }
         .fixedSize(horizontal: false, vertical: isRestoredDraft && hasActivities)

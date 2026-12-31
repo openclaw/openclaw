@@ -52,7 +52,7 @@ Connects to a remote server with HTTP Server-Sent Events. This is the default fo
 | `clientCert`, `clientKey`   | Certificate and key paths for mutual TLS.                                                   |
 | `supportsParallelToolCalls` | The server can handle several tool calls at once.                                           |
 
-For [trace propagation from the built-in agent](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls), set `mcp.traceparentOrigins` in the Gateway config, not in the server record.
+For [trace propagation from the built-in agent](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls), set `mcp.traceparentOrigins` for HTTP trace IDs only or `mcp.traceContextTargets` for full HTTP or stdio trace context in the Gateway config, not in the server record.
 
 Do not write tokens directly in the config. Use `${MCP_TOKEN}` and set the
 environment variable. `openclaw mcp doctor` warns about literal secrets in `headers`
@@ -98,7 +98,7 @@ A server that uses MCP `2026-07-28` can answer a tool call with a job instead of
 - When the job ends, the agent replies with the outcome, unless you stopped it. OpenClaw treats the result as outside content, like any other MCP result.
 - A [Code Mode](/tools/code-mode) script that starts such a job stops with an error instead of getting a result. The result still arrives in the chat, where the agent can carry on with it.
 - Stopping the request in the chat, or stopping the job under **Processes**, asks the server to cancel it. If the server does not confirm that the job stopped, OpenClaw says that it could not confirm it.
-- If you stop a job under **Processes** and the server reports that it had already finished, it shows as completed and its result stays in the process log. The agent does not reply to it.
+- If you press **Stop** too late, the MCP server may report that the job already succeeded or failed. If you still have access, **Processes** shows **Completed** or **Failed** and the process log keeps the result or error. The agent doesn’t reply.
 - If the Gateway restarts or you change that server's settings, OpenClaw loses track of the job and says so in the chat. The server may still finish it, but the result does not arrive.
 - If the job asks for input, OpenClaw cancels it.
 

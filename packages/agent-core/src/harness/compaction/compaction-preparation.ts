@@ -493,7 +493,9 @@ function prepareCompactionSource<
   );
   const keepRecentTokens = Math.min(
     Number.MAX_SAFE_INTEGER,
-    settings.keepRecentTokens / triggerUnitScale + resetPreludeTokens,
+    settings.keepRecentTokens === 0 && constraints?.budget
+      ? 0
+      : settings.keepRecentTokens / triggerUnitScale + resetPreludeTokens,
   );
 
   const cutPoint = source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);

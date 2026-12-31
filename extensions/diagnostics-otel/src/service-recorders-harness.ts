@@ -54,7 +54,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       ...attrs,
       ...cronJobSpanAttributes(privateData.cronJob),
     };
-    runtime.addRunAttrs(spanAttrs, evt);
+    runtime.addHarnessRunAttrs(spanAttrs, evt, metadata);
     if (evt.type === "harness.run.completed") {
       if (evt.resultClassification) {
         spanAttrs["openclaw.harness.result_classification"] = normalizeDiagnosticValue(
@@ -97,7 +97,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (evt.type === "harness.run.error" || evt.outcome === "error") {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError ?? errorType });
     }
-    runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
+    runtime.completeTurnSpan(trustedTrace, span, evt.ts);
   }
 
   return {
@@ -130,7 +130,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         ...harnessRunMetricAttrs(evt),
         ...cronJobSpanAttributes(privateData.cronJob),
       };
-      runtime.addRunAttrs(spanAttrs, evt);
+      runtime.addHarnessRunAttrs(spanAttrs, evt, metadata);
       if (runtime.captureContent) {
         assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
       }

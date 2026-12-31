@@ -102,6 +102,11 @@ suite.define(() => {
     await dialog
       .getByText("Continuation requested. Waiting for the provider to accept it.")
       .waitFor();
+    const reviewActions = await dialog
+      .locator("openclaw-modal-actions button")
+      .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
+    expect(reviewActions).toHaveLength(4);
+    expect(new Set(reviewActions).size).toBe(1);
     expect(await composer.isDisabled()).toBe(true);
     expect(await gateway.getRequests("chat.send")).toHaveLength(1);
 

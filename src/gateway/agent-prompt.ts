@@ -1,6 +1,12 @@
-import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
+import {
+  resolveFailedAssistantReplay,
+  STREAM_ERROR_FALLBACK_TEXT,
+} from "@openclaw/ai/internal/shared";
+import type { AgentMessage } from "../agents/runtime/index.js";
 import { buildHistoryContext, type HistoryEntry } from "../auto-reply/reply/history.js";
+import { projectRecordedModelPrompt } from "../sessions/user-turn-transcript.message.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 
 export type ConversationEntry = {
   role: "user" | "assistant" | "tool";
@@ -60,4 +66,39 @@ export function buildAgentMessageFromConversationEntries(entries: ConversationEn
     historyText: historyLines.join("\n"),
     currentMessage: `${currentEntry.sender}: ${currentBody}`,
   });
+}
+
+export function resolveContinuedUserMessage(
+  entries: ConversationEntry[],
+  messages: readonly AgentMessage[],
+): string | undefined {
+  const history = messages.filter(
+    (message) =>
+      message.role === "user" || (message.role === "assistant" && message.stopReason !== "toolUse"),
+  );
+  const current = entries.at(-1)?.entry.body;
+  let cursor = history.length;
+  for (let i = entries.length - 2; i >= 0; i--) {
+    const stored = history[--cursor];
+    const previous = stored && projectRecordedModelPrompt(stored);
+    const supplied = entries[i]!;
+    const role = supplied.role === "tool" ? "user" : supplied.role;
+    if (
+      previous?.role !== role ||
+      resolveFailedAssistantReplay(previous, { pairingAware: false }) !== "keep"
+    ) {
+      return undefined;
+    }
+    const text =
+      previous.role === "assistant"
+        ? extractAssistantPhaseText(previous)?.trim()
+        : extractTextFromChatContent(previous.content, { normalizeText: (value) => value.trim() });
+    if (supplied.role === "tool" || text !== supplied.entry.body) {
+      return previous.role === "user" &&
+        text === buildAgentMessageFromConversationEntries(entries.slice(0, i + 1))
+        ? current
+        : undefined;
+    }
+  }
+  return current;
 }

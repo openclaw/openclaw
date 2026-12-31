@@ -20,8 +20,9 @@ continue.
 If the Gateway cannot check that access yet, for example while OpenClaw ID is still connecting,
 the interrupted work stays saved and continues when the check succeeds. Until then, new messages
 from the app return an "unavailable" error; send them again later, or use Stop in the app to end
-the interrupted work. Messages from connected channels, including `/stop`, wait until the check
-succeeds.
+the interrupted work. Stop does not cancel messages that were queued before the restart. They
+still run afterwards, in order. Messages from connected channels, including `/stop`, wait until
+the check succeeds.
 
 ## What survives a restart
 
@@ -83,7 +84,7 @@ message ran. Work from before you first set a token also ends.
 - Stop, archive, and reset work as usual during a resumed turn.
 - If a session cannot resume, it shows a notice. Fix the reported error, then send a new message. Archived and deleted sessions are skipped.
 - Queued messages that cannot run end with `restart-unrecoverable` (sign-in not saved) or `revoked` (access removed).
-- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The agent that sent it gets one note naming the chat the message was for. It reads the note on its next turn and can send the message again if it is still needed. The note is not shown in the chat and does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. A hard crash or uncertain delivery can leave no note. If the sending chat no longer exists, the drop is only in the Gateway log.
+- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The agent that sent it gets one note naming the chat the message was for. It reads the note on its next turn and can send the message again if it is still needed. The note is not shown in the chat and does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. If a restart leaves delivery uncertain, the sending agent gets a note to [check with the recipient before resending](/concepts/session-tool#read-the-result). A hard crash can leave no note. If the sending chat was reset or no longer exists, only the Gateway log records the outcome.
 
 ### Subagents
 

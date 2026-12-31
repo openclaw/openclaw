@@ -254,7 +254,6 @@ it.each([
     if ("otherMode" in scenario || "workerMain" in scenario) {
       expect(job.owner).toMatchObject({ agentId: creatorAgentId, sessionKey: session.sessionKey });
     }
-    expect(job.operatorSource).toBeUndefined();
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {

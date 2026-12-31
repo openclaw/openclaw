@@ -30,6 +30,16 @@ export function hasCompletedPendingFinalDeliveryForRun(
   );
 }
 
+export function isIndependentSessionOwnedByAnotherRun(
+  entry:
+    | Pick<InternalSessionEntry, "createdIndependently" | "lifecycleRunId" | "lastRunId">
+    | undefined,
+  runId: string,
+): boolean {
+  const owner = entry?.lifecycleRunId ?? entry?.lastRunId;
+  return entry?.createdIndependently === true && owner !== undefined && owner !== runId;
+}
+
 export function matchesRestartResumeWriter(
   entry: Pick<
     InternalSessionEntry,
