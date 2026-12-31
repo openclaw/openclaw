@@ -82,7 +82,7 @@ other runtimes that still use the old workspace. Private sandboxes remain eligib
 pruning while the Gateway waits for recovery or active shared work.
 
 Previous shared browsers and Docker sandboxes with no recorded daemon require named recovery,
-even when the Docker connection is unchanged. This includes shared browsers from 2026.12.23 and
+even when the Docker connection is unchanged. This includes shared browsers and
 shared Docker sandboxes created through TCP or SSH. Stop the Gateway, select the original Docker
 connection for each runtime, and verify the daemon's ID with `docker info --format '{{.ID}}'`. The
 recovery notice lists all known runtimes that need this confirmation. For each one, run

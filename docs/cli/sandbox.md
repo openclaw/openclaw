@@ -65,7 +65,7 @@ restore the original connection, or use `recreate --session` with the exact key.
 to `--all`.
 
 The named command requires the original daemon ID for shared Docker or browser registrations without a
-recorded daemon, even when the Docker connection is unchanged. This includes shared browsers from 2026.12.23
+recorded daemon, even when the Docker connection is unchanged. This includes shared browsers
 and shared Docker sandboxes created through TCP or SSH. Select the original Docker connection and verify the daemon's ID with
 `docker info --format '{{.ID}}'`. Save any needed files from the runtime. Pass that ID with
 `--original-docker-daemon` and the runtime name with `--runtime`. Add `--browser` for a browser. OpenClaw checks
