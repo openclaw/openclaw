@@ -161,7 +161,7 @@ internal fun ChatMessageList(
   activeRunCount: Int,
   waitingForApproval: Boolean,
   replyPhase: ChatReplyPhase,
-  messageDelivery: (ChatMessage) -> (@Composable () -> Unit)?,
+  messageDelivery: (ChatMessage) -> ChatMessageDelivery?,
   activeRunId: String?,
   activeRunThinking: Boolean,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -176,8 +176,9 @@ internal fun ChatMessageList(
   showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
-  onRetryOutbox: (String) -> Unit,
+  onRetryOutbox: (id: String, text: String?) -> Unit,
   onDeleteOutbox: (String) -> Unit,
+  onOpenDelivery: (ChatOutboxItem) -> Unit,
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
@@ -460,11 +461,12 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
-                      ChatOutboxBubble(
+                      ChatFailedMessage(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
-                        onRetry = { onRetryOutbox(item.item.id) },
-                        onDelete = { onDeleteOutbox(item.item.id) },
+                        onRetry = { text -> onRetryOutbox(item.item.id, text) },
+                        onDiscard = { onDeleteOutbox(item.item.id) },
+                        onOpenDelivery = { onOpenDelivery(item.item) },
                       )
                     }
 
@@ -473,7 +475,7 @@ internal fun ChatMessageList(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
                         retryEnabled = false,
-                        onRetry = { onRetryOutbox(item.item.id) },
+                        onRetry = { onRetryOutbox(item.item.id, null) },
                         onDelete = { onDeleteOutbox(item.item.id) },
                       )
                     }
