@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -169,6 +171,7 @@ private fun ClawButton(
     enabled = enabled,
     modifier =
       modifier
+        .semantics { role = Role.Button }
         .alpha(if (enabled) 1f else DISABLED_ALPHA)
         .heightIn(min = ClawTheme.spacing.touchTarget)
         .clawFocusRing(interactionSource, shape, if (containerColor.alpha == 1f) contentColor else ClawTheme.colors.accent),
@@ -807,6 +810,8 @@ private fun segmentShape(
   return RoundedCornerShape(topStart = start, topEnd = end, bottomEnd = end, bottomStart = start)
 }
 
+internal val LocalClawFieldOutlined = staticCompositionLocalOf { false }
+
 @Composable
 internal fun ClawTextField(
   value: String,
@@ -819,6 +824,7 @@ internal fun ClawTextField(
   secret: Boolean = false,
   maxLines: Int = Int.MAX_VALUE,
   keyboardOptions: KeyboardOptions? = null,
+  outlined: Boolean = LocalClawFieldOutlined.current,
 ) {
   // Compose 1.12's String editor retains its initial password semantics.
   // Recreate it when sensitivity changes; the caller still owns the text.
@@ -856,7 +862,8 @@ internal fun ClawTextField(
               Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .background(ClawTheme.colors.surface, shape)
+                .background(if (outlined) ClawTheme.colors.canvas else ClawTheme.colors.surface, shape)
+                .border(1.dp, if (outlined) ClawTheme.colors.textMuted else Color.Transparent, shape)
                 .clawFocusRing(interactionSource, shape)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = if (minLines > 1) Alignment.TopStart else Alignment.CenterStart,
