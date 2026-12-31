@@ -3,8 +3,12 @@
   margin-top: 22px;
 }
 
-.chat-group.chat-group--sent-message {
+.chat-group--sent-message > .chat-group-messages {
   padding-block-start: var(--space-3);
+}
+
+.chat-agent-run-body > .chat-group.chat-group--sent-message {
+  display: contents;
 }
 
 .chat-inter-session-message {

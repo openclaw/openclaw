@@ -22,6 +22,7 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
+  peerReplyGroup,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
 import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
@@ -358,10 +359,7 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
 
 export function AgentRunFrame(props: FrameProps) {
   const statusParts = createMemo(() => agentRunFrameActiveStatusParts(props.frame));
-  const peerReply = createMemo(() => {
-    const part = props.frame.parts.at(-1);
-    return part?.kind === "group" && part.recipientSession ? part : undefined;
-  });
+  const peerReply = createMemo(() => peerReplyGroup(props.frame.parts.at(-1)));
   return (
     <Show
       when={statusParts()}
@@ -498,6 +496,11 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
                     </Show>
                   );
                 }}
+              </Match>
+              <Match when={messageGroup()?.recipientSession && messageGroup()}>
+                {(group) => (
+                  <MessageGroup group={group()} options={options().renderGroupOptions(group())} />
+                )}
               </Match>
               <Match when={messageGroup()}>
                 {(group) => (

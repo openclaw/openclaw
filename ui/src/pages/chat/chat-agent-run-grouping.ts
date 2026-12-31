@@ -2,6 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
+import { readSentTo } from "../../lib/chat/sent-session-messages.ts";
 import {
   assistantMessageCanOwnTurnActions,
   groupEndsRunInFailure,
@@ -57,6 +58,12 @@ export type AgentRunFrameRenderItem = {
 };
 
 type AgentRunFrameInput = CompletedTurnRenderItem | ActivityRunRenderItem;
+
+export function peerReplyGroup(part: AgentRunFramePart | undefined): MessageGroup | undefined {
+  return part?.kind === "group" && part.recipientSession && !readSentTo(part.messages[0]?.message)
+    ? part
+    : undefined;
+}
 
 export function chatItemGroups(
   item: AgentRunFrameInput | AgentRunFrameRenderItem | SystemEventGroup | ChatItem,
@@ -126,7 +133,11 @@ function completedFrameActionOwner(
     return explicit;
   }
   const lastPart = parts.at(-1);
-  if (lastPart?.kind !== "group" || lastPart.role !== "assistant") {
+  if (
+    lastPart?.kind !== "group" ||
+    lastPart.role !== "assistant" ||
+    readSentTo(lastPart.messages[0]?.message)
+  ) {
     return null;
   }
   const last = lastPart.messages.at(-1);
@@ -362,7 +373,7 @@ export function coalesceAgentRunFrames(
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
-    } else if (item.kind === "group" && item.recipientSession) {
+    } else if (peerReplyGroup(item)) {
       flush();
     }
   }

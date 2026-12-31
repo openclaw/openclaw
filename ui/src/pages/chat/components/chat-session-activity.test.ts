@@ -559,6 +559,7 @@ describe("messages sent to another chat", () => {
     const card = root.querySelector(".chat-group--inter-session");
     expect(card?.textContent).toContain(label);
     expect(card?.querySelector("strong")?.textContent).toBe("build");
+    expect(card?.closest(".chat-agent-run-body")).not.toBeNull();
     expect(root.textContent).not.toContain("timeoutSeconds");
     expect(card?.querySelector(".chat-avatar, .chat-avatar-slot")).toBeNull();
     expect(root.querySelector(".chat-tool-row, .chat-activity-group")).toBeNull();
@@ -690,6 +691,6 @@ describe("messages sent to another chat", () => {
     const cards = root.querySelectorAll(".chat-group--inter-session");
     expect(cards).toHaveLength(1);
     expect(cards[0]!.textContent).not.toContain("All done.");
-    expect(root.textContent).toContain("All done.");
+    expect(cards[0]!.closest(".chat-agent-run-body")?.textContent).toContain("All done.");
   });
 });

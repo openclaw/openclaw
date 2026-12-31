@@ -293,7 +293,7 @@ div.chat-thread:where(.chat-thread--annotations) {
     min(980px, calc(100% - var(--chat-avatar-gutter)))
   );
 
-  & .chat-bubble {
+  & .chat-bubble:not(:where(.chat-group--sent-message *)) {
     padding: 4px 0;
     border: 0;
     background: transparent;
