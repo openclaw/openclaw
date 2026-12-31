@@ -1250,11 +1250,6 @@ class RootScreenFoldTest {
   }
 
   // After a scroll, positionInRoot can lag behind the placed row. Add up each layer instead.
-  private fun placedInRoot(node: SemanticsNode): Offset =
-    generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }
-      .zipWithNext { child, parent -> parent.localPositionOf(child, Offset.Zero) }
-      .fold(Offset.Zero, Offset::plus)
-
   private fun windowBounds(node: SemanticsNodeInteraction): Rect {
     val bounds = node.getUnclippedBoundsInRoot()
     val offset = IntArray(2).also(view::getLocationInWindow)
@@ -1277,3 +1272,9 @@ class RootScreenFoldTest {
     assertFalse("Interactive content overlaps the separating hinge: content=$bounds hinge=$hinge", Rect.intersects(bounds, hinge))
   }
 }
+
+/** Where the node is drawn. [SemanticsNode.positionInRoot] can keep the place it had before the list scrolled. */
+internal fun placedInRoot(node: SemanticsNode): Offset =
+  generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }
+    .zipWithNext { child, parent -> parent.localPositionOf(child, Offset.Zero) }
+    .fold(Offset.Zero, Offset::plus)

@@ -58,6 +58,7 @@ import ai.openclaw.app.ui.UnifiedChatShellScreen
 import ai.openclaw.app.ui.WindowDisplayFeatureSnapshot
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.placedInRoot
 import ai.openclaw.app.ui.testFold
 import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
@@ -7209,7 +7210,7 @@ class ChatComposerLayoutTest {
     if (!substring) assertEquals("The rendered marker must remain intact", marker, text)
     val start = text.indexOf(marker)
     assertTrue("The rendered marker must be present", start >= 0)
-    val position = target.fetchSemanticsNode().positionInRoot
+    val position = placedInRoot(target.fetchSemanticsNode())
     val glyphs = marker.indices.filterNot { marker[it].isWhitespace() }.map { layout.getBoundingBox(start + it).translate(position) }
     assertTrue(
       "Marker glyphs need finite positive geometry: $glyphs",
