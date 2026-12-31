@@ -13,10 +13,9 @@ import type {
   TurnGrant,
 } from "../agents/admitted-run-operator-authority.types.js";
 import {
+  intersectOperatorModelPolicy,
   prepareOperatorModelPolicy,
-  readOperatorModelPolicyMembership,
   restoreOperatorModelPolicySnapshot,
-  type PreparedOperatorModelPolicy,
 } from "../agents/operator-model-policy.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import {
@@ -560,21 +559,6 @@ export const readIngressSenderAdmission = (
   ),
 });
 
-function intersectOperatorRunModelPolicy(
-  original: PreparedOperatorModelPolicy | undefined,
-  current: PreparedOperatorModelPolicy | undefined,
-): PreparedOperatorModelPolicy | undefined {
-  return original &&
-    current &&
-    readOperatorModelPolicyMembership(original) !== readOperatorModelPolicyMembership(current)
-    ? Object.freeze({
-        models: Object.freeze(current.models.filter(original.allows)),
-        allows: (ref: Parameters<typeof original.allows>[0]) =>
-          original.allows(ref) && current.allows(ref),
-      })
-    : (current ?? original);
-}
-
 type OperatorAdmissionDecision = {
   authority: AdmittedRunOperatorAuthority;
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
@@ -883,7 +867,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       facts.snapshot.modelPolicy
         ? restoreOperatorModelPolicySnapshot(facts.snapshot.modelPolicy)
         : undefined);
-    const modelPolicy = intersectOperatorRunModelPolicy(
+    const modelPolicy = intersectOperatorModelPolicy(
       originalModels,
       prepareOperatorModelPolicy({
         cfg: config,

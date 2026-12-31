@@ -23,7 +23,7 @@ import {
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import { isOperatorModelAliasDenied } from "../agents/operator-model-policy.js";
-import { ProviderHttpError } from "../agents/provider-http-errors.js";
+import { formatProviderErrorPayload, ProviderHttpError } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -145,8 +145,7 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
     return false;
   }
   try {
-    const body = JSON.parse(error.errorBody) as { error?: { message?: unknown } };
-    const message = body?.error?.message;
+    const message = formatProviderErrorPayload(JSON.parse(error.errorBody));
     if (typeof message !== "string") {
       return false;
     }

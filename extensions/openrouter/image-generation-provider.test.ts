@@ -157,20 +157,21 @@ describe("openrouter image generation provider", () => {
     expect(postJsonRequestMock).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])(
-    "recovers a preview-only custom default on model rejection (edit=%s)",
-    async (edit) => {
+  it.each([
+    { edit: false, flat: false },
+    { edit: true, flat: false },
+    { edit: false, flat: true },
+    { edit: true, flat: true },
+  ])(
+    "recovers a preview-only custom default on model rejection (edit=$edit, flat=$flat)",
+    async ({ edit, flat }) => {
       const stable = "google/gemini-3.1-flash-image";
+      const error = {
+        message: `The model '${stable}' does not exist.`,
+        ...(edit || flat ? { code: 404 } : {}),
+      };
       postJsonRequestMock.mockResolvedValueOnce({
-        response: Response.json(
-          {
-            error: {
-              message: `The model '${stable}' does not exist.`,
-              ...(edit ? { code: 404 } : {}),
-            },
-          },
-          { status: 404 },
-        ),
+        response: Response.json(flat ? error : { error }, { status: 404 }),
         release: vi.fn(async () => {}),
       });
       respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });

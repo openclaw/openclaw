@@ -37,13 +37,20 @@ export function captureOperatorModelPolicySnapshot(
   return policy ? modelPolicySnapshots.get(policy)?.snapshot : undefined;
 }
 
-/** An alias need not be allowlisted when its target is allowed, but an explicit denial follows it. */
+const intersectedPolicies = new WeakMap<
+  PreparedOperatorModelPolicy,
+  readonly PreparedOperatorModelPolicy[]
+>();
+
 export function isOperatorModelAliasDenied(
   policy: PreparedOperatorModelPolicy,
   ref: ModelRef,
 ): boolean {
+  const inputs = intersectedPolicies.get(policy);
+  if (inputs) {
+    return inputs.some((input) => isOperatorModelAliasDenied(input, ref));
+  }
   const denied = captureOperatorModelPolicySnapshot(policy)?.denied;
-  // Opaque or intersected policies cannot prove the absence of a denial.
   return denied
     ? matches({ exact: new Set(denied.exact), wildcards: denied.wildcards }, ref)
     : !policy.allows(ref);
@@ -284,14 +291,19 @@ export function intersectOperatorModelPolicy(
   current: PreparedOperatorModelPolicy | undefined,
 ): PreparedOperatorModelPolicy | undefined {
   const membership = readOperatorModelPolicyMembership(original);
-  return original &&
-    current &&
-    original !== current &&
-    (membership === undefined || membership !== readOperatorModelPolicyMembership(current))
-    ? Object.freeze({
-        models: Object.freeze(current.models.filter(original.allows)),
-        allows: (ref: Parameters<typeof original.allows>[0]) =>
-          original.allows(ref) && current.allows(ref),
-      })
-    : (current ?? original);
+  if (
+    !original ||
+    !current ||
+    original === current ||
+    (membership !== undefined && membership === readOperatorModelPolicyMembership(current))
+  ) {
+    return current ?? original;
+  }
+  const combined = Object.freeze({
+    models: Object.freeze(current.models.filter(original.allows)),
+    allows: (ref: Parameters<typeof original.allows>[0]) =>
+      original.allows(ref) && current.allows(ref),
+  });
+  intersectedPolicies.set(combined, [original, current]);
+  return combined;
 }

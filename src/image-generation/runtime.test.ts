@@ -3,6 +3,7 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import {
   captureOperatorModelPolicySnapshot,
+  intersectOperatorModelPolicy,
   prepareOperatorModelPolicy,
   restoreOperatorModelPolicySnapshot,
 } from "../agents/operator-model-policy.js";
@@ -120,6 +121,46 @@ describe("image-generation runtime", () => {
     await run({ cfg: imageConfig(`sample/${model}`, ["sample/other"]) }, authority);
     expect(requests.map((request) => request.model)).toEqual(["other"]);
   });
+
+  it.each(["neither", "saved", "current"])(
+    "checks combined role policies (preview denied by %s)",
+    async (denial) => {
+      const { run, requests } = imageRuntime({
+        id: "sample",
+        models: ["preview", "stable"],
+        resolveModelAlias: (id) => (id === "preview" ? "stable" : id),
+      });
+      const role = (which: "saved" | "current") =>
+        prepareOperatorModelPolicy({
+          cfg: {},
+          manifestPlugins: [],
+          policy: {
+            allow: which === "saved" ? ["sample/stable"] : ["sample/stable", "sample/other"],
+            deny: denial === which ? ["sample/preview"] : [],
+          },
+        });
+      const snapshot = captureOperatorModelPolicySnapshot(role("saved"));
+      if (!snapshot) {
+        throw new Error("expected a saved operator policy");
+      }
+      const authority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.write"],
+        modelPolicy: intersectOperatorModelPolicy(
+          restoreOperatorModelPolicySnapshot(snapshot),
+          role("current"),
+        ),
+      });
+      const result = run({ cfg: imageConfig("sample/stable") }, authority);
+      if (denial === "neither") {
+        await result;
+        expect(requests.map((request) => request.model)).toEqual(["stable"]);
+      } else {
+        await expect(result).rejects.toThrow("Your operator role cannot use this model.");
+        expect(requests).toHaveLength(0);
+      }
+    },
+  );
 
   it.each([true, false])(
     "only substitutes an allowed legacy default for an implicit selection (implicit=%s)",

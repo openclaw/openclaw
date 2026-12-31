@@ -4,6 +4,7 @@ import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { isOperatorModelAliasDenied } from "../agents/operator-model-policy.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -971,6 +972,8 @@ describe("scheduled authenticated operator source", () => {
         sandboxRequired: true,
         sessionAccessCap: "none",
       });
+      const policy = expectDefined(restored.authority.modelPolicy, "recovered role intersection");
+      expect(isOperatorModelAliasDenied(policy, modelRef("b-preview"))).toBe(false);
       expect(restored.authority.modelPolicy?.allows(modelRef("a"))).toBe(false);
       expect(restored.authority.modelPolicy?.allows(modelRef("b"))).toBe(true);
       expect(restored.authority.modelPolicy?.allows(modelRef("c"))).toBe(false);
