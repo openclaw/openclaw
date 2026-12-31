@@ -48,9 +48,9 @@ Without `operator.admin`, `config.get` returns only display and policy values, a
 | Manage jobs across conversations                                                                  | A fresh Control UI or native app admin turn with `operator.admin`                 |
 | Restrict everyone, including admins, to their own scope                                           | `tools.gatewayPolicy.automations.scope: "caller"`                                 |
 
-**Take over a job.** An administrator signs in with their own profile, opens the job and chooses **Take over**. A token or password alone is not enough. The job then runs with that administrator's access. Paused jobs stay paused. You cannot assign a job to someone else.
+**Take over a job.** An administrator signs in with their own profile, opens the job and chooses **Take over**. A token or password alone is not enough. It then runs with their access. Paused jobs stay paused. Jobs cannot be assigned to others.
 
-Offers made in an earlier version still work: the recipient can choose **Accept and use my account**, and the owner can choose **Cancel transfer**.
+Offers from earlier versions still work: the recipient can **Accept and use my account**, the owner can **Cancel transfer**.
 
 ### Self-service exceptions
 
