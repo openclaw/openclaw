@@ -1,10 +1,11 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
@@ -26,7 +27,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.material3.AlertDialog as PlatformAlertDialog
 import androidx.compose.material3.DropdownMenu as PlatformDropdownMenu
 import androidx.compose.material3.ModalBottomSheet as PlatformModalBottomSheet
 import androidx.compose.ui.window.Dialog as PlatformDialog
@@ -43,9 +43,8 @@ private fun windowContent(
   }
 
 @Composable
-private fun DialogScrim() {
+private fun DialogScrim(amount: Float) {
   val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
-  val amount = MaterialTheme.colorScheme.scrim.alpha
   SideEffect { window.setDimAmount(amount) }
 }
 
@@ -53,13 +52,14 @@ private fun DialogScrim() {
 internal fun AppDialog(
   onDismissRequest: () -> Unit,
   properties: DialogProperties = DialogProperties(),
+  dimAmount: Float = MaterialTheme.colorScheme.scrim.alpha,
   content: @Composable () -> Unit,
 ) {
   PlatformDialog(
     onDismissRequest,
     properties,
     windowContent(LocalDensity.current) {
-      DialogScrim()
+      DialogScrim(dimAmount)
       content()
     },
   )
@@ -86,21 +86,15 @@ internal fun AppAlertDialog(
   dismissButton: (@Composable () -> Unit)? = null,
   title: (@Composable () -> Unit)? = null,
   text: (@Composable () -> Unit)? = null,
-  containerColor: Color = AlertDialogDefaults.containerColor,
+  containerColor: Color = ClawTheme.colors.surfaceRaised,
+  paneTitle: String = "",
 ) {
-  val density = LocalDensity.current
-  PlatformAlertDialog(
-    onDismissRequest = onDismissRequest,
-    confirmButton =
-      windowContent(density) {
-        DialogScrim()
-        confirmButton()
-      },
-    dismissButton = dismissButton?.let { windowContent(density, it) },
-    title = title?.let { windowContent(density, it) },
-    text = text?.let { windowContent(density, it) },
-    containerColor = containerColor,
-  )
+  FoldAwareDialog(onDismissRequest = onDismissRequest, title = paneTitle, margin = promptMargin, maxWidth = promptMaxWidth) {
+    PromptSurface(containerColor, scrolls = false, title = title, text = text) {
+      dismissButton?.invoke()
+      confirmButton()
+    }
+  }
 }
 
 @Composable
@@ -111,6 +105,7 @@ internal fun AppConfirmationDialog(
   onDismiss: () -> Unit,
   confirmEnabled: Boolean = true,
   dismissLabel: String = nativeString("Cancel"),
+  destructive: Boolean = false,
   text: @Composable () -> Unit,
 ) {
   AppAlertDialog(
@@ -118,11 +113,16 @@ internal fun AppConfirmationDialog(
     title = { Text(title) },
     text = text,
     confirmButton = {
-      TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
+      TextButton(
+        onClick = onConfirm,
+        enabled = confirmEnabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = if (destructive) ClawTheme.colors.danger else ClawTheme.colors.text),
+      ) { Text(confirmLabel) }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text(dismissLabel) }
     },
+    paneTitle = title,
   )
 }
 
