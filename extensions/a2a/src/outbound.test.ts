@@ -10,14 +10,12 @@ import { sendA2aChannelText } from "./outbound.js";
 import {
   a2aPeerScope,
   currentReceiptGeneration,
+  getTaskReceipt,
   issueTaskReadId,
-  settleTaskReceipt,
   startTaskReceipts,
   stopTaskReceipts,
 } from "./task-receipts.js";
 import type { A2aCoreConfig, A2aPeerConfig } from "./types.js";
-
-const receiptOf = (readId: string) => settleTaskReceipt("", readId, new AbortController().signal);
 
 function expectPermanentPreDispatchRejection(failure: unknown, message: RegExp | string) {
   expect(failure).toBeInstanceOf(PlatformMessageNotDispatchedError);
@@ -190,7 +188,7 @@ describe("A2A outbound channel delivery", () => {
       contextId: "ctx",
       generation: currentReceiptGeneration(),
     })!;
-    expect(await receiptOf(readId)).toBeDefined();
+    expect(getTaskReceipt(readId)).toBeDefined();
     fetchMock.mockImplementationOnce(async (_url, init) =>
       Response.json({
         jsonrpc: "2.0",
@@ -206,7 +204,7 @@ describe("A2A outbound channel delivery", () => {
     });
     expect(sent.messageId).toBe("shared");
     expect(sent.readId).toBeUndefined();
-    expect(await receiptOf(readId)).toBeUndefined();
+    expect(getTaskReceipt(readId)).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -241,8 +239,8 @@ describe("A2A outbound channel delivery", () => {
 
     await expect(send()).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(await receiptOf(reassigned!)).toBeUndefined();
-    expect(await receiptOf(untouched!)).toBeDefined();
+    expect(getTaskReceipt(reassigned!)).toBeUndefined();
+    expect(getTaskReceipt(untouched!)).toBeDefined();
   });
 
   it("reports a proxy's HTTP failure without waiting for its stalled page", async () => {

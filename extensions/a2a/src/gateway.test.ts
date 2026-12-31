@@ -5,14 +5,12 @@ import { a2aChannelPlugin } from "./channel.js";
 import { createA2aGatewayFixture } from "./gateway.test-support.js";
 import {
   currentReceiptGeneration,
+  getTaskReceipt,
   issueTaskReadId,
-  settleTaskReceipt,
   stopTaskReceipts,
 } from "./task-receipts.js";
 import * as taskStores from "./task-store.js";
 import { createTerminalStoreFixture } from "./task-store.test-support.js";
-
-const receiptOf = (readId: string) => settleTaskReceipt("", readId, new AbortController().signal);
 
 afterEach(() => {
   stopTaskReceipts();
@@ -67,11 +65,11 @@ describe("A2A gateway account lifecycle", () => {
       contextId: "fixture-context",
       generation: currentReceiptGeneration(),
     })!;
-    expect(await receiptOf(readId)).toBeDefined();
+    expect(getTaskReceipt(readId)).toBeDefined();
     fixture.controller.abort();
     await beganStopping;
     try {
-      expect(await receiptOf(readId)).toBeUndefined();
+      expect(getTaskReceipt(readId)).toBeUndefined();
     } finally {
       release();
       await expect(lifecycle).rejects.toThrow("synthetic store stop failure");

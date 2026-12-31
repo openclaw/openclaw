@@ -22,6 +22,7 @@ type UnsettledPeer = {
 
 const receipts = new Map<string, TaskReceipt>();
 const preparedSends = new Map<string, { readonly owner: TaskOwner; readonly createdAt: number }>();
+const unclaimedReadIds = new WeakMap<object, string>();
 const unsettledPeers = new Map<string, UnsettledPeer>();
 const MAX_ENTRIES = 500;
 const MAX_PREPARED_SENDS = 5_000;
@@ -87,9 +88,16 @@ export function currentReceiptGeneration(): symbol | undefined {
   return generation;
 }
 
-type SessionIdentity = Pick<ChannelMessageActionContext, "agentId" | "sessionId">;
+type SessionIdentity = Pick<
+  ChannelMessageActionContext,
+  "agentId" | "sessionId" | "gatewayClientScopes" | "conversationReadOrigin"
+>;
 
-function resolveTaskOwner({ agentId, sessionId }: SessionIdentity): TaskOwner | undefined {
+function resolveTaskOwner(session: SessionIdentity): TaskOwner | undefined {
+  const { agentId, sessionId, gatewayClientScopes, conversationReadOrigin } = session;
+  if (gatewayClientScopes !== undefined || conversationReadOrigin === "direct-operator") {
+    return undefined;
+  }
   return agentId && sessionId ? { agentId: normalizeAgentId(agentId), sessionId } : undefined;
 }
 
@@ -118,14 +126,27 @@ export function prepareTaskSend(session: SessionIdentity): string | undefined {
   return sendId;
 }
 
-export function claimTaskReceipts(sendId: unknown, readIds: readonly string[]): void {
+type SentTaskMeta = Record<string, unknown>;
+
+export function withUnclaimedReadId(meta: SentTaskMeta, readId: string | undefined): SentTaskMeta {
+  if (readId) {
+    unclaimedReadIds.set(meta, readId);
+  }
+  return meta;
+}
+
+export function claimTaskReceipts(
+  sendId: unknown,
+  sentTasks: readonly (SentTaskMeta | undefined)[],
+): void {
   const send = typeof sendId === "string" ? preparedSends.get(sendId) : undefined;
   if (typeof sendId === "string") {
     preparedSends.delete(sendId);
   }
-  for (const readId of readIds) {
-    const receipt = receipts.get(readId);
-    if (!receipt || receipt.owner) {
+  for (const meta of sentTasks) {
+    const readId = meta && unclaimedReadIds.get(meta);
+    const receipt = readId ? receipts.get(readId) : undefined;
+    if (!meta || !readId || !receipt || receipt.owner) {
       continue;
     }
     if (
@@ -134,6 +155,7 @@ export function claimTaskReceipts(sendId: unknown, readIds: readonly string[]): 
       receipt.earlierOwners.every((earlier) => isTaskOwner(earlier, send.owner))
     ) {
       receipt.owner = send.owner;
+      meta.readId = readId;
     } else {
       dropReceipt(readId, receipt);
     }
@@ -153,7 +175,7 @@ export function endSessionTasks(sessionId: string): void {
   }
 }
 
-function getTaskReceipt(readId: string): TaskReceipt | undefined {
+export function getTaskReceipt(readId: string): TaskReceipt | undefined {
   const receipt = receipts.get(readId);
   return receipt && !isExpired(receipt) ? receipt : undefined;
 }
@@ -199,16 +221,11 @@ export function isSettledReceipt(readId: string, receipt: TaskReceipt): boolean 
   return getTaskReceipt(readId) === receipt && !unsettledPeers.has(receipt.peerScope);
 }
 
-export async function settleTaskReceipt(
-  peerScope: string,
-  readId: string,
-  signal: AbortSignal,
-): Promise<TaskReceipt | undefined> {
+export async function settlePeerReports(peerScope: string, signal: AbortSignal): Promise<void> {
   let peer: UnsettledPeer | undefined;
   while ((peer = unsettledPeers.get(peerScope))) {
     await racePromiseWithAbortSignal(Promise.all(peer.reports), signal);
   }
-  return getTaskReceipt(readId);
 }
 
 export function issueTaskReadId(input: {

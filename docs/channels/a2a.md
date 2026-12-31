@@ -163,7 +163,7 @@ The read returns `state`, `terminal`, `inputRequired`, the answer as `text`, and
 
 Only the agent session that sent the task can use the read ID, and only with the same peer. Another session of the same agent can't, and neither can the same session after a reset. The CLI and direct Gateway calls can't read tasks, also not the ones they sent. The peer's task ID doesn't give access. All sends to one peer share a conversation there, so don't use A2A to keep the topics of your sessions apart. A read ID ends after 24 hours, when the Gateway or the channel restarts, when you change the peer's URL or token, or when another message to the peer gets no complete answer, because the task may then belong to another session. OpenClaw keeps the 500 most recent ones. If the peer reports the same task to the same session again, use the ID from the latest result. `openclaw agent --local` gets no read ID. If you have no working one, ask an operator to check the task with the peer. Don't send it again, because the peer may already have done the work.
 
-A read first waits for messages to the same peer that are still being answered. It has 30 seconds to finish, or the `timeoutMs` you pass with it, and accepts up to 1 MiB of JSON. Answer and status text are each limited to 64 KiB. Attachments and task history aren't returned.
+A read that isn't allowed is refused at once. An allowed read first waits for messages to the same peer that are still being answered. It has 30 seconds to finish, or the `timeoutMs` you pass with it, and accepts up to 1 MiB of JSON. Answer and status text are each limited to 64 KiB. Attachments and task history aren't returned.
 
 ## Configuration reference
 

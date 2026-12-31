@@ -53,7 +53,12 @@ import {
 } from "./protocol.js";
 import { dropSendIdWithoutContent, filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
-import { claimTaskReceipts, startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
+import {
+  claimTaskReceipts,
+  startTaskReceipts,
+  stopTaskReceipts,
+  withUnclaimedReadId,
+} from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -143,11 +148,13 @@ async function sendA2aMessage(params: Parameters<typeof sendA2aChannelText>[0]) 
   const result = await sendA2aChannelText(params);
   return {
     messageId: result.messageId,
-    meta: {
-      taskId: result.taskId,
-      ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
-      ...(result.readId ? { readId: result.readId } : {}),
-    },
+    meta: withUnclaimedReadId(
+      {
+        taskId: result.taskId,
+        ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
+      },
+      result.readId,
+    ),
     receipt: createMessageReceiptFromOutboundResults({
       results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
       kind: "text",
@@ -604,12 +611,15 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
       afterDeliverPayload: ({ payload, results }) =>
         claimTaskReceipts(
           asOptionalRecord(payload.channelData?.a2a)?.sendId,
-          filterStringEntries(results.map(({ meta }) => meta?.readId)),
+          results.map(({ meta }) => meta),
         ),
     },
     attachedResults: {
       channel: A2A_CHANNEL_ID,
-      sendText: sendA2aChannelText,
+      sendText: async (params) => {
+        const { readId: _unclaimed, ...sent } = await sendA2aChannelText(params);
+        return sent;
+      },
     },
   },
 });

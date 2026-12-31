@@ -14,7 +14,6 @@ import {
   endSessionTasks,
   issueTaskReadId,
   prepareTaskSend,
-  settleTaskReceipt,
   startTaskReceipts,
   stopTaskReceipts,
 } from "./task-receipts.js";
@@ -50,18 +49,10 @@ async function deliver(ctx: ChannelMessageActionContext, payload: ReplyPayload) 
     payload,
     results: [{ channel: "a2a", messageId: messageId!, meta }],
   });
-  const { readId, ...details } = meta;
-  const receipt = readId && (await settleTaskReceipt("", readId, new AbortController().signal));
-  if (details.taskId && readId && receipt) {
-    readIds.set(details.taskId, readId);
+  if (meta.taskId && meta.readId) {
+    readIds.set(meta.taskId, meta.readId);
   }
-  return {
-    ok: true,
-    messageId,
-    readAvailable: Boolean(receipt),
-    ...details,
-    ...(receipt ? { readId } : {}),
-  };
+  return { ok: true, messageId, readAvailable: "readId" in meta, ...meta };
 }
 
 function requestBodyText(body: unknown): string {
@@ -420,6 +411,42 @@ describe("A2A task reads", () => {
     });
     await handleA2aTaskAction(f.context);
     failOtherSends();
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+  });
+
+  it.each([
+    { gatewayClientScopes: ["operator.write"] },
+    { gatewayClientScopes: [] },
+    { conversationReadOrigin: "direct-operator" as const },
+  ])("delivers an operator's send in a session's name without a read ID: %j", async (caller) => {
+    const f = fixture();
+    const sent = await handleA2aTaskAction({ ...f.context, ...caller });
+    expect(sent.details).toEqual({
+      ok: true,
+      messageId: "task-1",
+      readAvailable: false,
+      taskId: "task-1",
+      contextId: "ctx-oc-alpha",
+    });
+    expect(f.methods).toEqual(["SendMessage"]);
+  });
+
+  it("refuses a read it can't allow while the peer still answers another message", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    const pending = await heldAnswers(f).send("held", "incarnation-6");
+    f.methods.length = 0;
+    for (const caller of [
+      { gatewayClientScopes: ["operator.write"] },
+      { conversationReadOrigin: "direct-operator" as const },
+      { sessionId: "incarnation-2" },
+      { params: { messageId: "guessed" } },
+    ]) {
+      await expect(f.read("task-1", caller)).rejects.toThrow("requires the readId");
+    }
+    expect(f.methods).toEqual([]);
+    pending.answer({ id: "task-2", contextId: "ctx-oc-alpha" });
+    expect((await pending.sent).details).toMatchObject({ readAvailable: true });
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
   });
 
@@ -1028,7 +1055,7 @@ describe("A2A task reads", () => {
     });
 
     await expect(f.read()).rejects.toThrow("fixture peer unavailable");
-    expect(f.assertCurrent).toHaveBeenCalledTimes(2);
+    expect(f.assertCurrent).toHaveBeenCalledTimes(3);
 
     await expect(f.read()).rejects.toThrow("authority revoked");
     expect(f.fetchMock).toHaveBeenCalledOnce();

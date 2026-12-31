@@ -15,7 +15,12 @@ import {
   resolveA2aOutboundPeer,
 } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { isSettledReceipt, isTaskOwner, settleTaskReceipt } from "./task-receipts.js";
+import {
+  getTaskReceipt,
+  isSettledReceipt,
+  isTaskOwner,
+  settlePeerReports,
+} from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -65,30 +70,29 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     throw new Error("A2A read requires the readId of a sent task as messageId");
   }
   const assertAuthority = captureChannelReadAuthority();
-  const agentRun =
-    assertAuthority !== undefined &&
-    ctx.gatewayClientScopes === undefined &&
-    ctx.conversationReadOrigin !== "direct-operator";
   const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
   const timeoutMs =
     clampPositiveTimerTimeoutMs(readPositiveIntegerParam(ctx.params, "timeoutMs")) ??
     A2A_OUTBOUND_TIMEOUT_MS;
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
-  const admit = async () => {
-    const receipt = await settleTaskReceipt(peer.scope, messageId, signal).catch(
-      (error: unknown) => {
-        throw readFailure(error, ctx.abortSignal);
-      },
-    );
+  const ownReceipt = () => {
+    const receipt = getTaskReceipt(messageId);
     assertAuthority?.();
     ctx.assertDirectAdapterHandoff?.();
-    if (!agentRun || receipt?.peerScope !== peer.scope || !isTaskOwner(receipt.owner, ctx)) {
+    if (!assertAuthority || receipt?.peerScope !== peer.scope || !isTaskOwner(receipt.owner, ctx)) {
       throw new Error(
         "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when a message to the peer gets no complete answer. Ask an operator to check the task; do not resend it.",
       );
     }
     return receipt;
+  };
+  const admit = async () => {
+    ownReceipt();
+    await settlePeerReports(peer.scope, signal).catch((error: unknown) => {
+      throw readFailure(error, ctx.abortSignal);
+    });
+    return ownReceipt();
   };
   let receipt = await admit();
   if (ctx.dryRun) {
