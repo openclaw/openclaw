@@ -1,7 +1,8 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.OpenClawTheme
+import ai.openclaw.app.ui.OpenClawAppTheme
+import ai.openclaw.app.ui.OpenClawSystemBarAppearance
 import ai.openclaw.app.ui.RootScreen
 import android.content.Intent
 import android.os.Bundle
@@ -10,23 +11,13 @@ import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -75,13 +66,9 @@ class MainActivity : AppCompatActivity() {
 
       val currentViewModel = activeViewModel
       if (currentViewModel == null) {
-        OpenClawTheme {
-          StartupSurface()
-        }
+        OpenClawSystemBarAppearance(lightAppearance = !isSystemInDarkTheme())
       } else {
-        val appearanceThemeMode by currentViewModel.appearanceThemeMode.collectAsState()
-        val appearanceTextScale by currentViewModel.appearanceTextScale.collectAsState()
-        OpenClawTheme(themeMode = appearanceThemeMode, textScale = appearanceTextScale) {
+        OpenClawAppTheme((application as NodeApp).prefs) {
           RootScreen(viewModel = currentViewModel)
         }
       }
@@ -348,25 +335,5 @@ internal class MainActivityRuntimeUiStarter {
     if (startRuntimeUi) attachRuntimeUi()
     completed = true
     if (startRuntimeUi) startNodeService()
-  }
-}
-
-@Composable
-private fun StartupSurface() {
-  Surface(
-    modifier = Modifier.fillMaxSize(),
-    color = Color.Black,
-    contentColor = Color.White,
-  ) {
-    Box(
-      modifier = Modifier.fillMaxSize(),
-      contentAlignment = Alignment.Center,
-    ) {
-      Text(
-        text = "OPENCLAW",
-        fontSize = 22.sp,
-        fontWeight = FontWeight.Medium,
-      )
-    }
   }
 }

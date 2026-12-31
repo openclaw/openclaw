@@ -125,6 +125,7 @@ class SecurePrefs(
     private const val appearanceThemeModeKey = "appearance.themeMode"
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
+    private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -300,6 +301,10 @@ class SecurePrefs(
 
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
+
+  private val _gatewayAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(gatewayAccentArgbKey) }?.getLong(gatewayAccentArgbKey, 0L))
+
+  val gatewayAccentArgb: StateFlow<Long?> = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -973,6 +978,8 @@ class SecurePrefs(
       },
     )
   }
+
+  internal fun setGatewayAccentArgb(argb: Long?) = _gatewayAccentArgb.persist(argb) { if (argb == null) remove(gatewayAccentArgbKey) else putLong(gatewayAccentArgbKey, argb) }
 
   @Synchronized
   fun setAppearanceTextScale(scale: AppearanceTextScale) = _appearanceTextScale.persist(scale) { putInt(appearanceTextScaleKey, scale.percent) }

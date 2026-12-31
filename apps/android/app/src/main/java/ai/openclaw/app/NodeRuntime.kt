@@ -1205,8 +1205,6 @@ class NodeRuntime internal constructor(
   private val _gatewayUpdateAvailable = MutableStateFlow<GatewayUpdateAvailableSummary?>(null)
   val gatewayUpdateAvailable: StateFlow<GatewayUpdateAvailableSummary?> = _gatewayUpdateAvailable.asStateFlow()
 
-  private val _gatewayAccentArgb = MutableStateFlow<Long?>(null)
-  val gatewayAccentArgb: StateFlow<Long?> = _gatewayAccentArgb.asStateFlow()
   private val _gatewaySourcePreviewConfig = MutableStateFlow<GatewaySourcePreviewConfig?>(null)
   val gatewaySourcePreviewConfig: StateFlow<GatewaySourcePreviewConfig?> = _gatewaySourcePreviewConfig.asStateFlow()
 
@@ -1471,7 +1469,6 @@ class NodeRuntime internal constructor(
         // Pairing capabilities require positive hello advertisement; an unknown catalog grants none.
         _devicePairingCapabilities.value =
           selectGatewayDevicePairingCapabilities(hello.methods.orEmpty(), operatorScopes)
-        _gatewayAccentArgb.value = null
         _gatewaySourcePreviewConfig.value = null
         refreshGatewayControlPage(
           operatorReady = true,
@@ -1852,7 +1849,6 @@ class NodeRuntime internal constructor(
     _operatorRoleAllowsAdmin.value = null
     chat.setReactionAccess(ChatReactionAccess())
     _devicePairingCapabilities.value = GatewayDevicePairingCapabilities()
-    _gatewayAccentArgb.value = null
     _gatewaySourcePreviewConfig.value = null
     // Offline edits retain their profile or device-local policy; the expired
     // physical lease still prevents requests and response publication.
@@ -5937,7 +5933,10 @@ class NodeRuntime internal constructor(
     synchronized(gatewayDataScopeLock) {
       gatewayDataGeneration += 1
       pendingVoiceWakeChat.value = null
-      if (retireRunState) selectedChatAgentId = null
+      if (retireRunState) {
+        selectedChatAgentId = null
+        prefs.setGatewayAccentArgb(null)
+      }
       clearOperatorGatewayState(retirePendingCronRuns = true)
     }
     if (retireRunState) updateGatewayDefaultAgentId(null)
@@ -7050,7 +7049,7 @@ class NodeRuntime internal constructor(
       val config = root?.get("config").asObjectOrNull()
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
-        _gatewayAccentArgb.value = resolveGatewayAccentArgb(config)
+        prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
         _gatewaySourcePreviewConfig.value =
           connectedEndpoint?.let { endpoint ->
             resolveGatewaySourcePreviewConfig(config, gatewayControlPageBaseUrl(endpoint), gatewayScope.generation)
