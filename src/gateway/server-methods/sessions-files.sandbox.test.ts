@@ -493,13 +493,14 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             spawnedCwd: remoteRoot,
           });
           const remoteFile = Buffer.from("remote bytes");
-          const release = registerAgentWorkspaceAccess(remoteRoot, {
+          const remoteAccess = {
             bridge: {
               readFile: async () => remoteFile,
               writeFile: vi.fn(),
-              stat: async () => ({ type: "file", size: remoteFile.length, mtimeMs: 1 }),
+              stat: async () => ({ type: "file" as const, size: remoteFile.length, mtimeMs: 1 }),
             },
-          });
+          };
+          const release = registerAgentWorkspaceAccess(remoteRoot, remoteAccess);
           const prior = "previous-shared";
           try {
             await updateRegistry({
@@ -526,12 +527,46 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             await expect(request("diff", { sessionKey: remoteKey }, admin)).rejects.toThrow(
               /previous-shared/u,
             );
+            for (const backend of ["docker", "podman"] as const) {
+              defaults.sandbox.backend = backend;
+              const calls = inventory.mock.calls.length;
+              await expectContent("remote.txt", "remote bytes", admin, remoteKey);
+              expect(inventory.mock.calls).toHaveLength(calls);
+            }
+            defaults.sandbox.backend = "docker";
+            await expect(request("diff", { sessionKey: remoteKey }, admin)).rejects.toThrow(
+              /previous-shared/u,
+            );
             await save(adminKey, { ...adminEntry, execNode: undefined });
+            defaults.sandbox.backend = "ssh";
             defaults.sandbox.workspaceAccess = "none";
             expect((await ok("list", { sessionKey: adminKey }, admin)).root).toBeUndefined();
             defaults.sandbox.workspaceAccess = "ro";
             await removeRegistryEntry(prior);
             await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+            defaults.sandbox.backend = "docker";
+            defaults.sandbox.scope = "shared";
+            defaults.sandbox.workspaceAccess = "none";
+            defaults.sandbox.workspaceRoot = state.path("adapter-sandbox-root");
+            const managed = resolveSandboxWorkspaceLayoutPaths({
+              cfg: resolveSandboxConfigForAgent(cfg, "main"),
+              rawSessionKey: adminKey,
+              agentId: "main",
+              workspaceDir: state.workspaceDir,
+            }).sandboxWorkspaceDir;
+            const agent = cfg.agents!.entries!.main!;
+            const originalWorkspace = agent.workspace;
+            agent.workspace = managed;
+            setRuntimeConfigSnapshot(cfg);
+            const releaseManaged = registerAgentWorkspaceAccess(managed, remoteAccess);
+            try {
+              await expect(
+                request("get", { sessionKey: adminKey, path: "remote.txt" }, admin),
+              ).rejects.toThrow(/overlaps an agent workspace/u);
+            } finally {
+              releaseManaged();
+              agent.workspace = originalWorkspace;
+            }
           } finally {
             release();
             await removeRegistryEntry(prior);

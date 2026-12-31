@@ -196,9 +196,9 @@ export async function prepareSessionFileWorkspace(
     prepareFiles: sandboxedFileRoot
       ? async (assertCurrent: () => void, administrator = false, access?: "read" | "diff") => {
           if (
-            !localSandbox &&
             !selectedEntry.worktree?.id &&
             access !== "diff" &&
+            sandboxedFileRoot !== layout?.sandboxWorkspaceDir &&
             getAgentWorkspaceAccess(sandboxedFileRoot)
           ) {
             return undefined;
