@@ -158,3 +158,29 @@ it("keeps rows under unreadable folders, including workspace ancestors, without 
     'memory folder "../shared/locked" cannot be read (EIO); its notes stay as last indexed until it is readable again',
   ]);
 });
+
+it("stops keeping rows that the current rules exclude or that only share a folder name", async () => {
+  const workspaceDir = tempDirs.make("openclaw-memory-unreadable-scope-");
+  const inspection = await inspectMemorySourceState({
+    readIndexedRows: async () => [
+      { path: "../notes.md", hash: "hash-sibling" },
+      { path: "memory/locked/private.md", hash: "hash-excluded" },
+    ],
+    workspaceDir,
+    settings: {
+      extraPaths: [],
+      excludePaths: ["memory/locked/private.md"],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 0 },
+    },
+    concurrency: 1,
+    files: {
+      listFiles: async (...args) => {
+        args[6]?.("../../w", "EACCES");
+        args[6]?.("memory/locked", "EACCES");
+        return [];
+      },
+      inspectFile: async () => null,
+    },
+  });
+  expect(inspection).toMatchObject({ dirty: true, eligible: 0 });
+});

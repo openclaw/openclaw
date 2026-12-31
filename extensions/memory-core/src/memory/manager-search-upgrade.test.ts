@@ -553,6 +553,20 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       );
       try {
         await manager.sync({ reason: "cli" });
+        const dbPath = manager.status().dbPath;
+        if (!dbPath) {
+          throw new Error("fixture database path is missing");
+        }
+        expect(
+          withDatabase(dbPath, (db) =>
+            db
+              .prepare(
+                "SELECT path FROM memory_index_sources WHERE source = 'memory' ORDER BY path",
+              )
+              .all()
+              .map((row) => row.path),
+          ),
+        ).toEqual(["memory/2026-01-12.md", "shared/entry.md"]);
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",
           "shared/entry.md",
@@ -591,7 +605,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
           "shared/locked/entry.md",
         ]);
         await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
-          "shared/locked/entry.md is indexed but its folder cannot be read",
+          'memory folder "shared/locked" cannot be read (EACCES) and has indexed notes such as shared/locked/entry.md',
         );
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",

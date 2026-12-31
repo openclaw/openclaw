@@ -163,7 +163,7 @@ export async function serveMemoryFiles(options: {
           undefined,
           request.reportUnreadable ? (p, code) => unreadable.push({ path: p, code }) : undefined,
         );
-        result = { files, skipped, unreadable };
+        result = { files, skipped, ...(unreadable.length ? { unreadable } : {}) };
         break;
       }
       case "inspect":

@@ -1,6 +1,15 @@
 import path from "node:path";
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
-import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  isPathInside,
+  type ResolvedMemorySearchConfig,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  classifyMemoryMultimodalPath,
+  matchesExtraMemoryPathEntry,
+  normalizeExtraMemoryPathEntries,
+  shouldSkipMemorySearchPath,
+} from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
   buildFileEntry,
   listMemoryFiles,
@@ -37,24 +46,78 @@ type MemorySourceDatabase = {
 
 export type UnreadableMemoryDirectories = ReadonlyMap<string, string | undefined>;
 
+type MemoryScopeSettings = Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  excludePaths?: readonly string[];
+};
+
 function countParentSegments(relativePath: string): number {
   return relativePath.split("/").filter((segment) => segment === "..").length;
 }
 
-export function isUnderUnreadableMemoryDirectory(
+function findContainingDirectory(
   rowPath: string,
   unreadableDirectories: UnreadableMemoryDirectories,
-): boolean {
+): string | undefined {
   for (const directory of unreadableDirectories.keys()) {
     const depth = Math.max(countParentSegments(directory), countParentSegments(rowPath));
-    const base = path.posix.join("/", ...Array.from({ length: depth }, () => "w"));
+    const base = path.posix.join("/", ...Array.from({ length: depth }, (_, index) => `\0${index}`));
     const containing = path.posix.resolve(base, directory);
     const row = path.posix.resolve(base, rowPath);
     if (row === containing || row.startsWith(containing === "/" ? "/" : `${containing}/`)) {
-      return true;
+      return directory;
     }
   }
-  return false;
+  return undefined;
+}
+
+function isOutsideConfiguredMemoryScope(
+  workspaceDir: string,
+  settings: MemoryScopeSettings,
+  rowPath: string,
+): boolean {
+  const absPath = path.resolve(workspaceDir, rowPath);
+  if (shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths: settings.excludePaths })) {
+    return true;
+  }
+  let contained = false;
+  if (isPathInside(path.join(workspaceDir, "memory"), absPath)) {
+    contained = true;
+    if (absPath.endsWith(".md")) {
+      return false;
+    }
+  }
+  const eligibleType =
+    absPath.endsWith(".md") || classifyMemoryMultimodalPath(absPath, settings.multimodal) !== null;
+  for (const entry of normalizeExtraMemoryPathEntries(workspaceDir, settings.extraPaths)) {
+    if (absPath === entry.path) {
+      return false;
+    }
+    if (isPathInside(entry.path, absPath)) {
+      contained = true;
+      if (eligibleType && matchesExtraMemoryPathEntry(entry, absPath)) {
+        return false;
+      }
+    }
+  }
+  return contained;
+}
+
+export function createUnreadableMemoryRowRetention(params: {
+  workspaceDir: string;
+  settings: MemoryScopeSettings;
+  unreadableDirectories: UnreadableMemoryDirectories;
+  listedPaths: ReadonlySet<string>;
+}): (rowPath: string) => string | undefined {
+  return (rowPath) => {
+    if (!params.unreadableDirectories.size || params.listedPaths.has(rowPath)) {
+      return undefined;
+    }
+    const directory = findContainingDirectory(rowPath, params.unreadableDirectories);
+    return directory !== undefined &&
+      !isOutsideConfiguredMemoryScope(params.workspaceDir, params.settings, rowPath)
+      ? directory
+      : undefined;
+  };
 }
 
 export function describeUnreadableMemoryDirectory(directory: string, code?: string): string {
@@ -124,15 +187,14 @@ export async function inspectMemorySourceState(params: {
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
-  const listedPaths = new Set(entries.map((entry) => entry.path));
+  const retainedBy = createUnreadableMemoryRowRetention({
+    workspaceDir: params.workspaceDir,
+    settings: params.settings,
+    unreadableDirectories,
+    listedPaths: new Set(entries.map((entry) => entry.path)),
+  });
   const indexedByPath = new Map(
-    indexedRows
-      .filter(
-        (row) =>
-          listedPaths.has(row.path) ||
-          !isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories),
-      )
-      .map((row) => [row.path, row]),
+    indexedRows.filter((row) => retainedBy(row.path) === undefined).map((row) => [row.path, row]),
   );
   const eligible = entries.length + indexedRows.length - indexedByPath.size;
   return {

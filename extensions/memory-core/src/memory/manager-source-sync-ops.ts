@@ -25,8 +25,8 @@ import {
   resolveMemorySessionSyncPlan,
 } from "./manager-session-sync-state.js";
 import {
+  createUnreadableMemoryRowRetention,
   describeUnreadableMemoryDirectory,
-  isUnderUnreadableMemoryDirectory,
   resolveMemorySourceFileEntries,
   type MemorySourceFileStateRow,
   type UnreadableMemoryDirectories,
@@ -105,7 +105,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     source: MemorySource,
     rows: MemorySourceFileStateRow[],
     activePaths: Set<string> | null,
-    retainedDirectories?: UnreadableMemoryDirectories,
+    retainedBy?: (rowPath: string) => string | undefined,
   ): Promise<void> {
     if (activePaths === null) {
       return;
@@ -114,10 +114,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     for (const row of rows) {
       this.cliSignal?.throwIfAborted();
       try {
-        if (
-          !activePaths.has(row.path) &&
-          !(retainedDirectories && isUnderUnreadableMemoryDirectory(row.path, retainedDirectories))
-        ) {
+        if (!activePaths.has(row.path) && retainedBy?.(row.path) === undefined) {
           await this.deleteIndexedFile(row.path, source, row.hash);
         }
       } finally {
@@ -143,16 +140,21 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
     });
     const listedPaths = new Set(fileEntries.map((entry) => entry.path));
+    const retainedBy = createUnreadableMemoryRowRetention({
+      workspaceDir: this.workspaceDir,
+      settings: this.settings,
+      unreadableDirectories,
+      listedPaths,
+    });
     if (unreadableDirectories.size && this.database !== this.publishedDatabase) {
-      const indexed = (await this.publishedDatabase.readSourceState({ source: "memory" })).find(
-        (row) =>
-          !listedPaths.has(row.path) &&
-          isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories),
-      );
-      if (indexed) {
-        throw new Error(
-          `memory index rebuild stopped: ${indexed.path} is indexed but its folder cannot be read, so rebuilding would remove it. Make the folder readable or remove it from the memory paths, then rebuild.`,
-        );
+      for (const row of await this.publishedDatabase.readSourceState({ source: "memory" })) {
+        const directory = retainedBy(row.path);
+        if (directory !== undefined) {
+          const code = unreadableDirectories.get(directory);
+          throw new Error(
+            `memory index rebuild stopped: memory folder "${directory || "."}" cannot be read${code ? ` (${code})` : ""} and has indexed notes such as ${row.path}, so rebuilding would remove them. Make the folder readable or remove it from the memory paths, then rebuild.`,
+          );
+        }
       }
     }
     for (const [directory, code] of unreadableDirectories) {
@@ -199,7 +201,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     }
 
     const deleteStaleRows = () =>
-      this.deleteStaleSourceFiles("memory", existingRows, listedPaths, unreadableDirectories);
+      this.deleteStaleSourceFiles("memory", existingRows, listedPaths, retainedBy);
 
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
