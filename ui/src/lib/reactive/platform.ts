@@ -1,76 +1,46 @@
 import { createSignal, onCleanup, onSettled } from "solid-js";
-import { listen } from "./listener.ts";
+import { createSharedObserver, listen } from "./listener.ts";
 
 type BooleanListener = (value: boolean) => void;
-type BooleanSubscription = {
-  listeners: Set<BooleanListener>;
-  stop: () => void;
-};
-type MediaSubscription = {
-  media: MediaQueryList;
-  readers: number;
-  listeners: Set<BooleanListener>;
-  stop?: () => void;
-};
+type MediaSubscription = { media: MediaQueryList; readers: number };
 const mediaQueries = new WeakMap<Document, Map<string, MediaSubscription>>();
-const visibility = new WeakMap<Document, BooleanSubscription>();
+const observeMedia = createSharedObserver<MediaQueryList, [boolean]>((media, deliver) =>
+  listen(media, "change", () => deliver(media.matches)),
+);
 
 export function createMediaQuerySource(query: string) {
   const ownerDocument = document;
   const queries = mediaQueries.get(ownerDocument) ?? new Map<string, MediaSubscription>();
   let subscription = queries.get(query);
   if (!subscription) {
-    const media = ownerDocument.defaultView!.matchMedia(query);
-    subscription = { media, readers: 0, listeners: new Set() };
+    subscription = { media: ownerDocument.defaultView!.matchMedia(query), readers: 0 };
     queries.set(query, subscription);
     mediaQueries.set(ownerDocument, queries);
   }
   const current = subscription;
   current.readers += 1;
-  const ownedListeners = new Set<BooleanListener>();
-  const releaseUnused = () => {
-    if (current.listeners.size === 0) {
-      current.stop?.();
-      current.stop = undefined;
-      if (current.readers === 0) {
-        queries.delete(query);
-        if (queries.size === 0) {
-          mediaQueries.delete(ownerDocument);
-        }
+  const stops = new Set<() => void>();
+  onCleanup(() => {
+    for (const stop of stops) {
+      stop();
+    }
+    stops.clear();
+    current.readers -= 1;
+    if (current.readers === 0) {
+      queries.delete(query);
+      if (queries.size === 0) {
+        mediaQueries.delete(ownerDocument);
       }
     }
-  };
-  onCleanup(() => {
-    for (const listener of ownedListeners) {
-      current.listeners.delete(listener);
-    }
-    ownedListeners.clear();
-    current.readers -= 1;
-    releaseUnused();
   });
   return {
     read: () => current.media.matches,
     subscribe(listener: BooleanListener) {
-      const entry = (value: boolean) => listener(value);
-      ownedListeners.add(entry);
-      current.listeners.add(entry);
-      current.stop ??= listen(current.media, "change", () => {
-        const value = current.media.matches;
-        const delivery = [...current.listeners];
-        for (const callback of delivery) {
-          if (current.listeners.has(callback)) {
-            try {
-              callback(value);
-            } catch (error) {
-              reportError(error);
-            }
-          }
-        }
-      });
+      const stop = observeMedia(current.media, listener);
+      stops.add(stop);
       return () => {
-        if (ownedListeners.delete(entry)) {
-          current.listeners.delete(entry);
-          releaseUnused();
+        if (stops.delete(stop)) {
+          stop();
         }
       };
     },
@@ -88,41 +58,12 @@ export function createMediaQuery(query: string, initial: boolean | "current" = f
   return matches;
 }
 
-export function subscribeDocumentVisibility(
-  ownerDocument: Document,
-  notify: BooleanListener,
-): () => void {
-  let subscription = visibility.get(ownerDocument);
-  if (!subscription) {
-    const listeners = new Set<BooleanListener>();
-    subscription = {
-      listeners,
-      stop: listen(ownerDocument, "visibilitychange", () => {
-        const value = ownerDocument.visibilityState !== "hidden";
-        const delivery = [...listeners];
-        for (const listener of delivery) {
-          if (listeners.has(listener)) {
-            try {
-              listener(value);
-            } catch (error) {
-              reportError(error);
-            }
-          }
-        }
-      }),
-    };
-    visibility.set(ownerDocument, subscription);
-  }
-  const current = subscription;
-  const entry: BooleanListener = (value) => notify(value);
-  current.listeners.add(entry);
-  return () => {
-    if (current.listeners.delete(entry) && current.listeners.size === 0) {
-      current.stop();
-      visibility.delete(ownerDocument);
-    }
-  };
-}
+export const subscribeDocumentVisibility = createSharedObserver<Document, [boolean]>(
+  (ownerDocument, deliver) =>
+    listen(ownerDocument, "visibilitychange", () =>
+      deliver(ownerDocument.visibilityState !== "hidden"),
+    ),
+);
 
 export function createDocumentVisibility() {
   const ownerDocument = document;
