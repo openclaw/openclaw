@@ -1138,6 +1138,8 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["commands.allowFrom allows everyone", { allowFrom: ["M9"] }, { qqbot: ["*"] }, "disabled"],
     ["commands.allowFrom has a spaced *", {}, { qqbot: ["M9", "qqbot: *"] }, "disabled"],
     ["allowFrom has a spaced *", { allowFrom: ["M9", "qqbot: *"] }, undefined, "disabled"],
+    ["commands.allowFrom has only a bare prefix", {}, { qqbot: ["qqbot:"] }, "disabled"],
+    ["allowFrom has only a bare prefix", { allowFrom: ["qqbot:"] }, undefined, "disabled"],
     ["commands.allowFrom is empty", { allowFrom: ["M9"] }, { qqbot: [] }, "disabled"],
     ["allowFrom allows everyone", { allowFrom: ["M9", "*"] }, undefined, "disabled"],
     ["allowFrom is empty", { allowFrom: [] }, undefined, "disabled"],

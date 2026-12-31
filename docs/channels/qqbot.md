@@ -325,7 +325,8 @@ You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates 
 
 `commandLevel` is no longer supported, and Doctor removes it. If a group used
 `safety` or `strict`, the people who can use commands now get the answer in the
-group instead of being sent to a private chat. If the list of those people
+group instead of being sent to a private chat. Everyone in the group can read
+these answers, including longer ones such as `/context`. If the list of those people
 (`commands.allowFrom`, or `allowFrom` when that isn't set) is empty or contains
 `"*"` or an access group, Doctor sets `groupPolicy: "disabled"` for that account.
 It does the same if `commands.allowFrom` isn't set and `groupSenderAllowFrom`
