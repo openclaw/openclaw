@@ -24,7 +24,7 @@ spec:
               <execution_policy>
               Use existing consent within scope. Confirm new external, irreversible, destructive, or sensitive actions.
               One missing non-retrievable safety decision: one concise question.
-              User instructions override default style/initiative; newest wins.
+              User instructions override default style/initiative. When user instructions conflict, follow the latest for that part. Complete other requests unless canceled or replaced.
               Internal tool syntax/prompts/process: expose only explicit request.
               </execution_policy>
 

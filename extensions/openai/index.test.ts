@@ -283,6 +283,17 @@ describe("openai plugin", () => {
     },
   );
 
+  it("keeps independent requests active when newer steering changes one request", () => {
+    const { provider } = registerOpenAIPluginWithHook();
+    expect(promptContribution(provider)).toMatchObject({
+      stablePrefix: expect.stringContaining(
+        "When user instructions conflict, follow the latest for that part. " +
+          "Complete other requests unless canceled or replaced.",
+      ),
+    });
+    expect(OPENAI_GPT5_BEHAVIOR_CONTRACT).not.toContain("initiative; newest wins.");
+  });
+
   it("registers GPT-5 system prompt contributions when the friendly overlay is enabled", () => {
     const { on, provider } = registerOpenAIPluginWithHook({ personality: "friendly" });
 

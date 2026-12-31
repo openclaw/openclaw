@@ -7,7 +7,7 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { resolveAgentToolSurfacePlan } from "./tool-surface-model-plan.js";
 import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
-const behaviorBytes = "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800";
+const behaviorBytes = "aa603e240e0ecb2878313d68919b08c7efc5db767c9735ea582426be5f74fe14";
 const friendlyBytes = "422408d5a57f46c94354f8cdc86e2ea2ca562179e8ba430985709bac29738ba3";
 const digest = (text: string | undefined) =>
   text === undefined ? undefined : createHash("sha256").update(text, "utf8").digest("hex");
