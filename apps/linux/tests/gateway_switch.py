@@ -1424,6 +1424,33 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             links.expect_current_handler()
             if preferences.exists():
                 raise RuntimeError("Index repair beside an old package persisted a default")
+        # A GIO-only entry can coexist with a second menu's router.
+        # Repair the old package without changing that menu's receiver.
+        generated.unlink()
+        menu = launcher.with_name("xfce-mimeinfo.cache")
+        router = launcher.with_name("menu-router.desktop")
+        router.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo menu %u\nMimeType={mime};\n"
+        )
+        menu.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};\n")
+        old_prefix = os.environ.get("XDG_MENU_PREFIX")
+        for phase in ("before", "after"):
+            if phase == "after":
+                os.environ["XDG_MENU_PREFIX"] = ""
+                links.restart_for_registration()
+                links.expect_current_handler()
+            os.environ["XDG_MENU_PREFIX"] = "xfce-"
+            if self.chrome.command("xdg-mime", "query", "default", mime) != router.name:
+                raise RuntimeError(f"Wrong menu handler {phase} legacy package repair")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
+                raise RuntimeError(f"Wrong menu receiver {phase} legacy package repair")
+        if old_prefix is None:
+            del os.environ["XDG_MENU_PREFIX"]
+        else:
+            os.environ["XDG_MENU_PREFIX"] = old_prefix
+        menu.unlink()
+        router.unlink()
         self.record("restart recovers a missing or unindexed handler beside a package that drops URLs")
 
         local_package = launcher.rename(applications / launcher.name)
@@ -1598,16 +1625,28 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         quoted.write_bytes(target.read_bytes())
         system_index.write_text(f"[MIME Cache]\n{mime}={quoted.name};\n")
         menu.write_text(f"[MIME Cache]\n{mime}={remaining.name};\n")
-        cache.write_text(f"[MIME Cache]\n{mime}={bare.name};{launcher.name};\n")
         old_prefix = os.environ.get("XDG_MENU_PREFIX")
-        os.environ["XDG_MENU_PREFIX"] = "xfce-"
+        for later in ("", f"{remaining.name};"):
+            cache.write_text(f"[MIME Cache]\n{mime}={bare.name};{launcher.name};{later}\n")
+            os.environ["XDG_MENU_PREFIX"] = "xfce-"
+            links.restart_for_registration()
+            os.environ["XDG_MENU_PREFIX"] = ""
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "bare openclaw://dashboard":
+                raise RuntimeError("Registration stranded a working handler outside the active menu")
+        quoted.write_text(remaining.read_text().replace("router %u", "menu %u"))
+        # After withdrawal the system index can serve both generic
+        # openers while GIO keeps using the quoted image in the user row.
+        generated.symlink_to(target)
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};{remaining.name};\n")
         links.restart_for_registration()
-        os.environ["XDG_MENU_PREFIX"] = ""
-        if self.chrome.command("xdg-open", "openclaw://dashboard") != "bare openclaw://dashboard":
-            raise RuntimeError("Registration stranded a working handler outside the active menu")
+        links.expect_handler(generated.name)
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+            raise RuntimeError("Package removal displaced the quoted image in GIO")
+        if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
+            raise RuntimeError("The system router did not receive the URL")
+        generated.unlink()
         # A hidden user index can coexist with a different working
         # router in another menu. Restart outside that menu.
-        quoted.write_text(remaining.read_text().replace("router %u", "menu %u"))
         for active, other in (("", "xfce-"), ("xfce-", "")):
             for prefix, handler in ((active, launcher), (other, quoted)):
                 system_index.with_name(prefix + system_index.name).write_text(

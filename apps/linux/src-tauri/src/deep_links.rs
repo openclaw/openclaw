@@ -2382,6 +2382,11 @@ fn register_handler(
                 continue;
             };
             let generic = support.min(UriDelivery::BothOpeners);
+            // Removing a later ID must not replace a working generic
+            // leader just because GIO needs an explicit URI field.
+            if i == 0 && *visible && generic == UriDelivery::BothOpeners {
+                return Some(i);
+            }
             if accepts_uri(id) == Some(false) {
                 if gio_position.is_some_and(|position| position < i) {
                     continue;
@@ -2434,6 +2439,32 @@ fn register_handler(
             },
         }
     };
+    // A shared row masks the plain index and every menu below it.
+    // Check both directions before changing which openers see the row.
+    let roots = || application_directories().skip(1);
+    let plain = std::cell::LazyCell::new(|| roots().find_map(|dir| menu_leader(&dir, "", &mime)));
+    let lower_conflict = |conflict: &dyn Fn(&str) -> bool| {
+        plain.as_deref().is_some_and(conflict)
+            || menu_conflict(roots(), &mime, conflict).unwrap_or(true)
+    };
+    let serves = |id: &str, omit| {
+        !excluded(id, omit) && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
+    };
+    let may_expose =
+        |id: &str, omit| *visible || !lower_conflict(&|other| other != id && serves(other, omit));
+    // When GIO needs this row, leave its receiver first and let generic
+    // callers use the lower indexes. Yield a usable local alternative
+    // only when both openers can deliver in every menu.
+    let can_split = |i, omit| {
+        !shared_selection
+            && (i == prior_order.len()
+                || plain.is_some()
+                    && !lower_conflict(&|id| {
+                        excluded(id, omit)
+                            || !generic_route(id).is_ok_and(|s| s >= UriDelivery::BothOpeners)
+                    }))
+    };
+    let expose_repair = || prior_order.is_empty() || may_expose(&generated, false);
     // A desktop-specific preference can hide a package that generic
     // callers still reach. Ask about the shared scan only on withdrawal.
     let shared_default = std::cell::LazyCell::new(|| xdg_default(&mime, deadline, true));
@@ -2442,9 +2473,6 @@ fn register_handler(
         let skip = missing.len();
         if (removed || evict_package) && skip < prior_order.len() {
             let omit = include_generated || removed;
-            let serves = |id: &str| {
-                !excluded(id, omit) && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
-            };
             // Without an index, generic XDG scans desktop declarations.
             // Keep a hidden row hidden if that scan still delivers the URL.
             let scan = lower.is_none() && !*visible;
@@ -2457,31 +2485,14 @@ fn register_handler(
             .unwrap_or_default();
             let expose = match lower.as_deref() {
                 Some(id) => id.is_empty() || excluded(id, omit),
-                None => !scan || queried.is_empty() || !serves(queried),
+                None => !scan || queried.is_empty() || !serves(queried, omit),
             };
-            // A hidden row cannot change generic delivery. Keep the
-            // working GIO choice when another index serves XDG.
-            if !expose && !*visible && gio_position() == Some(skip) {
-                return arrange(skip, skip, false);
-            }
             let retained =
-                gio_position().filter(|&i| expose && i >= skip && !excluded(&prior_order[i], omit));
-            if let Some(i) = route(skip, omit).or(retained) {
-                // The user row is shared. Making it visible hides both
-                // plain and menu-specific routes even when they work.
-                let roots = || application_directories().skip(1);
+                gio_position().filter(|&i| i >= skip && !excluded(&prior_order[i], omit));
+            if let Some(i) = route(skip, omit).or(retained.filter(|_| expose)) {
                 let expose = expose
                     && prior_order.get(i).is_some_and(|id| {
-                        if *visible {
-                            return true;
-                        }
-                        let conflict = |other: &str| other != id && serves(other);
-                        if roots()
-                            .find_map(|dir| menu_leader(&dir, "", &mime))
-                            .as_deref()
-                            .is_some_and(conflict)
-                            || menu_conflict(roots(), &mime, conflict).unwrap_or(true)
-                        {
+                        if !may_expose(id, omit) {
                             return false;
                         }
                         // A failed cacheless query leaves the old receiver
@@ -2495,6 +2506,14 @@ fn register_handler(
                                 &[&generated, &launcher],
                             )
                     });
+                if retained.is_some_and(|position| position < i) {
+                    if !*visible && !expose {
+                        return arrange(skip, skip, false);
+                    }
+                    if *visible && can_split(i, omit) {
+                        return arrange(skip, prior_order.len(), false);
+                    }
+                }
                 return arrange(skip, i, expose);
             }
         }
@@ -2516,8 +2535,11 @@ fn register_handler(
         if !*visible || !prior_order[..skip].contains(&generated) || selected_route() {
             return None;
         }
-        let keep = i < prior_order.len() || advertises && !shared_selection;
-        Some((keep.then_some(1), Some(arrange(skip, i, false))))
+        if advertises && can_split(i, false) {
+            return Some((Some(0), Some(arrange(skip, prior_order.len(), false))));
+        }
+        let position = (i < prior_order.len()).then_some(1);
+        Some((position, Some(arrange(skip, i, false))))
     };
     // Resolve every route before the first write. An executable on a
     // stalled mount must not make startup join an admitted lookup.
@@ -2563,7 +2585,7 @@ fn register_handler(
                 Some(CacheAdjustment::Repair {
                     missing: &[],
                     local: &[],
-                    expose: true,
+                    expose: expose_repair(),
                 })
             }
             // Moving a deleted leader behind us breaks XDG again on opt-out.
@@ -2582,7 +2604,7 @@ fn register_handler(
                 Some(CacheAdjustment::Repair {
                     missing,
                     local: local.get_or_init(|| extra),
-                    expose: true,
+                    expose: expose_repair(),
                 })
             }
             _ => None,
