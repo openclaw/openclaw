@@ -14,6 +14,7 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
+import { executesMessageActionInGateway } from "../../channels/plugins/message-action-source.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -562,7 +563,7 @@ export async function executeMessageSend(
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&
-    (channelPlugin.actions?.resolveExecutionMode?.({ action, args: params }) === "gateway" ||
+    (executesMessageActionInGateway({ plugin: channelPlugin, action, args: params, gateway }) ||
       channelPlugin.outbound?.deliveryMode === "gateway");
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;

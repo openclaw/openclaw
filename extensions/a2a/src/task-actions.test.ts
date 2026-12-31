@@ -801,6 +801,47 @@ describe("A2A source-bound task reads", () => {
     await expect(cancelled).rejects.toThrow("caller cancelled");
   });
 
+  it("applies the read deadline and cancellation to a slow response body", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    const bodies: (() => void)[] = [];
+    f.fetchMock.mockImplementation(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+            bodies.push(() => {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  JSON.stringify({ jsonrpc: "2.0", id, result: f.tasks.get("task-1") }),
+                ),
+              );
+              controller.close();
+            });
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const slow = f.read("task-1", { params: { timeoutMs: 60_000 } });
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(35_000);
+      bodies[0]!();
+      expect((await slow).details).toMatchObject({ taskId: "task-1", state: "working" });
+
+      const caller = new AbortController();
+      const cancelled = f.read("task-1", { abortSignal: caller.signal });
+      await vi.waitFor(() => expect(bodies).toHaveLength(2));
+      caller.abort(new Error("caller cancelled"));
+      await expect(cancelled).rejects.toThrow("caller cancelled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("normalizes a conforming unknown state as nonterminal instead of rejecting the task", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);

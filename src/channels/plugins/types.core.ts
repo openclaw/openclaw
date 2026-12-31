@@ -682,7 +682,7 @@ export type ChannelMessageActionAdapter = {
     result: unknown;
     send: ChannelToolSend;
   }) => ChannelToolSend | null;
-  /** @internal Forward the host-resolved message-action source to the send adapter. */
+  /** @internal Bundled channels only: forward the host-resolved message-action source. */
   forwardMessageActionSource?: boolean;
   prepareSendPayload?: (params: {
     ctx: ChannelMessageActionContext;

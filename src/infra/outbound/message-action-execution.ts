@@ -11,6 +11,10 @@ import {
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
+import {
+  executesMessageActionInGateway,
+  receivesMessageActionSource,
+} from "../../channels/plugins/message-action-source.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
@@ -190,15 +194,18 @@ export async function executeGatewayAction(
     return null;
   }
   const channelPlugin = ctx.channelPlugin;
-  const executionMode =
-    channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
-    "local";
+  const executesInGateway = executesMessageActionInGateway({
+    plugin: channelPlugin,
+    action: params.action,
+    args: ctx.params,
+    gateway: ctx.gateway,
+  });
   const sourceSend =
     params.action === "send" &&
     ctx.input.actionOrigin === "message-tool" &&
     ctx.input.messageActionAuthorization?.toolContext?.currentChannelProvider === ctx.channel;
   const supportsCanonicalGatewayDelivery =
-    (executionMode === "gateway" ||
+    (executesInGateway ||
       ((sourceSend ||
         Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request)) &&
         channelPlugin.outbound?.deliveryMode === "gateway")) &&
@@ -214,7 +221,7 @@ export async function executeGatewayAction(
   if (!channelPlugin.actions?.handleAction && !supportsCanonicalGatewayDelivery) {
     return null;
   }
-  if (executionMode !== "gateway" && !supportsCanonicalGatewayDelivery) {
+  if (!executesInGateway && !supportsCanonicalGatewayDelivery) {
     return null;
   }
   const conversationReadOrigin = normalizeConversationReadInvocationOrigin(
@@ -226,7 +233,7 @@ export async function executeGatewayAction(
   const requestContext = {
     sourceReplyFinal: ctx.input.sourceReplyFinal,
     sourceReplyToolCallId: ctx.input.sourceReplyToolCallId,
-    ...(params.action === "send" && channelPlugin.actions?.forwardMessageActionSource
+    ...(params.action === "send" && receivesMessageActionSource(channelPlugin)
       ? { bindsMessageActionSource: true }
       : {}),
   };

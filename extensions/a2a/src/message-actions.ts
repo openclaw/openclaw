@@ -21,8 +21,7 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   providerOwnedReadGates: ["read"],
   readAuthorityActions: ["read"],
   writeAuthorityActions: ["send"],
-  // Receipts and reads must share the Gateway owner, including worker tools.
-  resolveExecutionMode: () => "gateway",
+  resolveExecutionMode: ({ action }) => (action === "read" ? "gateway" : "local"),
   // Send must use core delivery so message_sending policy gates peer I/O.
   supportsAction: ({ action }) => action === "read",
   prepareSendPayload: ({ payload }) => payload,

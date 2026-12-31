@@ -9,6 +9,7 @@ import {
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { executesMessageActionInGateway } from "../../channels/plugins/message-action-source.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -209,7 +210,12 @@ export async function prepareMessageRoute(params: {
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
-    channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
+    executesMessageActionInGateway({
+      plugin: channelPlugin,
+      action,
+      args: actionParams,
+      gateway: input.gateway,
+    });
   if (
     !accountId &&
     action === "send" &&

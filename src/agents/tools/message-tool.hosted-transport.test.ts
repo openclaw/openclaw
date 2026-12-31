@@ -369,21 +369,24 @@ it.each([
       const plugin = gatewayPlugin("react", () => {
         throw new Error("The action must cross the Gateway transport");
       });
-      registerMessageChannel({
-        ...plugin,
-        messaging: { targetResolver: { looksLikeId: () => true } },
-        outbound: {
-          deliveryMode: "gateway",
-          sendText: async () => {
-            throw new Error("The send must cross the Gateway transport");
+      registerMessageChannel(
+        {
+          ...plugin,
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          outbound: {
+            deliveryMode: "gateway",
+            sendText: async () => {
+              throw new Error("The send must cross the Gateway transport");
+            },
+          },
+          actions: {
+            ...expectDefined(plugin.actions, "fixture actions"),
+            describeMessageTool: () => ({ actions: ["send", "react"] }),
+            forwardMessageActionSource: bindsReceipt,
           },
         },
-        actions: {
-          ...expectDefined(plugin.actions, "fixture actions"),
-          describeMessageTool: () => ({ actions: ["send", "react"] }),
-          forwardMessageActionSource: bindsReceipt,
-        },
-      });
+        "bundled",
+      );
       const config = hostedConfig();
       setRuntimeConfigSnapshot(config, config);
       const dispatched = vi.fn<GatewayRequestHandler>(({ respond }) => {
@@ -431,3 +434,60 @@ it.each([
     }
   },
 );
+
+it.each([
+  { caller: "hosted", localEmbedded: false },
+  { caller: "standalone", localEmbedded: true },
+])("delivers a $caller send on a channel that binds receipts", async ({ localEmbedded }) => {
+  const operationalRunInstance = createOperationalRunInstanceRef("receipt-route-run");
+  const sessionKey = "agent:ops:main";
+  const plugin = gatewayPlugin("read", () => {
+    throw new Error("A send must not run a channel action");
+  });
+  const sendText = vi.fn(async () => ({ channel: "gatewaychat", messageId: "sent-1" }));
+  registerMessageChannel(
+    {
+      ...plugin,
+      messaging: { targetResolver: { looksLikeId: () => true } },
+      outbound: { deliveryMode: "direct", sendText },
+      actions: {
+        ...expectDefined(plugin.actions, "fixture actions"),
+        describeMessageTool: () => ({ actions: ["send", "read"] }),
+        resolveExecutionMode: ({ action }) => (action === "read" ? "gateway" : "local"),
+        forwardMessageActionSource: true,
+      },
+    },
+    "bundled",
+  );
+  const config = hostedConfig();
+  setRuntimeConfigSnapshot(config, config);
+  const dispatched = vi.fn<GatewayRequestHandler>(({ respond }) => {
+    respond(true, { ok: true });
+  });
+  const context = { ...gatewayContext(() => config, dispatched), localEmbedded };
+  const tool = createMessageTool({
+    agentId: "ops",
+    runId: operationalRunInstance.runId,
+    sessionId: "ops-session",
+    config,
+    agentSessionKey: sessionKey,
+  });
+  await callers.withGatewayToolCallerIdentity(
+    {
+      agentId: "ops",
+      sessionKey,
+      operationalRunInstance,
+      gatewayContextResolver: () => context,
+      receiptAuthority: () => {},
+    },
+    () =>
+      tool.execute("receipt-route", {
+        action: "send",
+        channel: "gatewaychat",
+        target: "alice",
+        message: "hello",
+      }),
+  );
+  expect(dispatched).toHaveBeenCalledTimes(localEmbedded ? 0 : 1);
+  expect(sendText).toHaveBeenCalledTimes(localEmbedded ? 1 : 0);
+});

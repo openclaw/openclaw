@@ -29,6 +29,7 @@ import {
   type ChannelMessageActionName,
   type ChannelMessageActionReadPolicy,
 } from "./message-action-names.js";
+import { receivesMessageActionSource } from "./message-action-source.js";
 import { resolveChannelPluginRegistration } from "./registry.js";
 import type { ChannelMessageActionContext } from "./types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "./types.plugin.js";
@@ -337,9 +338,7 @@ function prepareMessageActionReadContext(
   } = ctx;
   const actionContext: ChannelMessageActionContext = {
     ...pluginContext,
-    ...(registration.plugin.actions?.forwardMessageActionSource && {
-      sessionLifecycleRevision,
-    }),
+    ...(receivesMessageActionSource(registration.plugin) && { sessionLifecycleRevision }),
     action,
     conversationReadOrigin: origin,
   };

@@ -161,10 +161,15 @@ it("forces durable core delivery and accepts the route before publishing its rec
   expect(onDeliveryResult).toHaveBeenCalledWith(evidence);
 });
 
-it("forwards only an attested source to the opted-in core adapter", async () => {
+it("forwards only an attested source to an opted-in bundled adapter", async () => {
   mocks.dispatch.mockResolvedValue(null);
+  const register = (registered: ChannelPlugin, origin?: "bundled") =>
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: registered.id, plugin: registered, source: "test", origin }]),
+    );
   const identity = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "incarnation" };
   const channelPlugin = plugin("direct", { forwardMessageActionSource: true });
+  register(channelPlugin, "bundled");
   await send({
     channelPlugin,
     agentId: identity.agentId,
@@ -188,7 +193,14 @@ it("forwards only an attested source to the opted-in core adapter", async () => 
       session: expect.not.objectContaining({ messageActionSource: expect.anything() }),
     }),
   );
-  await send({ channelPlugin: plugin("direct"), input: { messageActionSource: identity } });
+  const withoutOptIn = plugin("direct");
+  register(withoutOptIn, "bundled");
+  await send({ channelPlugin: withoutOptIn, input: { messageActionSource: identity } });
+  expect(mocks.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messageActionSource: undefined }),
+  );
+  register(channelPlugin);
+  await send({ channelPlugin, input: { messageActionSource: identity } });
   expect(mocks.send).toHaveBeenLastCalledWith(
     expect.objectContaining({ messageActionSource: undefined }),
   );

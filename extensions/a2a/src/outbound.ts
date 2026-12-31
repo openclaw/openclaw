@@ -99,6 +99,10 @@ function taskReadRejection(error: { code: number; message: string; data?: unknow
   return new A2aPeerReadError(`${reason} (JSON-RPC error ${code})`, rateLimited);
 }
 
+function reportedResult(body: unknown): unknown {
+  return z.object({ result: z.unknown() }).safeParse(body).data?.result;
+}
+
 export async function requestA2aPeer(params: {
   peer: ReturnType<typeof resolveA2aOutboundPeer>;
   method: "SendMessage" | "GetTask";
@@ -142,21 +146,28 @@ export async function requestA2aPeer(params: {
         body: JSON.stringify(request),
       },
     });
+    const readBody = () =>
+      readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
+        requestHeaders: headers,
+        chunkTimeoutMs: timeoutMs,
+        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
+      });
     try {
       if (!response.ok) {
+        if (!reading) {
+          const body = await readBody().catch(() => undefined);
+          params.onRejectedResult?.(reportedResult(body));
+        }
         const message = `outbound A2A request to peer ${peer.name} failed (HTTP ${response.status})`;
         throw reading
           ? new A2aPeerReadError(message, [408, 429, 500, 502, 503, 504].includes(response.status))
           : new Error(message);
       }
 
-      const body = await readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
-        requestHeaders: headers,
-        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
-      });
+      const body = await readBody();
       const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
-        params.onRejectedResult?.(z.object({ result: z.unknown() }).safeParse(body).data?.result);
+        params.onRejectedResult?.(reportedResult(body));
         throw new Error(`peer ${peer.name} returned an invalid A2A JSON-RPC response`);
       }
 
@@ -227,8 +238,6 @@ export async function sendA2aChannelText(params: {
       configuration: { returnImmediately: true },
     },
     beforeRequest: params.assertDirectAdapterHandoff,
-    // A failed send can still name a task the peer has reassigned. The session that
-    // held its receipt must not read the new work as its own answer.
     onRejectedResult: (rejected) => {
       const taskId = A2aSendResultSchema.safeParse(rejected).data?.task?.id;
       if (taskId) {

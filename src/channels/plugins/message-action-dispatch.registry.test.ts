@@ -208,8 +208,14 @@ function registerOfficial(
 }
 
 describe("direct action receipt context", () => {
-  it.each([false, true])("projects lifecycle revision only with opt-in: %s", async (optIn) => {
+  it.each([
+    { origin: "bundled", optIn: true, receives: true },
+    { origin: "bundled", optIn: false, receives: false },
+    { origin: "global", optIn: true, receives: false },
+  ] as const)("projects lifecycle revision only as allowed: %j", async (testCase) => {
+    const { origin, optIn, receives } = testCase;
     const fixture = registerOfficial({
+      origin,
       actions: {
         describeMessageTool: () => ({ actions: ["read"] }),
         providerOwnedReadGates: true,
@@ -227,7 +233,7 @@ describe("direct action receipt context", () => {
     ).resolves.toBe(receipt);
     const context = fixture.handleAction.mock.calls[0]?.[0];
     expect(context).toMatchObject({ sessionKey: "agent:main:fixture", sessionId: "session-1" });
-    if (optIn) {
+    if (receives) {
       expect(context).toHaveProperty("sessionLifecycleRevision", "revision-1");
     } else {
       expect(context).not.toHaveProperty("sessionLifecycleRevision");
