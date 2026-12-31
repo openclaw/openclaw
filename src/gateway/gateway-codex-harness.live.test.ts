@@ -619,6 +619,28 @@ async function requestAgentText(params: {
   return text;
 }
 
+function assertCodexTurnStart(params: {
+  lifecycle: (Record<string, unknown> | undefined)[];
+  modelId: string;
+  sessionKey: string;
+  probe: "native" | "ordinary";
+  preserveNativeTurnSettings?: boolean;
+}) {
+  const start = params.lifecycle.find((data) => data?.phase === "turn_starting");
+  expect(start, `expected an actual Codex app-server turn for ${params.sessionKey}`).toBeDefined();
+  expect(start).toMatchObject({ model: params.modelId });
+  const expectedEffort = resolveCodexHarnessExpectedAppServerEffort(params.modelId, params.probe);
+  if (expectedEffort !== undefined) {
+    expect(start?.effort ?? null).toBe(expectedEffort);
+  }
+  expect(start?.collaborationEffort ?? null).toBe(
+    params.preserveNativeTurnSettings ? null : (start?.effort ?? null),
+  );
+  if (params.probe === "ordinary" && CODEX_HARNESS_FULL_CONTEXT) {
+    expect(start?.serviceTier).toBe("priority");
+  }
+}
+
 function recordCodexAttemptIdentity(params: {
   events: CapturedAgentEvent[];
   runId: string;
@@ -626,27 +648,16 @@ function recordCodexAttemptIdentity(params: {
   sessionKey: string;
 }): void {
   const events = params.events.filter((event) => event.runId === params.runId);
-  const turnStarting = events.find(
-    (event) =>
-      event.stream === "codex_app_server.lifecycle" && event.data?.phase === "turn_starting",
-  );
-  expect(
-    turnStarting,
-    `expected an actual Codex app-server turn for ${params.sessionKey}; events=${JSON.stringify(events)}`,
-  ).toBeDefined();
-  const expectedModel = parseModelKey(
-    process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
-  ).modelId;
-  expect(turnStarting?.data).toMatchObject({ model: expectedModel });
-  const actualEffort = turnStarting?.data?.effort;
-  const actualCollaborationEffort = turnStarting?.data?.collaborationEffort;
-  const expectedEffort = resolveCodexHarnessExpectedAppServerEffort(expectedModel);
-  expect(actualEffort ?? null).toBe(expectedEffort);
-  const expectedCollaborationEffort = params.preserveNativeTurnSettings ? null : expectedEffort;
-  expect(actualCollaborationEffort ?? null).toBe(expectedCollaborationEffort);
-  if (CODEX_HARNESS_FULL_CONTEXT) {
-    expect(turnStarting?.data?.serviceTier).toBe("priority");
-  }
+  assertCodexTurnStart({
+    lifecycle: events
+      .filter((event) => event.stream === "codex_app_server.lifecycle")
+      .map((event) => event.data),
+    modelId: parseModelKey(process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL)
+      .modelId,
+    sessionKey: params.sessionKey,
+    probe: "ordinary",
+    preserveNativeTurnSettings: params.preserveNativeTurnSettings,
+  });
   const threadReady = events.find(
     (event) =>
       event.stream === "codex_app_server.lifecycle" && event.data?.phase === "thread_ready",
@@ -2306,7 +2317,7 @@ describeLive("gateway live (Codex harness)", () => {
         ),
         assertSessionSelection: (params) =>
           assertCodexHarnessSessionSelection({ ...params, nativeTakeover: true }),
-        resolveEffort: (modelId) => resolveCodexHarnessExpectedAppServerEffort(modelId, "native"),
+        assertTurnStart: (params) => assertCodexTurnStart({ ...params, probe: "native" }),
         authMode: CODEX_HARNESS_AUTH_MODE,
         timeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
         thinking: CODEX_HARNESS_THINKING,
@@ -2961,6 +2972,25 @@ describeDisabled("gateway live (Codex harness disabled)", () => {
       }
     },
   );
+
+  it("requires matching collaboration effort even for an unlisted takeover model", () => {
+    vi.stubEnv("OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT", undefined);
+    try {
+      const check = (collaborationEffort: string) =>
+        assertCodexTurnStart({
+          lifecycle: [
+            { phase: "turn_starting", model: "other-v2", effort: "low", collaborationEffort },
+          ],
+          modelId: "other-v2",
+          sessionKey: "parent",
+          probe: "native",
+        });
+      check("low");
+      expect(() => check("high")).toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("is opt-in", () => {
     expect(CODEX_HARNESS_LIVE).toBe(false);

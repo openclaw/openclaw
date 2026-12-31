@@ -401,13 +401,14 @@ async function verifyNativeChildTakeoverRefusal(params: {
 }
 
 export function resolveNativeTakeoverModel(requested: string) {
-  return requested === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : requested;
+  const { provider, modelId } = parseModelKey(requested);
+  return provider === "openai" && modelId === "gpt-5.6-luna" ? "openai/gpt-5.6-sol" : requested;
 }
 
 export async function runNativeChildTakeoverProbe({
   modelKey,
   assertSessionSelection,
-  resolveEffort,
+  assertTurnStart,
   authMode,
   timeoutMs,
   thinking,
@@ -423,7 +424,11 @@ export async function runNativeChildTakeoverProbe({
     modelKey: string;
     sessionKey: string;
   }) => Promise<void>;
-  resolveEffort: (modelId: string) => string | null | undefined;
+  assertTurnStart: (params: {
+    lifecycle: (Record<string, unknown> | undefined)[];
+    modelId: string;
+    sessionKey: string;
+  }) => void;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -526,13 +531,7 @@ export async function runNativeChildTakeoverProbe({
         .map((event) => asOptionalRecord(event?.data));
       if (initial) {
         await assertSessionSelection({ client: active, modelKey, sessionKey });
-        const expectedEffort = resolveEffort(modelId);
-        const start = lifecycle.find((data) => data?.phase === "turn_starting");
-        expect(start?.model).toBe(modelId);
-        if (expectedEffort !== undefined) {
-          expect(start?.effort ?? null).toBe(expectedEffort);
-        }
-        expect(start?.collaborationEffort ?? null).toBe(start?.effort ?? null);
+        assertTurnStart({ lifecycle, modelId, sessionKey });
       }
       const parentId = lifecycle.find((data) => data?.phase === "thread_ready")?.threadId;
       if (typeof parentId !== "string") {
