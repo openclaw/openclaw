@@ -13,9 +13,12 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => (
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:dns/promises")>();
+  const addresses: Record<string, string | undefined> = {
+    "relay.example.test": "127.0.0.1",
+    "cdn.example.test": "93.184.216.34",
+  };
   const lookup = async (host: string) => {
-    const address =
-      { "relay.example.test": "127.0.0.1", "cdn.example.test": "93.184.216.34" }[host] ?? host;
+    const address = addresses[host] ?? host;
     if (isIP(address)) {
       return [{ address, family: isIP(address) }];
     }
