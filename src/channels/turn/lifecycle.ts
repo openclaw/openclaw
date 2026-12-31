@@ -9,6 +9,7 @@ import {
   suppressPendingFinalDelivery,
 } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
 import {
+  markFailedReplySettlement,
   noteDispatchSettlementFailure,
   readDispatchProcessedOutcome,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
@@ -208,9 +209,11 @@ async function runChannelDeliveryObserver(params: {
   try {
     await params.onDelivered(params.payload, params.info, params.result);
   } catch (error: unknown) {
-    throw params.result?.visibleReplySent === false
-      ? error
-      : markChannelDeliveryErrorVisible(error);
+    if (params.result?.visibleReplySent === false) {
+      markFailedReplySettlement(params.info);
+      throw error;
+    }
+    throw markChannelDeliveryErrorVisible(error);
   }
 }
 
@@ -438,7 +441,12 @@ async function dispatchChannelTurnWithDeliveryOwner(
     reason: NonNullable<ChannelDeliveryResult["suppression"]>["reason"],
   ): Promise<ChannelDeliveryResult> => {
     const result = createSuppressedChannelDeliveryResult({ reason });
-    await suppressPendingFinalDelivery(payload);
+    try {
+      await suppressPendingFinalDelivery(payload);
+    } catch (error) {
+      markFailedReplySettlement(info);
+      throw error;
+    }
     await runChannelDeliveryObserver({ onDelivered: delivery.onDelivered, payload, info, result });
     return result;
   };
@@ -587,7 +595,12 @@ async function dispatchChannelTurnWithDeliveryOwner(
       void result.finalization.catch(() => undefined);
       pendingAttempts.push(attempt);
     } else {
-      await settleChannelDeliveryAttempt(attempt, delivery.onDelivered);
+      try {
+        await settleChannelDeliveryAttempt(attempt, delivery.onDelivered);
+      } catch (error) {
+        markFailedReplySettlement(info);
+        throw error;
+      }
     }
     return result;
   }

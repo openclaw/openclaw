@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createReplyTurnLedger } from "../../auto-reply/reply/dispatch-from-config.turn-ledger.js";
+import { readDispatchProcessedOutcome } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { outboundMessageIdentities } from "../message/outbound-echo-state.js";
@@ -46,6 +47,92 @@ beforeEach(() => {
   resetDiagnosticEventsForTest();
   resolveOutboundDurableFinalDeliverySupport.mockResolvedValue({ ok: true });
 });
+
+it.each(["message_sending", "reply_payload_sending", "prepare", "adapter", "durable"] as const)(
+  "reports observer failure after a group reply is suppressed by %s",
+  async (source) => {
+    const runMessageSending = vi.fn(async () => ({ cancel: source === "message_sending" }));
+    const runReplyPayloadSending = vi.fn(async () => ({ cancel: true }));
+    getGlobalHookRunner.mockReturnValue({
+      hasHooks: (name: string) =>
+        name === "message_sending" || (source === "reply_payload_sending" && name === source),
+      runMessageSending,
+      runReplyPayloadSending,
+    });
+    if (source === "durable") {
+      sendBatch.mockResolvedValueOnce({
+        status: "suppressed",
+        results: [],
+        receipt: { platformMessageIds: [], parts: [], sentAt: 1 },
+        reason: "cancelled_by_message_sending_hook",
+      });
+    }
+    const deliver = vi.fn(async () => ({ visibleReplySent: false }));
+    const observerError = new Error("suppressed reply observer failed");
+    const onDelivered = vi.fn(() => {
+      throw observerError;
+    });
+    let processed: ReturnType<typeof readDispatchProcessedOutcome>;
+    const result = await dispatchRoutedChannelTurn({
+      channel: "telegram",
+      cfg: { agents: { entries: { alice: {} } }, broadcast: { "telegram:chat-1": ["alice"] } },
+      route: { agentId: "main", sessionKey: "agent:main:telegram:group:chat-1" },
+      ctxPayload: createCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "group",
+        NativeChannelId: "chat-1",
+        OriginatingTo: "chat-1",
+      }),
+      dispatchReplyFromConfig: async ({ dispatcher }) => {
+        const payload = { text: "suppressed" };
+        const queuedFinal =
+          source === "durable"
+            ? createReplyTurnLedger(dispatcher).sendPreparedQueued(
+                "final",
+                expectDefined(
+                  createStructuredOutboundPayloadPlan([payload])[0],
+                  "expected final plan",
+                ),
+              ).queued
+            : dispatcher.sendFinalReply(payload);
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+      dispatcherOptions: {
+        onSettled: () => {
+          processed = readDispatchProcessedOutcome();
+        },
+      },
+      delivery: {
+        ...(source === "prepare" ? { preparePayload: async () => null } : {}),
+        ...(source === "durable" ? { durable: { to: "chat-1" } } : {}),
+        deliver,
+        onDelivered,
+      },
+    });
+    expectDispatched(result);
+    expect(deliver).toHaveBeenCalledTimes(source === "adapter" ? 1 : 0);
+    expect(runMessageSending).toHaveBeenCalledTimes(
+      source === "message_sending" || source === "adapter" ? 1 : 0,
+    );
+    expect(runReplyPayloadSending).toHaveBeenCalledTimes(
+      source === "reply_payload_sending" ? 1 : 0,
+    );
+    expect(sendBatch).toHaveBeenCalledTimes(source === "durable" ? 1 : 0);
+    expect(onDelivered).toHaveBeenCalledOnce();
+    expect(observerError).not.toHaveProperty("deliveredInFull");
+    expect(result.dispatchResult.settledReceipt?.counts.final).toMatchObject({
+      failedBeforeSend: source === "reply_payload_sending" ? 1 : 0,
+      failedAfterSend: source === "reply_payload_sending" ? 0 : 1,
+      delivered: 0,
+    });
+    expect(processed).toEqual({
+      outcome: "error",
+      agentId: "alice",
+      errorType: "REPLY_SETTLEMENT_FAILED",
+    });
+  },
+);
 
 it.each([false, true])(
   "attributes group delivery to each participant (durable/prepared: %s)",

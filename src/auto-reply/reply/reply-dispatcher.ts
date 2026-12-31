@@ -22,7 +22,10 @@ import {
 } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
-import type { DispatchProcessedNote } from "./dispatch-processed-outcome.js";
+import {
+  takeFailedReplySettlement,
+  type DispatchProcessedNote,
+} from "./dispatch-processed-outcome.js";
 import { registerDispatcher } from "./dispatcher-registry.js";
 import { normalizeReplyPayloadOutcome, type NormalizeReplyOutcome } from "./normalize-reply.js";
 import {
@@ -337,6 +340,7 @@ export function createReplyDispatcher(
     const payload = input.kind === "prepared" ? input.plan.payload : input.payload;
     let deliveryInput: ReplyDispatchOperation | null = input;
     let deliveryStarted = false;
+    let deliveryInfo = info;
     let pendingDelivery = false;
     let failure: ReplyDispatchFailure | undefined;
     let deliveredInFull = false;
@@ -365,12 +369,14 @@ export function createReplyDispatcher(
           : "failed-before-deliver";
       const partialDelivery = isChannelPartialDeliveryError(error);
       const fullyDelivered = deliveredInFull || (isRecord(error) && error.deliveredInFull === true);
+      const settlementFailed = takeFailedReplySettlement(deliveryInfo);
       failure = {
-        errorType: fullyDelivered
-          ? "REPLY_SETTLEMENT_FAILED"
-          : partialDelivery
-            ? "CHANNEL_PARTIAL_DELIVERY"
-            : "CHANNEL_DELIVERY_FAILED",
+        errorType:
+          fullyDelivered || settlementFailed
+            ? "REPLY_SETTLEMENT_FAILED"
+            : partialDelivery
+              ? "CHANNEL_PARTIAL_DELIVERY"
+              : "CHANNEL_DELIVERY_FAILED",
         needsNotice:
           info.kind === "final" &&
           outcome === "failed-deliver" &&
@@ -432,9 +438,9 @@ export function createReplyDispatcher(
         info.kind === "final"
           ? getReplyPayloadMetadata(deliveredPayload)?.progressContinuation
           : undefined;
-      const deliveryInfo = continuation
-        ? { ...info, adoptProgressDraft: continuation.adopt }
-        : info;
+      if (continuation) {
+        deliveryInfo = { ...info, adoptProgressDraft: continuation.adopt };
+      }
       const result =
         deliveryInput.kind === "prepared" && options.deliverPrepared
           ? await options.deliverPrepared(deliveryInput.plan, deliveryInfo)

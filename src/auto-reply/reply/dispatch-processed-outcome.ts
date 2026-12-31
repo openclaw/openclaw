@@ -8,7 +8,10 @@ export type DispatchProcessedNote = {
   agentId?: string;
 };
 
-export type DispatchProcessedOutcomeSink = { current?: DispatchProcessedNote };
+export type DispatchProcessedOutcomeSink = {
+  current?: DispatchProcessedNote;
+  failedSettlements?: WeakSet<object>;
+};
 
 const DISPATCH_PROCESSED_OUTCOME_SINK_KEY: unique symbol = Symbol.for(
   "openclaw.dispatchProcessedOutcomeSink",
@@ -28,6 +31,17 @@ export async function withDispatchProcessedOutcomeSink<T>(
 
 export function readDispatchProcessedOutcome(): DispatchProcessedNote | undefined {
   return dispatchProcessedOutcomeSink.getStore()?.current;
+}
+
+export function markFailedReplySettlement(attempt: object): void {
+  const sink = dispatchProcessedOutcomeSink.getStore();
+  if (sink) {
+    (sink.failedSettlements ??= new WeakSet()).add(attempt);
+  }
+}
+
+export function takeFailedReplySettlement(attempt: object): boolean {
+  return dispatchProcessedOutcomeSink.getStore()?.failedSettlements?.delete(attempt) ?? false;
 }
 
 const failurePriority = {
