@@ -1,6 +1,7 @@
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
 import {
   copyReplyPayloadMetadata,
+  hasDeliveryHookTextEdit,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
@@ -103,7 +104,7 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
         return payload;
       }
       const updated = copyReplyPayloadMetadata(payload, { ...payload, text: result.content });
-      if (result.content !== payload.text) {
+      if (hasDeliveryHookTextEdit(payload.text, result.content)) {
         setReplyPayloadMetadata(updated, { deliveryHookTextEdited: true });
       }
       return updated;
@@ -204,8 +205,8 @@ export async function applyMessageSendingHook(params: {
     });
     if (
       !spokenOnly &&
-      sendingResult.content !== params.payloadSummary.text &&
-      sendingResult.content !== params.payload.text
+      hasDeliveryHookTextEdit(params.payloadSummary.text, sendingResult.content) &&
+      hasDeliveryHookTextEdit(params.payload.text, sendingResult.content)
     ) {
       setReplyPayloadMetadata(payload, { deliveryHookTextEdited: true });
     }

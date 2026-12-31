@@ -1688,3 +1688,131 @@ it.each([
     });
   },
 );
+
+it.each([
+  {
+    label: "omits empty text on media-only reply",
+    savedText: (file: string) => `MEDIA:${file}\n\nFOOTER LINE`,
+    initialText: "" as string | undefined,
+    omitText: true,
+    nextText: undefined as string | undefined,
+    expectedTypes: ["image", "text"],
+    expectedText: "FOOTER LINE",
+  },
+  {
+    label: "sets empty text on undefined media-only reply",
+    savedText: (file: string) => `MEDIA:${file}\n\nFOOTER LINE`,
+    initialText: undefined as string | undefined,
+    omitText: false,
+    nextText: "" as string | undefined,
+    expectedTypes: ["image", "text"],
+    expectedText: "FOOTER LINE",
+  },
+  {
+    label: "explicitly clears nonempty caption by omitting text",
+    savedText: (file: string) => `Caption.\n\nMEDIA:${file}`,
+    initialText: "Caption." as string | undefined,
+    omitText: true,
+    nextText: undefined as string | undefined,
+    expectedTypes: ["image"],
+    expectedText: undefined as string | undefined,
+  },
+  {
+    label: "overrides blank media-only caption with nonempty text",
+    savedText: (file: string) => `MEDIA:${file}\n\nFOOTER LINE`,
+    initialText: "" as string | undefined,
+    omitText: false,
+    nextText: "Override caption" as string | undefined,
+    expectedTypes: ["text", "image"],
+    expectedText: "Override caption",
+  },
+])(
+  "handles reply_payload_sending when hook $label on committed media replies",
+  async ({ savedText, initialText, omitText, nextText, expectedTypes, expectedText }) => {
+    await withReplyTranscript(
+      async ({ dispatch, scope, userTurnRecorder, append, runId }, state) => {
+        const { runReplyPayloadSendingHook } =
+          await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+        const filename = state.statePath("media", "blank-caption.png");
+        await mkdir(path.dirname(filename), { recursive: true });
+        await writeFile(
+          filename,
+          Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+            "base64",
+          ),
+        );
+        const { runner } = createHookRunnerWithRegistry([
+          {
+            hookName: "reply_payload_sending",
+            handler: (event: unknown) => {
+              const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+              if (!payload) {
+                return undefined;
+              }
+              if (omitText) {
+                const { text: _omitted, ...rest } = payload;
+                return { payload: rest };
+              }
+              return { payload: { ...payload, text: nextText } };
+            },
+          },
+        ]);
+
+        await dispatch.runAgentMediaTranscript(admission, async () => {
+          dispatch.captureAgentTranscriptStart();
+          const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+          assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+          await capturePrompt("Attach the image.", () => {});
+          const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+          await append("embedded-blank-media", {
+            ...attachSessionTranscriptRunId(answerMessage([textBlock(savedText(filename))]), runId),
+          });
+          const hooked = await runReplyPayloadSendingHook(
+            {
+              payload: setReplyPayloadMetadata(
+                {
+                  ...(initialText !== undefined ? { text: initialText } : {}),
+                  mediaUrl: filename,
+                  mediaUrls: [filename],
+                  trustedLocalMedia: true,
+                },
+                {
+                  assistantTranscriptSource: {
+                    committedMessageId: "embedded-blank-media",
+                  },
+                },
+              ),
+              kind: "final",
+              channel: "webchat",
+              sessionKey: scope.sessionKey,
+              context: { channelId: "webchat", sessionKey: scope.sessionKey },
+            },
+            runner,
+          );
+          assert(hooked);
+          dispatcher.sendFinalReply(hooked);
+          dispatcher.markComplete();
+          await dispatcher.waitForIdle();
+        });
+
+        const assistants = loadTranscriptEventsSync(scope)
+          .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+          .filter((message) => message?.role === "assistant");
+        expect(assistants).toHaveLength(1);
+        const display = projectChatDisplayMessage(assistants[0]);
+        const displayContent = Array.isArray(display?.content)
+          ? display.content.map(asOptionalRecord)
+          : [];
+        expect(displayContent.map((block) => block?.type)).toEqual(expectedTypes);
+        if (expectedText) {
+          const textBlockEntry = displayContent.find((block) => block?.type === "text");
+          expect(textBlockEntry?.text).toBe(expectedText);
+        } else {
+          expect(JSON.stringify(display)).not.toContain("Caption.");
+        }
+        expect(JSON.stringify(display)).not.toContain("MEDIA:");
+      },
+    );
+  },
+);

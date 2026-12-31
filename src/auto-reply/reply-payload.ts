@@ -494,6 +494,18 @@ export function copyReplyPayloadMetadata<T extends object>(source: object, paylo
   return metadata ? setReplyPayloadMetadata(payload, metadata) : payload;
 }
 
+export function hasDeliveryHookTextEdit(
+  previousText: string | undefined,
+  nextText: string | undefined,
+): boolean {
+  const previous = previousText ?? "";
+  const next = nextText ?? "";
+  if (previous === next) {
+    return false;
+  }
+  return previous.trim().length > 0 || next.trim().length > 0;
+}
+
 export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): ReplyPayload[] {
   return payloads.flatMap((payload) => {
     if (payload.isError || getReplyPayloadMetadata(payload)?.precedingInputAnswer) {

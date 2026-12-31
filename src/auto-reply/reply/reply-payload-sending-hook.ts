@@ -6,6 +6,7 @@ import type {
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasDeliveryHookTextEdit,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
@@ -44,7 +45,7 @@ export async function runReplyPayloadSendingHook(
     return null;
   }
   const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
-  if (payload.text !== originalText) {
+  if (hasDeliveryHookTextEdit(originalText, payload.text)) {
     setReplyPayloadMetadata(payload, { deliveryHookTextEdited: true });
   }
   const metadata = getReplyPayloadMetadata(params.payload);

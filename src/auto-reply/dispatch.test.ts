@@ -598,4 +598,93 @@ describe("withReplyDispatcher", () => {
       undefined,
     );
   });
+
+  it("ignores blank-to-blank caption transitions in reply_payload_sending and message_sending while honoring explicit clears and overrides", async () => {
+    const { runReplyPayloadSendingHook } = await import("./reply/reply-payload-sending-hook.js");
+    const { buildProjectedInboundMessageSendingBeforeDeliver } =
+      await import("../infra/outbound/deliver-hooks.js");
+    const { createHookRunnerWithRegistry } = await import("../plugins/hooks.test-fixtures.js");
+
+    const runReplyCase = async (
+      initialText: string | undefined,
+      nextText: string | undefined,
+      omitText = false,
+    ) => {
+      const { runner } = createHookRunnerWithRegistry([
+        {
+          hookName: "reply_payload_sending",
+          handler: (event: unknown) => {
+            const payload =
+              event && typeof event === "object" && "payload" in event
+                ? (event as { payload: Record<string, unknown> }).payload
+                : undefined;
+            if (!payload) {
+              return undefined;
+            }
+            if (omitText) {
+              const { text: _omitted, ...rest } = payload;
+              return { payload: rest };
+            }
+            return { payload: { ...payload, text: nextText } };
+          },
+        },
+      ]);
+      const result = await runReplyPayloadSendingHook(
+        {
+          payload: {
+            ...(initialText !== undefined ? { text: initialText } : {}),
+            mediaUrls: ["/tmp/proof.png"],
+          },
+          kind: "final",
+          channel: "webchat",
+          sessionKey: "agent:test:webchat",
+          context: { channelId: "webchat", sessionKey: "agent:test:webchat" },
+        },
+        runner,
+      );
+      return result ? getReplyPayloadMetadata(result)?.deliveryHookTextEdited : undefined;
+    };
+
+    expect(await runReplyCase("", undefined, true)).toBeUndefined();
+    expect(await runReplyCase(undefined, "")).toBeUndefined();
+    expect(await runReplyCase("   ", undefined, true)).toBeUndefined();
+    expect(await runReplyCase("", "   ")).toBeUndefined();
+
+    expect(await runReplyCase("Caption.", "")).toBe(true);
+    expect(await runReplyCase("Caption.", undefined, true)).toBe(true);
+    expect(await runReplyCase("Caption.", "   ")).toBe(true);
+    expect(await runReplyCase("", "Override caption")).toBe(true);
+    expect(await runReplyCase(undefined, "Override caption")).toBe(true);
+
+    const runMessageSending = vi
+      .fn<(event: { content: string }) => Promise<{ content?: string } | undefined>>()
+      .mockResolvedValueOnce({ content: "  " })
+      .mockResolvedValueOnce({ content: "Override caption" });
+    hoisted.getGlobalHookRunnerMock.mockReturnValue({
+      hasHooks: vi.fn((hookName?: string) => hookName === "message_sending"),
+      runMessageSending,
+      runReplyPayloadSending: vi.fn(async () => undefined),
+    });
+    const beforeDeliver = buildProjectedInboundMessageSendingBeforeDeliver(
+      buildTestCtx({ Surface: "webchat", Provider: "webchat", SessionKey: "agent:test:webchat" }),
+    );
+    const blankToBlank = await beforeDeliver(
+      { text: "   ", mediaUrls: ["/tmp/proof.png"] },
+      { kind: "final" },
+    );
+    expect(
+      blankToBlank ? getReplyPayloadMetadata(blankToBlank)?.deliveryHookTextEdited : undefined,
+    ).toBeUndefined();
+
+    const blankToOverride = await beforeDeliver(
+      { text: "", mediaUrls: ["/tmp/proof.png"] },
+      { kind: "final" },
+    );
+    expect(blankToOverride?.text).toBe("Override caption");
+    expect(
+      blankToOverride
+        ? getReplyPayloadMetadata(blankToOverride)?.deliveryHookTextEdited
+        : undefined,
+    ).toBe(true);
+  });
 });
