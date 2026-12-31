@@ -101,6 +101,69 @@ class PluginManagementTest {
       )
     }
 
+  @Test
+  fun installSendsTheReviewedReleaseOnceAndKeepsItsReceipt() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      var inventoryReadable = true
+      var installReply: () -> String = { throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Registry is down.")) }
+      gateway.respond = { request ->
+        when (request.method) {
+          "plugins.catalog.get" -> {
+            """{"plugin":{"id":"ch_github","catalog":{"name":"GitHub","official":true},"local":{"installed":false,"action":"install"}},"detail":{"packageName":"@openclaw/github","author":{"handle":"openclaw"},"selectedRelease":{"version":"1.3.0"}}}"""
+          }
+
+          "plugins.install" -> {
+            installReply()
+          }
+
+          "plugins.list" -> {
+            if (inventoryReadable) """{"mutationAllowed":true,"plugins":[]}""" else throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "busy"))
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      val install = { runtime.pluginsState.value.installs["ch_github"] }
+      runtime.loadPluginListing("ch_github")
+      gateway.await { runtime.pluginsState.value.listings["ch_github"] is GatewayPluginListingState.Loaded }
+
+      runtime.installPlugin("ch_github")
+      gateway.await { install()?.stage == GatewayPluginInstall.Stage.Failed("Registry is down.") }
+
+      inventoryReadable = false
+      installReply = { """{"ok":true,"restartRequired":true,"plugin":{"id":"github"},"warnings":["Uses your GitHub account."]}""" }
+      runtime.installPlugin("ch_github")
+      runtime.installPlugin("ch_github")
+      gateway.await { install()?.stage is GatewayPluginInstall.Stage.Installed }
+      assertEquals(GatewayPluginInstall.Stage.Installed(restartRequired = true, warnings = listOf("Uses your GitHub account.")), install()?.stage)
+      assertEquals("github", install()?.pluginId)
+
+      runtime.installPlugin("ch_github")
+      runtime.refreshPlugins()
+      gateway.await { !runtime.pluginsState.value.refreshing }
+      val requests = gateway.requests.filter { it.method == "plugins.install" }
+      assertEquals(2, requests.size)
+      assertEquals(json.parseToJsonElement("""{"source":"clawhub","packageName":"@openclaw/github","version":"1.3.0"}"""), requests.last().params)
+    }
+
+  @Test
+  fun onlyOfficialInstallableListingsOfferAnInstall() {
+    fun listing(
+      official: Boolean,
+      local: String,
+    ) = parsePluginListing("""{"plugin":{"id":"ch_x","catalog":{"official":$official},"local":{$local}},"detail":{"packageName":"@x/y"}}""", "ch_x", json)?.install
+
+    assertEquals(GatewayPluginInstallSource.ClawHub("@x/y"), listing(true, """"installed":false,"action":"install""""))
+    assertEquals(GatewayPluginInstallSource.Official("y"), listing(true, """"installed":false,"action":"install","install":{"source":"official","pluginId":"y"}"""))
+    assertNull(listing(false, """"installed":false,"action":"install""""))
+    assertNull(listing(true, """"installed":true,"action":"manage""""))
+    assertNull(listing(true, """"installed":false,"action":"unavailable""""))
+  }
+
   private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
     val app = RuntimeEnvironment.getApplication()
     val prefs = app.getSharedPreferences("plugins.${UUID.randomUUID()}", Context.MODE_PRIVATE)

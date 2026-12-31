@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatPluginResult
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
@@ -124,6 +125,7 @@ internal fun ChatBubble(
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
+  pluginResults: List<ChatPluginResult> = emptyList(),
   disclosure: @Composable () -> Unit = {},
 ) {
   val normalizedRole = role.trim().lowercase(Locale.US)
@@ -159,6 +161,10 @@ internal fun ChatBubble(
 
         "clawhub" -> {
           normalizedRole == "assistant" && part.pluginRecommendation != null
+        }
+
+        "template_plugin_install" -> {
+          normalizedRole == "assistant" && part.pluginInstall != null
         }
 
         else -> {
@@ -237,8 +243,8 @@ internal fun ChatBubble(
       Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
     groups.forEachIndexed { groupIndex, parts ->
-      if (parts.first().pluginRecommendation != null) {
-        PluginRecommendations(parts.mapNotNull { it.pluginRecommendation })
+      if (parts.first().isPluginPart()) {
+        ChatPluginParts(parts)
       } else if (parts.first().isDetachedChatAttachment()) {
         val groupImageOffset = imageOffset
         imageOffset += parts.count { it.type == "image" }
@@ -316,6 +322,7 @@ internal fun ChatBubble(
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
+    ChatPluginResults(pluginResults)
     ChatImagePageControls(
       imageCount = imageCount,
       currentPage = currentImagePage,

@@ -542,7 +542,9 @@ internal const val CHAT_MESSAGE_IMAGE_WINDOW = 4
 /** Players remain in their existing playback owner; only passive attachments detach. */
 internal fun ChatMessageContent.isDetachedChatAttachment(): Boolean = (type == "image" || type == "file") && !isAudioAttachment() && !isVideoAttachment()
 
-private fun ChatMessageContent.sharesGroupWith(other: ChatMessageContent): Boolean = isDetachedChatAttachment() == other.isDetachedChatAttachment() && (pluginRecommendation == null) == (other.pluginRecommendation == null)
+internal fun ChatMessageContent.isPluginPart(): Boolean = pluginRecommendation != null || pluginInstall != null
+
+private fun ChatMessageContent.sharesGroupWith(other: ChatMessageContent): Boolean = isDetachedChatAttachment() == other.isDetachedChatAttachment() && isPluginPart() == other.isPluginPart()
 
 /** Adjacent runs only: authored assistant text/image order must not change. */
 internal fun chatMessageContentGroups(content: List<ChatMessageContent>): List<List<ChatMessageContent>> {

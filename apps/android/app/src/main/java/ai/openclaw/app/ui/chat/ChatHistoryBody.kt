@@ -292,6 +292,7 @@ internal fun ChatMessageList(
                             },
                           sourcePreviewConfig = sourcePreviewConfig,
                           loadSourceFavicon = loadSourceFavicon,
+                          pluginResults = remember(messages, item.message) { chatPluginResults(messages, item.message) },
                           senderLabel = item.message.senderLabel,
                           disclosure = { disclosure(item.message) },
                         )

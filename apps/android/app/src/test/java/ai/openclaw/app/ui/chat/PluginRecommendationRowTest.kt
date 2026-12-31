@@ -53,13 +53,14 @@ class PluginRecommendationRowTest {
         features = emptyList(),
         category = null,
       )
-    val opened = mutableListOf<String>()
+    val opened = mutableListOf<ChatPluginTarget>()
     val requested = mutableListOf<String>()
     val state = mutableStateOf(GatewayPluginsState(inventory = inventory))
     val adminAccess = mutableStateOf(true)
     composeRule.setContent {
       ClawDesignTheme {
-        val access = ChatPluginAccess(connected = true, adminAccess = adminAccess.value, plugins = state.value, loadListing = { requested += it }, open = { id, _ -> opened += id })
+        val access =
+          ChatPluginAccess(connected = true, adminAccess = adminAccess.value, gatewayName = "Studio", plugins = state.value, loadListing = { requested += it }, open = { opened += it })
         CompositionLocalProvider(LocalChatPluginAccess provides access) { Message("assistant") }
       }
     }
@@ -71,10 +72,13 @@ class PluginRecommendationRowTest {
       state.value = state.value.copy(listings = mapOf("ch_github" to GatewayPluginListingState.Loaded(listing)))
     }
     composeRule.onNodeWithText("@openclaw · Official").assertExists()
+    composeRule.onNodeWithText("Review").performClick()
     composeRule.runOnIdle { adminAccess.value = false }
     composeRule.onNodeWithText("@openclaw · Admin required").assertExists()
+    composeRule.onNodeWithText("Review").assertDoesNotExist()
     composeRule.onNodeWithText("GitHub").performClick()
-    assertEquals(listOf("ch_github"), opened)
+    val target = ChatPluginTarget("ch_github", null, "GitHub", official = true)
+    assertEquals(listOf(target.copy(confirmingInstall = true), target), opened)
   }
 
   @Test
@@ -82,7 +86,7 @@ class PluginRecommendationRowTest {
     val requested = mutableListOf<String>()
     composeRule.setContent {
       ClawDesignTheme {
-        val access = ChatPluginAccess(connected = false, adminAccess = false, plugins = GatewayPluginsState(), loadListing = { requested += it }, open = { _, _ -> })
+        val access = ChatPluginAccess(connected = false, adminAccess = false, gatewayName = "Studio", plugins = GatewayPluginsState(), loadListing = { requested += it })
         CompositionLocalProvider(LocalChatPluginAccess provides access) {
           Column {
             Message("assistant", listOf(github))

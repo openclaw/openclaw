@@ -40,6 +40,19 @@ class ChatMessageContentParsingTest {
   }
 
   @Test
+  fun pluginResultsMustBelongToTheirOwnCall() {
+    fun result(viewCall: String) =
+      parseChatMessageContent(
+        Json.parseToJsonElement(
+          """{"type":"toolResult","toolCallId":"call-1","toolName":"events","content":"raw","details":{"pluginView":{"type":"plugin_view","pluginId":"calendar","viewId":"day","version":1,"summary":" Two events ","payload":{},"toolCallId":"$viewCall","toolName":"events"}}}""",
+        ),
+      )?.toolActivity?.pluginResult
+
+    assertEquals(ChatPluginResult("calendar", "Two events"), result("call-1"))
+    assertNull(result("call-2"))
+  }
+
+  @Test
   fun dispatcherCallsDisplayTheCalledToolWithoutChangingCallIdentity() {
     val cases =
       listOf(

@@ -210,6 +210,7 @@ data class ChatMessageContent(
   /** True when the Gateway recorded that this audio attachment was transcribed for the turn. */
   val transcribed: Boolean = false,
   val pluginRecommendation: ChatPluginRecommendation? = null,
+  val pluginInstall: ChatPluginInstallReceipt? = null,
 )
 
 /**
@@ -222,6 +223,22 @@ data class ChatPluginRecommendation(
   val name: String,
   val official: Boolean = false,
   val pluginId: String? = null,
+)
+
+/** The recorded end of one plugin installation. It reports what happened and never starts another. */
+@Serializable
+data class ChatPluginInstallReceipt(
+  val pluginId: String,
+  val name: String,
+  val installed: Boolean,
+  val error: String? = null,
+)
+
+/** A tool result its plugin draws on the web. Other clients show the summary recorded beside it. */
+@Serializable
+data class ChatPluginResult(
+  val pluginId: String,
+  val summary: String,
 )
 
 /** Managed images load by artifact ID; sent uploads load by their canonical inbound reference. */
@@ -239,6 +256,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
+  val pluginResult: ChatPluginResult? = null,
 )
 
 @Serializable
