@@ -2,8 +2,7 @@ export type BundledCliBackendAuthPolicy = {
   strictSelectedProfile: boolean;
   oauthRefreshOwner: "core" | "cli";
   nativeAuthProfileIds?: readonly string[];
-  /** Allow this bundled backend to consume its canonical provider's configured API key. */
-  providerConfigApiKey?: boolean;
+  configuredKeyOwner?: { pluginId: string; provider: string };
 };
 
 const BUNDLED_CLI_BACKEND_AUTH_POLICIES = {
@@ -17,9 +16,9 @@ const BUNDLED_CLI_BACKEND_AUTH_POLICIES = {
     oauthRefreshOwner: "cli",
   },
   "zai-claude-agent-sdk": {
-    strictSelectedProfile: false,
+    strictSelectedProfile: true,
     oauthRefreshOwner: "core",
-    providerConfigApiKey: true,
+    configuredKeyOwner: { pluginId: "zai", provider: "zai" },
   },
 } satisfies Record<string, BundledCliBackendAuthPolicy>;
 

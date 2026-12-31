@@ -403,7 +403,6 @@ async function prepareCliRunContextWithinReadFence(
     params,
     backendResolved,
     backendAuthPolicy,
-    backendAuthProvider: backendResolved.modelProvider?.trim() || params.provider,
     agentDir,
   });
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";

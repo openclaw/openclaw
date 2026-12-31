@@ -111,13 +111,15 @@ describe("zai provider plugin", () => {
         ZAI_CLAUDE_AGENT_SDK_BACKEND_ID,
       );
 
-      const backend = captured.cliBackends.find(
+      const registration = captured.cliBackends.find(
         (candidate) => candidate.id === ZAI_CLAUDE_AGENT_SDK_BACKEND_ID,
       );
-      if (!backend) {
+      if (!registration?.loadRuntime) {
         throw new Error("Z.AI entry did not register its Agent SDK backend.");
       }
 
+      expect(registration.config.command).toBe("");
+      const backend = registration.loadRuntime();
       expect(backend).toMatchObject({
         id: ZAI_CLAUDE_AGENT_SDK_BACKEND_ID,
         modelProvider: "zai",
@@ -138,7 +140,7 @@ describe("zai provider plugin", () => {
           ]),
         },
       });
-      const prepared = backend.prepareExecution?.({
+      const prepared = registration.prepareExecution?.({
         provider: "zai",
         modelId: "glm-4.7",
         workspaceDir: "/tmp/openclaw-zai-agent-sdk",

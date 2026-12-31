@@ -374,6 +374,7 @@ type CliBackendManualCompaction = Readonly<{
 }>;
 
 type CliBackendPluginBase = {
+  loadRuntime?: () => CliBackendPlugin;
   id: string;
   modelProvider?: string;
   config: CliBackendConfig;

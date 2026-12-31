@@ -140,6 +140,9 @@ export function createProviderRegistrars(state: PluginRegistryState) {
     warnOnMissingCliBackendModelProvider(backend, (message) =>
       reportRegistrationWarning(record, message),
     );
+    if (backend.loadRuntime) {
+      getPluginInstance(record)?.admitFactory(backend.loadRuntime);
+    }
     if (backend.prepareExecution) {
       getPluginInstance(record)?.admitFactory(backend.prepareExecution);
     }

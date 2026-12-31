@@ -8,7 +8,11 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { resolveApiKeyForProviderCore } from "../model-auth-provider.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
-import { createCliProfileResolutionError } from "./auth-profile-preparation-error.js";
+import { recordModelFallbackStop } from "../model-fallback-stop.js";
+import {
+  CliCredentialRemovedError,
+  createCliProfileResolutionError,
+} from "./auth-profile-preparation-error.js";
 import type { BundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -17,15 +21,21 @@ export async function prepareCliAuthentication({
   params,
   backendResolved,
   backendAuthPolicy,
-  backendAuthProvider,
   agentDir,
 }: {
   params: RunCliAgentParams;
   backendResolved: ResolvedCliBackend;
   backendAuthPolicy: BundledCliBackendAuthPolicy | undefined;
-  backendAuthProvider: string;
   agentDir: string;
 }) {
+  const keyOwner = backendAuthPolicy?.configuredKeyOwner;
+  if (
+    keyOwner &&
+    (backendResolved.pluginId !== keyOwner.pluginId ||
+      backendResolved.modelProvider !== keyOwner.provider)
+  ) {
+    throw new Error("This CLI runtime requires the registered Z.AI plugin and provider.");
+  }
   const requestedAuthProfileId = params.authProfileId?.trim() || undefined;
   let effectiveAuthProfileId =
     requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
@@ -73,9 +83,14 @@ export async function prepareCliAuthentication({
   ) {
     throw new Error("This saved sign-in is inactive. Test and activate it in Model Setup.");
   }
-  if (!authCredential && backendAuthPolicy?.providerConfigApiKey) {
+  if (keyOwner && effectiveAuthProfileId && !authCredential) {
+    const error = new CliCredentialRemovedError(effectiveAuthProfileId);
+    recordModelFallbackStop(error);
+    throw error;
+  }
+  if (keyOwner && !effectiveAuthProfileId) {
     const resolvedAuth = await resolveApiKeyForProviderCore({
-      provider: backendAuthProvider,
+      provider: keyOwner.provider,
       cfg: params.config,
       agentDir,
       allowAuthProfileFallback: false,
@@ -83,7 +98,7 @@ export async function prepareCliAuthentication({
     params.assertCurrent?.();
     authCredential = {
       type: "api_key",
-      provider: backendAuthProvider,
+      provider: keyOwner.provider,
       key: resolvedAuth.apiKey,
     };
     resolvedProfileAuth = resolvedAuth;
@@ -108,6 +123,9 @@ export async function prepareCliAuthentication({
       agentDir,
     );
     const selectedAuthStore = await loadScopedAuthStore(authProfileId);
+    if (keyOwner && selectedAuthStore.profiles[authProfileId]?.provider !== keyOwner.provider) {
+      throw profileResolutionError(keyOwner.provider);
+    }
     selectedAuthStore.runtimePersistedProfileIds?.forEach((id) => savedAuthProfileIds.add(id));
     const resolvedAuth = await resolveApiKeyForProfile({
       cfg: params.config,
@@ -131,6 +149,9 @@ export async function prepareCliAuthentication({
     if (
       backendAuthPolicy.strictSelectedProfile &&
       (!authCredential ||
+        (keyOwner &&
+          (authCredential.provider !== keyOwner.provider ||
+            resolvedAuth?.provider !== keyOwner.provider)) ||
         (authCredential.type === "oauth" && !hasUsableOAuthCredential(authCredential)))
     ) {
       throw profileResolutionError(resolvedAuth?.provider ?? params.provider);
