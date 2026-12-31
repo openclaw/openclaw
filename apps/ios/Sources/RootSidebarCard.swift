@@ -270,7 +270,7 @@ final class RootSidebarCardMotion {
     private var slideGeneration = 0
     private var barSlide: BarSlide?
     private var pinnedViews: [UIView] = []
-    private var slideInterval: ChatScrollSignpost.SidebarDrawerInterval?
+    private var slideInterval = ChatScrollSignpost.sidebarDrawerInterval()
 
     func install(content: UIView) {
         content.frame = self.clipView.bounds
@@ -394,13 +394,12 @@ final class RootSidebarCardMotion {
             self.squareCorners(from: cornerRadius, progress: from.progress, spring: spring)
         }
         CATransaction.commit()
-        self.slideInterval = ChatScrollSignpost.beginSidebarDrawer()
+        self.slideInterval.begin()
     }
 
     private func slideDidLand(_ generation: Int) {
         guard generation == self.slideGeneration else { return }
-        self.slideInterval?.end()
-        self.slideInterval = nil
+        self.slideInterval.end()
         self.settle()
         self.endPresentationTracking()
     }
@@ -419,8 +418,7 @@ final class RootSidebarCardMotion {
 
     private func endSlide() {
         self.slideGeneration += 1
-        self.slideInterval?.end()
-        self.slideInterval = nil
+        self.slideInterval.end()
         for view in [self.cardView, self.scrimView, self.shadeView, self.shadowView, self.strokeView] {
             view.layer.removeAnimation(forKey: Self.slideKey)
         }

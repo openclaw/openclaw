@@ -171,6 +171,16 @@ struct RootSidebarShellInvalidationTests {
         }
     }
 
+    private struct SidebarTarget: UIViewRepresentable {
+        final class TouchView: UIView {}
+
+        func makeUIView(context: Context) -> TouchView {
+            TouchView()
+        }
+
+        func updateUIView(_: TouchView, context: Context) {}
+    }
+
     private struct SlideHarness<Detail: View>: View {
         let presentation: RootSidebarPresentation
         var isDrawer = true
@@ -188,7 +198,7 @@ struct RootSidebarShellInvalidationTests {
                 animation: .spring(response: 0.35, dampingFraction: 0.86),
                 onShow: {},
                 onHide: {},
-                sidebar: Color.clear,
+                sidebar: SidebarTarget(),
                 detail: self.detail,
                 contentSafeAreaInsets: .init())
                 .environment(\.layoutDirection, self.isRightToLeft ? .rightToLeft : .leftToRight)
@@ -337,7 +347,9 @@ struct RootSidebarShellInvalidationTests {
             let edge = try #require(card.layer.presentation()).affineTransform().tx
             #expect(edge > 20 && edge < 280, "\(edge)")
             #expect(window.hitTest(CGPoint(x: edge + 20, y: 500), with: nil) === container)
-            #expect(container.hitTest(CGPoint(x: edge - 10, y: 500), with: nil) == nil)
+            let beside = window.hitTest(CGPoint(x: edge - 10, y: 500), with: nil)
+            #expect((beside is SidebarTarget.TouchView) == isPresented)
+            #expect(beside !== container)
             window.layer.speed = 1
 
             try await Task.sleep(for: .seconds(1))
