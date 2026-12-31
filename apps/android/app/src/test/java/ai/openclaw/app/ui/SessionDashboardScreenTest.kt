@@ -152,8 +152,16 @@ class SessionDashboardScreenTest {
     assertEquals(ControlUiSessionTarget(key, "ops"), controlUiSessionTarget(route))
     assertEquals(ControlUiSessionTarget("agent:ops:web:42", "ops"), controlUiSessionTarget("/chat/ops/launch-1a2b3c4d?__openclawSessionKey=agent%3Aops%3Aweb%3A42"))
     assertEquals(ControlUiSessionTarget(null, "ops"), controlUiSessionTarget("/chat/ops"))
-    // Two chats can share a short link, so only the web page may ask which one it means.
-    assertNull(controlUiSessionTarget("/chat/ops/launch-1a2b3c4d"))
+    // Two chats can share a short link, so the Gateway decides which one it means.
+    assertEquals(ControlUiSessionTarget(null, "ops", sessionRef = "launch-1a2b3c4d"), controlUiSessionTarget("/chat/ops/launch-1a2b3c4d"))
+    assertEquals(
+      """{"agentId":"ops","allowMissing":true,"shortId":"1a2b3c4d","slugHint":"launch"}""",
+      controlUiSessionLookup("ops", "launch-1a2b3c4d").toString(),
+    )
+    assertEquals(
+      """{"agentId":"ops","allowMissing":true,"reference":{"key":"agent:ops:launch","slug":"launch"}}""",
+      controlUiSessionLookup("ops", "launch").toString(),
+    )
     assertNull(controlUiSessionTarget("/settings/devices"))
   }
 
