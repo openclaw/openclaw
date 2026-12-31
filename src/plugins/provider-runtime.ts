@@ -272,7 +272,7 @@ export async function prepareProviderDynamicModel(
   params: ProviderRuntimeLookup & {
     context: Parameters<NonNullable<ProviderPlugin["prepareDynamicModel"]>>[0];
   },
-): Promise<ProviderRuntimeModel | undefined> {
+): Promise<ProviderRuntimeModel | void> {
   const plugin = resolveProviderRuntimePlugin(params);
   try {
     const result = await plugin?.prepareDynamicModel?.(params.context);
