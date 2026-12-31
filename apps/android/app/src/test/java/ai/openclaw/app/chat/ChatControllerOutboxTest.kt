@@ -1300,7 +1300,7 @@ class ChatControllerOutboxTest {
       val (chat, id) = loseAckOfQueuedSend("send once", openedChat = "agent:other:main")
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
 
-      assertEquals("session-1", outbox.rows().values.single().sentSessionId)
+      assertEquals("session-1", outbox.rows()[id]?.sentSessionId)
       gateway.sendFailureAfterDispatch = null
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
@@ -1318,6 +1318,35 @@ class ChatControllerOutboxTest {
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
       assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+    }
+
+  @Test
+  fun preparedResendStopsWhenItsChatIsResetWhileAnotherChatIsOpen() =
+    outboxTest {
+      val (chat, id) = loseAckOfQueuedSend("send once")
+      gateway.sendFailureAfterDispatch = null
+      gateway.settingsPatchStarted = CompletableDeferred()
+      gateway.settingsPatchGate = CompletableDeferred()
+      chat.setSessionModel("main", "openai/gpt-5.6-sol")
+      gateway.settingsPatchStarted?.await()
+      chat.switchSession("agent:other:main")
+      chat.handleGatewayEvent("health", null)
+      advanceTimeBy(3_000)
+      runCurrent()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      gateway.sessionId = "session-2"
+      chat.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"reset","sessionKey":"main","agentId":"main","session":{"key":"main","sessionId":"session-2"}}""",
+      )
+      runCurrent()
+      gateway.settingsPatchGate?.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
     }
 
   @Test
