@@ -317,10 +317,9 @@ export function assertDependencyInstallSpace(directory) {
     );
   }
   if (available < required) {
-    const availableGiB = (Number(available) / 1024 ** 3).toFixed(2);
     throw Object.assign(
       new Error(
-        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available (${availableGiB} GiB), ${required} required (4 GiB setup plus 4 GiB reserve). Free space, run scripts/pr gc, or set OPENCLAW_PR_TOOLING_ROOT to a matching installed full checkout.`,
+        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`,
       ),
       { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
     );

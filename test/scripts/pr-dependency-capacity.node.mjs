@@ -504,6 +504,35 @@ test(
 );
 
 test(
+  "retained wrapper reuses byte-identical published tooling below the install floor",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const { f, published, anchor } = publishedWrapperFixture(t);
+    const retained = join(f.root, "retained");
+    mkdirSync(retained);
+    for (const name of ["cache-lifetime.mjs", "git-invocation.mjs"]) {
+      symlinkSync(resolve("scripts/pr-lib", name), join(retained, name));
+    }
+    writeFileSync(join(retained, "materialize-dependencies.mjs"), readFileSync(owner));
+    const fd = openSync(anchor, "r");
+    try {
+      const result = f.runFrozen(anchor, fd, [6 * 1024 ** 3], join(retained, "cache-lifetime.mjs"));
+      succeeded(result);
+      assert.match(result.stderr, /capacity-probes=0/);
+      assert.equal(
+        realpathSync(join(anchor, "node_modules/tsx")),
+        realpathSync(join(published, "node_modules/tsx")),
+      );
+      assert.equal(existsSync(join(f.root, "automatic-attempts")), true);
+      assert.equal(existsSync(join(f.root, "exported")), false);
+      assert.equal(existsSync(join(f.root, "installed")), false);
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+test(
   "ready private installations precede optional donors without extra collection",
   { skip: process.platform === "win32" },
   (t) => {
@@ -1965,16 +1994,15 @@ test(
     writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
     const fd = openSync(anchor, "r");
     const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const diagnostic =
+      /Insufficient disk space.*8\.00 GiB.*scripts\/pr gc.*OPENCLAW_PR_TOOLING_ROOT/;
     const run = (readings, helper = lifetime) =>
       measured(f.runFrozen(anchor, fd, readings, helper), readings);
     try {
       for (const readings of [[floor - 1], [floor, floor - 1]]) {
         const result = run(readings);
         assert.equal(result.status, 1, result.stdout + result.stderr);
-        assert.match(
-          result.stderr,
-          /dependency installation.*(?:space|capacity)|(?:space|capacity).*dependency installation/i,
-        );
+        assert.match(result.stderr, diagnostic);
         assert.equal(existsSync(join(f.root, "installed")), false);
         assert.equal(
           readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
@@ -2027,7 +2055,12 @@ test(
       for (const readings of [[floor - 1], [floor, floor - 1], ["error"], [floor, "invalid"]]) {
         const refused = run(readings, olderLifetime);
         assert.equal(refused.status, 1);
-        assert.match(refused.stderr, /disk space for dependency installation/);
+        assert.match(
+          refused.stderr,
+          readings.includes(floor - 1)
+            ? diagnostic
+            : /Cannot determine disk space for dependency installation/,
+        );
         assert.equal(existsSync(join(f.root, "installed")), false);
         assert.equal(
           readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
@@ -2439,7 +2472,7 @@ if (!published) api.discardDependencyCacheStage(cache, ${JSON.stringify(path)}, 
       succeeded(nested);
       return nested.stdout;
     };
-    const discard = (targetPath = path, fullAt = null) =>
+    const discard = (targetPath = path, fullAt = null, code = "ENOSPC") =>
       run(
         `publisher-${suffix}`,
         `import fs from "node:fs";
@@ -2451,8 +2484,8 @@ for (const method of ["mkdirSync", "openSync"]) {
   const original = fs[method];
   fs[method] = (name, ...args) => {
     if (fullAt !== null && name.startsWith(lock + fullAt) && (fs.existsSync(target) || fs.existsSync(entry))) {
-      process.stderr.write("disk full\\n");
-      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      process.stderr.write(${JSON.stringify(code + "\n")});
+      throw Object.assign(new Error("disk full"), { code: ${JSON.stringify(code)} });
     }
     return original(name, ...args);
   };
@@ -3444,10 +3477,10 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
       );
     }
     reading = { bsize: 1n, bavail: BigInt(floor - 1), bfree: BigInt(floor * 2) };
-    assert.throws(
-      () => assertDependencyInstallSpace("synthetic-installation"),
-      /Insufficient disk space.*8\.00 GiB.*scripts\/pr gc.*OPENCLAW_PR_TOOLING_ROOT/,
-    );
+    assert.throws(() => assertDependencyInstallSpace("synthetic-installation"), {
+      code: "ERR_DEPENDENCY_INSTALL_SPACE",
+      message: /Insufficient disk space.*8589934591 bytes available/,
+    });
     reading = { bsize: 4096n, bavail: BigInt(floor / 4096) };
     assertDependencyInstallSpace("synthetic-installation");
   } finally {
@@ -3474,48 +3507,51 @@ test(
   },
 );
 
-test(
-  "discardDependencyCacheStage frees space before settlement and preserves interrupted publication",
-  { skip: process.platform === "win32" },
-  async (t) => {
-    const { db, stage, requested, kinds } = await replayFixture(t);
-    const failed = stage("a");
-    writeFileSync(join(failed.path, "partial-artifact"), "partial\n");
-    const retirement = db.prepare("UPDATE operation_lifetimes SET retired = ?");
-    retirement.run(1);
-    const rejected = failed.discard(failed.path, "");
-    assert.equal(rejected.status, 1);
-    assert.match(rejected.stderr, /operation lifetime changed/);
-    assert.equal(existsSync(failed.path), true);
-    assert.deepEqual(kinds(), ["install"]);
-    retirement.run(0);
-    for (const [suffix, fullAt] of [
-      ["a", ""],
-      ["c", "/owner-"],
-      ["d", "/lifetime"],
-    ]) {
-      const current = suffix === "a" ? failed : stage(suffix);
-      const cleanup = current.discard(current.path, fullAt);
-      succeeded(cleanup);
-      assert.match(cleanup.stderr, /disk full/);
-      assert.equal(cleanup.stdout, "true");
-      assert.equal(existsSync(current.path), false);
-      assert.deepEqual(kinds(), []);
-      current.release();
-    }
+for (const code of ["ENOSPC", "EDQUOT"]) {
+  test(
+    `discardDependencyCacheStage frees space before settlement and preserves interrupted publication: ${code}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { cache, db, stage, requested, kinds } = await replayFixture(t);
+      const failed = stage("a");
+      writeFileSync(join(failed.path, "partial-artifact"), "partial\n");
+      const retirement = db.prepare("UPDATE operation_lifetimes SET retired = ?");
+      retirement.run(1);
+      const rejected = failed.discard(failed.path, "", code);
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /operation lifetime changed/);
+      assert.equal(existsSync(failed.path), true);
+      assert.deepEqual(kinds(), ["install"]);
+      retirement.run(0);
+      for (const [suffix, fullAt] of [
+        ["a", ""],
+        ["c", "/owner-"],
+        ["d", "/lifetime"],
+      ]) {
+        const current = suffix === "a" ? failed : stage(suffix);
+        const cleanup = current.discard(current.path, fullAt, code);
+        succeeded(cleanup);
+        assert.ok(cleanup.stderr.includes(code));
+        assert.equal(existsSync(join(cache, ".metadata-lock")), false);
+        assert.equal(cleanup.stdout, "true");
+        assert.equal(existsSync(current.path), false);
+        assert.deepEqual(kinds(), []);
+        current.release();
+      }
 
-    const moved = stage("b");
-    const before = identity(moved.path);
-    renameSync(moved.path, requested);
-    const preserved = moved.discard(moved.path, "");
-    succeeded(preserved);
-    assert.match(preserved.stderr, /disk full/);
-    assert.equal(preserved.stdout, "false");
-    assert.deepEqual(identity(requested), before);
-    assert.deepEqual(kinds(), ["install"]);
-    moved.release();
-  },
-);
+      const moved = stage("b");
+      const before = identity(moved.path);
+      renameSync(moved.path, requested);
+      const preserved = moved.discard(moved.path, "", code);
+      succeeded(preserved);
+      assert.ok(preserved.stderr.includes(code));
+      assert.equal(preserved.stdout, "false");
+      assert.deepEqual(identity(requested), before);
+      assert.deepEqual(kinds(), ["install"]);
+      moved.release();
+    },
+  );
+}
 
 test(
   "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",

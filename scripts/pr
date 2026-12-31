@@ -1359,7 +1359,7 @@ const standalone = process.argv[2] === "collect";
 const control = handoff || standalone;
 const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
 const bootstrapMaterializer = join(dirname(process.argv[6]), "materialize-dependencies.mjs");
-const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs, findPublishedTooling, publishedToolingOption } = control ? {} : await import((await import("node:url")).pathToFileURL(bootstrapMaterializer));
+const { assertDependencyInstallSpace, projectDependencyInputs, findPublishedTooling, publishedToolingOption } = control ? {} : await import((await import("node:url")).pathToFileURL(bootstrapMaterializer));
 const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
 const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
 const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
@@ -1406,8 +1406,25 @@ function checkLegacyInstallSpace(directory) {
   }
   const required = 8n * 1024n ** 3n;
   if (available < required) {
-    const availableGiB = (Number(available) / 1024 ** 3).toFixed(2);
-    throw new Error(`Insufficient disk space for dependency installation at ${directory}: ${available} bytes available (${availableGiB} GiB), ${required} required (4 GiB setup plus 4 GiB reserve). Free space, run scripts/pr gc, or set OPENCLAW_PR_TOOLING_ROOT to a matching installed full checkout.`);
+    throw insufficientInstallSpace(directory, available, required);
+  }
+}
+
+function insufficientInstallSpace(directory, available, required, cause) {
+  const availableGiB = (Number(available) / 1024 ** 3).toFixed(2);
+  return Object.assign(new Error(`Insufficient disk space for dependency installation at ${directory}: ${available} bytes available (${availableGiB} GiB), ${required} required (4 GiB setup plus 4 GiB reserve). Free space, run scripts/pr gc, or set OPENCLAW_PR_TOOLING_ROOT to a matching installed full checkout.`, { cause }), { code: "ERR_DEPENDENCY_INSTALL_SPACE" });
+}
+
+function checkInstallSpace(directory) {
+  if (!assertDependencyInstallSpace) return checkLegacyInstallSpace(directory);
+  try {
+    assertDependencyInstallSpace(directory);
+  } catch (error) {
+    const prefix = `Insufficient disk space for dependency installation at ${directory}: `;
+    if (error?.code !== "ERR_DEPENDENCY_INSTALL_SPACE" || !error.message?.startsWith(prefix)) throw error;
+    const bytes = /^(\d+) bytes available, (\d+) required\b/.exec(error.message.slice(prefix.length));
+    if (!bytes) throw error;
+    throw insufficientInstallSpace(directory, bytes[1], bytes[2], error);
   }
 }
 
@@ -1601,7 +1618,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   collectionPending = false;
   const holdOrCheckSpace = (lock, directory) => {
     if (holdDependencyCache(lock, entry, anchor)) return true;
-    assertDependencyInstallSpace(directory);
+    checkInstallSpace(directory);
     return false;
   };
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {

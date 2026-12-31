@@ -862,6 +862,10 @@ function reportCacheMetadataWait(started, finished) {
   console.error(`openclaw-pr-timing phase=dependency-cache-metadata-wait seconds=${seconds}`);
 }
 
+function isStorageExhausted(error) {
+  return error?.code === "ENOSPC" || error?.code === "EDQUOT";
+}
+
 function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
   let created = false;
   if (initialize) {
@@ -1000,7 +1004,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     ownerIdentity = directory(owner);
     mutexFd = openSync(mutexPath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
   } catch (error) {
-    if (error.code === "ENOSPC" && same(directory(path), identity)) {
+    if (isStorageExhausted(error) && same(directory(path), identity)) {
       if (ownerIdentity && same(directory(owner), ownerIdentity)) {
         rmdirSync(owner);
       }
@@ -1171,7 +1175,7 @@ function discardableStage(cache, stage, anchor) {
       unpublishedStage(ledger(lock), stage, anchor, false),
     );
   } catch (error) {
-    if (error.code !== "ENOSPC") {
+    if (!isStorageExhausted(error)) {
       throw error;
     }
     const context = openLedger(cache, directory(cache), false, true);
