@@ -2,22 +2,22 @@ package ai.openclaw.app
 
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.OpenClawAppTheme
-import ai.openclaw.app.ui.OpenClawSystemBarAppearance
 import ai.openclaw.app.ui.RootScreen
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     get() = (application as NodeApp).permissionRequester
   private var initializedViewModel: MainViewModel? = null
   private var foreground = false
+  private var contentReady = false
   private val pendingIntentRouter = MainActivityPendingIntentRouter()
   private val runtimeUiStarter = MainActivityRuntimeUiStarter()
   private var screenshotScene: AndroidScreenshotScene? = null
@@ -54,7 +55,6 @@ class MainActivity : AppCompatActivity() {
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
 
       LaunchedEffect(Unit) {
-        withFrameNanos { }
         withContext(Dispatchers.Default) {
           (application as NodeApp).prefs
         }
@@ -64,15 +64,26 @@ class MainActivity : AppCompatActivity() {
         activeViewModel = readyViewModel
       }
 
-      val currentViewModel = activeViewModel
-      if (currentViewModel == null) {
-        OpenClawSystemBarAppearance(lightAppearance = !isSystemInDarkTheme())
-      } else {
+      activeViewModel?.let { currentViewModel ->
         OpenClawAppTheme((application as NodeApp).prefs) {
           RootScreen(viewModel = currentViewModel)
         }
+        SideEffect { contentReady = true }
       }
     }
+    keepLaunchScreenUntilContentReady()
+  }
+
+  private fun keepLaunchScreenUntilContentReady() {
+    val content = findViewById<View>(android.R.id.content)
+    content.viewTreeObserver.addOnPreDrawListener(
+      object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+          if (contentReady) content.viewTreeObserver.removeOnPreDrawListener(this)
+          return contentReady
+        }
+      },
+    )
   }
 
   private fun hideScreenshotModeStatusBar() {
@@ -136,7 +147,7 @@ class MainActivity : AppCompatActivity() {
   }
 
   /**
-   * Wires MainViewModel only after Activity first draw and background prefs warm-up.
+   * Wires MainViewModel only after background prefs warm-up.
    */
   private fun activateViewModel(readyViewModel: MainViewModel) {
     if (initializedViewModel != null) return
