@@ -41,6 +41,40 @@ function fixture(agentId = "worker") {
   return { root, env, agentDir, databasePath, prepare };
 }
 
+it("points to the database check when the configured agent does not own its store", async () => {
+  const { logPreparedSecretDegradations } =
+    await import("../gateway/server-startup-secret-diagnostics.js");
+  const { env, databasePath, prepare } = fixture();
+  recordAgentDatabaseAdmissions(
+    [
+      {
+        agentId: "worker",
+        paths: [databasePath],
+        code: "agent-database-ownership-mismatch",
+        embeddedOwnerId: "old-worker",
+        reason: "private refusal detail",
+        repairHint: "private repair detail",
+      },
+    ],
+    { env, source: "startup" },
+  );
+  const snapshot = await prepare({ allowUnavailableSecretOwners: true });
+  expect(snapshot.authStores).toEqual([]);
+  const warn = vi.fn();
+  logPreparedSecretDegradations({ info: vi.fn(), warn }, snapshot.degradedOwners ?? []);
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("agent database belongs to another agent"),
+    expect.objectContaining({
+      retryHint: expect.stringContaining(
+        "doctor --lint --only core/doctor/agent-database-admission",
+      ),
+    }),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(
+    /private (refusal|repair) detail|secrets reload/,
+  );
+});
+
 it.each(["matching", "other-state", "other-path"])(
   "isolates an unreadable auth store only with a %s admission refusal",
   async (scope) => {

@@ -53,6 +53,9 @@ export async function loadAdmittedAuthStores(params: {
         degradationState: "cold",
         paths: [databasePath],
         refKeys: [],
+        ...(refusal.code === "agent-database-ownership-mismatch"
+          ? { databaseOwnershipMismatch: true }
+          : {}),
         reason: `${refusal.reason}\n${refusal.repairHint}`,
       });
       continue;

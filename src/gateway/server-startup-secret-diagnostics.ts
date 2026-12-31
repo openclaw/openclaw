@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isProviderScopedSecretResolutionError } from "../secrets/resolve-errors.js";
 import {
   formatSecretDegradationRetryHint,
@@ -11,13 +12,18 @@ import type { GatewayStartupLog } from "./server-startup-config-helpers.js";
 function logSecretDegradation(
   log: GatewayStartupLog,
   degradation: SecretDegradation,
-  context?: SecretDegradationRetryContext,
+  context?: SecretDegradationRetryContext | "database-owner",
 ): void {
-  const reason = redactSecretDegradationReason(degradation.reason);
-  const retryHint = formatSecretDegradationRetryHint(reason, context);
+  const mismatch = context === "database-owner";
+  const reason = mismatch
+    ? "agent database belongs to another agent"
+    : redactSecretDegradationReason(degradation.reason);
+  const retryHint = mismatch
+    ? formatRecoveryCommand("openclaw doctor --lint --only core/doctor/agent-database-admission")
+    : formatSecretDegradationRetryHint(reason, context);
   log.warn(
     `[SECRETS_DEGRADED] ${degradation.state} ${degradation.kind}:${degradation.id}: ` +
-      `${reason}. Retry: ${retryHint}.`,
+      `${reason}. ${mismatch ? "Inspect" : "Retry"}: ${retryHint}.`,
     {
       event: "secrets.degraded",
       ownerKind: degradation.kind,
@@ -82,7 +88,11 @@ export function logPreparedSecretDegradations(
       retryHint: formatSecretDegradationRetryHint(owner.reason),
     };
     if (!owner.providerFailures?.length) {
-      logSecretDegradation(log, degradation);
+      logSecretDegradation(
+        log,
+        degradation,
+        owner.databaseOwnershipMismatch ? "database-owner" : undefined,
+      );
       continue;
     }
     if (owner.refFailureReason) {

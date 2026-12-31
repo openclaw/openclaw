@@ -35,6 +35,7 @@ export type DegradedSecretOwner = {
   paths: string[];
   refKeys: string[];
   reason: string;
+  databaseOwnershipMismatch?: true;
   providerFailures?: Array<{
     source: SecretRefSource;
     provider: string;
