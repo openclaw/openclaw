@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   GatewaySuspendPrepareResult,
   GatewaySuspendResumeResult,
@@ -22,6 +23,21 @@ type SuspendCliDeps = {
 };
 
 const MIN_SUSPEND_POLL_DELAY_MS = 50;
+const isText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+const isSuspensionId = (v: unknown) => isText(v) && Array.from(v).length <= 128;
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isExpiresAtMs = (v: unknown) => isNum(v) && Number.isSafeInteger(v) && v <= 8.64e15;
+const isSuspendPrepareReply = (v: unknown) =>
+  isRecord(v) &&
+  (v.status === "draining" ||
+    (v.status === "ready" && isSuspensionId(v.suspensionId) && isExpiresAtMs(v.expiresAtMs)) ||
+    (v.status === "busy" &&
+      isText(v.reason) &&
+      isNum(v.retryAfterMs) &&
+      isNum(v.activeCount) &&
+      Number.isInteger(v.activeCount) &&
+      Array.isArray(v.blockers) &&
+      v.blockers.every((b) => isRecord(b) && typeof b.message === "string")));
 
 export async function runGatewaySuspend(
   options: {
@@ -66,6 +82,11 @@ export async function runGatewaySuspend(
     latest = (await deps.callGateway("gateway.suspend.prepare", options.rpcOpts, {
       requestId,
     })) as GatewaySuspendPrepareResult;
+    if (!isSuspendPrepareReply(latest)) {
+      throwExpectedCliError(
+        "The Gateway reply didn’t confirm whether it suspended. If you set --request-id, retry with the same ID. Otherwise, contact the Gateway admin.",
+      );
+    }
     if (latest.status === "ready") {
       if (options.json) {
         deps.runtime.writeJson({ ...latest, requestId });

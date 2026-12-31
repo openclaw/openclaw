@@ -111,6 +111,46 @@ it.each(["before", "sleep", "busy", "ready", "busy-output"])("settles %s waits",
   expect([runtime.log, runtime.error].every((fn) => !vi.mocked(fn).mock.calls.length)).toBe(true);
 });
 
+const expectMalformed = async (opts: Parameters<typeof suspend>[0], counts: number[]) => {
+  await expect(suspend(opts)).rejects.toMatchObject({
+    name: "ExpectedCliError",
+    message:
+      "The Gateway reply didn’t confirm whether it suspended. If you set --request-id, retry with the same ID. Otherwise, contact the Gateway admin.",
+  });
+  const mocks = [callGateway, sleep, runtime.log, runtime.writeJson, runtime.exit];
+  expect(mocks.map((fn) => vi.mocked(fn).mock.calls.length)).toEqual(counts);
+};
+const bad: unknown[] = [null, undefined, [], {}, { status: "unknown" }, { status: "ready" }];
+const badRows = [
+  ...bad,
+  { ...readyResult, expiresAtMs: 1e20 },
+  { ...readyResult, suspensionId: "   " },
+  { ...readyResult, suspensionId: "x".repeat(129) },
+  { ...busyResult, reason: "  " },
+  { ...busyResult, activeCount: -1 },
+  { ...busyResult, blockers: [null] },
+  { ...busyResult, retryAfterMs: "bad" },
+  { status: "busy", reason: "active-work", retryAfterMs: 200, activeCount: 1 },
+].flatMap((r) => [false, true].map((json) => ({ json, r })));
+it.each(badRows)("rejects malformed suspend replies (%j)", async ({ json, r }) => {
+  callGateway.mockResolvedValue(r);
+  await expectMalformed({ json, waitSeconds: "2" }, [1, 0, 0, 0, 0]);
+});
+it("rejects a malformed reply after an initial busy poll", async () => {
+  callGateway.mockResolvedValueOnce(busyResult).mockResolvedValueOnce({ status: "ready" });
+  mockClock();
+  await expectMalformed({ json: true, waitSeconds: "2" }, [2, 1, 0, 0, 0]);
+});
+const futureBlocker = { kind: "future-work", count: 1, message: "1 active request" };
+const extraReady = { ...readyResult, suspensionId: "😀".repeat(128), extra: 1 };
+const extraBusy = { ...busyResult, reason: "other", blockers: [futureBlocker], extra: 1 };
+it.each([extraReady, extraBusy])("preserves extra fields on suspend (%j)", async (reply) => {
+  callGateway.mockResolvedValue(reply);
+  await suspend({ requestId: "op", json: true });
+  expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ...reply, requestId: "op" });
+  expect(vi.mocked(runtime.exit).mock.calls).toEqual(reply.status === "busy" ? [[1]] : []);
+});
+
 const resume = (json?: boolean) =>
   runGatewayResume({ rpcOpts: {}, suspensionId: "suspension-1", json }, { callGateway, runtime });
 
