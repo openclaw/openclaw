@@ -10,6 +10,7 @@ import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { retryQueuedChatMessage } from "./chat-send-actions.ts";
@@ -46,6 +47,7 @@ function startNewChat({
       currentSessionId: "board-session",
       chatLoading: historyLoad === "refresh" || historyLoad === "first",
       requestHandlers: {
+        "chat.history": () => idleChatHistory(boardSessionKey),
         "chat.send": () => {
           throw new Error("Unexpected dispatch");
         },
