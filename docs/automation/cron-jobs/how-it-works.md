@@ -33,7 +33,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 **Afterwards**
 
 - Agent, command, and script jobs write their result once into the chat or topic that receives it. See [Automation delivery](/automation/cron-jobs/delivery).
-- One-shot jobs (`--at`) are deleted after success. If a required delivery failed or is unknown, the job stays, disabled, so you can inspect it. Pass `--keep-after-run` to keep successful jobs too.
+- One-shot jobs (`--at`) are deleted after success by default. Use `--keep-after-run` or set a [job lifetime](/automation/cron-jobs/schedules#job-lifetime) to keep them disabled instead. If a required delivery failed or is unknown, the job stays disabled so you can inspect it.
 - When the Gateway starts, overdue agent jobs are rescheduled instead of run at once. Set `cron.skipMissedJobs` to skip missed recurring slots.
 - When webhook notices are overdue, each run takes the oldest ones that fit. A one-shot watcher stays disabled with notices left; change it to a repeating schedule and enable it to receive them. Disabling or removing a job discards its waiting notices.
 

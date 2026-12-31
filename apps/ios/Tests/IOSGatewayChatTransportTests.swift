@@ -245,6 +245,16 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `chat list requests rows with shared facts`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            _ = try await transport.listSessions(limit: 50, search: nil, archived: false, agentID: "main")
+            _ = try await transport.listSessions(limit: 5, search: "agent:main:main", archived: false, agentID: "main")
+            let revisions = await recorder.all().filter { $0.method == "sessions.list" }
+                .map { $0.params["ifRowsRevision"]?.value as? String }
+            #expect(revisions == ["", nil])
+        }
+    }
+
     @Test func `child roster keeps titles separate from routes`() throws {
         let parent = "agent:main:main"
         let id = "fdda0e66-2b8a-41a1-999f-c3ef22888baf"

@@ -12,6 +12,7 @@ import {
 } from "../../agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
+import * as runtimeChoice from "../../auto-reply/reply/model-runtime-normalization.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -262,6 +263,148 @@ test.each(["fixture", "ollama"] as const)(
         expect(readEntry(key)).toEqual(before);
       }
     })(),
+);
+
+test.each(["default", "disconnect"] as const)(
+  "sessions.patch releases a stalled runtime choice before discovery finishes (%s)",
+  (stop) =>
+    inState(async (state) => {
+      const key = "agent:main:runtime-deadline";
+      const store = state.statePath("choice", "{agentId}", "store.sqlite");
+      const context = await modelContext(state, store);
+      const load = context.loadGatewayModelCatalogSnapshot;
+      context.loadGatewayModelCatalogSnapshot = (params) => {
+        vi.advanceTimersByTime(1_000);
+        return load(params);
+      };
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      const prepare = runtimeChoice.prepareModelSelectionRuntime;
+      let discovery: ReturnType<typeof prepare> | undefined;
+      const choice = vi
+        .spyOn(runtimeChoice, "prepareModelSelectionRuntime")
+        .mockImplementationOnce((params) => {
+          discovery = prepare(params).then(async (result) => {
+            entered.resolve();
+            await resume.promise;
+            return result;
+          });
+          return discovery;
+        });
+      const connection = new AbortController();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const request = startSessionMutationRequest(
+        "sessions.patch",
+        { key, model: "openai/gpt-5.6-sol" },
+        {
+          context,
+          client: { ...createSessionMutationTestClient(), connectionSignal: connection.signal },
+        },
+      );
+      try {
+        await Promise.race([entered.promise, request.running]);
+        expect(choice).toHaveBeenCalledOnce();
+        if (stop === "disconnect") {
+          connection.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(20_000 - 1_000 - 1);
+          expect(request.respond).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        await vi.waitFor(() => expect(request.respond).toHaveBeenCalledOnce());
+        await request.running;
+        expectFailure(
+          request.respond,
+          expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        );
+        const successor = vi.fn();
+        await patchRequest(context)({ key, color: "purple" }, successor);
+        expectSuccess(successor);
+      } finally {
+        vi.useRealTimers();
+        resume.resolve();
+        await Promise.all([request.running, discovery]);
+        choice.mockRestore();
+      }
+      expect(request.respond).toHaveBeenCalledOnce();
+      const entry = readEntry(key, "main", state.statePath("choice", "main", "store.sqlite"));
+      expect(entry?.color).toBe("purple");
+      expect(entry?.modelOverride).toBeUndefined();
+    })(),
+);
+
+test(
+  "a published model patch commits without refreshing the thinking catalog",
+  inState(async (state) => {
+    const store = state.statePath("published", "{agentId}", "store.sqlite");
+    const context = await modelContext(state, store);
+    const catalog = await import("../../agents/model-catalog.runtime.js");
+    const refresh = vi.spyOn(catalog, "loadProviderScopedThinkingCatalog");
+    const key = "agent:main:published";
+    const respond = vi.fn();
+    try {
+      await patchRequest(context)({ key, model: "openai/gpt-5.6-sol" }, respond);
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
+      expect(refresh).not.toHaveBeenCalled();
+      const storePath = state.statePath("published", "main", "store.sqlite");
+      expect(readEntry(key, "main", storePath)?.modelOverride).toBe("gpt-5.6-sol");
+    } finally {
+      refresh.mockRestore();
+    }
+  }),
+);
+
+test(
+  "patchMany can save a later model in the same store after one runtime choice times out",
+  inState(async (state) => {
+    const store = state.statePath("bulk-choice", "{agentId}", "store.sqlite");
+    const context = await modelContext(state, store);
+    const first = "agent:main:slow-choice";
+    const second = "agent:main:ready-choice";
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    const prepare = runtimeChoice.prepareModelSelectionRuntime;
+    let discovery: ReturnType<typeof prepare> | undefined;
+    const choice = vi
+      .spyOn(runtimeChoice, "prepareModelSelectionRuntime")
+      .mockImplementationOnce((params) => {
+        discovery = prepare(params).then(async (result) => {
+          entered.resolve();
+          await resume.promise;
+          return result;
+        });
+        return discovery;
+      });
+    const respond = vi.fn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = patchRequest(context, "sessions.patchMany")(
+      { targets: [{ key: first }, { key: second }], patch: { model: "openai/gpt-5.6-sol" } },
+      respond,
+    );
+    try {
+      await Promise.race([entered.promise, pending]);
+      expect(choice).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+      await pending;
+      expectBatch(respond, [
+        {
+          key: first,
+          ok: false,
+          error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        },
+        { key: second, ok: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      resume.resolve();
+      await Promise.all([pending, discovery]);
+      choice.mockRestore();
+    }
+    const storePath = state.statePath("bulk-choice", "main", "store.sqlite");
+    expect(readEntry(first, "main", storePath)?.modelOverride).toBeUndefined();
+    expect(readEntry(second, "main", storePath)?.modelOverride).toBe("gpt-5.6-sol");
+  }),
 );
 
 test.each(["sessions.patch", "sessions.patchMany"] as const)(

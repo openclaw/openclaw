@@ -1,5 +1,6 @@
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  assertOkOrThrowProviderError,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   readProviderBinaryResponse,
@@ -132,13 +133,24 @@ export function createClawRouterConverseStream(
         });
         try {
           if (
-            response.status !== 200 ||
             finalUrl !== offer.url ||
             response.redirected ||
-            response.headers.get("content-type")?.trim().toLowerCase() !==
-              "application/vnd.amazon.eventstream" ||
             response.headers.has("content-range") ||
             ![null, "identity"].includes(response.headers.get("content-encoding"))
+          ) {
+            throw new Error("ClawRouter Converse did not return a complete EventStream response");
+          }
+          if (response.status === 402 || response.status === 403) {
+            await assertOkOrThrowProviderError(response, "ClawRouter Converse API error", {
+              requestHeaders: headers,
+              signal,
+              bodyTimeoutMs: remaining,
+            });
+          }
+          if (
+            response.status !== 200 ||
+            response.headers.get("content-type")?.trim().toLowerCase() !==
+              "application/vnd.amazon.eventstream"
           ) {
             throw new Error("ClawRouter Converse did not return a complete EventStream response");
           }

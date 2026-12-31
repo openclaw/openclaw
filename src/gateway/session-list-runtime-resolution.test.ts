@@ -241,6 +241,33 @@ it("resolves cold search runtimes per agent and selection, observing later runti
   );
 });
 
+it("keeps cold search model facts apart for ACP-keyed rows", async () => {
+  await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+    withSessionRowProjectionState(async (create) => {
+      const cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/first" } } };
+      setRuntimeConfigSnapshot(cfg);
+      const ran = { archivedAt: 1, modelProvider: "fixture", model: "ran" };
+      writeRow("agent:main:acp:before", ran);
+      writeRow("agent:main:plain", ran);
+      writeRow("agent:main:acp:zafter", ran);
+
+      const projection = await create({ cfg, modelCatalog: [] });
+      await projection.prepareSelection();
+      using readModelFacts = vi.spyOn(sessionRowModelFacts, "readSessionRowModelFacts");
+      const matched = filterSessionEntries(
+        prepareSessionRowSelection(
+          projection,
+          { search: "first", archived: true },
+          { metadataPrepared: true },
+        ),
+      ).entries.map(([key]) => key);
+
+      expect(matched).toEqual(["agent:main:plain"]);
+      expect(readModelFacts).toHaveBeenCalledTimes(3);
+    }, true),
+  );
+});
+
 it("deduplicates cold search model facts per distinct signature while preserving parent inheritance", async () => {
   await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
     withSessionRowProjectionState(async (create) => {

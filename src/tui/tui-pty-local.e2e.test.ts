@@ -1439,6 +1439,13 @@ describe("TUI PTY real backends", () => {
         modelProvider: "tui-pty-mock",
         model: modelId,
       });
+      await waitForSynchronizedFrameRows(
+        run,
+        (rows) =>
+          rows.some((row) => row.includes(replyText)) &&
+          rows.some((row) => row.includes("connected | idle")),
+        LOCAL_OUTPUT_TIMEOUT_MS,
+      );
       await run.write("/reset\r", { delay: false });
       await waitForOutput(`session ${key} reset`);
       const reset = await waitForHistoryMessages(
