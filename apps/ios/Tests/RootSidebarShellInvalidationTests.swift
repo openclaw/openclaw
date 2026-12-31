@@ -313,6 +313,39 @@ struct RootSidebarShellInvalidationTests {
             "\(positions.leading)")
     }
 
+    /// UIKit looks for views where the slide ends, which is not where the card is drawn meanwhile.
+    @Test func `a sliding card takes the touches on it and leaves the others to the sidebar`() async throws {
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let host = UIHostingController(rootView: SlideHarness(
+            presentation: presentation,
+            detail: NavigationStack { List { Text(verbatim: "Row") } }))
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let container = try #require(Self.descendant(RootSidebarCardContainerView.self, of: window))
+        let card = try #require(container.subviews.last)
+
+        for isPresented in [true, false] {
+            // Slows the slide so the touches land inside it on a busy machine.
+            window.layer.speed = 0.1
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                presentation.isPresented = isPresented
+            }
+            try await Task.sleep(for: .milliseconds(600))
+            let edge = try #require(card.layer.presentation()).affineTransform().tx
+            #expect(edge > 20 && edge < 280, "\(edge)")
+            #expect(window.hitTest(CGPoint(x: edge + 20, y: 500), with: nil) === container)
+            #expect(container.hitTest(CGPoint(x: edge - 10, y: 500), with: nil) == nil)
+            window.layer.speed = 1
+
+            try await Task.sleep(for: .seconds(1))
+            let settled = container.hitTest(CGPoint(x: 200, y: 500), with: nil)
+            #expect(isPresented ? settled == nil : settled != nil && settled !== container)
+        }
+    }
+
     @Test func `a page keeps the touches it still covers while a persistent sidebar opens`() async throws {
         let presentation = RootSidebarPresentation(isPresented: false)
         let host = UIHostingController(rootView: SlideHarness(

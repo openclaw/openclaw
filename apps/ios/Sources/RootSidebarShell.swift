@@ -293,9 +293,8 @@ private struct RootSidebarContentCard: ViewModifier {
     func body(content: Content) -> some View {
         let isPresented = self.presentation.isPresented
         let fades = self.isDrawerLayout && self.reduceMotion && !self.hasVerticalToolbar
-        // The vertical bar's controls stay usable beside the open drawer; the dismissal layer covers the rest.
         return content
-            .allowsHitTesting(!self.isDrawerLayout || !isPresented || self.hasVerticalToolbar)
+            .allowsHitTesting(!fades || !isPresented)
             .opacity(fades && isPresented ? 0 : 1)
             .accessibilityHidden(self.isDrawerLayout && isPresented)
             // A card that moves ends its own transition when it lands.

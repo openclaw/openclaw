@@ -137,6 +137,10 @@ final class RootSidebarCardContainerView: UIView {
     var onLayout: (() -> Void)?
     /// Width beside the leading safe area that a persistent sidebar underneath takes while it is open.
     var sidebarInset: (() -> CGFloat)?
+    /// Where a sliding card is drawn while that is away from its views.
+    var slidingFrame: (() -> CGRect?)?
+    /// Whether a view stays in place on screen while the card slides.
+    var staysInPlace: ((UIView) -> Bool)?
     weak var content: UIView?
 
     override func layoutSubviews() {
@@ -145,7 +149,14 @@ final class RootSidebarCardContainerView: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let hit = super.hitTest(point, with: event), hit !== self else { return nil }
+        let hit = super.hitTest(point, with: event)
+        if let slidingFrame = self.slidingFrame?() {
+            // UIKit looks for views where the slide ends, so a touch on the card could reach a control that is
+            // drawn elsewhere. The card takes that touch without passing it on.
+            if let hit, self.staysInPlace?(hit) == true { return hit }
+            return slidingFrame.contains(point) ? self : nil
+        }
+        guard let hit, hit !== self else { return nil }
         // While the sidebar slides open, the page still covers part of it and keeps those touches.
         let isEmpty = self.content?.isDescendant(of: hit) == true
         return isEmpty && self.isOverSidebar(point) ? nil : hit
@@ -203,6 +214,8 @@ final class RootSidebarCardMotion {
     nonisolated static let closingResponse: CGFloat = 0.27
     /// The longest opening slide that may start at the full release speed.
     nonisolated static let fullSpeedDistance: CGFloat = 500
+    /// A sliding card this close to its resting place takes touches as if it were there.
+    private static let touchTolerance: CGFloat = 8
     private static let slideKey = "RootSidebarCardMotion.slide"
     private static let cornersKey = "RootSidebarCardMotion.corners"
 
@@ -537,6 +550,12 @@ final class RootSidebarCardMotion {
         return self.mirrored((layer.presentation() ?? layer).affineTransform().tx)
     }
 
+    private func slidingFrame() -> CGRect? {
+        guard self.cardView.layer.animation(forKey: Self.slideKey) != nil else { return nil }
+        let distance = self.mirrored(self.visibleOffset()) - self.translation
+        return abs(distance) > Self.touchTolerance ? self.cardView.frame.offsetBy(dx: distance, dy: 0) : nil
+    }
+
     private func restingOffset(_ isPresented: Bool) -> CGFloat {
         isPresented ? self.layout?.openOffset ?? 0 : 0
     }
@@ -642,6 +661,10 @@ final class RootSidebarCardMotion {
         container.sidebarInset = { [weak self] in
             guard let self, self.isPresented else { return 0 }
             return self.layout?.sidebarInset ?? 0
+        }
+        container.slidingFrame = { [weak self] in self?.slidingFrame() }
+        container.staysInPlace = { [weak self] view in
+            self?.pinnedViews.contains { view.isDescendant(of: $0) } == true
         }
         let traits: [UITrait] = [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]
         container.registerForTraitChanges(traits) { [weak self] (_: RootSidebarCardContainerView, _) in
