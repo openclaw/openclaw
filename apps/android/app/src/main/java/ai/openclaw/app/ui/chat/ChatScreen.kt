@@ -104,18 +104,22 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.Interaction
@@ -1341,6 +1345,7 @@ internal fun ChatScreen(
         }
       },
       onFixConnection = onOpenGatewaySettings,
+      onRetryConnection = viewModel::refreshGatewayConnection,
       onOpenProvidersModels = ::openProviderSignIn,
       onCopyDiagnostics = {
         copyGatewayDiagnosticsReport(
@@ -3609,6 +3614,7 @@ private fun ChatComposer(
   onToggleTalk: () -> Unit,
   talkStarting: Boolean,
   onFixConnection: () -> Unit,
+  onRetryConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   onCopyDiagnostics: () -> Unit,
   onAbort: () -> Unit,
@@ -3673,19 +3679,19 @@ private fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (offlineNotice == ChatOfflineNoticeKind.Reconnecting && !detailsExpanded) {
-      Text(
-        text = nativeString("Reconnecting…"),
-        modifier = Modifier.clickable(role = Role.Button, onClickLabel = nativeString("Details")) { onDetailsExpandedChange(true) },
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-      )
-    } else if (offlineNotice != ChatOfflineNoticeKind.None) {
+    if (offlineNotice == ChatOfflineNoticeKind.Panel || (detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting)) {
       ChatOfflineNotice(
         status = offlineStatus,
         onFixConnection = onFixConnection,
         onCopyDiagnostics = onCopyDiagnostics,
       )
+    } else {
+      val retrying = offlineNotice == ChatOfflineNoticeKind.Reconnecting
+      AnimatedVisibility(visible = retrying, enter = fadeIn(tween(240)), exit = fadeOut(tween(260))) {
+        Box(Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
+          ChatReconnectPill(retrying, onRetryConnection) { onDetailsExpandedChange(true) }
+        }
+      }
     }
     progressCard?.let { card ->
       ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
@@ -3831,14 +3837,7 @@ private fun ChatComposer(
                   )
                 }
               } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
-                Text(
-                  text = nativeString("Reconnecting…"),
-                  modifier = Modifier.clickable(role = Role.Button, onClickLabel = nativeString("Details"), onClick = onOpenDetails),
-                  style = ClawTheme.type.caption,
-                  color = ClawTheme.colors.textMuted,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+                ChatReconnectPill(true, onRetryConnection, onOpenDetails)
               } else {
                 ChatComposerModelPicker(
                   label = selectedModelLabel,
@@ -4721,6 +4720,47 @@ private fun SlashCommandRow(
           overflow = TextOverflow.Ellipsis,
         )
       }
+    }
+  }
+}
+
+@Composable
+private fun ChatReconnectPill(
+  enabled: Boolean,
+  onRetry: () -> Unit,
+  onDetails: () -> Unit,
+) {
+  Surface(
+    shape = CircleShape,
+    color = ClawTheme.colors.surfaceRaised,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
+    shadowElevation = 2.dp,
+  ) {
+    Row(
+      modifier =
+        Modifier
+          .combinedClickable(
+            enabled = enabled,
+            role = Role.Button,
+            onClickLabel = nativeString("Retry connection"),
+            onClick = onRetry,
+            onLongClickLabel = nativeString("Details"),
+            onLongClick = onDetails,
+          ).heightIn(min = 44.dp)
+          .padding(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ClawTheme.colors.textMuted)
+      }
+      Text(
+        text = nativeString("Reconnecting…"),
+        style = ClawTheme.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+        color = ClawTheme.colors.text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }
