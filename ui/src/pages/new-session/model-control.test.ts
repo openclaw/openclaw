@@ -1262,7 +1262,7 @@ it.each([
   },
 );
 
-function heldModel() {
+function heldModel(options: { saved?: string } = {}) {
   const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
   state.context.config.current.newSessionModelDefaults = "last-used";
   const row = (provider: string, id: string) => ({
@@ -1275,7 +1275,10 @@ function heldModel() {
   const fallback = row("example", "default");
   const partial = { models: [fallback], pendingProviders: ["remembered"] };
   state.request.mockResolvedValue(partial);
-  const stored: Record<string, unknown> = { model: "remembered/a", thinkingLevel: "high" };
+  const stored: Record<string, unknown> = {
+    model: options.saved ?? "remembered/a",
+    thinkingLevel: "high",
+  };
   const control = managed.make(
     () => undefined,
     (patch) => Object.assign(stored, patch),
@@ -1297,9 +1300,13 @@ function heldModel() {
     load();
     await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
   };
+  const pickSpeed = (speed: "on" | "off") => props().onFastModeSelect?.(speed, props().sessionKey);
+  const remembered = row("remembered", "a");
   return {
     control,
     context: state.context,
+    remembered,
+    pickSpeed,
     stored,
     props,
     load,
@@ -1319,7 +1326,7 @@ it("keeps the saved choice when Effort changes while the saved model is loading"
   held.load();
   held.pick("xhigh");
   expect(held.control.thinkingLevel).toBe("xhigh");
-  expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
+  expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "xhigh" });
 });
 
 it.each(["while it is loading", "after it is confirmed gone"])(
@@ -1342,3 +1349,92 @@ it.each(["while it is loading", "after it is confirmed gone"])(
     expect(held.stored).toMatchObject({ model: "" });
   },
 );
+
+describe("remembered model scenarios", () => {
+  it("keeps the model when Effort changes while the model list is incomplete", async () => {
+    const held = heldModel();
+    await held.start();
+    held.pick("low");
+    expect(held.stored.model).toBe("remembered/a");
+  });
+
+  it("keeps the model when Effort changes after the model list failed to refresh", async () => {
+    const held = heldModel();
+    await held.start();
+    await held.publish({ models: [held.fallback], refreshFailed: true });
+    held.pick("low");
+    expect(held.stored.model).toBe("remembered/a");
+  });
+
+  it("keeps the model when Effort changes before the profile has arrived", async () => {
+    const held = heldModel();
+    held.control.load(held.context, "main", true, {
+      agent: { id: "main", model: { primary: "example/default" } },
+    });
+    await held.control.metadataRead;
+    held.pick("low");
+    expect(held.stored.model).toBe("remembered/a");
+  });
+
+  it("keeps the model when Speed changes while the model list is incomplete", async () => {
+    const held = heldModel();
+    await held.start();
+    held.pickSpeed("on");
+    expect(held.stored).toMatchObject({ model: "remembered/a", fastMode: true });
+  });
+
+  it("saves a model the person picks", async () => {
+    const held = heldModel();
+    await held.start();
+    held.control.selectModel("example/default");
+    expect(held.stored.model).toBe("example/default");
+  });
+
+  it("clears the saved model when Default is picked while the model is hidden", async () => {
+    const held = heldModel();
+    await held.start();
+    held.control.selectModel("");
+    expect(held.stored.model).toBe("");
+  });
+
+  it("saves Effort again once a model saved by its short name is listed", async () => {
+    const held = heldModel({ saved: "a" });
+    const models = [held.fallback, held.remembered];
+    held.partial.models = models;
+    await held.start();
+    held.pick("low");
+    await held.publish({ models });
+    held.pick("xhigh");
+    expect(held.stored.thinkingLevel).toBe("xhigh");
+  });
+
+  it("saves Effort again after the model is confirmed removed", async () => {
+    const held = heldModel();
+    await held.start();
+    held.pick("low");
+    await held.publish({ models: [held.fallback] });
+    held.pick("xhigh");
+    expect(held.stored.thinkingLevel).toBe("xhigh");
+  });
+
+  it("keeps a picked model that disappears after a reconnect", async () => {
+    const held = heldModel();
+    await held.start();
+    await held.publish({ models: [held.fallback, held.remembered] });
+    held.control.selectModel("remembered/a");
+    await held.publish(held.partial);
+    held.load();
+    held.pick("low");
+    expect(held.stored.model).toBe("remembered/a");
+  });
+
+  it("does not turn Fast back on when the full model list arrives", async () => {
+    const held = heldModel();
+    held.stored.fastMode = true;
+    await held.start();
+    held.pickSpeed("off");
+    await held.publish({ models: [held.fallback, held.remembered] });
+    expect(held.control.fastMode).toBe(false);
+    expect(held.stored.fastMode).toBe(false);
+  });
+});

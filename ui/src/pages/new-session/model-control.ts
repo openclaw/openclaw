@@ -74,7 +74,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
-  private savedModel: string | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
   private pendingSelectionGeneration = 0;
@@ -85,7 +84,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     changed: () => void,
     onSelectionChange: ModelSelectionChange = () => undefined,
     private readonly onCatalogTargetSelect: (catalogId: string) => void = () => undefined,
-    private readonly savedPreferenceLoading: () => boolean = () => false,
   ) {
     super(onSelectionChange, changed);
     this.catalogTargets = new CatalogTargetDiscovery(this.notify);
@@ -391,8 +389,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       initialModel: this.initialModel,
       initialModelPending: this.initialModelPending,
     });
-    this.savedModel =
-      this.modelDefaultsPolicy === "configured" ? undefined : options.preference?.model;
     this.pendingAgent = options.agent;
     this.pendingSelectionGeneration = selectionGeneration;
     this.applyPendingDraftSelection();
@@ -537,14 +533,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
-    const settles =
-      !linkedModel &&
-      !this.metadataState.refreshFailed &&
-      !this.metadataState.pendingProviders?.length &&
-      !policy?.restricted &&
-      this.modelDefaultsPolicy !== "configured" &&
-      this.modelDefaultsPolicy !== null;
-    const repairs = settles && (this.modelChosen || !this.hasExplicitSelection);
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -554,44 +542,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      repairs,
+      !linkedModel &&
+        !this.metadataState.refreshFailed &&
+        !this.metadataState.pendingProviders?.length &&
+        !policy?.restricted &&
+        this.modelDefaultsPolicy !== "configured" &&
+        this.modelDefaultsPolicy !== null,
     );
-    if (settles) {
-      this.pendingPreference = {
-        ...this.pendingPreference,
-        model: this.selected,
-        agentRuntime: this.agentRuntime,
-        thinkingLevel: this.thinkingLevel,
-        fastMode: this.fastMode,
-      };
-      const saved = this.savedModel;
-      const listed = this.catalog.some(
-        (entry) =>
-          entry.id === saved || buildQualifiedChatModelValue(entry.id, entry.provider) === saved,
-      );
-      if (repairs || !listed) {
-        this.savedModel = this.selected;
-      }
-    }
     if (changed) {
       this.notify();
     }
-  }
-
-  private hiddenSavedModel(): string | undefined {
-    return this.selected ? undefined : this.savedModel;
-  }
-
-  protected override holdsSavedModel(): boolean {
-    if (this.modelChosen) {
-      return false;
-    }
-    if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
-      return true;
-    }
-    return Boolean(
-      this.savedModel && this.savedModel !== this.selected && this.selected !== this.initialModel,
-    );
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -672,14 +632,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
-    const clearsHiddenModel = !value && Boolean(this.hiddenSavedModel());
-    this.modelChosen = true;
-    if (!value) {
-      this.savedModel = undefined;
-      this.pendingPreference = { ...this.pendingPreference, model: "" };
-    }
     if (change === false) {
-      if (clearsHiddenModel) {
+      if (!value) {
         this.markExplicitSelection();
         this.persistSelection();
         this.onDraftSelectionChange?.();
@@ -758,7 +712,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
-      defaultResetsHiddenModel: Boolean(this.hiddenSavedModel()),
+      defaultResetsHiddenModel: !this.selected,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,
