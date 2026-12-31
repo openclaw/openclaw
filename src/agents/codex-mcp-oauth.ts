@@ -20,6 +20,8 @@ import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 type Binding = {
   upstreamUrl?: string;
+  expiredSession?: string;
+  pending: Map<string, AbortController>;
   path: string;
   url: string;
   threadId?: string;
@@ -294,7 +296,10 @@ async function forward(
   let admission = signal;
   let body: string | undefined;
   let initializing = false;
-  let statefulToolCall = false;
+  const session = req.headers["mcp-session-id"];
+  let toolSession: string | undefined;
+  let releasePending: (() => void) | undefined;
+  using _ = { [Symbol.dispose]: () => releasePending?.() };
   if (req.method === "POST") {
     if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       res.writeHead(415).end();
@@ -312,9 +317,39 @@ async function forward(
     }
     const method = "method" in parsed.data ? parsed.data.method : undefined;
     initializing = method === "initialize";
-    if (method === "tools/call") {
-      statefulToolCall = Boolean(req.headers["mcp-session-id"]);
-      admission = AbortSignal.any([signal, AbortSignal.timeout(config.requestTimeoutMs)]);
+    if (method === "tools/call" && "id" in parsed.data) {
+      toolSession = typeof session === "string" ? session : undefined;
+      if (toolSession && binding.expiredSession === toolSession) {
+        res.writeHead(404).end();
+        return;
+      }
+      const key = JSON.stringify([session, parsed.data.id]);
+      if (binding.pending.has(key)) {
+        res.writeHead(409).end();
+        return;
+      }
+      const pending = new AbortController();
+      binding.pending.set(key, pending);
+      releasePending = () => {
+        binding.pending.delete(key);
+        releasePending = undefined;
+      };
+      admission = AbortSignal.any([
+        signal,
+        pending.signal,
+        AbortSignal.timeout(config.requestTimeoutMs),
+      ]);
+    } else if (
+      method === "notifications/cancelled" &&
+      "params" in parsed.data &&
+      isRecord(parsed.data.params)
+    ) {
+      const pending = binding.pending.get(JSON.stringify([session, parsed.data.params.requestId]));
+      if (pending) {
+        pending.abort();
+        res.writeHead(202).end();
+        return;
+      }
     }
   } else if (req.method !== "GET" && req.method !== "DELETE") {
     res.writeHead(405).end();
@@ -374,6 +409,7 @@ async function forward(
     beforeRequest: () => {
       admission.throwIfAborted();
       grant.assertCurrent();
+      releasePending?.();
     },
   });
   const response = await send(initializing ? config.url : (binding.upstreamUrl ?? config.url), {
@@ -383,7 +419,15 @@ async function forward(
     signal,
     mode: "same-origin",
   });
-  if (statefulToolCall && response.status === 404) {
+  if (
+    initializing &&
+    response.ok &&
+    response.headers.get("mcp-session-id") === binding.expiredSession
+  ) {
+    delete binding.expiredSession;
+  }
+  if (toolSession && response.status === 404) {
+    binding.expiredSession = toolSession;
     await response.body?.cancel();
     res
       .writeHead(502, { "content-type": "text/plain; charset=utf-8" })
@@ -528,6 +572,7 @@ export async function bindCodexMcpOAuth(
     registerSecretValueForRedaction(token);
     const binding: Binding = {
       path,
+      pending: new Map(),
       url: origin + path,
       preparing: new Set(scope ? [scope] : []),
       dispose() {

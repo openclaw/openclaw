@@ -382,6 +382,8 @@ describe("MCP OAuth provider", () => {
         const expired = await send(current.endpoint, current.authorization, 0, true);
         expect(expired.status).toBe(502);
         expect(await expired.text()).toContain("The call was not retried");
+        expect((await send(current.endpoint, current.authorization, 0, true)).status).toBe(404);
+        expect(calls).toHaveLength(13);
         expect((await send(current.endpoint, current.authorization)).status).toBe(404);
         expect(calls).toHaveLength(14);
         client.abort();
