@@ -182,13 +182,10 @@ describe("sessions_spawn tool", () => {
         createHeadlessCodeModeHarness,
         resetCodeModeTestState,
       } = await import("../code-mode.test-support.js");
-      const description = allowed
-        ? expect.stringMatching(/omit `group`.*Home children appear at the top level/)
-        : expect.stringContaining("Visible tasks unavailable");
+      const description = expect.stringMatching(
+        /^One-shot CLI or restricted sender: hidden only\. Else sub-thread: `visible=true`, `label`; omit `group`\/`thread`.*Home: top level.*Custom groups: `group` puts child at root/,
+      );
       const status = allowed ? "accepted" : "forbidden";
-      if (!allowed) {
-        expect(tool.description).not.toContain("`visible=true`");
-      }
       if (route === "dispatch_action") {
         const ctx = createHeadlessCodeModeHarness([tool]);
         onTestFinished(() => clearToolSearchCatalog(ctx));

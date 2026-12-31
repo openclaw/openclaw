@@ -111,7 +111,7 @@ Host mount source (file tools only, not valid inside sandbox exec): /workspace
 Agent workspace access: rw
 Elevated exec is available: you or the user can send /elevated on|off|ask|full.
 ## Session routing
-Helpers: hidden `sessions_spawn` children.
+Use hidden `sessions_spawn` children.
 Sidebar if allowed: `sessions_spawn` visible, no group.
 For confirmed work outside the current task, proactively use `suggest_task` for follow-up proposals only when available this turn. Get consent.
 Current elevated level: ask (ask runs exec on host with approvals; full auto-approves).

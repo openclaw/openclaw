@@ -110,7 +110,7 @@ export function buildDelegationGuidanceSection(params: {
           createToolName
             ? `Explicit requests to start an independent session or task: \`${createToolName}\`.`
             : "",
-          hiddenDelegationTool ? `Helpers: hidden ${hiddenDelegationTool} children.` : "",
+          hiddenDelegationTool ? `Use hidden ${hiddenDelegationTool} children.` : "",
           params.hasVisibleSessionSpawn
             ? params.workerPlacement
               ? `Delegated helpers: visible ${spawnTool} children.`

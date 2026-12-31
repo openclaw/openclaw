@@ -426,7 +426,7 @@ describe("buildDeveloperInstructions UI presentation guidance", () => {
       );
       expect(instructions).toContain("visible `sessions_spawn` children");
       expect(instructions).not.toContain("Sidebar if allowed:");
-      expect(instructions).not.toContain("Helpers: hidden");
+      expect(instructions).not.toContain("hidden `sessions_spawn` children");
       expect(instructions).not.toContain("visible=true");
     },
   );
