@@ -54,6 +54,7 @@ export function prefetchHistoryRequest() {
 
 export async function advanceSessionPrefetch(milliseconds = 1_000) {
   await vi.advanceTimersByTimeAsync(milliseconds);
+  await settleSessionPrefetch();
   await vi.dynamicImportSettled();
   await settleSessionPrefetch();
 }
