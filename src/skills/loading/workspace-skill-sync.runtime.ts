@@ -28,6 +28,7 @@ import type {
   SkillSnapshot,
   SkillUsagePath,
 } from "../types.js";
+import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
 import { resolveSkillTelemetrySource } from "./source.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
@@ -266,6 +267,8 @@ export async function syncWorkspaceSkills(params: {
       plans.flatMap((plan) => {
         const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
         return destination &&
+          (isDirectorySkillInstruction(plan.entry.skill.filePath) ||
+            cachedUsage?.manifestKey === manifestKey) &&
           previousManifest?.skillRootsFingerprint === skillRootsFingerprint &&
           previousManifest.destinations[plan.identity] === destination &&
           previousManifest.skillsVersion === skillsVersion &&
@@ -353,6 +356,7 @@ export async function syncWorkspaceSkills(params: {
           preservedDestinations.has(path.basename(destinationPath)) ||
           (foldedDestinationCounts.get(path.basename(destinationPath).toLowerCase()) ?? 0) > 1 ||
           pin ||
+          !isDirectorySkillInstruction(entry.skill.filePath) ||
           entry.skill.source === "openclaw-library"
         ) {
           continue;
@@ -444,6 +448,21 @@ export async function syncWorkspaceSkills(params: {
               destination: destinationPath,
               files: libraryFiles,
             });
+          } else if (!isDirectorySkillInstruction(entry.skill.filePath)) {
+            const { readSkillResourceFiles } = await import("../runtime/resources.js");
+            const files = await readSkillResourceFiles(entry.skill, { allowMissingRoot: false });
+            assertCurrent?.();
+            if (!files?.length) {
+              throw new Error("Skill instruction unavailable.");
+            }
+            if (children.has(path.basename(destinationPath))) {
+              await filesystem({
+                operation: "remove",
+                target,
+                relativePath: path.basename(destinationPath),
+              });
+            }
+            await filesystem({ operation: "library", target, destination: destinationPath, files });
           } else {
             const syncSourceDir = entry.syncSourceDir ?? entry.skill.baseDir;
             phases.mark("attempt.setup.sandbox.layout.skills_sync.copy_tree");
@@ -467,7 +486,8 @@ export async function syncWorkspaceSkills(params: {
             destinationPath,
             entry.skill.name,
             message,
-            batchFallbackPlanIndices.has(planIndex),
+            batchFallbackPlanIndices.has(planIndex) ||
+              !isDirectorySkillInstruction(entry.skill.filePath),
           );
           continue;
         }
