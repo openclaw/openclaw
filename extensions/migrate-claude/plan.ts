@@ -12,7 +12,7 @@ import type {
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { formatRecoveryCommand } from "openclaw/plugin-sdk/setup-tools";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
@@ -274,7 +274,9 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     warnings,
     nextSteps: memoryOnly
       ? []
-      : [`Run ${formatRecoveryCommand("openclaw doctor")} after applying the migration.`],
+      : [
+          `Run ${formatCliCommand("openclaw doctor", process.env, { recovery: true })} after applying the migration.`,
+        ],
     metadata: { agentDir: targets.agentDir },
   };
 }

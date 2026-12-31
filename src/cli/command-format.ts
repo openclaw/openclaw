@@ -10,7 +10,11 @@ const CONTAINER_HINT_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 export function formatCliCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
+  options?: { recovery?: boolean },
 ): string {
+  if (options?.recovery) {
+    return formatRecoveryCommand(command, env);
+  }
   return formatCommand(command, env, normalizeProfileName(env.OPENCLAW_PROFILE));
 }
 

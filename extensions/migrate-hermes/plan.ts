@@ -15,7 +15,7 @@ import type {
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { formatRecoveryCommand } from "openclaw/plugin-sdk/setup-tools";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import {
   asNonArrayRecord,
   filterStringRecord,
@@ -294,7 +294,7 @@ export async function buildHermesPlan(ctx: MigrationProviderContext): Promise<Mi
         id: "manual:auth-reauthenticate:qwen",
         source: source.configPath ?? source.root,
         message: "Hermes Qwen Portal OAuth and Qwen CLI credentials cannot be reused by OpenClaw.",
-        recommendation: `Authenticate qwen with an API key after migration: ${formatRecoveryCommand("openclaw onboard --auth-choice qwen-api-key")}.`,
+        recommendation: `Authenticate qwen with an API key after migration: ${formatCliCommand("openclaw onboard --auth-choice qwen-api-key", process.env, { recovery: true })}.`,
       }),
     );
   }
@@ -348,7 +348,9 @@ export async function buildHermesPlan(ctx: MigrationProviderContext): Promise<Mi
     summary: summarizeMigrationItems(items),
     items,
     warnings,
-    nextSteps: [`Run ${formatRecoveryCommand("openclaw doctor")} after applying the migration.`],
+    nextSteps: [
+      `Run ${formatCliCommand("openclaw doctor", process.env, { recovery: true })} after applying the migration.`,
+    ],
     metadata: { agentDir: targets.agentDir },
   };
 }

@@ -584,7 +584,23 @@ it("routes deferred writes through the canonical runtime and retries only failed
     });
   const initialProvider = installDeferred(false);
   const plan = vi.fn(initialProvider.plan);
-  mocks.provider = { ...initialProvider, plan };
+  const staleWarning = "Retry the failed plugin.";
+  mocks.provider = {
+    ...initialProvider,
+    plan,
+    async apply(ctx, input) {
+      const result = await initialProvider.apply(ctx, input);
+      const failed = result.items.find(
+        (item) => item.id === "plugin:drive" && item.status === "error",
+      );
+      if (failed) {
+        failed.details = { warningReason: staleWarning };
+        result.warnings = [staleWarning, "Keep this warning."];
+        result.nextSteps = [staleWarning, "Run openclaw doctor after applying the migration."];
+      }
+      return result;
+    },
+  };
   await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(activationCalls).toEqual(["plugin:calendar", "plugin:drive"]);
   expect(fixture.currentConfig.value).toMatchObject({ gateway: { port: 23456 } });
@@ -596,6 +612,7 @@ it("routes deferred writes through the canonical runtime and retries only failed
     "Retry only those steps with openclaw --profile work onboard --flow import --import-from claude",
   );
   expect(JSON.stringify(initialReport)).not.toContain(".openclaw-migration-");
+  expect(initialReport.warnings).toContain(staleWarning);
   installDeferred(true).plan = plan;
   await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(plan).toHaveBeenCalledOnce();
@@ -608,5 +625,9 @@ it("routes deferred writes through the canonical runtime and retries only failed
     ),
   ).toEqual(["migrated", "migrated"]);
   expect(report.warnings?.join("\n")).not.toContain("Retry only those steps");
+  expect(report.warnings).toEqual(["Keep this warning."]);
+  expect(report.nextSteps).toEqual([
+    "Run openclaw --profile work doctor after applying the migration.",
+  ]);
   expect(journal.status).toBe("completed");
 });

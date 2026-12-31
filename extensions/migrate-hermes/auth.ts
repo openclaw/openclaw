@@ -27,7 +27,7 @@ import {
   applyAgentDefaultModelPrimary,
   resolveAgentModelPrimaryValue,
 } from "openclaw/plugin-sdk/provider-onboard";
-import { formatRecoveryCommand } from "openclaw/plugin-sdk/setup-tools";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   applyAuthProfileConfigWithConflictCheck,
@@ -164,7 +164,7 @@ async function buildReauthenticationItems(source: HermesSource): Promise<Migrati
         message: `Hermes ${sourceProvider} credentials cannot be reused safely by OpenClaw.`,
         recommendation:
           targetProvider === "qwen"
-            ? `Authenticate qwen with an API key after migration: ${formatRecoveryCommand("openclaw onboard --auth-choice qwen-api-key")}.`
+            ? `Authenticate qwen with an API key after migration: ${formatCliCommand("openclaw onboard --auth-choice qwen-api-key", process.env, { recovery: true })}.`
             : `Authenticate ${targetProvider} in OpenClaw after migration.`,
       }),
     ];

@@ -101,6 +101,15 @@ function mergeDeferredMigrationResults(
   if (!previous) {
     return next;
   }
+  const retriedWarnings = new Set(
+    previous.items
+      .filter(
+        (item) => item.applyPhase === "after-promotion" && !isCompletedDeferredMigrationItem(item),
+      )
+      .map((item) => item.details?.warningReason),
+  );
+  const keepPrevious = (message: string) =>
+    !message.startsWith(DEFERRED_RETRY_PREFIX) && !retriedWarnings.has(message);
   const previousById = new Map(previous.items.map((item) => [item.id, item]));
   const items = next.items.map((item) =>
     item.status === "skipped" && item.reason === COMPLETED_AFTER_PROMOTION_REASON
@@ -112,20 +121,10 @@ function mergeDeferredMigrationResults(
     items,
     summary: summarizeMigrationItems(items),
     warnings: [
-      ...new Set([
-        ...(previous.warnings ?? []).filter(
-          (warning) => !warning.startsWith(DEFERRED_RETRY_PREFIX),
-        ),
-        ...(next.warnings ?? []),
-      ]),
+      ...new Set([...(previous.warnings ?? []).filter(keepPrevious), ...(next.warnings ?? [])]),
     ],
     nextSteps: [
-      ...new Set([
-        ...(previous.nextSteps ?? []).filter(
-          (nextStep) => !nextStep.startsWith(DEFERRED_RETRY_PREFIX),
-        ),
-        ...(next.nextSteps ?? []),
-      ]),
+      ...new Set([...(previous.nextSteps ?? []).filter(keepPrevious), ...(next.nextSteps ?? [])]),
     ],
   };
 }
@@ -225,6 +224,20 @@ export async function finalizeSetupMigrationPromotion(params: {
     staged: continuation.stagedResult,
     ...(deferredResult ? { deferred: deferredResult } : {}),
   });
+  if (finalResult.nextSteps) {
+    const doctor = formatRecoveryCommand("openclaw doctor");
+    finalResult.nextSteps = [
+      ...new Set(
+        finalResult.nextSteps.map((step) =>
+          /^Run openclaw(?: --(?:profile|container) [a-zA-Z0-9_.-]+)? doctor after applying the migration\.$/.test(
+            step,
+          )
+            ? `Run ${doctor} after applying the migration.`
+            : step,
+        ),
+      ),
+    ];
+  }
   finalResult.reportDir = reportDir;
   await writeMigrationReport(finalResult, {
     title: `${continuation.providerLabel} Migration Report`,
