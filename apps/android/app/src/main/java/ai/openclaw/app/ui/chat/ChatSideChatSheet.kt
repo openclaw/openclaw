@@ -519,7 +519,8 @@ private fun rememberSideChatMedia(
   }
   val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CHAT_COMPOSER_MAX_ATTACHMENTS), ::import)
   val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { import(listOfNotNull(it)) }
-  val camera = rememberChatCameraCapture(viewModel, owner, viewModel.mainSessionKey.value)
+  val mainSessionKey by viewModel.mainSessionKey.collectAsState()
+  val camera = rememberChatCameraCapture(viewModel, owner, mainSessionKey)
 
   fun begin(launch: () -> Unit) {
     checkpoint.begin(owner, composer.beginMediaAcquisition(owner) ?: return)
