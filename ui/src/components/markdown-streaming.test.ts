@@ -569,6 +569,7 @@ describe("streaming open fenced code blocks", () => {
     ["literal indented block", "\ta\n\n\t```ts\n\tb\n\tc\n"],
     ["no language", "Intro.\n\n```\na < b\n\n& c\n```\nDone."],
     ["definition and second fence", "```ts\na\n```\n\n[x]: /url\n\n```py\nb\n```\n[x]"],
+    ["marker after a quoted fence", "> ~~~\n~~~\n~~~ts\nx\n    y\n~~~\nDone."],
     ["adjacent identical fences", "```ts\na\n```\n```ts\na\nb\n```\nDone."],
     ["collapsing block", `\`\`\`ts\n${"  row();\n".repeat(10)}\`\`\`\nDone.`],
   ])("matches a fresh render at every split: %s", (_name, source) => {

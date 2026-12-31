@@ -292,8 +292,12 @@ it("previews plain text after a code delta and keeps later code deltas increment
 
   const renderTokens = vi.spyOn(markdownTokens, "renderMarkdownTokens");
   onTestFinished(() => renderTokens.mockRestore());
+  const textWrites = new MutationObserver(() => {});
+  textWrites.observe(view.container.querySelector("code")!, { characterData: true, subtree: true });
   vi.advanceTimersByTime(50);
   flush();
+  expect(textWrites.takeRecords()).toEqual([]);
+  textWrites.disconnect();
   expect(prepare).toHaveBeenCalledTimes(3);
   expect(copied()).toBe("x\ny plain text");
   append(" more");

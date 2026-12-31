@@ -23,7 +23,7 @@ import { partitionMarkdownHtml, toSanitizedJsonHtml } from "../../../components/
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import {
-  sameMarkdownContent,
+  markdownContentHtml,
   type MarkdownContent as PreparedMarkdownContent,
 } from "../../../lib/markdown-content.ts";
 import type { MarkdownDomMedia, MarkdownMediaRoot } from "../../../lib/markdown-dom-reconciler.ts";
@@ -312,8 +312,8 @@ function DisclosureContent(props: {
     }),
     {
       equals: (before, next) =>
-        sameMarkdownContent(before.parts[0], next.parts[0]) &&
-        sameMarkdownContent(before.parts[1], next.parts[1]) &&
+        markdownContentHtml(before.parts[0]) === markdownContentHtml(next.parts[0]) &&
+        markdownContentHtml(before.parts[1]) === markdownContentHtml(next.parts[1]) &&
         before.expanded === next.expanded &&
         before.connected === next.connected,
     },

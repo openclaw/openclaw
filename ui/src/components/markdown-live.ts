@@ -241,7 +241,7 @@ function renderOpenFenceTail(
       return markdownContentHtml(full());
     },
     fragment: undefined,
-    fence: { base: previous?.version, version, delta, attributes, expandText: labels?.text, full },
+    fence: { base: previous?.version, version, body, attributes, expandText: labels?.text, full },
   };
 }
 

@@ -409,20 +409,15 @@ export class MarkdownDomReconciler {
 
   #clearPreview(): void {
     if (this.#previewText) {
-      const { node: text, original, path } = this.#previewText;
-      for (const node of path) {
+      for (const node of this.#previewText.path) {
         node.canonical = undefined;
       }
       const tail = this.#tail!;
       const parsed = tail.parsedHtml;
-      if (parsed && typeof parsed !== "string" && "fence" in parsed) {
-        // The next fence delta is relative to the formatted text, not to the preview.
-        text.deleteData(original.length, text.length);
-      } else if (
+      if (
         !parsed ||
         typeof parsed === "string" ||
-        !("table" in parsed) ||
-        !parsed.table.active
+        !("fence" in parsed || ("table" in parsed && parsed.table.active))
       ) {
         tail.parsedHtml = undefined;
       }
@@ -607,9 +602,10 @@ export class MarkdownDomReconciler {
     ) {
       return false;
     }
-    const { delta, attributes, expandText } = after.fence;
+    const { body, attributes, expandText } = after.fence;
     const code = this.#findPreviewText(fragment.children);
-    if (code?.path.at(-2)?.tag !== "code") {
+    // The node may already show part of the new text as a preview.
+    if (code?.path.at(-2)?.tag !== "code" || !body.startsWith(code.node.data)) {
       return false;
     }
     const root = code.path[0]!;
@@ -625,7 +621,9 @@ export class MarkdownDomReconciler {
     ) {
       return false;
     }
-    code.node.appendData(delta);
+    if (code.node.length < body.length) {
+      code.node.appendData(body.slice(code.node.length));
+    }
     for (const { node, name, value } of changes) {
       const next = node!.attributes.map(([key, current]): [string, string] => [
         key,

@@ -6,7 +6,7 @@ export type FenceMarker = {
   container: boolean;
   /** Only a fence that may sit inside a list can close at a tab; elsewhere a tab is literal code. */
   tabCloses: boolean;
-  /** Offset of a column-zero opener, or null when the opener is indented, nested, or literal. */
+  /** Offset of a column-zero opener, or null when the opener is indented or nested. */
   start: number | null;
 };
 const STREAMING_CACHE_LIMIT = 8;

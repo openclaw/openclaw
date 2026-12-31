@@ -364,19 +364,21 @@ function scanStableStreamingMarkdown(
   }
 
   let lastLiteralEnd = lastLiteralOffset;
-  // The scan that completed this opener already checked it, and everything after it is its body.
-  if (!openFence || openFence !== cursor.openFence || openFence.start !== boundary) {
-    for (const region of getCodeRegions()) {
+  const fenceStartsTail = openFence !== null && openFence.start === boundary;
+  // Text after an opener cannot change whether that opener is literal, so one full check is enough.
+  if (!fenceStartsTail || openFence !== cursor.openFence) {
+    const regions = fenceStartsTail ? findMarkdownCodeRegions(markdownLocal) : getCodeRegions();
+    for (const region of regions) {
       if (!region.block) {
         continue;
       }
       if (region.start < boundary && boundary < region.end) {
         boundary = region.start;
-        if (openFence) {
-          openFence.start = null;
-        }
       }
       lastLiteralEnd = Math.max(lastLiteralEnd, region.end);
+    }
+    if (fenceStartsTail && resumeCursor.openFence === openFence) {
+      resumeCursor = { ...resumeCursor, boundary };
     }
   }
 
