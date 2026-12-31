@@ -54,6 +54,33 @@ describe("boot composer", () => {
     expect(bootDraftAccount(snapshot, record, viewer)).toBe(expected);
   });
 
+  it("holds a changed recovery scope until the document writer is confirmed", () => {
+    const record = makeBootRecord("wss://gateway.example.test", {
+      profileId: "writer",
+      recoveryScope: "saved",
+    });
+    const snapshot = createApplicationGatewaySnapshot({
+      phase: "connected",
+      selfUser: undefined,
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: [], recoveryScope: "renewed" },
+      },
+    });
+    expect(bootDraftAccount(snapshot, record, "writer")).toBe("held");
+    expect(bootDraftAccount(snapshot, null, "writer", "saved")).toBe("held");
+    expect(bootDraftAccount(snapshot, null, "writer", "renewed")).toBe("pending");
+    const other = { ...record, profileId: "other", recoveryScope: "renewed" };
+    expect(bootDraftAccount(snapshot, other, "writer")).toBe("held");
+    expect(bootDraftAccount({ ...snapshot, selfUser: { id: "writer" } }, record, "writer")).toBe(
+      "matched",
+    );
+    expect(bootDraftAccount({ ...snapshot, selfUser: { id: "other" } }, record, "writer")).toBe(
+      "changed",
+    );
+  });
+
   it("carries the static composer through a frame swap and hands it to one pane", () => {
     const textarea = bootDocument();
     textarea.value = "Ship it";

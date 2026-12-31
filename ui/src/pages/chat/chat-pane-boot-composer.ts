@@ -34,7 +34,7 @@ export function adoptBootComposer(
   };
   const boot = takeBootComposer(
     state.sessionKey,
-    pending || account === "waiting",
+    pending || account === "held" || account === "waiting",
     pending && !composer.editRevision ? { textarea, release: releasePreview } : undefined,
   );
   if (!boot || account === "changed" || (composer.editRevision && !preview)) {

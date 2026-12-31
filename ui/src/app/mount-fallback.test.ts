@@ -228,6 +228,31 @@ describe("Control UI document shell", () => {
     expect(link.media).toBe("all");
   });
 
+  it("recognizes only a completed full replacement of restored startup text", ({
+    onTestFinished,
+  }) => {
+    const win = createIsolatedWindow();
+    onTestFinished(() => win.frameElement?.remove());
+    win.document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+    installShell(win, "data-submit-queued");
+    const input = win.document.querySelector("textarea")!;
+    input.value = "Restored draft";
+    expect(input.hasAttribute("data-typed")).toBe(false);
+    const replace = (start: number) => {
+      input.setSelectionRange(start, input.value.length);
+      input.dispatchEvent(new win.InputEvent("beforeinput", { inputType: "insertText" }));
+      expect(input.hasAttribute("data-typed")).toBe(false);
+      input.setRangeText("New text");
+      input.dispatchEvent(new win.InputEvent("input", { inputType: "insertText" }));
+    };
+    replace(3);
+    expect(input.hasAttribute("data-typed")).toBe(false);
+    replace(0);
+    expect(input.value).toBe("New text");
+    expect(input.hasAttribute("data-typed")).toBe(true);
+    expect(input.autocomplete).toBe("off");
+  });
+
   it("requests the web app manifest with credentials", async () => {
     const parsed = new DOMParser().parseFromString(html, "text/html");
     const manifest = parsed.querySelector<HTMLLinkElement>('link[rel="manifest"]');

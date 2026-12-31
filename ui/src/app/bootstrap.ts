@@ -36,7 +36,7 @@ import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
 import { bootDraftAccount, finishBootFrame, retireBootComposer } from "./boot-composer.ts";
-import { bootDocumentProfile } from "./boot-record.ts";
+import { bootDocumentProfile, readBootWriterScope } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -233,7 +233,11 @@ export function bootstrapApplication(
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
   const viewer = bootDocumentProfile(gateway.connection.gatewayUrl);
-  const draftAccount = () => bootDraftAccount(gateway.snapshot, draftRecord, viewer);
+  const writerScope =
+    viewer && ownsWarmBoot && !hasPendingGateway && !draftRecord
+      ? readBootWriterScope(gatewayCredentialScope(gateway.connection.gatewayUrl), viewer)
+      : undefined;
+  const draftAccount = () => bootDraftAccount(gateway.snapshot, draftRecord, viewer, writerScope);
   if (documentPreferences) {
     const scope = gateway.connection.gatewayUrl;
     const { profileId, entries } = documentPreferences;

@@ -15,6 +15,7 @@ import {
   persistBootRecord,
   readBootRecord,
   readBootRecordProfileId,
+  readBootWriterScope,
   resolveBootRecordAuth,
   selectBootRecordSignIn,
   subscribeBootRecordChanges,
@@ -252,39 +253,81 @@ describe("Control UI boot record", () => {
     expect(localStorage.getItem(recordKey)).toBeNull();
   });
 
-  it.each([
-    [65_520, true],
-    [65_536, true],
-    [65_537, false],
-  ] as const)(
-    "keeps the %i-byte data budget when confirmation metadata is added",
-    async (bytes, fits) => {
-      const byteLength = (json: string) => new TextEncoder().encode(json).length;
-      const saved = record({ recoveryScope: "account-a", sectionOrder: [""] });
-      saved.sectionOrder = ["x".repeat(bytes - byteLength(JSON.stringify(saved)))];
-      expect(byteLength(JSON.stringify(saved))).toBe(bytes);
-      await write(saved);
-      expect(readBootRecord(recordScope, credential)).toEqual(fits ? saved : null);
+  const byteLength = (json: string) => new TextEncoder().encode(json).length;
+  function sizedRecord(bytes: number, confirmOnBoot?: boolean, authMethod = "token") {
+    const saved = record({
+      authMethod,
+      recoveryScope: "account-a",
+      sectionOrder: ["é"],
+      confirmOnBoot,
+    });
+    saved.sectionOrder[0] += "x".repeat(bytes - byteLength(JSON.stringify(saved)));
+    expect(byteLength(JSON.stringify(saved))).toBe(bytes);
+    return saved;
+  }
 
-      for (const confirmOnBoot of [true, false]) {
-        const confirmed = { ...saved, confirmOnBoot };
-        const json = JSON.stringify(confirmed);
-        expect(byteLength(json)).toBe(bytes + (confirmOnBoot ? 21 : 22));
-        await write(confirmed);
-        expect(readBootRecord(recordScope, credential)).toEqual(fits ? confirmed : null);
-        expect(localStorage.getItem(recordKey)).toBe(fits ? json : null);
+  it("preserves a 65,520-byte v2 boot record through upgrade, quota failure, and rollback", async () => {
+    const key = `openclaw.control.bootRecord.v1:${recordScope}`;
+    const saved = sizedRecord(65_520, undefined, "device-token");
+    const original = JSON.stringify(saved);
+    localStorage.setItem(key, original);
+    expect(readBootRecord(recordScope, credential)).toEqual(saved);
+    const protectedRecord = { ...saved, confirmOnBoot: true };
+    expect(byteLength(JSON.stringify(protectedRecord))).toBe(65_541);
+    expect(readBootWriterScope(recordScope, "profile-a")).toBe("account-a");
+    expect(readBootWriterScope(recordScope, "other")).toBeUndefined();
+    const set = vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    const changed = vi.fn();
+    disposers.push(subscribeBootRecordChanges(changed));
+    await write(protectedRecord);
+    expect(set).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).toBe(original);
+    expect(readBootRecord(recordScope, credential)).toEqual(saved);
 
-        localStorage.setItem(recordKey, json);
-        const profile = readBootRecordProfileId(recordScope, "account-a");
-        expect(profile).toBe(fits ? "profile-a" : undefined);
-        expect(readBootRecord(recordScope, credential)).toEqual(fits ? confirmed : null);
-        expect(localStorage.getItem(recordKey)).toBe(fits ? json : null);
-      }
+    for (const confirmOnBoot of [true, false]) {
+      await write({ ...saved, confirmOnBoot });
+      const stored = localStorage.getItem(key)!;
+      expect(byteLength(stored)).toBeLessThanOrEqual(65_536);
+      expect(JSON.parse(stored)).toMatchObject(JSON.parse(original));
+      expect(stored).not.toBe(original);
+      expect(readBootRecord(recordScope, credential)).toEqual({ ...saved, confirmOnBoot });
+      expect(readBootRecordProfileId(recordScope, "account-a")).toBe(saved.profileId);
+    }
+  });
+
+  it.each([undefined, true, false])(
+    "enforces the complete v2 byte limit with confirmation %s",
+    async (flag) => {
+      const exact = sizedRecord(65_536, flag);
+      await write(exact);
+      expect(readBootRecord(recordScope, credential)).toEqual(exact);
+      const tooLarge = sizedRecord(65_537, flag);
+      localStorage.setItem(recordKey, JSON.stringify(tooLarge));
+      expect(readBootRecordProfileId(recordScope, "account-a")).toBeUndefined();
+      expect(readBootRecord(recordScope, credential)).toBeNull();
+      expect(localStorage.getItem(recordKey)).toBeNull();
     },
   );
 
-  it.each([null, "false", 0])("rejects invalid confirmation metadata %s", (confirmOnBoot) => {
-    localStorage.setItem(recordKey, JSON.stringify({ ...record(), confirmOnBoot }));
+  it("keeps a full v2 record if even compact metadata would exceed the limit", async () => {
+    const full = sizedRecord(65_536);
+    await write(full);
+    await write({ ...full, confirmOnBoot: true });
+    expect(localStorage.getItem(recordKey)).toBe(JSON.stringify(full));
+    expect(readBootRecord(recordScope, credential)).toEqual(full);
+  });
+
+  it.each([
+    { confirmOnBoot: null },
+    { confirmOnBoot: "false" },
+    { confirmOnBoot: 0 },
+    { confirm: "true" },
+    { confirm: false, confirmOnBoot: true },
+  ])("rejects invalid confirmation metadata %j", (metadata) => {
+    localStorage.setItem(recordKey, JSON.stringify({ ...record(), ...metadata }));
     expect(readBootRecord(recordScope, credential)).toBeNull();
     expect(localStorage.getItem(recordKey)).toBeNull();
   });

@@ -1610,13 +1610,16 @@
             !input.hasAttribute("data-review-required") && input.value.trim() !== "",
           );
         });
+        var replacing;
         input.addEventListener("beforeinput", function () {
-          if (!input.value) {
+          replacing = !input.selectionStart && input.selectionEnd === input.value.length;
+        });
+        input.addEventListener("input", function () {
+          if (replacing) {
+            replacing = false;
             input.setAttribute("data-typed", "");
             input.autocomplete = "off";
           }
-        });
-        input.addEventListener("input", function () {
           input.removeAttribute("data-submit-queued");
         });
         input.addEventListener("focus", function () {

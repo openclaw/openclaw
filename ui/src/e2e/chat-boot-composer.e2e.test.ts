@@ -419,8 +419,10 @@ suite.define(() => {
         const profile = (viewer: string) => ({
           profile: { id: viewer, displayName: viewer, emails: [], updatedAt: 1 },
         });
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         const changed = id !== "demo";
+        const draft = "Check the itinerary";
+        const url = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
+        await page.goto(changed ? url + "#token=test-token" : url);
         const saved = "Private notes from the previous sign-in";
         if (changed) {
           await connect(gateway);
@@ -435,16 +437,34 @@ suite.define(() => {
             saved,
             0,
           );
-          await page.addInitScript((privateText) => {
-            requestAnimationFrame(function sample() {
-              const fields = [...document.querySelectorAll("textarea")];
-              const shown = fields.some((field) => field.value.includes(privateText));
-              Reflect.set(window, "privateDraftShown", shown);
-              if (!shown) {
-                requestAnimationFrame(sample);
-              }
-            });
-          }, saved);
+          await expect
+            .poll(() =>
+              page.evaluate(() =>
+                Object.entries(localStorage)
+                  .filter(([key]) => key.startsWith("openclaw.control.bootRecord.v1:"))
+                  .map(([, raw]) => JSON.parse(raw)),
+              ),
+            )
+            .toContainEqual(
+              expect.objectContaining({ profileId: "demo", recoveryScope: "e2e-recovery-scope" }),
+            );
+          await page.addInitScript(
+            ({ privateText, startup }) => {
+              requestAnimationFrame(function sample() {
+                const fields = [...document.querySelectorAll("textarea")];
+                const shown = fields.some(
+                  (field) =>
+                    field.value.includes(privateText) ||
+                    (field.id !== "openclaw-boot-composer" && field.value.includes(startup)),
+                );
+                Reflect.set(window, "privateDraftShown", shown);
+                if (!shown) {
+                  requestAnimationFrame(sample);
+                }
+              });
+            },
+            { privateText: saved, startup: draft },
+          );
         }
         const hello = changed
           ? await evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.hello)
@@ -457,7 +477,6 @@ suite.define(() => {
         await page.reload({ waitUntil: "commit" });
         await entry.request;
         expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("");
-        const draft = "Check the itinerary";
         const { boot, composer } = await enterBootDraft(page, draft);
         expect(await boot.getAttribute("data-submit-queued")).toBe("");
         expect(await gateway.getRequests("connect")).toEqual([]);
@@ -479,9 +498,14 @@ suite.define(() => {
         await page.getByText("Earlier reply", { exact: true }).waitFor();
         await page.clock.fastForward(30_000);
         await gateway.waitForRequest("users.self", { after: 1 });
-        expect(await composer.inputValue()).toBe(draft);
-        await page.keyboard.type(" for Friday");
-        expect(await composer.inputValue()).toBe(`${draft} for Friday`);
+        if (changed) {
+          expect(await composer.inputValue()).toBe("");
+          expect(await page.evaluate(() => Reflect.get(window, "privateDraftShown"))).toBe(false);
+        } else {
+          expect(await composer.inputValue()).toBe(draft);
+          await page.keyboard.type(" for Friday");
+          expect(await composer.inputValue()).toBe(`${draft} for Friday`);
+        }
         expect(await gateway.getRequests("chat.send")).toEqual([]);
         await gateway.resolveDeferred("users.self", profile(id));
         await expectDraftAccount(page, changed ? "changed" : "matched");

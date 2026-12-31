@@ -7,6 +7,7 @@ export function bootDraftAccount(
   snapshot: ApplicationGatewaySnapshot,
   record: BootRecord | null,
   writer: string | undefined,
+  writerScope?: string,
 ) {
   const scope = !writer || writer === record?.profileId ? record?.recoveryScope : undefined;
   if (snapshot.phase !== "connected") {
@@ -22,10 +23,14 @@ export function bootDraftAccount(
   const client = snapshot.client;
   const live =
     snapshot.hello?.auth?.recoveryScope ?? (client?.recoveryScopeReady && client.recoveryScope);
-  if (
-    (writer && snapshot.selfUser === undefined && !snapshot.selfProfileFailed) ||
-    (scope && !live && !client?.recoveryScopeReady)
-  ) {
+  if (writer && snapshot.selfUser === undefined && !snapshot.selfProfileFailed) {
+    if (record?.profileId && record.profileId !== writer) {
+      return "held";
+    }
+    const expected = scope ?? writerScope;
+    return expected && live && live !== expected ? "held" : "pending";
+  }
+  if (scope && !live && !client?.recoveryScopeReady) {
     return "pending";
   }
   return scope && live && live !== scope ? "changed" : "unknown";

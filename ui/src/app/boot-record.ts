@@ -176,21 +176,29 @@ function isBootRecord(value: unknown): value is BootRecord {
   );
 }
 
-function fitsBootRecordBudget(raw: string, record: BootRecord): boolean {
-  const metadata =
-    record.confirmOnBoot === undefined ? "" : `,"confirmOnBoot":${record.confirmOnBoot}`;
-  return new TextEncoder().encode(raw).length - metadata.length <= BOOT_RECORD_MAX_BYTES;
+function fitsBootRecordBudget(raw: string): boolean {
+  return (
+    raw.length <= BOOT_RECORD_MAX_BYTES &&
+    new TextEncoder().encode(raw).length <= BOOT_RECORD_MAX_BYTES
+  );
 }
 
 function parseBootRecord(raw: string | null, scope: string | undefined): BootRecord | null {
-  if (!raw || raw.length > BOOT_RECORD_MAX_BYTES + ',"confirmOnBoot":false'.length) {
+  if (!raw || !fitsBootRecordBudget(raw)) {
     return null;
   }
   try {
     const record: unknown = JSON.parse(raw);
-    return isBootRecord(record) && record.scope === scope && fitsBootRecordBudget(raw, record)
-      ? record
-      : null;
+    if (!isBootRecord(record) || record.scope !== scope) {
+      return null;
+    }
+    if ("confirm" in record) {
+      const { confirm, ...data } = record;
+      return typeof confirm === "boolean" && data.confirmOnBoot === undefined
+        ? { ...data, confirmOnBoot: confirm }
+        : null;
+    }
+    return record;
   } catch {
     return null;
   }
@@ -230,20 +238,30 @@ export function readBootRecord(
   return null;
 }
 
-export function readBootRecordProfileId(scope: string, recoveryScope: string): string | undefined {
+function findBootRecord(scope: string, matches: (record: BootRecord) => boolean) {
   try {
     const storage = getSafeLocalStorage();
-    const record = bootRecordKeys(scope)
-      .map((key) => parseBootRecord(storage?.getItem(key) ?? null, scope))
-      .find(
-        (entry) =>
-          entry?.recoveryScope === recoveryScope &&
-          Date.now() - entry.savedAt <= BOOT_RECORD_MAX_AGE,
-      );
-    return record?.profileId ?? undefined;
-  } catch {
-    return undefined;
-  }
+    for (const key of bootRecordKeys(scope)) {
+      const record = parseBootRecord(storage?.getItem(key) ?? null, scope);
+      if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE && matches(record)) {
+        return record;
+      }
+    }
+  } catch {}
+  return undefined;
+}
+
+export function readBootRecordProfileId(scope: string, recoveryScope: string): string | undefined {
+  return (
+    findBootRecord(scope, (entry) => entry.recoveryScope === recoveryScope)?.profileId ?? undefined
+  );
+}
+
+export function readBootWriterScope(scope: string, writer: string): string | undefined {
+  return findBootRecord(
+    scope,
+    (entry) => entry.profileId === writer && Boolean(entry.recoveryScope),
+  )?.recoveryScope;
 }
 
 export function retirePendingBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
@@ -353,10 +371,20 @@ function flushBootRecord(): void {
         return { ...agent, identity };
       }),
     };
-    const json = JSON.stringify({ ...record, agents });
-    if (!fitsBootRecordBudget(json, record)) {
-      removeOwnedBootRecord(record.scope, bootRecordOwner(record));
-    } else if (storage) {
+    const stored = { ...record, agents };
+    let json = JSON.stringify(stored);
+    if (!fitsBootRecordBudget(json)) {
+      const { confirmOnBoot, ...data } = stored;
+      if (confirmOnBoot === undefined || !fitsBootRecordBudget(JSON.stringify(data))) {
+        removeOwnedBootRecord(record.scope, bootRecordOwner(record));
+        return;
+      }
+      json = JSON.stringify({ ...data, confirm: confirmOnBoot });
+      if (!fitsBootRecordBudget(json)) {
+        return;
+      }
+    }
+    if (storage) {
       storage.setItem(key, json);
       const ordinaryKey = bootRecordKey(record.scope);
       const earlier =
@@ -370,9 +398,7 @@ function flushBootRecord(): void {
       }
       notifyBootRecordChange({ scope: record.scope, replacement: bootRecordOwner(record) });
     }
-  } catch {
-    removeOwnedBootRecord(record.scope, bootRecordOwner(record));
-  }
+  } catch {}
 }
 
 export function persistBootRecord(record: BootRecord): void {
