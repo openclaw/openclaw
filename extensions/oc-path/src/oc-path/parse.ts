@@ -154,11 +154,14 @@ function readIndentedValue(
     const firstValue = isMap(doc.contents) ? doc.contents.items[0]?.value : undefined;
     const end =
       isCollection(firstValue) || isScalar(firstValue) ? firstValue.range?.[2] : undefined;
-    source =
-      end !== undefined && end < source.length && end <= error.pos[0]
-        ? source.slice(0, end)
-        : lines.slice(keyIndex, keyIndex + 1 + boundary).join("\n") + "\n";
-    doc = parseDocument(source, options);
+    if (end !== undefined && end < source.length && end <= error.pos[0]) {
+      source = source.slice(0, end);
+      doc = parseDocument(source, options);
+    }
+    if (doc.errors.length) {
+      source = lines.slice(keyIndex, keyIndex + 1 + boundary).join("\n") + "\n";
+      doc = parseDocument(source, options);
+    }
   }
   const pair = doc.errors.length === 0 && isMap(doc.contents) ? doc.contents.items[0] : undefined;
   if (pair?.value == null) {

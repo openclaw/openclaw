@@ -106,6 +106,12 @@ describe("parseMd", () => {
     },
   );
 
+  it("retries the original field when the partial map still has an unclosed list", () => {
+    const raw =
+      "---\nowners:\n  primary: Alice\n# More owners\n  backup: [Bob\n note: ready\n---\n";
+    expect(parseMd(raw).frontmatter[0]?.value).toBe("primary: Alice");
+  });
+
   it("keeps the fallback serialization of a flow list without a key-line comment", () => {
     const raw = "---\nowners:\n  [Alice, Bob] # team\nstatus: [unclosed\n---\n";
     expect(parseMd(raw).frontmatter[0]?.value).toBe("[ Alice, Bob ] # team");
