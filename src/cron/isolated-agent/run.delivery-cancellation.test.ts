@@ -97,7 +97,8 @@ describe("isolated cron child wait and the reply watchdog", () => {
 
   const minutes = (count: number) => count * 60_000;
 
-  function startChildWait(home: string) {
+  function startChildWait(home: string, announces = false) {
+    const phases: string[] = [];
     const storePath = path.join(home, "agents", "main", "sessions", "sessions.json");
     resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath }));
     resolveDeliveryTargetMock.mockResolvedValue(makeResolvedDelivery());
@@ -128,11 +129,17 @@ describe("isolated cron child wait and the reply watchdog", () => {
       makeIsolatedAgentParamsFixture({
         cfg: makeCfg(home, storePath),
         agentId: "main",
-        job: makeIsolatedAgentJobFixture({ delivery: { mode: "none" } }),
+        job: makeIsolatedAgentJobFixture({
+          delivery: announces
+            ? { mode: "announce", channel: "telegram", to: "123" }
+            : { mode: "none" },
+        }),
+        onExecutionPhase: ({ phase }) => phases.push(phase),
       }),
     );
     return {
       result,
+      phases,
       operationResult: () => operation?.result,
       waiting: () =>
         vi.waitFor(
@@ -163,6 +170,17 @@ describe("isolated cron child wait and the reply watchdog", () => {
       run.finishChild();
       await expect(run.result).resolves.toMatchObject({ status: "ok", summary: "Child report" });
       expect(run.operationResult()).toMatchObject({ kind: "completed" });
+    });
+  });
+
+  it("reports a result ready only after the child it waited for reports", async () => {
+    await withTempCronHome(async (home) => {
+      const run = startChildWait(home, true);
+      await run.waiting();
+      expect(run.phases).not.toContain("result_ready");
+      run.finishChild();
+      await run.result;
+      expect(run.phases.filter((phase) => phase === "result_ready")).toHaveLength(1);
     });
   });
 
