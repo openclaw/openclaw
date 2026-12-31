@@ -19,6 +19,25 @@ export function prepareSourceReplyContinuation(
   runId: string,
 ) {
   const { followupRun } = params;
+  const resumesRunId = followupRun.run.internalEventExecution?.resumesRunId;
+  const resumed = SessionFollowupCompletion.waitingForCommand(resumesRunId);
+  if (resumesRunId && resumed) {
+    resumed.resumeCommand(resumesRunId, runId);
+    return {
+      async settle(result: AgentTurnExecutionResult) {
+        if (
+          result.outcome.kind === "settled" &&
+          result.outcome.status === "ok" &&
+          result.outcome.result.meta.yielded &&
+          !resumed.signal.aborted
+        ) {
+          await resumed.settle(runId, { status: "ok", yielded: true });
+        }
+        resumed.finishExecution(runId);
+      },
+      close: () => undefined,
+    };
+  }
   const { queuedFollowupReplyDisposition: source, originatingChannel: channel } = followupRun;
   const sessionKey = params.sessionKey ?? followupRun.run.sessionKey;
   if (
@@ -89,6 +108,7 @@ export function prepareSourceReplyContinuation(
         payloads,
         completion: outcome,
       });
+      completion.confirmAnswerStored(outcome.kind === "completed");
     }
   };
   completion.markAccepted(runId);

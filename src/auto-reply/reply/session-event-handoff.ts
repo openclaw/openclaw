@@ -19,6 +19,7 @@ import {
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
 import { resolveSenderPermissionCeiling } from "../../agents/session-permission-mode.js";
+import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -94,6 +95,7 @@ import {
 } from "./session-event-context.js";
 import type {
   ScriptWakeOrigin,
+  SessionEventExecution,
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
@@ -723,7 +725,17 @@ export function enqueueSessionEventForHost(
     await deliver(payload, kind);
     deliveredReplies.push(payload);
   };
+  const waitingRequest = () => SessionFollowupCompletion.waitingForCommand(options.resumesRunId);
+  let answeredRequest: boolean | undefined;
+  const held: Array<[ReplyPayload, "tool" | "block" | "final"]> = [];
   const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (answeredRequest) {
+      return;
+    }
+    if (startedAtMs !== undefined && answeredRequest === undefined && waitingRequest()) {
+      held.push([payload, kind]);
+      return;
+    }
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
@@ -732,6 +744,58 @@ export function enqueueSessionEventForHost(
       return;
     }
     await delivery.deliver(payload, kind);
+  };
+  const answerWaitingRequest = async (
+    runId: string,
+    outcome: "completed" | "failed" | "aborted",
+    evidence: Parameters<SessionEventExecution["onTerminal"]>[2],
+  ) => {
+    try {
+      if (outcome === "completed" && waitingRequest()) {
+        await prepareCurrent("rotation-only");
+      }
+      const retried =
+        outcome === "failed" ||
+        (outcome === "aborted" &&
+          isQueueClearedWithoutStop((operation?.abortSignal ?? signal).reason));
+      const request = retried ? undefined : waitingRequest();
+      const binding = preparedBinding ?? target;
+      answeredRequest =
+        request !== undefined &&
+        binding !== undefined &&
+        (await request.answerCommand(
+          runId,
+          outcome === "completed"
+            ? {
+                status: "ok",
+                preparedReply: {
+                  chat: chatRef({ agentId, storePath, sessionKey }),
+                  sessionId: binding.sessionId,
+                  lifecycleRevision: binding.lifecycleRevision,
+                  payloads: evidence?.payloads ?? [],
+                },
+              }
+            : { status: "error", stopReason: terminalOutcome?.stopReason },
+        ));
+    } catch (error) {
+      failure ??= error instanceof Error ? error : String(error);
+    }
+    if (answeredRequest) {
+      if (!evidence?.meta?.yielded) {
+        delivery.delivered = true;
+        delivery.answerConfirmed = true;
+        setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+      }
+      return;
+    }
+    answeredRequest = false;
+    for (const [payload, kind] of held) {
+      try {
+        await delivery.deliver(payload, kind);
+      } catch (error) {
+        failure ??= error instanceof Error ? error : String(error);
+      }
+    }
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -1005,7 +1069,9 @@ export function enqueueSessionEventForHost(
           ...(requesterOrigin
             ? {
                 requesterOrigin,
-                requesterSteerEligible: readSessionEventTargetRequesterSteerEligible(target),
+                requesterSteerEligible: waitingRequest()
+                  ? undefined
+                  : readSessionEventTargetRequesterSteerEligible(target),
               }
             : {}),
           pinnedWidgetAuthoring:
@@ -1114,6 +1180,7 @@ export function enqueueSessionEventForHost(
                 abortSignal: operation?.abortSignal ?? signal,
               }),
             );
+            await answerWaitingRequest(runId, outcome, deliveryEvidence);
             const terminal = await settleSessionEventTurn({
               automation: options.scheduledAutomation,
               config: { ...cfg, session: { ...cfg.session, store: storePath } },

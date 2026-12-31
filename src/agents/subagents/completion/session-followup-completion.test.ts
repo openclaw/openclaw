@@ -132,6 +132,74 @@ it("logs the run id and reason when a yielded self-followup's command ends witho
   }
 });
 
+it.each(["stored", "not stored", "waits again", "stopped", "two commands"] as const)(
+  "gives a source request the answer of the turn that its command resumed: %s",
+  async (mode) => {
+    const source = SessionFollowupCompletion.bind({
+      runId: "first",
+      targetAgentId: "main",
+      targetSessionKey: "B",
+      getSourceReplyDeliveryMode: () => undefined,
+      custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+    });
+    source.markAccepted("first");
+    const commands: ReturnType<typeof createProcessSessionFixture>[] = [];
+    const wait = async (runId: string) => {
+      const command = createProcessSessionFixture({
+        id: `source-${commands.length}`,
+        backgrounded: true,
+      });
+      command.startedByRunId = runId;
+      command.notifySessionTarget = { sessionId: "s", generation: "g", sessionKey: "B" };
+      commands.push(command);
+      addSession(command);
+      await markProcessAwaitedByYield(command, runId);
+    };
+    try {
+      if (mode === "stored") {
+        await wait("first");
+        await markProcessAwaitedByYield(commands[0]!);
+        commands[0]!.terminalPollObserved = true;
+      }
+      await wait("first");
+      if (mode === "two commands") {
+        await wait("first");
+        expect(await source.settle("first", yielded)).toMatchObject({ kind: "terminal" });
+        expect(SessionFollowupCompletion.waitingForCommand("first")).toBeUndefined();
+        return;
+      }
+      expect(await source.settle("first", yielded)).toEqual({ kind: "yielded" });
+      source.finishExecution("first");
+      expect(SessionFollowupCompletion.waitingForCommand("first")).toBe(source);
+      source.resumeCommand("first", "resumed");
+      if (mode === "waits again") {
+        await wait("resumed");
+        expect(await source.settle("resumed", yielded)).toEqual({ kind: "yielded" });
+        await expect(source.answerCommand("resumed", { status: "ok" })).resolves.toBe(true);
+        expect(SessionFollowupCompletion.waitingForCommand("resumed")).toBe(source);
+        return;
+      }
+      if (mode === "stopped") {
+        controller.abort();
+        await expect(source.answerCommand("resumed", { status: "ok" })).resolves.toBe(false);
+        return;
+      }
+      const taken = source.take();
+      const answered = source.answerCommand("resumed", { status: "ok", replyText: "answer" });
+      source.finishExecution("resumed");
+      await expect(taken).resolves.toEqual({ status: "ok", replyText: "answer" });
+      source.confirmAnswerStored(mode === "stored");
+      await expect(answered).resolves.toBe(mode === "stored");
+    } finally {
+      source.close();
+      for (const command of commands) {
+        markExited(command, 0, null, "completed");
+        deleteSession(command.id);
+      }
+    }
+  },
+);
+
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {
     runId: "C",

@@ -347,3 +347,63 @@ test(
     }
   },
 );
+
+test("A2A answers the original task after each background command", async ({
+  signal,
+  onTestFinished,
+}) => {
+  const steps = ["exec", "sessions_yield", "exec", "sessions_yield", "answer"];
+  let sequence = 0;
+  const provider = createTrackedProvider(
+    async (raw, response) => {
+      const body = JSON.parse(raw) as { tools?: unknown[] };
+      const step = body.tools?.length ? steps.shift() : "title";
+      const ordinal = ++sequence;
+      if (step === "exec" || step === "sessions_yield") {
+        const args = step === "exec" ? { command: "sleep 3; echo done", yieldMs: 100 } : {};
+        writeRestartToolCall(response, "a2a-command", step, args, ordinal);
+        return;
+      }
+      writeOpenAiResponsesText(response, {
+        text: step === "answer" ? "A2A_COMMAND_ANSWER" : "A2A_EXTRA_TURN",
+        messageId: `msg_${ordinal}`,
+        responseId: `resp_${ordinal}`,
+      });
+    },
+    { signal },
+  );
+  let cleanupGateway = async () => {};
+  onTestFinished(() => runQaGatewayFixture(cleanupGateway, () => provider.close()));
+  const { gateway, request } = await createA2aGateway(
+    await provider.listen(),
+    {
+      profile: "full",
+      allow: ["exec", "process", "sessions_yield"],
+      exec: { mode: "full" },
+      codeMode: false,
+      toolSearch: false,
+    },
+    undefined,
+    signal,
+  );
+  cleanupGateway = () => gateway.cleanup();
+  await gateway.startGateway();
+  const message = {
+    messageId: randomUUID(),
+    contextId: "command",
+    role: "ROLE_USER",
+    parts: [{ text: "Run two commands, one after the other" }],
+  };
+  const { task } = (await (await request("SendMessage", { message })).json()).result;
+  await expect
+    .poll(async () => (await (await request("GetTask", { id: task.id })).json()).result, {
+      timeout: 45_000,
+    })
+    .toMatchObject({
+      status: { state: "TASK_STATE_COMPLETED" },
+      artifacts: [{ parts: [{ text: "A2A_COMMAND_ANSWER" }] }],
+    });
+  expect(steps).toEqual([]);
+  expect(provider.errors).toEqual([]);
+  expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
+}, 120_000);

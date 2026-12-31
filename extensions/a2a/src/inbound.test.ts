@@ -277,6 +277,23 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
+  it("reports a retained answer that the task did not store", async () => {
+    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
+    await fixture.run();
+    const callback = fixture.dispatch.mock.calls[0]![0].replyOptions?.onQueuedFollowupReplyBatch;
+    callback?.onYielded?.("queued-run");
+    await fixture.store.fail(fixture.task.id, "not stored");
+    await expect(
+      callback?.({
+        kind: "queued-followup",
+        runId: "resumed-run",
+        originatingChannel: "a2a",
+        payloads: [{ text: "answer" }],
+        completion: { kind: "completed" },
+      }),
+    ).rejects.toThrow("did not store the answer");
+  });
+
   it.each([
     ["completes", "completed", "TASK_STATE_COMPLETED", undefined],
     ["fails", "failed", "TASK_STATE_FAILED", "Agent run failed"],

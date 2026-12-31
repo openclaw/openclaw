@@ -486,6 +486,23 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
   );
 }
 
+export function findSoleYieldCommand(runId: string): ProcessSession | undefined {
+  const [command, ...others] = [...runningSessions.values(), ...finishedSessions.values()].filter(
+    (session) =>
+      session.backgrounded &&
+      session.startedByRunId === runId &&
+      !hasDeliveredExit(session) &&
+      !session.requestCancelled &&
+      !session.cancellationRequested,
+  );
+  return others.length === 0 &&
+    command?.yieldWaiterRunId === runId &&
+    yieldWaiters.get(runId)?.size === 1 &&
+    !command.independentService
+    ? command
+    : undefined;
+}
+
 export function onYieldWaitReleased(
   session: ProcessSession,
   listener: (adopted: boolean) => void,
