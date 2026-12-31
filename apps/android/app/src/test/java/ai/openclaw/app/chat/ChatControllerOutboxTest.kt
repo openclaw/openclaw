@@ -1148,11 +1148,19 @@ class ChatControllerOutboxTest {
       gateway.cancelledRunId = "off-page"
       val now = System.currentTimeMillis()
       seed("off-page", "cancelled", now, status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
-      seed("next", "next", now + 1)
+      seed("rejected", "invalid", now + 1)
+      seed("next", "next", now + 2)
+      gateway.sendResponse = { key ->
+        if (key == "rejected") throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "invalid message"))
+        """{"runId":"$key","status":"ok"}"""
+      }
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
-      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("cancelled"))
-      assertEquals(listOf("not-in-history", "next"), gateway.sentIdempotencyKeys)
+      val rows = outbox.rows()
+      assertFalse(rows.getValue("in-history").canRetry)
+      assertTrue(rows.getValue("off-page").canRetry)
+      assertTrue(rows.getValue("rejected").canRetry)
+      assertEquals(listOf("not-in-history", "rejected", "next"), gateway.sentIdempotencyKeys)
     }
 
   @Test
