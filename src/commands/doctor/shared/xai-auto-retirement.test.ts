@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { createAgentPatchedSessionModelFallback } from "../../../config/sessions/session-model-fallback.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -86,6 +87,18 @@ it("repairs a session override without changing its selected profile", () => {
     authProfileOverride: "xai:fixture",
     authProfileOverrideSource: "user",
   });
+});
+
+it("keeps a pending rollback when it replaces the retired model", () => {
+  const modelFallback = createAgentPatchedSessionModelFallback({
+    provider: "openai",
+    model: "gpt-5.4",
+    entry: {},
+    ts: 1,
+  });
+  const entry: SessionEntry = { ...session("xai-pending-rollback"), modelFallback };
+  expect(repairSession(entry, "main", resolver(), "xai/grok-4.7", [])).toBe(true);
+  expect(entry).toMatchObject({ modelOverride: "grok-4.7", modelFallback });
 });
 
 it("preserves a custom endpoint's explicit auto model", async () => {
