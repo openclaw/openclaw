@@ -1,4 +1,4 @@
-import { getRuntimeConfig } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader, getRuntimeConfigSnapshot } from "../config/config.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
 import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
@@ -13,8 +13,9 @@ type RunStore = SessionStoreTarget & { env: NodeJS.ProcessEnv };
 type Run = { sessionKey: string; sessionId: string };
 
 async function findOpenParents({ agentId, storePath, env }: RunStore, keys: readonly string[]) {
+  const cfg = getRuntimeConfigSnapshot() ?? (await captureRuntimeConfigAsyncReader()());
   return withCronStoreInventory(
-    { cfg: getRuntimeConfig(), env, requireComplete: true },
+    { cfg, env, requireComplete: true },
     async ({ eligibleTargets: targets, incompleteInventory, deletedAgents, assertCurrent }) => {
       if (incompleteInventory || deletedAgents.has(agentId)) {
         return new Set(keys);
