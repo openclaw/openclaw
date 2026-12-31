@@ -20,6 +20,7 @@ internal class ShellNavigation(
   sessionFilter: SessionFilter = SessionFilter.Recent,
   sessionBoard: Boolean = false,
   childChat: OpenedChild? = null,
+  chatInfoOpen: Boolean = false,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -30,6 +31,10 @@ internal class ShellNavigation(
   var sessionFilter by mutableStateOf(sessionFilter)
   var sessionBoard by mutableStateOf(sessionBoard)
   private var childChat by mutableStateOf(childChat)
+
+  /** Chat info covers the Chat tab, so it stays open behind a detail opened from it. */
+  var chatInfoOpen by mutableStateOf(chatInfoOpen)
+    private set
 
   // Single-slot origin: Back from a cross-tab detail (settings route, Sessions,
   // Providers) returns to the tab that opened it; deeper history intentionally
@@ -50,7 +55,16 @@ internal class ShellNavigation(
     childChat = null
     settingsRouteFromHome = false
     returnTab = null
+    chatInfoOpen = false
     activeTab = tab
+  }
+
+  fun openChatInfo() {
+    chatInfoOpen = activeTab == Tab.Chat
+  }
+
+  fun closeChatInfo() {
+    chatInfoOpen = false
   }
 
   /** Opens a settings route from another tab, remembering the origin for Back. */
@@ -105,8 +119,12 @@ internal class ShellNavigation(
     openDetailTab(Tab.Dashboard)
   }
 
-  /** Unwinds one Back step: settings detail to Home or origin, otherwise tab to origin or Overview. */
+  /** Unwinds one Back step: Chat info to its chat, settings detail to Home or origin, otherwise tab to origin or Overview. */
   fun back() {
+    if (activeTab == Tab.Chat && chatInfoOpen) {
+      chatInfoOpen = false
+      return
+    }
     if (activeTab == Tab.Settings && settingsRoute != SettingsRoute.Home) {
       settingsRoute = SettingsRoute.Home
       if (settingsRouteFromHome) {
@@ -140,6 +158,7 @@ internal class ShellNavigation(
             "board=true".takeIf { nav.sessionBoard },
             nav.childChat?.let { "child=${it.key}" },
             nav.childChat?.gatewayId?.let { "childGateway=$it" },
+            "chatInfo=true".takeIf { nav.chatInfoOpen },
           )
         },
         restore = { saved ->
@@ -152,6 +171,7 @@ internal class ShellNavigation(
             sessionFilter = saved.named("sessions")?.let { name -> SessionFilter.entries.firstOrNull { it.name == name } } ?: SessionFilter.Recent,
             sessionBoard = saved.named("board") == "true",
             childChat = saved.named("child")?.let { OpenedChild(saved.named("childGateway"), it) },
+            chatInfoOpen = saved.named("chatInfo") == "true",
           )
         },
       )

@@ -44,12 +44,15 @@ internal fun ShellDestination(
         features = features,
         showSidebarButton = showSidebarButton,
         onOpenSidebar = onOpenSidebar,
+        sessionActions = sessionActions,
+        chatInfoOpen = nav.chatInfoOpen,
+        onOpenChatInfo = nav::openChatInfo,
+        onCloseChatInfo = nav::closeChatInfo,
         onOpenDashboard = nav::openSessionDashboard,
         onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
         onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
         chatUnobscured = chatUnobscured(),
         onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
-        sessionActions = sessionActions,
         onOpenAgents = { nav.openSettingsRoute(SettingsRoute.Agents) },
       )
     }

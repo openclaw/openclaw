@@ -137,6 +137,25 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun chatInfoReopensAfterADetailAndClosesBeforeLeavingTheChat() {
+    val nav = ShellNavigation()
+    nav.selectTab(Tab.Chat)
+    nav.openChatInfo()
+    nav.openSessionDashboard("agent:main:phone")
+
+    val saveAnything = SaverScope { true }
+    val restored = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { saveAnything.save(nav) }!!)!!
+    restored.back()
+    assertEquals(Tab.Chat, restored.activeTab)
+    assertTrue(restored.chatInfoOpen)
+    restored.back()
+    assertEquals(Tab.Chat, restored.activeTab)
+    assertFalse(restored.chatInfoOpen)
+    restored.back()
+    assertEquals(Tab.Overview, restored.activeTab)
+  }
+
+  @Test
   fun tabBarSelectionClearsCrossTabReturnOrigin() {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)

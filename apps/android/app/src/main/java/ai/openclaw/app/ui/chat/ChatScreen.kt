@@ -833,7 +833,13 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
-      onOpenChatInfo = onOpenChatInfo,
+      onOpenChatInfo =
+        onOpenChatInfo?.let { open ->
+          {
+            dismissDetails()
+            open()
+          }
+        },
       onJumpToLatest =
         onJumpToLatest?.let { jump ->
           {
@@ -1521,7 +1527,7 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
 }
 
 @Composable
-private fun rememberChatPicker(
+internal fun rememberChatPicker(
   viewModel: MainViewModel,
   targetAllowed: (ChatComposerOwner) -> Boolean = { true },
 ): ChatModelPickerSessionOwner {
@@ -1620,7 +1626,7 @@ internal fun latestChatMessageCost(messages: List<ChatMessage>): ChatMessageCost
   return null
 }
 
-private fun isActiveSessionChoice(
+internal fun isActiveSessionChoice(
   choiceKey: String,
   sessionKey: String,
   mainSessionKey: String,
