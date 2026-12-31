@@ -153,6 +153,28 @@ it.each([
   },
 );
 
+it.each([
+  ["sync", "", 0, "snapshot"],
+  ["sync", '{"ok":true,"location":"copy"}', 1, "snapshot"],
+  ["sync", "{", 0, "snapshot"],
+  ["sync", '{"ok":true,"generation":"g"}', 0, "snapshot"],
+  ["sync", '{"ok":false,"message":"missing"}', 1, undefined],
+  ["sync", '{"ok":false,"message":"missing","operation":"source"}', 1, "source"],
+  ["sync", '{"ok":false,"message":"missing","operation":"source"}', null, "snapshot"],
+  ["content-version", "", 1, undefined],
+] as const)("classifies %s receipt %s at exit %s", async (mode, stdout, status, expected) => {
+  const { readSqliteReadOnlyWorkerValue } = await import("./sqlite-readonly-worker-protocol.js");
+  const { readSqliteInspectionOperation } = await import("./sqlite-error-diagnostics.js");
+  let error: unknown;
+  try {
+    readSqliteReadOnlyWorkerValue({ kind: "launched", stdout, stderr: "", status }, mode);
+  } catch (cause) {
+    error = cause;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect(readSqliteInspectionOperation(error)).toBe(expected);
+});
+
 it("keeps aggregate identity through staging and admits only bounded cause codes through the registered worker", async () => {
   const cause = Object.assign(new Error("hidden cause prose"), { code: "EIO", errcode: 778 });
   const failure = Object.freeze(

@@ -366,35 +366,42 @@ export function readSqliteReadOnlyWorkerValue(
   params: SqliteReadOnlyWorkerOutput,
   mode: SqliteReadOnlyWorkerMode,
 ): SqliteReadOnlyWorkerValue {
+  function transportFailure(error: unknown) {
+    return mode === "sync" ? markSqliteInspectionOperation(error, "snapshot") : error;
+  }
   if (params.kind === "launch-failed") {
-    throw params.error;
+    throw transportFailure(params.error);
+  }
+  const completed = params.status === 0 || params.status === 1;
+  const exitFailure = () =>
+    createSqliteReadOnlyWorkerError(
+      params.failure ?? `exited with code ${params.status}`,
+      params.stderr,
+      { cause: params.cause },
+    );
+  if (mode === "sync" && !completed) {
+    throw transportFailure(exitFailure());
   }
   let result: SqliteReadOnlyWorkerResult;
   try {
     result = parseSqliteReadOnlyWorkerResult(params.stdout, params.stderr);
   } catch (error) {
-    if (params.failure) {
-      throw createSqliteReadOnlyWorkerError(params.failure, params.stderr, { cause: params.cause });
-    }
-    throw error;
+    throw transportFailure(params.failure ? exitFailure() : error);
   }
-  if (params.status !== 0 || params.failure || !result.ok) {
-    const capacity =
-      !result.ok &&
-      (params.status === 0 || params.status === 1) &&
-      result.message.startsWith(SQLITE_SNAPSHOT_CAPACITY_PREFIX);
-    const failureMessage = !result.ok
-      ? capacity
-        ? result.message.slice(SQLITE_SNAPSHOT_CAPACITY_PREFIX.length)
-        : result.message
-      : (params.failure ?? `exited with code ${params.status}`);
-    const contention = !result.ok && failureMessage.startsWith(SQLITE_INSPECTION_CONTENTION_PREFIX);
+  if (result.ok && (params.status !== 0 || params.failure)) {
+    throw transportFailure(exitFailure());
+  }
+  if (!result.ok) {
+    const capacity = completed && result.message.startsWith(SQLITE_SNAPSHOT_CAPACITY_PREFIX);
+    const failureMessage = capacity
+      ? result.message.slice(SQLITE_SNAPSHOT_CAPACITY_PREFIX.length)
+      : result.message;
+    const contention = failureMessage.startsWith(SQLITE_INSPECTION_CONTENTION_PREFIX);
     const message = contention
       ? failureMessage.slice(SQLITE_INSPECTION_CONTENTION_PREFIX.length)
       : failureMessage;
     const allocationRefused =
       params.failure === undefined &&
-      !result.ok &&
       (mode === "staging-create" || mode === "staging-create-legacy") &&
       message.startsWith(SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX);
     const error = createSqliteReadOnlyWorkerError(
@@ -403,16 +410,15 @@ export function readSqliteReadOnlyWorkerValue(
       { cause: params.cause },
     );
     if (
-      !result.ok &&
       result.errcode !== undefined &&
       (mode === "backup-engine" ||
         mode === "backup-engine-preserving" ||
         mode === "state-sqlite-populated") &&
-      (params.status === 0 || params.status === 1)
+      completed
     ) {
       Object.assign(error, { errcode: result.errcode });
     }
-    if (!result.ok && result.cleanup && (params.status === 0 || params.status === 1)) {
+    if (result.cleanup && completed) {
       const details = result.cleanup.messages.map((detail) => new Error(detail));
       throw new SqliteSnapshotCleanupError(error.message, {
         cause: new AggregateError(
@@ -428,7 +434,7 @@ export function readSqliteReadOnlyWorkerValue(
       const failure = new SqliteReadOnlyInspectionContentionError(error.message);
       throw allocationRefused ? markPrivateDirectoryCreationRefused(failure) : failure;
     }
-    if (!result.ok && result.operation && (params.status === 0 || params.status === 1)) {
+    if (result.operation && completed) {
       markSqliteInspectionOperation(error, result.operation);
     }
     throw error;
@@ -464,8 +470,7 @@ export function readSqliteReadOnlyWorkerValue(
   if (mode === "task-delivery-recovery" && "taskDeliveryRecovery" in result) {
     return result.taskDeliveryRecovery;
   }
-  throw createSqliteReadOnlyWorkerError(
-    "returned a result for a different operation",
-    params.stderr,
+  throw transportFailure(
+    createSqliteReadOnlyWorkerError("returned a result for a different operation", params.stderr),
   );
 }

@@ -639,13 +639,42 @@ export function runSqliteReadOnlyWorkerSync(
     | "backup-engine" = "sync",
   expectedSourceIdentity?: DatabaseFileIdentity,
 ): string | BackupEngine | boolean {
+  let output: SqliteReadOnlyWorkerOutput;
+  try {
+    output = launchSqliteReadOnlyWorkerSync(pathname, {
+      mode,
+      stagingRoot,
+      expectedSourceIdentity,
+    });
+  } catch (error) {
+    if (mode !== "sync" || !(error instanceof Error)) {
+      throw error;
+    }
+    // Runtime availability errors can be shared. Keep the inspection phase on this launch only.
+    const failure = new Error(error.message, { cause: error });
+    if ("code" in error) {
+      Object.assign(failure, { code: error.code });
+    }
+    output = { kind: "launch-failed", error: failure };
+  }
+  if (mode === "backup-engine" || mode === "backup-engine-preserving") {
+    return readSqliteReadOnlyWorkerValue(output, mode);
+  }
+  if (mode === "state-sqlite-populated") {
+    return readSqliteReadOnlyWorkerValue(output, mode);
+  }
+  return readSqliteReadOnlyWorkerValue(output, mode);
+}
+
+function launchSqliteReadOnlyWorkerSync(
+  pathname: string,
+  options: SqliteReadOnlyWorkerOptions,
+): SqliteReadOnlyWorkerOutput {
   assertChildRuntimeAvailable();
   const { timeoutMs, size } = readSqliteInspectionBudget("read-only snapshot", pathname);
   const result = childProcess.spawnSync(
     process.execPath,
-    sqliteReadOnlyWorkerArgv(
-      sqliteReadOnlyWorkerRequestArgs(pathname, { mode, stagingRoot, expectedSourceIdentity }),
-    ).argv,
+    sqliteReadOnlyWorkerArgv(sqliteReadOnlyWorkerRequestArgs(pathname, options)).argv,
     {
       encoding: "utf8",
       windowsHide: true,
@@ -665,7 +694,7 @@ export function runSqliteReadOnlyWorkerSync(
   if (runtimeFailure) {
     throw runtimeFailure;
   }
-  const output: SqliteReadOnlyWorkerOutput = result.error
+  return result.error
     ? {
         kind: "launch-failed",
         error: new Error(
@@ -685,11 +714,4 @@ export function runSqliteReadOnlyWorkerSync(
             ? undefined
             : `exited with ${result.signal ? `signal ${result.signal}` : `code ${result.status}`}`,
       };
-  if (mode === "backup-engine" || mode === "backup-engine-preserving") {
-    return readSqliteReadOnlyWorkerValue(output, mode);
-  }
-  if (mode === "state-sqlite-populated") {
-    return readSqliteReadOnlyWorkerValue(output, mode);
-  }
-  return readSqliteReadOnlyWorkerValue(output, mode);
 }

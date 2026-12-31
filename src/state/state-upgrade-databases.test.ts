@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
+import { SQLITE_READONLY_CHILD_ARG } from "../infra/runtime-process-entrypoints.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteWorker from "../infra/sqlite-readonly-worker.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
@@ -361,6 +362,43 @@ it("stops preview when the worker cannot stage an unregistered custom store", as
   await expect(
     withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
   ).rejects.toThrow("creating its private snapshot");
+  expect(roots).toHaveLength(1);
+  expect(fs.existsSync(roots[0]!)).toBe(false);
+  expectUnchanged();
+});
+
+it.each([
+  ["missing runtime", "failed to start", "ENOENT"],
+  ["timeout", "timed out", "ETIMEDOUT"],
+  ["exit", "exited with code 1", undefined],
+] as const)("stops custom preview after a worker %s", async (reason, message, code) => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const roots: string[] = [];
+  const spawn = childProcess.spawnSync;
+  vi.spyOn(childProcess, "spawnSync").mockImplementation((command, args, options) => {
+    const i = args?.indexOf(SQLITE_READONLY_CHILD_ARG) ?? -1;
+    if (!args || i < 0 || args[i + 1] !== "sync" || args[i + 2] !== store) {
+      return spawn(command, args, options);
+    }
+    const root = args[i + 3]!;
+    roots.push(root);
+    if (reason === "missing runtime") {
+      return spawn(path.join(root, "missing-node"), args, options);
+    }
+    if (reason === "timeout") {
+      return spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {
+        ...options,
+        timeout: 100,
+      });
+    }
+    return spawn(process.execPath, ["-e", "process.exit(1)"], options);
+  });
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining(message),
+    ...(code ? { cause: expect.objectContaining({ code }) } : {}),
+  });
   expect(roots).toHaveLength(1);
   expect(fs.existsSync(roots[0]!)).toBe(false);
   expectUnchanged();
