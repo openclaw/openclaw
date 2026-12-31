@@ -5,6 +5,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawTopBar
 import androidx.activity.compose.BackHandler
@@ -139,13 +140,8 @@ internal fun DashboardPageScreen(
         onBack = onBack,
         isReconnecting = connection.isConnecting,
         unavailable = !gatewayOffersDashboardPage(methods, page.path),
-        unavailableTitle = if (workshop) nativeString("Skill Workshop is off") else null,
-        unavailableDetail =
-          if (workshop) {
-            nativeString("An admin can turn it on in Plugins.")
-          } else {
-            nativeString("\$name doesn’t offer \$page.", gatewayName ?: nativeString("Gateway"), page.title)
-          },
+        unavailableDetail = nativeString("\$name doesn’t offer \$page.", gatewayName ?: nativeString("Gateway"), page.title),
+        unavailableMessage = if (workshop) ({ WorkshopOff(onBack) }) else null,
       ) { hosted, onAuthRefused ->
         DisposableEffect(webBack) { onDispose { webBack.handler = null } }
         key(hosted, page) {
@@ -292,4 +288,17 @@ private fun desktopSourceFromRoute(route: String): String? {
   val segments = "https://gateway$route".toUri().pathSegments
   val selector = segments.indexOf("source")
   return segments.getOrNull(selector + 1)?.takeIf { segments.take(2) == listOf("focus", "desktop") && selector > 0 }
+}
+
+@Composable
+private fun WorkshopOff(onBack: () -> Unit) {
+  WorkspaceMessage(
+    title = nativeString("Skill Workshop is off"),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_construction),
+    modifier = Modifier.padding(top = 12.dp),
+    detail = nativeString("An admin can turn it on in Plugins."),
+    verticalAlignment = Alignment.Top,
+  ) {
+    ClawSecondaryButton(nativeString("Go back"), onBack)
+  }
 }
