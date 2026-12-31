@@ -45,21 +45,26 @@ const REUSABLE_INPUT_DIRECTORIES = 4;
 
 async function readStagedInput(params: {
   root: Root;
+  dir: string;
   stagedPath: string;
   size: number;
-  digest: string;
+  sourceDigest: () => Promise<string>;
   signal?: AbortSignal;
-}): Promise<"missing" | "intact" | "changed"> {
-  const { root, stagedPath, size, digest, signal } = params;
+}): Promise<"missing" | "intact" | "unusable"> {
+  const { root, dir, stagedPath, size, sourceDigest, signal } = params;
   try {
     await using staged = await root.open(stagedPath, { symlinks: "reject", hardlinks: "reject" });
-    const intact =
-      staged.stat.size === size &&
-      (await sha256File(staged.handle, { maxBytes: size, signal })).digest === digest;
-    return intact ? "intact" : "changed";
+    if (staged.stat.size !== size) {
+      return "unusable";
+    }
+    for (const editable of [stagedPath, path.posix.dirname(stagedPath)]) {
+      await fs.access(path.join(dir, editable), fs.constants.W_OK);
+    }
+    const { digest } = await sha256File(staged.handle, { maxBytes: size, signal });
+    return digest === (await sourceDigest()) ? "intact" : "unusable";
   } catch (error) {
     signal?.throwIfAborted();
-    return error instanceof FsSafeError && error.code === "not-found" ? "missing" : "changed";
+    return error instanceof FsSafeError && error.code === "not-found" ? "missing" : "unusable";
   }
 }
 
@@ -318,7 +323,6 @@ export async function executeWorkspaceFilesystemOperation(
       case "stage-input": {
         const { sourcePath, destination, prepareDirectory, reuse, maxBytes } = operation;
         let size: number;
-        let digest: string | undefined;
         {
           await using source = await openLocalFileSafely({ filePath: sourcePath });
           size = source.stat.size;
@@ -327,9 +331,6 @@ export async function executeWorkspaceFilesystemOperation(
               "too-large",
               `file exceeds limit of ${maxBytes} bytes (got ${size})`,
             );
-          }
-          if (reuse) {
-            ({ digest } = await sha256File(source.handle, { maxBytes, signal }));
           }
         }
         const root = await fsRoot(dir, { assertBeforeMutation: assertCurrent });
@@ -344,7 +345,13 @@ export async function executeWorkspaceFilesystemOperation(
           created = true;
           stagedPath = target;
         };
-        if (reuse && digest) {
+        if (reuse) {
+          let digest: Promise<string> | undefined;
+          const sourceDigest = () =>
+            (digest ??= (async () => {
+              await using source = await openLocalFileSafely({ filePath: sourcePath });
+              return (await sha256File(source.handle, { maxBytes, signal })).digest;
+            })());
           for (let attempt = 0; attempt < REUSABLE_INPUT_DIRECTORIES && !stagedPath; attempt += 1) {
             const directory = stagedInputDirectory(
               createHash("sha256")
@@ -362,9 +369,10 @@ export async function executeWorkspaceFilesystemOperation(
             const candidate = `${directory}/${reuse.fileName}`;
             const state = await readStagedInput({
               root,
+              dir,
               stagedPath: candidate,
               size,
-              digest,
+              sourceDigest,
               signal,
             });
             if (state === "intact") {

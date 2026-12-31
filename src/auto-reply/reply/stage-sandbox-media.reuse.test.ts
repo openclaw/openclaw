@@ -223,6 +223,30 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).for([0o500, 
   },
 );
 
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0).for([
+  { file: 0o400, directory: 0o500 },
+  { file: 0o400, directory: 0o700 },
+  { file: 0o600, directory: 0o500 },
+])(
+  "gives a redelivery an editable copy when the first one is read-only: %j",
+  async (mode, { workspace }) => {
+    const original = await workspace.deliver();
+    const directory = path.dirname(original);
+    await fs.chmod(original, mode.file);
+    await fs.chmod(directory, mode.directory);
+    try {
+      const replacement = await workspace.deliver();
+      expect(replacement).not.toBe(original);
+      await fs.appendFile(replacement, "");
+      expect(await workspace.deliver()).toBe(replacement);
+      expect(await read(original)).toBe(CLIP);
+    } finally {
+      await fs.chmod(directory, 0o700);
+    }
+    expect(await workspace.copies()).toHaveLength(2);
+  },
+);
+
 it("never overwrites edited copies once every reusable directory holds one", async ({
   workspace,
 }) => {
