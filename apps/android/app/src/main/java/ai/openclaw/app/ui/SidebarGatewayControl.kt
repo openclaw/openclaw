@@ -42,7 +42,6 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTonalElevationEnabled
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -222,14 +221,13 @@ private fun GatewayPickerSheet(
   val keepHeight = filter.isNotEmpty() || entries.size != openedWith
   // Surface also adds inherited tonal elevation, so zero elevation alone is insufficient.
   CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
-    ModalBottomSheet(
+    AppModalBottomSheet(
       modifier = Modifier.foldAwareSheet(geometry),
       onDismissRequest = onDismiss,
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
       sheetGesturesEnabled = false,
       shape = RoundedCornerShape(topStart = ClawTheme.radii.sheet, topEnd = ClawTheme.radii.sheet),
       containerColor = ClawTheme.colors.surfaceRaised,
-      tonalElevation = 0.dp,
       contentColor = ClawTheme.colors.text,
       contentWindowInsets = { WindowInsets.safeDrawing },
       dragHandle = {
@@ -243,69 +241,67 @@ private fun GatewayPickerSheet(
         )
       },
     ) {
-      CompositionLocalProvider(LocalDensity provides density) {
-        // Search and Gateways added meanwhile keep the height the sheet opened with. Resizing
-        // the content under the native fold host can leave its previous sheet offset.
-        BoxWithConstraints(
-          Modifier
-            .fillMaxWidth()
-            .heightIn(max = 620.dp)
-            .then(if (keepHeight) Modifier.height(fullHeight) else Modifier.onSizeChanged { fullHeight = with(density) { it.height.toDp() } })
-            .testTag("gateway-picker-sheet"),
-        ) {
-          // A short pane, such as one above the keyboard, scrolls the title and actions with the results.
-          val scrollControls = maxHeight < 320.dp * density.fontScale
-          val header: @Composable () -> Unit = { ClawSheetHeader(nativeString("Gateway"), onClose = onDismiss) }
-          val footer: @Composable () -> Unit = {
-            ClawFooter {
-              ClawTextButton(text = nativeString("Manage"), onClick = openSettings)
-              ClawSecondaryButton(text = nativeString("Add Gateway"), onClick = onAdd, icon = ImageVector.vectorResource(R.drawable.ic_symbol_add))
-            }
+      // Search and Gateways added meanwhile keep the height the sheet opened with. Resizing
+      // the content under the native fold host can leave its previous sheet offset.
+      BoxWithConstraints(
+        Modifier
+          .fillMaxWidth()
+          .heightIn(max = 620.dp)
+          .then(if (keepHeight) Modifier.height(fullHeight) else Modifier.onSizeChanged { fullHeight = with(density) { it.height.toDp() } })
+          .testTag("gateway-picker-sheet"),
+      ) {
+        // A short pane, such as one above the keyboard, scrolls the title and actions with the results.
+        val scrollControls = maxHeight < 320.dp * density.fontScale
+        val header: @Composable () -> Unit = { ClawSheetHeader(nativeString("Gateway"), onClose = onDismiss) }
+        val footer: @Composable () -> Unit = {
+          ClawFooter {
+            ClawTextButton(text = nativeString("Manage"), onClick = openSettings)
+            ClawSecondaryButton(text = nativeString("Add Gateway"), onClick = onAdd, icon = ImageVector.vectorResource(R.drawable.ic_symbol_add))
           }
-          Column {
-            if (!scrollControls) header()
-            LazyColumn(
-              modifier = Modifier.fillMaxWidth().weight(1f, fill = keepHeight).testTag("gateway-picker-list"),
-              contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
-            ) {
-              if (scrollControls) item(key = "header") { header() }
-              item(key = "search") {
-                ClawSearchField(
-                  value = query,
-                  onValueChange = { query = it },
-                  placeholder = nativeString("Search gateways"),
-                  modifier = Modifier.padding(8.dp).testTag("gateway-picker-search"),
-                  containerColor = ClawTheme.colors.surfacePressed,
-                )
-              }
-              if (visible.isEmpty()) {
-                item(key = "empty") { ClawEmptyState(title = nativeString("No gateways found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off)) }
-              }
-              items(visible, key = GatewayRegistryEntry::stableId) { entry ->
-                val selected = entry.stableId == focusedStableId
-                val status = if (selected) pickerStatus(connection) else nativeString("Available")
-                ClawRow(
-                  title = entry.displayName,
-                  modifier =
-                    Modifier
-                      .clip(RoundedCornerShape(ClawTheme.radii.card))
-                      .selectable(selected = selected, enabled = selectionEnabled, role = Role.RadioButton) { onSelect(entry.stableId) }
-                      .semantics { if (selected) stateDescription = status },
-                  detail = if (entry.displayName in repeatedNames) "$status · ${entry.address}" else status,
-                  icon = ImageVector.vectorResource(if (selected) R.drawable.ic_symbol_sensors else R.drawable.ic_symbol_computer),
-                  horizontalPadding = 16.dp,
-                  trailing =
-                    if (selected) {
-                      { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) }
-                    } else {
-                      null
-                    },
-                )
-              }
-              if (scrollControls) item(key = "footer") { footer() }
+        }
+        Column {
+          if (!scrollControls) header()
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = keepHeight).testTag("gateway-picker-list"),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
+          ) {
+            if (scrollControls) item(key = "header") { header() }
+            item(key = "search") {
+              ClawSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = nativeString("Search gateways"),
+                modifier = Modifier.padding(8.dp).testTag("gateway-picker-search"),
+                containerColor = ClawTheme.colors.surfacePressed,
+              )
             }
-            if (!scrollControls) footer()
+            if (visible.isEmpty()) {
+              item(key = "empty") { ClawEmptyState(title = nativeString("No gateways found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off)) }
+            }
+            items(visible, key = GatewayRegistryEntry::stableId) { entry ->
+              val selected = entry.stableId == focusedStableId
+              val status = if (selected) pickerStatus(connection) else nativeString("Available")
+              ClawRow(
+                title = entry.displayName,
+                modifier =
+                  Modifier
+                    .clip(RoundedCornerShape(ClawTheme.radii.card))
+                    .selectable(selected = selected, enabled = selectionEnabled, role = Role.RadioButton) { onSelect(entry.stableId) }
+                    .semantics { if (selected) stateDescription = status },
+                detail = if (entry.displayName in repeatedNames) "$status · ${entry.address}" else status,
+                icon = ImageVector.vectorResource(if (selected) R.drawable.ic_symbol_sensors else R.drawable.ic_symbol_computer),
+                horizontalPadding = 16.dp,
+                trailing =
+                  if (selected) {
+                    { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) }
+                  } else {
+                    null
+                  },
+              )
+            }
+            if (scrollControls) item(key = "footer") { footer() }
           }
+          if (!scrollControls) footer()
         }
       }
     }
