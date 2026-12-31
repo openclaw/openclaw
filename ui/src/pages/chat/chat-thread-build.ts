@@ -140,7 +140,7 @@ export function buildChatItems(
   };
   const activeCommentaryRunId =
     mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
-      ? normalizeOptionalString(resolveProgress().runId)
+      ? normalizeOptionalString(resolveProgress().commentaryRunId ?? resolveProgress().runId)
       : undefined;
   const history = facts?.history ?? displayChatHistory(props);
   if (facts) {

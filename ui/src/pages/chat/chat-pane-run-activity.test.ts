@@ -173,6 +173,34 @@ function sendTimer(beforeAck?: () => Promise<void>) {
   return timer;
 }
 
+it("keeps the follow-up wait when chat.send acknowledges it before the active reply ends", async () => {
+  const { state, render, clock, sessionInfo } = sendTimer();
+  state.chatRunId = "live";
+  state.chatStreamStartedAt = 25_000;
+  const runId = "followup";
+  clock.mockReturnValue(38_000);
+  const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+  updateQueuedMessage(state, item.id, (queued) => ({
+    ...queued,
+    queueMode: "followup",
+    sendRunId: runId,
+  }));
+  clock.mockReturnValue(98_000);
+  await sendQueuedChatMessage(state, item.id, { storageMode: "memory", allowActiveRunSend: true });
+  await vi.waitFor(() => expect(state.chatQueue).toHaveLength(0));
+  expect(state.chatRunId).toBe("live");
+  expect(gatewayRunStart("other", runId, undefined, state)).toBeUndefined();
+  clock.mockReturnValue(100_000);
+  await render("1m 15s");
+
+  state.chatRunId = null;
+  state.chatStreamStartedAt = null;
+  state.sessionsResult = sessionsResult([
+    { ...sessionInfo, activeRunIds: [runId], activeRunStart: { runId, startedAt: 98_000 } },
+  ]);
+  await render("1m 2s");
+});
+
 it("keeps a queued follow-up's elapsed time through acknowledgment and a later row", async () => {
   const gate = Promise.withResolvers<void>();
   const beforeAck = vi.fn(() => gate.promise);

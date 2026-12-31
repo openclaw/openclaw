@@ -1,4 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { CHAT_INPUT_RECEIPT_MAX_RUN_IDS } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { isSessionRunStateActive } from "../../../src/shared/session-run-state.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
@@ -58,6 +60,25 @@ export type ChatRunStartState = {
 
 export function retainedRunStartKey(sessionKey: string, runId: string): string {
   return JSON.stringify([sessionKey, runId]);
+}
+
+export function retainChatRunStart(
+  state: ChatRunStartState & { sessionKey: string },
+  runId: string,
+  startedAt: number,
+  maxAt: number,
+  activeRunId?: string | null,
+) {
+  if (!Number.isFinite(startedAt) || startedAt <= 0 || startedAt > maxAt) {
+    return;
+  }
+  const { sessionKey } = state;
+  const retained = (state.chatRetainedRunStarts ??= new Map());
+  retained.set(retainedRunStartKey(sessionKey, runId), { sessionKey, runId, startedAt });
+  if (activeRunId === runId) {
+    promoteRetainedRunStart(state, runId);
+  }
+  pruneMapToMaxSize(retained, CHAT_INPUT_RECEIPT_MAX_RUN_IDS);
 }
 
 export function promoteRetainedRunStart(

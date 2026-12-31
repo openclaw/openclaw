@@ -14,6 +14,7 @@ registerChatComposerEnglish();
 type WorkingProgress = {
   key: string;
   runId: string | null;
+  commentaryRunId?: string;
   startedAt: number;
 };
 
@@ -257,7 +258,19 @@ export function resolveWorkingProgress(
       sessionKey,
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  const progress = { key, runId: displayedRunId, startedAt };
+  const progress: WorkingProgress = { key, runId: displayedRunId, startedAt };
+  if (queuedProgress?.queueMode === "interrupt") {
+    const owner =
+      runId ??
+      soleActiveRunId ??
+      segmentRunId ??
+      toolRunId ??
+      cached?.commentaryRunId ??
+      cached?.runId;
+    if (owner && owner !== queuedRunId) {
+      progress.commentaryRunId = owner;
+    }
+  }
   setSessionCacheValue(workingProgressBySession, sessionKey, {
     ...progress,
     gatewayStartedAt:

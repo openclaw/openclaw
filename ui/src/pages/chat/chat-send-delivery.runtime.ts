@@ -12,6 +12,7 @@ import {
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
+import { retainChatRunStart } from "../../lib/session-run-state.ts";
 import {
   scopedAgentIdForSession,
   visibleDeliverySessionMatches,
@@ -555,6 +556,17 @@ export async function sendPreparedChatQueueItem(
         }
         const retirementFailed = retirement === "storage-failed";
         if (isVisible()) {
+          if (
+            retirement === "retired" &&
+            !completed &&
+            sendingItem.queueMode === "followup" &&
+            ack.runId === runId &&
+            (!sendingItem.sessionKey || sendingItem.sessionKey === route) &&
+            (host.chatSnapshotStart?.sessionKey !== host.sessionKey ||
+              host.chatSnapshotStart.runId !== runId)
+          ) {
+            retainChatRunStart(host, runId, sendingItem.createdAt, startedAt);
+          }
           const projectionScope = readChatSessionProjectionScope(host, {
             sessionKey: route,
             agentId: prepared.agentId,

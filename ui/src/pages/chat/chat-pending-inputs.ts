@@ -7,7 +7,6 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
@@ -18,7 +17,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   clearChatRunStarts,
   promoteRetainedRunStart,
-  retainedRunStartKey,
+  retainChatRunStart,
 } from "../../lib/session-run-state.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -266,6 +265,10 @@ export function reconcilePendingInputPage(
       stopped.add(input.runId);
     }
   }
+  const consumedActiveRunId = activeRunId && consumed.has(activeRunId) ? activeRunId : undefined;
+  if (consumedActiveRunId) {
+    promoteRetainedRunStart(state, consumedActiveRunId);
+  }
   for (const item of state.chatQueue) {
     const runId = item.sendRunId;
     if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
@@ -297,29 +300,16 @@ export function reconcilePendingInputPage(
           item.queueMode === "followup" &&
           item.waitingForInjection)) &&
       item.queueMode !== "steer" &&
-      (!item.sessionKey || item.sessionKey === state.sessionKey) &&
-      Number.isFinite(item.createdAt) &&
-      item.createdAt > 0 &&
-      item.createdAt <= Date.now()
+      (!item.sessionKey || item.sessionKey === state.sessionKey)
     ) {
-      const { sessionKey } = state;
-      if (canonical) {
-        consumed.add(runId);
-      }
-      state.chatRetainedRunStarts ??= new Map();
-      state.chatRetainedRunStarts.set(retainedRunStartKey(sessionKey, runId), {
-        sessionKey,
+      retainChatRunStart(
+        state,
         runId,
-        startedAt: item.createdAt,
-      });
+        item.createdAt,
+        Date.now(),
+        canonical ? activeRunId : consumedActiveRunId,
+      );
     }
-  }
-  const retained = state.chatRetainedRunStarts;
-  if (retained?.size) {
-    if (activeRunId && consumed.has(activeRunId)) {
-      promoteRetainedRunStart(state, activeRunId);
-    }
-    pruneMapToMaxSize(retained, CHAT_INPUT_RECEIPT_MAX_RUN_IDS);
   }
   if (stopped.size) {
     for (const runId of stopped) {
