@@ -342,7 +342,7 @@ private fun SettingsRows(
   }
 }
 
-/** One setting. Give it a [value] or a [trailing] mark, and [onClick] when it opens or changes something. */
+/** One setting. Give it a [value], the name of its [action] or a [trailing] mark, and [onClick] when it opens or changes something. */
 @Composable
 internal fun SettingsRow(
   title: String,
@@ -350,6 +350,7 @@ internal fun SettingsRow(
   icon: ImageVector? = null,
   detail: String? = null,
   value: String? = null,
+  action: String? = null,
   enabled: Boolean = true,
   onClick: (() -> Unit)? = null,
   leading: (@Composable () -> Unit)? = null,
@@ -372,8 +373,15 @@ internal fun SettingsRow(
           .clickable(interactionSource, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
       },
     trailing =
-      trailing ?: value?.takeIf(String::isNotEmpty)?.let { text ->
-        { Text(text, style = settingsValueStyle(), color = ClawTheme.colors.textMuted, textAlign = if (LocalSettingsDensity.current.large) TextAlign.Start else TextAlign.End) }
+      trailing ?: (action ?: value)?.takeIf(String::isNotEmpty)?.let { text ->
+        {
+          Text(
+            text,
+            style = if (action == null) settingsValueStyle() else settingsValueStyle().copy(fontWeight = FontWeight.Bold),
+            color = if (action == null) ClawTheme.colors.textMuted else ClawTheme.colors.text,
+            textAlign = if (LocalSettingsDensity.current.large) TextAlign.Start else TextAlign.End,
+          )
+        }
       },
   )
 }
