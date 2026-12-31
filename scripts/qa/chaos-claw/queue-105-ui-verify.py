@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "4ac8376837015e3c54b381b2c39dd4b637e496b7"
+PARENT = "48e2b47c0ac1bd4e90fe535f26777b650951870a"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -198,6 +198,26 @@ KEY = "agent:main:queue-105-ui-recovery"
 UUID = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 
 
+def diagnostic(data):
+    p=obj(data/"progress.json",4096)
+    need(set(p)=={"waiting","lastStage","beforeTeardown","counts","checks","account","reads"} and type(p["beforeTeardown"]) is bool,"progress fields")
+    need(p["waiting"] in "entry provider-listen gateway-start browser-connect browser-context sender-tab pairing session-create sender-route sender-ready sender-bundle sender-bind original-tab original-route original-ready original-bundle original-composer account-match original-natural-read amber-fill amber-send amber-ack-held blue-send blue-ack admission-read original-close original-closed blue-provider held-history held-storage blue-final source-settlement settled-history settled-storage fresh-tab fresh-observer fresh-route fresh-ready fresh-bundle fresh-identity fresh-natural-read fresh-render final-history final-storage fresh-final-frames final-screen final-sender final-fresh".split() and
+         p["lastStage"] in "setup provider-listening gateway-started browser-connected admitted recipient-closed committed-before-reopen render-observed recovered".split(),"progress boundary")
+    need(all(type(p[k]) is dict for k in ("checks","counts","reads","account")),"progress objects")
+    def cap(v):return type(v) is int and 0<=v<=8
+    def tri(v):return v is None or type(v) is bool
+    need(set(p["counts"])==set("bootstrapSockets bootstrapClosed savedSockets boundClosed boundReplaced senderSends originalSends freshSends admissionReads".split()) and all(map(cap,p["counts"].values())),"bounded counts")
+    need(set(p["checks"])==set("paired createKey createSession senderRoute originalRoute senderHello senderWireHello senderHelloMatch originalHello bootstrapDistinct senderBound senderAccount originalAccount sameAccount distinctConnections originalNatural amberSend amberAck amberHeld blueSend blueFollowup blueAck blueRpcAck historyKey historySession historyMessages receipt row sameRead heldAtAdmission".split()) and all(map(tri,p["checks"].values())),"match facts")
+    need(set(p["account"])=={"sender","original"} and all(x in ("unknown","absent","self-user","hello-viewer") for x in p["account"].values()),"account source")
+    need(set(p["reads"])=={"startup","history","subscription"},"history methods")
+    for r in p["reads"].values():
+        need(type(r) is dict and set(r)=={"requests","responses","requestKind","correlated","requestKey","ok","key","session","messages"} and
+             r["requestKind"] in ("unseen","exact-key","short-id","unmatched") and
+             cap(r["requests"]) and cap(r["responses"]) and r["responses"]<=r["requests"] and
+             all(tri(v) for k,v in r.items() if k not in ("requests","responses","requestKind")),"correlated response shape")
+    return p
+
+
 def trial(status):
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/PROFILE
     data=root/"trial"
@@ -206,7 +226,9 @@ def trial(status):
          build["run"]==os.environ["GITHUB_RUN_ID"] and build["attempt"]==1,"build binding")
     result=dict(profile=PROFILE,case="fresh-tab-history-recovery",suite=SUITE,title=TITLE,signedParent=PARENT,
                 harness=build["harness"],product=PRODUCT,tree=TREE,run=build["run"],attempt=1,
-                priorRun="52876054317",priorArtifact="18292977369",
+                priorRun="52876054317",priorHead="4ac8376837015e3c54b381b2c39dd4b637e496b7",priorArtifact="18292977369",
+                recoveryAttempt=dict(run="52879634238",head=PARENT,attempt=1,jobs=["163704917261","163705014705"],
+                                     artifact="18293744282",sha256="5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"),
                 priorZipSha256="2fe5344bd17b46f98717d030a24fd1277b9c9df95787a6707ff364b19cdd666a",
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),outputHashes=build["outputsSha256"],
                 outcome="inconclusive")
@@ -216,16 +238,33 @@ def trial(status):
     def equal(a,b):return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
     try:
         need(read(data/"entry",8)==b"1\n","exclusive entry")
+        # An interrupted selected test may leave only its exclusive entry and progress.
+        # Publish only the closed diagnostic schema; it cannot prove selection or recovery.
+        try:
+            progress=diagnostic(data);result.update(diagnostic=progress,lastStage=progress["lastStage"])
+        except (OSError,KeyError,TypeError,ValueError,IndexError,RecursionError):
+            progress=None
         report=obj(data/"vitest.json",1_000_000)
         suite,=report["testResults"];case,=suite["assertionResults"]
         need(suite["name"]=="/workspace/"+SUITE and case["title"]==case["fullName"]==TITLE and case["ancestorTitles"]==[] and
              equal(case.get("retryCount",0),0) and report["numTotalTests"]==1 and
              report["numPendingTests"]==report["numTodoTests"]==0 and case["status"] in ("passed","failed"),"selection")
         result["reportSha256"]=digest(data/"vitest.json",1_000_000)
-        stage="admission"
+        stage="progress-record"
+        need(progress is not None,"no valid progress")
+        stage="case-record"
         d=obj(data/"case.json",8192)
-        if d.get("stage") in ("setup","provider-listening","gateway-started","browser-connected","admitted","recipient-closed",
-                              "committed-before-reopen","render-observed","recovered"):result["lastStage"]=d["stage"]
+        need(progress["beforeTeardown"] is True and progress["lastStage"]==d["stage"],"unsealed snapshot")
+        stage="admission-unconfirmed"
+        checks=progress["checks"];counts=progress["counts"]
+        need(all(v is True for v in checks.values()) and counts["bootstrapSockets"]>=1 and counts["savedSockets"]==1 and
+             counts["boundClosed"]==counts["boundReplaced"]==counts["originalSends"]==counts["freshSends"]==0 and
+             counts["senderSends"]==2 and counts["admissionReads"]>=1 and
+             all(x in ("self-user","hello-viewer") for x in progress["account"].values()) and
+             any(r["responses"]>0 and ((r["requestKind"]=="exact-key" and r["requestKey"] is True) or
+                  (name=="startup" and r["requestKind"]=="short-id" and r["requestKey"] is None)) and
+                 all(r[k] is True for k in ("correlated","ok","key","session","messages"))
+                 for name,r in progress["reads"].items()),"incomplete admission diagnostics")
         amber,blue=d["amber"],d["second"];ad=d["admission"]
         for i,s in enumerate((amber,blue)):
             need(set(s)=={"turn","source","submitted","requestId","at"} and matches(UUID,s["source"]) and
@@ -279,7 +318,7 @@ def trial(status):
         need(isinstance(order,list) and ((len(order)==4 and len(set(order))==4 and all(small(x) for x in order) and
              not (order[0]<order[1] and order[0]<order[2] and order[1]<order[3] and order[2]<order[3]))
              if s["reversed"] else not order),"frame order witness")
-        result.update(connections=conns,newTab=True,sameAccount=True,accountTag=d["freshAccount"],openedAt=d["openedAt"],naturalHistory=n,
+        result.update(distinctConnections=len(set(conns)),newTab=True,sameAccount=True,openedAt=d["openedAt"],naturalHistory=n,
                       sendsByTab=d["sends"],liveBlueOnFresh=0,frameObservation=s,endAt=d["endAt"])
         passed=status==0 and report["success"] is True and report["numPassedTests"]==1 and report["numFailedTests"]==report["numFailedTestSuites"]==0 and case["status"]==suite["status"]=="passed" and not case["failureMessages"]
         if passed:

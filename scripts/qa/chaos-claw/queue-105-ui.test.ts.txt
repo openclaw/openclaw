@@ -1,6 +1,7 @@
 import { chromium, type Page } from "playwright";
 import { inject, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { text as bodyText } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -169,9 +170,27 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
   let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,closeServer:(()=>Promise<unknown>)|undefined;
   const diag={stage:"setup",providerRequests:null as number|null,providerError:null as boolean|null,bluePromptMatch:null as boolean|null};
   const proof:Record<string,unknown>={key,blue};
+  const checks:Record<string,boolean|null>=Object.fromEntries("paired createKey createSession senderRoute originalRoute senderHello senderWireHello senderHelloMatch originalHello bootstrapDistinct senderBound senderAccount originalAccount sameAccount distinctConnections originalNatural amberSend amberAck amberHeld blueSend blueFollowup blueAck blueRpcAck historyKey historySession historyMessages receipt row sameRead heldAtAdmission".split(" ").map(k=>[k,null]));
+  const counts:Record<string,number>=Object.fromEntries("bootstrapSockets bootstrapClosed savedSockets boundClosed boundReplaced senderSends originalSends freshSends admissionReads".split(" ").map(k=>[k,0]));
+  const bump=(k:string)=>{counts[k]=Math.min(8,counts[k]!+1);};
+  const readTrace=()=>({requests:0,responses:0,requestKind:"unseen",correlated:null as boolean|null,requestKey:null as boolean|null,
+    ok:null as boolean|null,key:null as boolean|null,session:null as boolean|null,messages:null as boolean|null});
+  const reads={startup:readTrace(),history:readTrace(),subscription:readTrace()};
+  const account={sender:"unknown",original:"unknown"};
+  let waiting="entry",beforeTeardown=false,previous="";
+  // Persist before waits, and on observations that can arrive while blocked. Atomic replacement
+  // leaves the last complete projection available even if Vitest or browser teardown times out.
+  const save=()=>{
+    const json=JSON.stringify({waiting,lastStage:diag.stage,beforeTeardown,counts,checks,account,reads});
+    if(json===previous)return;
+    need(Buffer.byteLength(json)<=4096,"progress-bound");
+    writeFileSync("/trial/progress.next",json,{flag:"wx",mode:0o600});
+    renameSync("/trial/progress.next","/trial/progress.json");previous=json;
+  };
+  const mark=(step:string)=>{waiting=step;save();};
   let complete=false;
   try {
-    const provider = await listenChatProvider((req, res) => {
+    mark("provider-listen");const provider = await listenChatProvider((req, res) => {
       if(cleaning){res.end();return;}
       const slot=kinds.length;
       const shape=providerHttp(req.method,req.url,req.headers["content-type"],req.headers.accept);
@@ -216,6 +235,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
           await cleanupProvider.promise;res.end();return;
         }
         // Select by classified card; the arrival slot is only a two-request sequence check.
+        if(card===0){checks.amberHeld=!releaseAmber && !finishes[0];save();}
         res.once("finish", () => { if(!cleaning)finishes[card] = ++tick; });
         await releases[card]!.promise;
         if(cleaning || providerMismatch){res.end();return;}
@@ -223,7 +243,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
       })().catch(() => { providerMismatch=true;diag.providerError=true;badWire=true;res.destroy(); });
     });
     diag.providerRequests=0;diag.providerError=false;diag.stage="provider-listening";
-    const server = await startChatGatewayServer(() => createChatGatewayInstance({
+    mark("gateway-start");const server = await startChatGatewayServer(() => createChatGatewayInstance({
       name: "queue-105-ui", provider: "fixture", model: "cards", identity: "Cards",
       apiKey: "synthetic-unused-key", baseUrl: "http://127.0.0.1:" + provider.port + "/v1",
       models: [{ id: "cards", name: "Cards" }], defaults: { utilityModel: "", models: {
@@ -238,20 +258,19 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     closeServer=server.close;diag.stage="gateway-started";
     const cfg = inject("controlUiE2eChromium");
     need(cfg?.available && cfg.wsEndpoint && cfg.executablePath === chromium.executablePath(), "qualified-browser");
-    browser = await chromium.connect(cfg.wsEndpoint);
+    mark("browser-connect");browser = await chromium.connect(cfg.wsEndpoint);
     diag.stage="browser-connected";
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 960 } });
+    mark("browser-context");const ctx = await browser.newContext({ viewport: { width: 1280, height: 960 } });
 
-    const sender=await ctx.newPage();
-    await pairFixture(sender,server.instance);
+    mark("sender-tab");const sender=await ctx.newPage();
     const rpc=<T,>(method:string,params:Record<string,unknown>)=>evaluateControlUiContext(sender,
       (app,arg)=>app.gateway.snapshot.client!.request<T>(arg.method,arg.params),{method,params});
-    const created=await rpc<{key:string;sessionId:string}>("sessions.create",{key,agentId:"main",label:"Card reading"});
-    need(created.key===key,"session");const sid=id(created.sessionId);
+    let sid="";
     const url=controlUiSessionUrl(server.baseUrl,key);
     const identity=async(p:Page)=>evaluateControlUiContext(p,app=>({
-      conn:app.gateway.snapshot.hello?.server.connId,
+      conn:app.gateway.snapshot.hello?.server.connId,route:window.openclawControlUi?.snapshot().sessionKey,
       user:app.gateway.snapshot.selfUser?.id ?? app.gateway.snapshot.hello?.auth?.profileActivityViewerId,
+      source:app.gateway.snapshot.selfUser?.id?"self-user":app.gateway.snapshot.hello?.auth?.profileActivityViewerId?"hello-viewer":"absent",
     }));
     const who=(p:Page)=>until(async()=>{const u=await identity(p);return u.user && u.conn?{conn:id(u.conn),user:id(u.user)}:undefined;});
     type Side="sender"|"original"|"fresh";
@@ -269,6 +288,10 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     const historyPair=(h:History)=>joins(h.messages.map(m=>({id:rec(m.__openclaw)?.id,m})));
     const history=async()=>{
       const h=await rpc<History>("chat.history",{sessionKey:key,inputRunIds:[blue],limit:20});
+      if(waiting==="admission-read"){
+        checks.historyKey=h?.sessionKey===key;checks.historySession=h?.sessionId===sid;checks.historyMessages=Array.isArray(h?.messages);
+        checks.receipt=null;checks.row=null;checks.sameRead=null;checks.heldAtAdmission=null;save();
+      }
       need(h.sessionKey===key && h.sessionId===sid && Array.isArray(h.messages),"history-scope");return h;
     };
     const storage=async()=> (await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}))
@@ -278,40 +301,88 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     const sends={sender:0,original:0,fresh:0};
     let expectedClose=false, observedClose=0, liveBlueOnFresh=0, initialReadAt=0;
     let natural:{method:string;requestId:string;sessionKey:string;sessionId:string;user:string;answer:string;source:string;at:number;observedMs:number}|undefined;
+    type SenderSocket={hello:string|null;closed:boolean};
+    let savedRoute=false,bound:SenderSocket|undefined,bootstrapId:string|undefined;
+    const candidates:SenderSocket[]=[];
     const watch=(p:Page,side:Side,committedAnswerId?:string)=>{
       let sockets=0;
       p.on("websocket",ws=>{
-        if(++sockets!==1)badWire=true;
+        if(cleaning)return;
+        const saved=side==="sender" && savedRoute, sock:SenderSocket={hello:null,closed:false};
+        if(side==="sender"){
+          bump(saved?"savedSockets":"bootstrapSockets");
+          if(bound && !cleaning){bump("boundReplaced");badWire=true;}
+          if(saved){if(candidates.length<2)candidates.push(sock);if(candidates.length!==1)badWire=true;}
+          save();
+        }else if(++sockets!==1)badWire=true;
+        let connectRequest:string|undefined;
         const frames=new ControlUiWebSocketFrames();
-        const pending=new Map<string,{method:string;source?:string;turn?:number}>();
-        ws.on("close",()=>{frames.dispose();if(side==="original" && expectedClose)observedClose++;else if(!cleaning)badWire=true;});
-        ws.on("framesent",({payload})=>{try{
+        const pending=new Map<string,{method:string;source?:string;turn?:number;scope?:"exact-key"|"short-id"|"unmatched"}>();
+        ws.on("close",()=>{
+          frames.dispose();sock.closed=true;if(cleaning)return;
+          if(side==="sender" && !saved)bump("bootstrapClosed");
+          else if(side==="original" && expectedClose)observedClose++;
+          else {if(side==="sender" && bound===sock)bump("boundClosed");badWire=true;}
+          save();
+        });
+        ws.on("framesent",({payload})=>{if(cleaning)return;try{
           frames.sent(payload);const f=JSON.parse(String(payload)),q=f.params;
           if(f.type!=="req")return;
+          if(side==="sender" && f.method==="connect"){connectRequest=id(f.id);return;}
           if(f.method==="chat.send"){
-            sends[side]++;
-            if(side!=="sender" || q?.sessionKey!==key || sends.sender>2){badWire=true;return;}
-            const turn=prompts.indexOf(q.message);
+            sends[side]++;bump(side+"Sends");
+            const turn=prompts.indexOf(q?.message), target=side==="sender" && bound===sock && q?.sessionKey===key;
+            if(side==="sender" && sends.sender===1)checks.amberSend=target && turn===0 && typeof q?.idempotencyKey==="string";
+            if(side==="sender" && sends.sender===2){checks.blueSend=target && turn===1 && q?.idempotencyKey===blue;checks.blueFollowup=q?.queueMode==="followup";}
+            save();
+            if(!target || sends.sender>2){badWire=true;return;}
             if(turn!==sends.sender-1 || (turn===1 && (q.queueMode!=="followup" || q.idempotencyKey!==blue)))badWire=true;
             pending.set(id(f.id),{method:f.method,source:id(q.idempotencyKey),turn});
           }else if(side!=="sender" && (f.method==="chat.startup" || f.method==="chat.history" ||
-            (f.method==="sessions.messages.subscribe" && q?.key===key && q.initialHistory))){
-            if(q?.sessionKey!==undefined && q.sessionKey!==key)return;
-            pending.set(id(f.id),{method:f.method});
+            (f.method==="sessions.messages.subscribe" && q?.initialHistory))){
+            const scope=(f.method==="sessions.messages.subscribe"?q?.key:q?.sessionKey)===key?"exact-key":
+              f.method==="chat.startup" && q?.sessionKey===undefined && typeof q?.shortId==="string" && q.shortId.length>0?"short-id":"unmatched";
+            if(side==="original"){
+              const d=reads[f.method==="chat.startup"?"startup":f.method==="chat.history"?"history":"subscription"];
+              d.requests=Math.min(8,d.requests+1);if(!d.responses)d.requestKind=scope;save();
+            }
+            pending.set(id(f.id),{method:f.method,scope});
           }
         }catch{badWire=true;}});
-        ws.on("framereceived",({payload})=>{try{
+        ws.on("framereceived",({payload})=>{if(cleaning)return;try{
           const packet=frames.received(payload);if(!packet?.complete)return;
           const f=JSON.parse(packet.text),q=f.payload;
+          if(side==="sender" && f.type==="res" && connectRequest!==undefined && f.id===connectRequest){
+            connectRequest=undefined;
+            if(f.ok===true && q?.type==="hello-ok"){
+              sock.hello=id(q.server?.connId);
+              if(!saved)bootstrapId=sock.hello;
+            }
+            return;
+          }
           if(f.type==="res" && pending.has(f.id)){
             const req=pending.get(f.id)!;pending.delete(f.id);
             if(req.method==="chat.send"){
-              need(f.ok===true && q?.status==="started" && q.runId===req.source,"send-ack");
+              const matched=f.ok===true && q?.status==="started" && q.runId===req.source;
+              if(req.turn===0 || req.turn===1){checks[req.turn===0?"amberAck":"blueAck"]=matched;save();}
+              need(matched,"send-ack");
               accepted.push({requestId:id(f.id),source:id(q.runId),submitted:id(req.source),turn:req.turn!,at:++tick});
-            }else if(f.ok===true && !natural){
-              const h=req.method==="sessions.messages.subscribe"?(q?.initialHistory?.ok===true?q.initialHistory.payload:undefined):q;
-              if(h?.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages))return;
-              if(side==="original"){initialReadAt ||= ++tick;return;}
+            }else if(!natural){
+              const sub=req.method==="sessions.messages.subscribe";
+              const ok=f.ok===true && (!sub || q?.initialHistory?.ok===true);
+              const h=ok?(sub?q.initialHistory.payload:q):undefined;
+              if(side==="original"){
+                const d=reads[sub?"subscription":req.method==="chat.startup"?"startup":"history"];
+                d.responses=Math.min(8,d.responses+1);
+                // Keep a fully matched reply once seen; never combine shape fields across replies.
+                if(!((d.requestKind==="exact-key" || d.requestKind==="short-id") && d.ok && d.key && d.session && d.messages)){
+                  Object.assign(d,{correlated:true,requestKind:req.scope,requestKey:req.scope==="short-id"?null:req.scope==="exact-key",ok,key:h?h.sessionKey===key:null,
+                    session:h?h.sessionId===sid:null,messages:h?Array.isArray(h.messages):null});
+                }
+                save();
+              }
+              if(req.scope==="unmatched" || h?.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages))return;
+              if(side==="original"){initialReadAt ||= ++tick;checks.originalNatural=true;save();return;}
               const joined=historyPair(h);
               if(joined)natural={method:req.method,requestId:id(f.id),sessionKey:h.sessionKey,sessionId:h.sessionId,...joined,at:++tick,observedMs:Date.now()};
             }
@@ -320,7 +391,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
                 (q.runId===blue || rec(rec(q.message)?.__openclaw)?.runId===blue ||
                  (committedAnswerId!==undefined && q.messageId===committedAnswerId))))){
             liveBlueOnFresh++;
-          }else if(side==="sender" && f.type==="event" && f.event==="chat" && (q?.sessionKey===key || q?.runId===blue) &&
+          }else if(side==="sender" && bound===sock && f.type==="event" && f.event==="chat" && (q?.sessionKey===key || q?.runId===blue) &&
             ["final","aborted","error"].includes(q.state)){
             const m=rec(q.message),text=visible(m);need(terminals.length<8,"terminal-count");
             terminals.push({source:id(q.runId),at:++tick,state:q.state,session:q.sessionKey===key,
@@ -331,23 +402,55 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
       });
     };
     watch(sender,"sender");
-    await sender.goto(url);await waitForControlUiGatewayReady(sender);await assertServedUi(sender,server.baseUrl);
-    const owner=await who(sender);
+    mark("pairing");await pairFixture(sender,server.instance);checks.paired=true;
+    mark("session-create");const created=await rpc<{key:string;sessionId:string}>("sessions.create",{key,agentId:"main",label:"Card reading"});
+    checks.createKey=created?.key===key;checks.createSession=typeof created?.sessionId==="string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(created.sessionId);save();
+    need(checks.createKey && checks.createSession,"session");sid=id(created.sessionId);
+    savedRoute=true;mark("sender-route");await sender.goto(url);
+    mark("sender-ready");await waitForControlUiGatewayReady(sender);
+    mark("sender-bundle");await assertServedUi(sender,server.baseUrl);
+    mark("sender-bind");await until(async()=>{
+      const u=await identity(sender),s=candidates[0];
+      checks.senderRoute=u.route===key;checks.senderHello=!!u.conn;account.sender=u.source;checks.senderAccount=!!u.user;
+      checks.bootstrapDistinct=u.conn && bootstrapId?u.conn!==bootstrapId:null;
+      checks.senderWireHello=!!s?.hello;checks.senderHelloMatch=s?.hello && u.conn?s.hello===u.conn:null;
+      save();need(!badWire,"sender-wire");
+      if(s && !s.closed && candidates.length===1 && checks.senderRoute && checks.senderHelloMatch && checks.bootstrapDistinct){
+        bound=s;checks.senderBound=true;save();return true;
+      }
+    });
     const accountTag=(user:string)=>createHash("sha256").update(sid+"\0"+user).digest("hex");
-    const old=await ctx.newPage();watch(old,"original");
-    await old.goto(url);await waitForControlUiGatewayReady(old);await assertServedUi(old,server.baseUrl);
-    await chatControls(old).composer.waitFor();
-    const oldId=await who(old);
-    need(oldId.user===owner.user && oldId.conn!==owner.conn && ctx.pages().length===2,"original-reader");
-    await until(async()=>initialReadAt || undefined);
+    mark("original-tab");const old=await ctx.newPage();watch(old,"original");
+    mark("original-route");await old.goto(url);
+    mark("original-ready");await waitForControlUiGatewayReady(old);
+    mark("original-bundle");await assertServedUi(old,server.baseUrl);
+    mark("original-composer");await chatControls(old).composer.waitFor();
+    mark("account-match");const [owner,oldId]=await until(async()=>{
+      const [a,b]=await Promise.all([identity(sender),identity(old)]);
+      account.sender=a.source;account.original=b.source;checks.senderAccount=!!a.user;checks.originalAccount=!!b.user;
+      checks.originalRoute=b.route===key;checks.originalHello=!!b.conn;checks.sameAccount=a.user && b.user?a.user===b.user:null;
+      checks.distinctConnections=a.conn && b.conn?a.conn!==b.conn:null;save();
+      need(!badWire && a.conn===bound?.hello,"sender-continuity");
+      if(checks.originalRoute && a.user && b.user && a.conn && b.conn)return [{user:id(a.user),conn:id(a.conn)},{user:id(b.user),conn:id(b.conn)}] as const;
+    });
+    need(checks.originalRoute && oldId.user===owner.user && oldId.conn!==owner.conn && ctx.pages().length===2,"original-reader");
+    mark("original-natural-read");await until(async()=>initialReadAt || undefined);
     Object.assign(proof,{sid,sender:owner.conn,original:oldId.conn,originalAccount:accountTag(oldId.user),senderAccount:accountTag(owner.user),initialReadAt});
-    const controls=chatControls(sender);await controls.composer.fill(prompts[0]!);await controls.send.click();
-    const amber=await until(async()=>accepted[0] && calls.length===1?accepted[0]:undefined);
+    const controls=chatControls(sender);mark("amber-fill");await controls.composer.fill(prompts[0]!);
+    mark("amber-send");need(!badWire && bound && !bound.closed && bound.hello===owner.conn,"bound-before-send");await controls.send.click();
+    mark("amber-ack-held");const amber=await until(async()=>accepted[0] && calls.length===1?accepted[0]:undefined);
     need(amber.turn===0 && calls[0]===0 && !badWire,"amber-control");
-    const ack=await rpc<{runId:string;status:string}>("chat.send",{sessionKey:key,message:prompts[1],queueMode:"followup",deliver:false,idempotencyKey:blue});
+    mark("blue-send");const ack=await rpc<{runId:string;status:string}>("chat.send",{sessionKey:key,message:prompts[1],queueMode:"followup",deliver:false,idempotencyKey:blue});
+    checks.blueRpcAck=ack?.runId===blue && ack?.status==="started";mark("blue-ack");
     const second=await until(async()=>accepted[1]);need(second.turn===1 && second.source===blue && ack.runId===blue && ack.status==="started","blue-control");
-    const admission=await until(async()=>{
+    mark("admission-read");const admission=await until(async()=>{
+      bump("admissionReads");save();
       const h=await history(), c=h.inputReceipts, rows=h.pendingInputs?.items, v=rows?.[0];
+      checks.receipt=c?.length===1 && c[0]?.runId===blue && c[0].state==="pending" && c[0].queued===true && !c[0].cancelled;
+      checks.row=rows?.length===1 && !!v && v.runId===blue && v.state==="queued" && v.queued===true &&
+        rec(v.message)?.role==="user" && visible(v.message)===prompts[1];
+      checks.sameRead=checks.receipt && checks.row;
+      checks.heldAtAdmission=kinds.length===1 && kinds[0]==="amber" && !releaseAmber && !finishes[0] && !terminals.length && !badWire;save();
       if(c?.length!==1 || c[0]?.runId!==blue || c[0].state!=="pending" || c[0].queued!==true || c[0].cancelled ||
          rows?.length!==1 || !v || v.runId!==blue || v.state!=="queued" || v.queued!==true ||
          rec(v.message)?.role!=="user" || visible(v.message)!==prompts[1])return undefined;
@@ -357,29 +460,31 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     need(kinds.length===1 && kinds[0]==="amber" && !finishes[0] && !terminals.length && !badWire,"held-amber");
     admitted=true;Object.assign(proof,{amber,second,admission});diag.stage="admitted";
     expectedClose=true;
-    const closedEvent=old.waitForEvent("close",{timeout:5000});await old.close();await closedEvent;
+    mark("original-close");const closedEvent=old.waitForEvent("close",{timeout:5000});await old.close();
+    mark("original-closed");await closedEvent;
     const senderAlone=()=>old.isClosed() && ctx.pages().length===1 && ctx.pages()[0]===sender && !sender.isClosed();
     need(senderAlone() && !finishes[0] && !terminals.length,"recipient-not-closed");
     const closedAt=++tick;proof.closedAt=closedAt;proof.closedEvidence={pageClosed:old.isClosed(),closeEvent:true,senderAlone:senderAlone()};
     let unexpectedlyOpened=false; const unexpectedPage=()=>{unexpectedlyOpened=true;};ctx.on("page",unexpectedPage);
     diag.stage="recipient-closed";
     releaseAmber=++tick;releases[0]!.resolve();
-    await until(async()=>{need(!providerMismatch && !badWire,"provider-control");return calls.length===2?true:undefined;});
-    const before=await history(),beforeStore=await storage();
+    mark("blue-provider");await until(async()=>{need(!providerMismatch && !badWire,"provider-control");return calls.length===2?true:undefined;});
+    mark("held-history");const before=await history();
+    mark("held-storage");const beforeStore=await storage();
     const heldHistoryAnswers=before.messages.filter(x=>visible(x)===answers[1]).length;
     const heldStoreAnswers=beforeStore.filter(x=>visible(x.m)===answers[1]).length;
     need(!heldHistoryAnswers && !heldStoreAnswers &&
       !terminals.some(x=>x.source===blue) && !finishes[1] && senderAlone() && !providerMismatch && !badWire &&
       kinds[0]==="amber" && kinds[1]==="blue" && finishes[0]>0,"held-blue");
     releaseBlue=++tick;releases[1]!.resolve();
-    const blueFinal=await until(async()=>terminals.find(x=>x.source===blue));
+    mark("blue-final");const blueFinal=await until(async()=>terminals.find(x=>x.source===blue));
     need(blueFinal.state==="final" && blueFinal.session && blueFinal.body!=="wrong" && finishes[1]>releaseBlue &&
       blueFinal.at>finishes[1] && senderAlone(),"blue-final");
-    const wait=await rpc<{status:string}>("agent.wait",{runId:blue,timeoutMs:40_000});
+    mark("source-settlement");const wait=await rpc<{status:string}>("agent.wait",{runId:blue,timeoutMs:40_000});
     need(wait.status==="ok","settlement");
-    const saved=await until(async()=>{const h=await history();return !h.inFlightRun && h.sessionInfo?.hasActiveRun!==true &&
+    mark("settled-history");const saved=await until(async()=>{const h=await history();return !h.inFlightRun && h.sessionInfo?.hasActiveRun!==true &&
       h.pendingInputs?.items.length===0?h:undefined;});
-    const wirePair=historyPair(saved), diskPair=joins(await storage()), c=saved.inputReceipts;
+    mark("settled-storage");const wirePair=historyPair(saved), diskPair=joins(await storage()), c=saved.inputReceipts;
     need(wirePair && diskPair && wirePair.user===diskPair.user && wirePair.answer===diskPair.answer &&
       wirePair.user!==wirePair.answer && c?.length===1 && c[0]?.runId===blue && c[0].state==="consumed" &&
       c[0].consumedByEventId===diskPair.user,"independent-commit");
@@ -394,12 +499,12 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
       senderOnlyWhileAbsent:senderAlone() && !unexpectedlyOpened,heldHistoryAnswers,heldStoreAnswers,settledStatus:wait.status});
     diag.stage="committed-before-reopen";
     ctx.off("page",unexpectedPage);
-    const fresh=await ctx.newPage();const openedAt=++tick;
+    mark("fresh-tab");const fresh=await ctx.newPage();const openedAt=++tick;
     need(fresh!==old && fresh!==sender && old.isClosed(),"not-new-tab");watch(fresh,"fresh",diskPair.answer);
     let navigations=0;fresh.on("framenavigated",f=>{if(f===fresh.mainFrame())navigations++;});
     // Install before the one natural navigation. Count rendered frames, not mutation batches.
     const docTag=randomUUID();
-    await fresh.addInitScript(({tag,uid,aid,up,bp,aa,ba})=>{
+    mark("fresh-observer");await fresh.addInitScript(({tag,uid,aid,up,bp,aa,ba})=>{
       if(window!==window.top)return;
       const state={tag,frames:0,peak:0,last:0,drops:0,duplicates:0,reversed:0,stable:0,everMatched:false,firstBlueMs:0,domBlueCount:0,wrongOrder:[] as number[],
         userId:"",answerId:"",unknownOrder:0,lost:false};
@@ -457,20 +562,22 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
       };
       requestAnimationFrame(sample);
     },{tag:docTag,uid:diskPair.user,aid:diskPair.answer,up:prompts[0]!,bp:prompts[1]!,aa:answers[0]!,ba:answers[1]!});
-    await fresh.goto(url);await waitForControlUiGatewayReady(fresh);await assertServedUi(fresh,server.baseUrl);
-    const freshId=await who(fresh);
+    mark("fresh-route");await fresh.goto(url);mark("fresh-ready");await waitForControlUiGatewayReady(fresh);
+    mark("fresh-bundle");await assertServedUi(fresh,server.baseUrl);
+    mark("fresh-identity");const freshId=await who(fresh);
     need(freshId.user===oldId.user && new Set([owner.conn,oldId.conn,freshId.conn]).size===3,"fresh-identity");
-    const load=await until(async()=>natural);
+    mark("fresh-natural-read");const load=await until(async()=>natural);
     need(load.user===diskPair.user && load.answer===diskPair.answer && load.source===blue && load.at>openedAt,"natural-history");
     const readScreen=()=>fresh.evaluate(()=>(window as unknown as {__queueRecoverySample:{
       tag:string;frames:number;peak:number;last:number;drops:number;duplicates:number;reversed:number;stable:number;
       everMatched:boolean;firstBlueMs:number;domBlueCount:number;wrongOrder:number[];userId:string;answerId:string;unknownOrder:number;lost:boolean}}).__queueRecoverySample);
-    const renderDeadline=performance.now()+15_000;
+    mark("fresh-render");const renderDeadline=performance.now()+15_000;
     while(performance.now()<renderDeadline){const s=await readScreen();if(s?.tag===docTag && s.stable>=3)break;await delay(50);}
     // Sender-side round trip plus subsequent paints, not a recipient refresh.
-    const finalHistory=historyPair(await history());const finalStorage=joins(await storage());
-    await fresh.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
-    const screen=await readScreen(), still=await who(sender), freshStill=await who(fresh);
+    mark("final-history");const finalHistory=historyPair(await history());mark("final-storage");const finalStorage=joins(await storage());
+    mark("fresh-final-frames");await fresh.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    mark("final-screen");const screen=await readScreen();mark("final-sender");const still=await who(sender);
+    mark("final-fresh");const freshStill=await who(fresh);
     need(screen.tag===docTag && !screen.lost && navigations===1 && freshStill.conn===freshId.conn && freshStill.user===owner.user &&
       still.conn===owner.conn && still.user===owner.user && old.isClosed() && !badWire && finalsOk(),"continuity");
 
@@ -490,8 +597,12 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     const result={complete,stage:diag.stage,...proof,kinds:[...kinds],method: httpShapes.map(x=>x.exactPost),
       model:httpShapes.map(x=>x.modelMatches),stream:httpShapes.map(x=>x.stream),releaseAmber,releaseBlue,
       finishes:[...finishes],terminals:[...terminals],wireIntact:!badWire,providerMismatch};
-    cleanupProvider.resolve();for(const gate of releases)gate.resolve();
-    try {try{await browser?.close();}finally{await closeServer?.();}}
-    finally {const json=JSON.stringify(result);if(Buffer.byteLength(json)<=8192)await writeFile("/trial/case.json",json,{flag:"wx",mode:0o600});}
+    try {
+      beforeTeardown=true;save();
+      const json=JSON.stringify(result);if(Buffer.byteLength(json)<=8192)writeFileSync("/trial/case.json",json,{flag:"wx",mode:0o600});
+    } finally {
+      cleanupProvider.resolve();for(const gate of releases)gate.resolve();
+      try{await browser?.close();}finally{await closeServer?.();}
+    }
   }
 });
