@@ -3046,6 +3046,21 @@ describe("initSessionState internal channel routing preservation", () => {
       });
     });
 
+    it("stores the explicit thread on a webchat reset instead of the saved topic", async () => {
+      const { storePath } = await seedTelegramTopic();
+      await initSessionState({
+        ctx: {
+          ...webchatTurn,
+          Body: "/reset",
+          OriginatingTo: "telegram:-1001234567890",
+          MessageThreadId: 8,
+        },
+        cfg: { session: { store: storePath } },
+      });
+      const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+      expect(stored.delivery?.kind === "external" && stored.delivery.context?.threadId).toBe(8);
+    });
+
     it("lets a sessions_send handoff reach the saved thread after a reset", async () => {
       const { storePath } = await seedTelegramTopic();
       await initSessionState({

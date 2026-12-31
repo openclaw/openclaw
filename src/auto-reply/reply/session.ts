@@ -579,6 +579,8 @@ async function initSessionStateAttemptLocked(
   const storedTarget =
     isNewSession &&
     !isSystemEvent &&
+    ctx.MessageThreadId == null &&
+    ctx.TransportThreadId == null &&
     isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
       ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
       : undefined;
