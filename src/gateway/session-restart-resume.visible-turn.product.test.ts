@@ -93,9 +93,11 @@ it(
       const traceId = "a".repeat(32);
       onTestFinished(
         registerDiagnosticTracePropagationBridge({
-          resolveTraceContext(trace) {
+          resolveTraceContext(trace, purpose) {
             const spanId = trace.spanId && exported.get(trace.spanId);
-            return spanId ? { traceId, spanId, traceFlags: "01", exportEligible: true } : undefined;
+            return spanId
+              ? { traceId, spanId, traceFlags: "01", exportEligible: purpose === "restart" }
+              : undefined;
           },
         }),
       );

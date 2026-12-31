@@ -20,7 +20,7 @@ import {
   createExporterDiagnosticsForTest,
   runWithDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, expectTypeOf, onTestFinished, test } from "vitest";
+import { expect, expectTypeOf, onTestFinished, test, vi } from "vitest";
 import type { createDiagnosticsEventHandler } from "./service-events.js";
 import {
   collectTestMetrics,
@@ -1535,6 +1535,30 @@ test.each([
     }
   },
 );
+
+test("uses a recording preloaded harness for restart links, not outbound propagation", async () => {
+  const { ctx } = await startOtelService({
+    traces: true,
+    configure(serviceContext) {
+      vi.spyOn(serviceContext.internalDiagnostics!, "registerTracePropagationBridge");
+    },
+  });
+  const bridge = vi.mocked(ctx.internalDiagnostics!.registerTracePropagationBridge!).mock
+    .calls[0]![0];
+  const harness = {
+    runId: "interrupted",
+    harnessId: "test",
+    trace: createDiagnosticTraceContext(),
+  };
+  emit({ ...harness, type: "harness.run.started" });
+  const link = bridge.resolveTraceContext(harness.trace, "restart");
+  expect(bridge.resolveTraceContext(harness.trace)?.exportEligible).toBe(false);
+  emit({ ...harness, type: "harness.run.completed", ...completed });
+  await waitForDiagnosticEventsDrained();
+  const { traceId, spanId } = finishedSpansNamed("openclaw.harness.run")[0]!.spanContext();
+  expect(link).toMatchObject({ traceId, spanId, traceFlags: "01", exportEligible: true });
+  expect(bridge.resolveTraceContext(harness.trace, "restart")?.exportEligible).toBe(false);
+});
 
 test("links a restarted harness only to a valid exported predecessor", async () => {
   await startOtelService({ traces: true });
