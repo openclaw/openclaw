@@ -414,8 +414,11 @@ function createWorkspaceSync(projection: {
       },
       finish: async () => {
         deferred = false;
+        if (noticed) {
+          return;
+        }
         await copyAll();
-        if (failure && !noticed) {
+        if (failure) {
           noticed = true;
           failure.reported = true;
           await projection.reportSyncFailure?.(failure.error);

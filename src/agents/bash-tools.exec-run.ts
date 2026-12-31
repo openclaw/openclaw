@@ -380,7 +380,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         throw new Error("Provide a command to start.");
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
-      if (!sandbox) {
+      if (host === "gateway") {
         await defaults?.sandbox?.settleWorkspace?.();
         signal?.throwIfAborted();
       }

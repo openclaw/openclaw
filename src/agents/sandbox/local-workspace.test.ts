@@ -416,7 +416,9 @@ describe("deferred workspace sync", () => {
     await expect(sync.settle()).rejects.toThrow("copy refused");
     await exec();
     expect(checkpoint).toHaveBeenCalledTimes(4);
+    checkpoint.mockClear();
     await sync.finish();
+    expect(checkpoint).not.toHaveBeenCalled();
     expect(reportSyncFailure).toHaveBeenCalledOnce();
     expect(released).toHaveBeenCalledTimes(2);
   });
