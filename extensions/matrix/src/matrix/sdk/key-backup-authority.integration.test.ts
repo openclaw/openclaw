@@ -217,7 +217,6 @@ async function withBackupClient(
 }
 
 it("keeps backing up room keys after the send that started the backup retires", async () => {
-  // The SDK can start the backup loop outside the send that made the key, where the bug can't show.
   const ranInsideSend: Array<boolean | undefined> = [];
   while (!ranInsideSend.includes(true) && ranInsideSend.length < 10) {
     await withBackupClient(async (client, homeserver) => {
