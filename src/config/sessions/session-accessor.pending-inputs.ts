@@ -276,6 +276,7 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
+  recordingLeaf?: string | null;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
@@ -911,6 +912,7 @@ async function stagePreparedPendingInput(
             ...settlementIdentity(),
             kind: "stage",
             expected: snapshot,
+            recordingLeaf: options.recordingLeaf,
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,

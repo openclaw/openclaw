@@ -46,6 +46,7 @@ type UserTurnBeforeMessageWrite = (params: {
 export type UserTurnTranscriptTarget = {
   sessionId: string;
   expectedSessionId?: string;
+  recordingLeaf?: string | null;
   initialSessionEntry?: SessionEntry;
   sessionKey: string;
   sessionEntry: SessionEntry | undefined;

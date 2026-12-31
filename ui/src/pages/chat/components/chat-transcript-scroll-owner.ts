@@ -551,6 +551,7 @@ export class TranscriptScrollOwner {
       box.getBoundingClientRect().top +
       paddingAbove(box) -
       first.getBoundingClientRect().top +
+      this.#growth.offset(first) +
       this.host.unmountedAbove
     );
   }

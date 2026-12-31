@@ -21,7 +21,11 @@ import {
 } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveDiscordAccountDmPolicy } from "../accounts.js";
 import { Command, type CommandInteraction, type CommandOptions } from "../internal/discord.js";
@@ -514,9 +518,15 @@ async function dispatchDiscordCommandInteraction(
       (isThreadChannel ? threadBindings.getByThreadId(rawChannelId)?.agentId : undefined) ||
       routeState.configuredBinding?.statefulTarget.agentId ||
       effectiveRoute.agentId;
-    const targetSessionEntry = await getSessionEntryAsync({
+    const pluginSessionKey = canonicalizeMainSessionAlias({
+      cfg,
       agentId: pluginCommandAgentId,
       sessionKey: effectiveRoute.sessionKey,
+    });
+    const targetSessionEntry = await getSessionEntryAsync({
+      agentId: pluginCommandAgentId,
+      sessionKey: pluginSessionKey,
+      storePath: resolveStorePath(cfg.session?.store, { agentId: pluginCommandAgentId }),
     });
     const pluginReply = await params.pluginCommandDispatch.execute({
       senderId: sender.id,
@@ -525,7 +535,7 @@ async function dispatchDiscordCommandInteraction(
       isAuthorizedSender: commandAuthorized,
       senderIsOwner: authority.senderIsOwner,
       agentId: pluginCommandAgentId,
-      sessionKey: effectiveRoute.sessionKey,
+      sessionKey: pluginSessionKey,
       sessionId: targetSessionEntry?.sessionId,
       authProfileId: targetSessionEntry?.authProfileOverride,
       commandBody: prompt,
@@ -549,7 +559,7 @@ async function dispatchDiscordCommandInteraction(
         await recordDeliveredCommandExchange({
           config: cfg,
           agentId: pluginCommandAgentId,
-          sessionKey: effectiveRoute.sessionKey,
+          sessionKey: pluginSessionKey,
           expectedSessionId: targetSessionEntry?.sessionId,
           commandText: prompt,
           commandId: `discord:${accountId}:${channelId}:${interaction.id}`,
