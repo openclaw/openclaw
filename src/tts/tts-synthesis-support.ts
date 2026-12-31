@@ -546,7 +546,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       if (recoveredApiKey) {
         const { createExactSecretValueRedactor } =
           await import("../infra/request-header-secrets.js");
-        errorMsg = createExactSecretValueRedactor([recoveredApiKey])(errorMsg);
+        errorMsg = createExactSecretValueRedactor([recoveredApiKey])(errorMsg, false);
       }
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;

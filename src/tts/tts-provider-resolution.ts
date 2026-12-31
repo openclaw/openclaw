@@ -560,9 +560,11 @@ async function prepareTtsProviderConfigurationScoped(
     return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
   };
   const speechUrl = destination(providerConfig.baseUrl);
-  const modelUrl = modelProvider
-    ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
-    : undefined;
+  const modelApiKey = normalizeOptionalString(modelProvider?.apiKey);
+  const modelUrl =
+    modelProvider && (modelProvider.auth === "none" || modelApiKey)
+      ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
+      : undefined;
   if (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) {
     return { configured: false, providerConfig };
   }
@@ -579,7 +581,7 @@ async function prepareTtsProviderConfigurationScoped(
     agentDir,
   };
   let boundApiKey: string | undefined;
-  if (speechUrl && speechUrl === modelUrl && normalizeOptionalString(modelProvider?.apiKey)) {
+  if (speechUrl && speechUrl === modelUrl && modelApiKey) {
     const { loadAuthProfileStoreForRuntimeAsync } =
       await import("../agents/auth-profiles/store-runtime.js");
     const { resolveProviderEntryApiKeyProfileReference } =
