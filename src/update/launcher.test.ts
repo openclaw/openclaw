@@ -229,18 +229,23 @@ describe("resident update launcher", () => {
   });
 
   it.each([
+    { name: "limits memory arenas for a systemd service", unit: "openclaw-gateway", arenas: "2" },
     {
-      name: "limits memory arenas for a service without the setting",
-      value: undefined,
-      arenas: "2",
+      name: "keeps the service value for memory arenas",
+      unit: "openclaw-gateway",
+      value: "4",
+      arenas: "4",
     },
-    { name: "keeps the service value for memory arenas", value: "4", arenas: "4" },
-  ])("$name", async ({ value, arenas }) => {
+    { name: "leaves memory arenas alone outside a service", arenas: "undefined" },
+  ])("$name", async ({ unit, value, arenas }) => {
     const { launcher } = await fixture(
       "",
       "console.log(`ARENAS ${process.env.MALLOC_ARENA_MAX}`); ready();",
     );
-    const running = start(launcher, undefined, undefined, { MALLOC_ARENA_MAX: value });
+    const running = start(launcher, undefined, undefined, {
+      OPENCLAW_SYSTEMD_UNIT: unit,
+      MALLOC_ARENA_MAX: value,
+    });
     await output(running.child, `ARENAS ${arenas}\n`, running.stdout);
   });
 
