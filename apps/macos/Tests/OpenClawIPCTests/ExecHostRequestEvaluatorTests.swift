@@ -116,16 +116,22 @@ struct ExecHostRequestEvaluatorTests {
         let context = Self.makeContext(
             security: .allowlist,
             ask: .always,
+            askFallback: .allowlist,
             allowlistSatisfied: matches.count == positions.count,
             boundCommand: bound,
             resolutions: positions)
         let local = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: nil)
         let forwarded = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowOnce)
-        guard case let .requiresPrompt(promptCheck) = local, case let .allow(forwardedCheck) = forwarded else {
-            Issue.record("Expected one local prompt or a forwarded approval")
+        let fallback = ExecHostRequestEvaluator.evaluate(
+            context: context, approvalDecision: nil, approvalSource: .askFallback)
+        guard case let .requiresPrompt(promptCheck) = local,
+              case let .allow(forwardedCheck) = forwarded,
+              case let .allow(fallbackCheck) = fallback
+        else {
+            Issue.record("Expected a local prompt, forwarded approval or matched timeout fallback")
             return
         }
-        for check in [promptCheck, forwardedCheck] {
+        for check in [promptCheck, forwardedCheck, fallbackCheck] {
             #expect(check == .allowlistedEnv)
             let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: check)
             #expect(snapshots.map(\.path) == ["/usr/bin/env", child])
@@ -613,12 +619,16 @@ struct ExecHostRequestEvaluatorTests {
             Issue.record("expected auto-review authorization")
         }
 
+        let command = ["/usr/bin/nice", "-n", "1", "/usr/bin/printf", "ok"]
         let durableContext = Self.makeContext(
             security: .allowlist,
             ask: .onMiss,
             allowlistSatisfied: false,
-            boundCommand: ["/usr/bin/printf", "ok"],
-            allowAlwaysPatterns: [ExecAllowAlwaysPattern(pattern: "/usr/bin/printf", argPattern: "^ok$")])
+            boundCommand: command,
+            resolutions: ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: "/", env: nil),
+            allowAlwaysPatterns: ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: command, cwd: "/", env: nil))
         let durable = ExecApprovalExecutionCommit.build(
             context: durableContext,
             effectiveSecurity: .allowlist,
@@ -629,7 +639,8 @@ struct ExecHostRequestEvaluatorTests {
         if case let .explicitAlways(security, policySnapshot, grants) = durable.authorization {
             #expect(security == .allowlist)
             #expect(policySnapshot == forwardedSnapshot)
-            #expect(grants.map(\.match.pattern) == ["/usr/bin/printf"])
+            #expect(grants.map(\.match.pattern) == ["/usr/bin/nice", "/usr/bin/printf"])
+            #expect(grants.map(\.resolvedPath) == ["/usr/bin/nice", "/usr/bin/printf"])
         } else {
             Issue.record("expected durable explicit authorization")
         }

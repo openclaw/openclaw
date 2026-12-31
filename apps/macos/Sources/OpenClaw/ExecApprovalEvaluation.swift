@@ -197,8 +197,6 @@ struct ExecApprovalExecutionCommit: Sendable {
 
     private static func allowAlwaysGrants(context: ExecApprovalEvaluation) -> [ExecAllowlistUse] {
         guard context.canPersistAllowAlways else { return [] }
-        let resolvedPath = context.allowlistResolutions.first?.resolvedRealPath ??
-            context.allowlistResolutions.first?.resolvedPath
         var seenPatterns = Set<ExecAllowAlwaysPattern>()
         return context.allowAlwaysPatterns.compactMap { candidate in
             guard seenPatterns.insert(candidate).inserted else { return nil }
@@ -207,7 +205,7 @@ struct ExecApprovalExecutionCommit: Sendable {
                     pattern: candidate.pattern,
                     source: "allow-always",
                     argPattern: candidate.argPattern),
-                resolvedPath: resolvedPath)
+                resolvedPath: candidate.pattern)
         }
     }
 }
