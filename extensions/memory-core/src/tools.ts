@@ -248,11 +248,14 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
         const rebuildNotices: Array<() => string | undefined> = [];
         const readRebuildWarning = () =>
           [...new Set(rebuildNotices.map((read) => read()).filter(Boolean))].join(" ") || undefined;
-        const acquireMemoryManager = async (): Promise<MemoryManagerContext> => {
+        const acquireMemoryManager = async (
+          signal?: AbortSignal,
+        ): Promise<MemoryManagerContext> => {
           const context = await getMemoryManagerContextWithPurpose({
             cfg,
             agentId,
             purpose: memoryManagerPurpose,
+            signal,
             acquireLocalService: options.acquireLocalService,
             runInBackgroundContext: options.runInBackgroundContext,
           });
@@ -278,7 +281,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
             signal,
             getPartialValue: () => (partial?.rawResults.length ? partial : null),
             run: async () => {
-              const memory = await acquireMemoryManager();
+              const memory = await acquireMemoryManager(signal);
               if ("error" in memory) {
                 throw Object.assign(new Error(memory.error ?? "memory search unavailable"), {
                   code: memory.code,
@@ -332,7 +335,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     ...(attempted.billingInactive ? { billingInactive: true } : {}),
                   }
                 : { error: "memory search unavailable", deadline: false };
-            if (!failure.deadline) {
+            if (!failure.deadline && failure.code !== "MEMORY_WATCHER_NOT_READY") {
               recordMemorySearchToolCooldown(agentId, failure);
             }
             return {

@@ -22,6 +22,18 @@ vi.mock("./local-file-watcher.js", async (original) => {
   return {
     ...(await original<typeof import("./local-file-watcher.js")>()),
     LocalMemoryFileWatcher: class extends MemoryFileWatcher {
+      private readonly startupSettledDeferred = createDeferred<void>();
+      get startupSettled(): Promise<void> {
+        return this.startupSettledDeferred.promise;
+      }
+      override start(): Promise<void> {
+        const starting = super.start();
+        void starting.then(
+          () => this.startupSettledDeferred.resolve(),
+          () => this.startupSettledDeferred.resolve(),
+        );
+        return starting;
+      }
       constructor(options: MemoryFileWatcherOptions) {
         super({
           ...options,
@@ -72,22 +84,30 @@ describe("Memory watch configuration", () => {
     resetMemoryCoreStateForTests();
     await state.cleanup();
   });
-  async function openManager(text: string, sessions = false) {
+  async function coldConfig(
+    text: string,
+    options: { sessions?: boolean; timeouts?: Record<string, number>; provider?: string } = {},
+  ) {
     const file = path.join(state.workspaceDir, "memory", "note.md");
     await fs.writeFile(file, text);
     await configureMemoryCoreStateForTests(state.env);
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { main: {} } },
+      ...(options.timeouts ? { timeouts: options.timeouts } : {}),
       memory: {
         search: {
-          provider: "none",
-          sources: sessions ? ["memory", "sessions"] : ["memory"],
+          provider: options.provider ?? "none",
+          sources: options.sessions ? ["memory", "sessions"] : ["memory"],
           store: { vector: { enabled: false } },
           extraPaths: [state.path("extra")],
         },
       },
     };
+    return { file, cfg };
+  }
+  async function openManager(text: string, sessions = false) {
+    const { file, cfg } = await coldConfig(text, { sessions });
     manager = await MemoryIndexManager.get({
       runInBackgroundContext: runInMemoryTestBackgroundContext,
       cfg,
@@ -130,7 +150,122 @@ describe("Memory watch configuration", () => {
     if (!reopened) {
       throw new Error("memory manager unavailable");
     }
+    expect(reopened.watcherStartupPending).toBe(true);
     expect(await snippets(reopened, "Friday")).toContain("Friday deployment at noon.");
+  });
+
+  it.each([
+    { label: "default", timeouts: undefined, budgetMs: 5_000 },
+    { label: "shorter override", timeouts: { "memory.watcher-ready": 1_000 }, budgetMs: 1_000 },
+    { label: "longer override", timeouts: { "memory.watcher-ready": 8_000 }, budgetMs: 8_000 },
+  ])(
+    "bounds cold-start acquisition with the $label watcher-ready budget and defers the first build",
+    async ({ timeouts, budgetMs }) => {
+      const { file, cfg } = await coldConfig("Cold start note.", { timeouts });
+      const started = createDeferred<void>();
+      const ready = createDeferred<void>();
+      const watch = observer.watch.getMockImplementation()!;
+      observer.watch.mockImplementationOnce((root, options) => {
+        const subscription = watch(root, options);
+        started.resolve();
+        return { ...subscription, ready: ready.promise };
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const opening = MemoryIndexManager.get({
+        runInBackgroundContext: runInMemoryTestBackgroundContext,
+        cfg,
+        agentId: "main",
+      });
+      finishReopen = () => {
+        ready.resolve();
+        return opening;
+      };
+      let settled = false;
+      void opening.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(budgetMs - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      manager = await opening;
+      if (!manager) {
+        throw new Error("memory manager unavailable");
+      }
+      const active = manager;
+      vi.useRealTimers();
+      await expect(active.search("Cold start", { minScore: 0 })).rejects.toMatchObject({
+        code: "MEMORY_WATCHER_NOT_READY",
+        message: expect.stringContaining("retry"),
+      });
+      await expect(active.sync({ reason: "session-startup-catchup" })).rejects.toMatchObject({
+        code: "MEMORY_WATCHER_NOT_READY",
+      });
+      expect(active.status().chunks).toBe(0);
+      ready.resolve();
+      finishReopen = undefined;
+      expect(await snippets(active, "Cold start")).toContain("Cold start note.");
+      const entry = observer.observations.find(({ root, options }) =>
+        options.scopes.some(
+          (scope) =>
+            path.resolve(root.rootDir, scope.path) === path.join(state.workspaceDir, "memory"),
+        ),
+      );
+      if (!entry) {
+        throw new Error("Missing memory observation");
+      }
+      await fs.writeFile(file, "Cold start edited note.");
+      entry.dirty([{ path: path.relative(entry.root.rootDir, file), type: "content" }]);
+      await vi.waitFor(
+        async () => {
+          expect(await snippets(active, "edited")).toContain("Cold start edited note.");
+        },
+        { timeout: 10_000, interval: 100 },
+      );
+    },
+  );
+
+  it("reports cold watcher readiness before initializing a required embedding provider", async () => {
+    const { cfg } = await coldConfig("Cold required provider note.", {
+      provider: "openai",
+      timeouts: { "memory.watcher-ready": 1_000 },
+    });
+    const started = createDeferred<void>();
+    const ready = createDeferred<void>();
+    const watch = observer.watch.getMockImplementation()!;
+    observer.watch.mockImplementationOnce((root, options) => {
+      const subscription = watch(root, options);
+      started.resolve();
+      return { ...subscription, ready: ready.promise };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const opening = MemoryIndexManager.get({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      agentId: "main",
+    });
+    finishReopen = () => {
+      ready.resolve();
+      return opening;
+    };
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    manager = await opening;
+    if (!manager) {
+      throw new Error("memory manager unavailable");
+    }
+    vi.useRealTimers();
+    await expect(manager.search("Cold required", { minScore: 0 })).rejects.toMatchObject({
+      code: "MEMORY_WATCHER_NOT_READY",
+    });
+    ready.resolve();
+    finishReopen = undefined;
   });
 
   it("does not invalidate a foreground index again when its baseline debounce arrives", async () => {

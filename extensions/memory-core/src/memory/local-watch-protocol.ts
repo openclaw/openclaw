@@ -11,7 +11,7 @@ export type LocalWatchCommand =
 export type LocalWatchEvent =
   | ({ id: number } & (
       | { type: "started" | "state"; facts: MemoryWatchFacts }
-      | { type: "dirty" | "change" | "unavailable" }
+      | { type: "dirty" | "change" | "unavailable" | "startup-settled" }
       | { type: "closed"; error?: string }
     ))
   | { type: "shutdown"; error?: string };

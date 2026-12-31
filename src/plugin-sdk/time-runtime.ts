@@ -1,4 +1,5 @@
 export { raceWithTimeout, racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+export { resolvePackageTimeoutMs as resolveTimeoutMs } from "../../packages/normalization-core/src/timeout-defaults.js";
 export {
   formatUtcTimestamp,
   formatZonedTimestamp,

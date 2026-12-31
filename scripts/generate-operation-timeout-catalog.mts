@@ -244,6 +244,7 @@ function imported(
 }
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
+  ["openclaw/plugin-sdk/time-runtime", "operation"],
   ["packages/normalization-core/src/timeout-defaults", "operation"],
   ...(
     [
