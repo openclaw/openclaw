@@ -52,6 +52,7 @@ export type TerminalInputs = {
   page: boolean;
   routeTarget: TerminalRouteTarget;
   toolbar: NativeTerminalToolbar | undefined;
+  onReconnect: (() => void) | undefined;
 };
 
 export type TerminalOperation = {

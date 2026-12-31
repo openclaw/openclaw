@@ -498,11 +498,12 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               themeMode={themeMode()}
               fullscreen={true}
               toolbar={nativeTerminalToolbar()}
+              onReconnect={() => snapshot().client?.reconnectNow("terminal reconnect requested")}
             />
             <openclaw-toast-host />
           </Show>
         </LazyRootBoundary>
-        <Show when={!connected() && snapshot().lastError === null}>
+        <Show when={!connected() && snapshot().lastError === null && !(terminal() && available())}>
           <Splash />
         </Show>
         <Show when={!available() && (connected() || snapshot().lastError)}>

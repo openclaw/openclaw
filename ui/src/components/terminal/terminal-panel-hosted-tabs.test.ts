@@ -443,6 +443,52 @@ it("keeps folder names stable and marks output until the session is visited", as
   panel.remove();
 });
 
+it("reconnects a paused shell and warns once about input that may have arrived", async () => {
+  createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+  let rejectInput = true;
+  const gateway = eventGateway((method) => {
+    if (method === "terminal.input" && rejectInput) {
+      throw new Error("connection lost");
+    }
+    return method === "terminal.open"
+      ? terminalOpenResult("session-1")
+      : method === "terminal.attach"
+        ? { ...terminalOpenResult("session-1"), buffer: "", seq: 0 }
+        : method === "terminal.list"
+          ? { sessions: [{ ...terminalOpenResult("session-1"), attached: true, createdAtMs: 1 }] }
+          : { ok: true };
+  });
+  const onReconnect = vi.fn();
+  const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
+  const panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar, onReconnect },
+    false,
+  );
+  const type = (text: string) =>
+    createGhosttyTerminalMock.mock.calls[0]![0].onData?.(new TextEncoder().encode(text));
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__light")).not.toBeNull());
+  type("deploy");
+  await waitForFast(() =>
+    expect(panel.textContent).toContain("Input may have reached the Gateway."),
+  );
+  panel.gatewayConnected = false;
+  await waitForFast(() => expect(panel.textContent).toContain("Terminal input paused"));
+  panel.querySelector<HTMLButtonElement>(".tp-strip__action")!.click();
+  expect(onReconnect).toHaveBeenCalledOnce();
+  type("dropped while paused");
+
+  rejectInput = false;
+  panel.gatewayConnected = true;
+  await waitForFast(() => expect(gateway.calls("terminal.attach")).toHaveLength(1));
+  await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
+  expect(panel.textContent).toContain("Input may have reached the Gateway.");
+  expect(gateway.calls("terminal.input")).toEqual([{ sessionId: "session-1", data: "deploy" }]);
+  type("status");
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__uncertain")).toBeNull());
+  panel.remove();
+});
+
 describe("OpenClawTerminalPanel accessibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();

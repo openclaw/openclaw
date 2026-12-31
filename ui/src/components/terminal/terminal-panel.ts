@@ -500,6 +500,7 @@ export function createTerminalPanel(
         hosted: element.embedded && element.tabsInHeader,
         mobile: element.mobile,
         toolbar: element.toolbar,
+        onReconnect: (): void => element.onReconnect?.(),
         activeTab,
         draft: activeTab ? draftFor(activeTab).text : "",
         attachments: activeTab ? draftFor(activeTab).attachments : [],
