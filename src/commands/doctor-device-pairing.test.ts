@@ -451,7 +451,7 @@ describe("collectDevicePairingHealthFindings", () => {
             cfg: { gateway: { mode: "local" } },
             env: { ...state.env, OPENCLAW_STATE_DIR: state.path("another-gateway") },
           }),
-        ).toEqual([]);
+        ).toEqual([expect.objectContaining({ requirement: "local-scopes-mismatch" })]);
 
         await store(["operator.read"]);
         expect(await collect("local")).toEqual([]);

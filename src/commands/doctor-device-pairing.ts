@@ -287,7 +287,6 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
 
 async function collectLocalDeviceAuthFindings(
   snapshot: DoctorPairingSnapshot,
-  env?: NodeJS.ProcessEnv,
 ): Promise<HealthFinding[]> {
   let identity: DeviceIdentity | null;
   try {
@@ -314,9 +313,9 @@ async function collectLocalDeviceAuthFindings(
   const deviceLabel = describeDevice(paired);
   const findings: HealthFinding[] = [];
   const approvedRoles = new Set(listApprovedPairedDeviceRoles(paired));
-  const stateDir = normalizePathForComparison(resolveStateDir(env));
+  const stateDir = normalizePathForComparison(resolveStateDir());
   const defaultStateDir = normalizePathForComparison(
-    path.join(resolveRequiredOsHomeDir(env), ".openclaw"),
+    path.join(resolveRequiredOsHomeDir(), ".openclaw"),
   );
   const gateway = !snapshot.isLocalGateway
     ? null
@@ -434,6 +433,6 @@ export async function collectDevicePairingHealthFindings(params: {
     ...legacyStoreFindings,
     ...collectPendingPairingFindings(snapshot),
     ...collectPairedRecordFindings(snapshot),
-    ...(await collectLocalDeviceAuthFindings(snapshot, params.env)),
+    ...(await collectLocalDeviceAuthFindings(snapshot)),
   ];
 }
