@@ -842,7 +842,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 let wasBranchParked = lastError.contains("\n# branch-park:")
                 let parkedWasAccepted: Int = row["parked_was_accepted"]
                 let hadUnacknowledgedSend: Int = row["had_unacknowledged_send"]
-                let wasPossiblyAccepted = wasBranchParked &&
+                let wasPossiblyAccepted = ChatDroppedInput(error: lastError) != nil || wasBranchParked &&
                     (parkedWasAccepted != 0 || hadUnacknowledgedSend != 0)
                 let nextID = replacementID?.trimmedNonEmpty ?? UUID().uuidString
                 let updateID = wasPossiblyAccepted ? nextID : id
@@ -891,7 +891,20 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             let changed = try await self.databases.stateQueue.write { db in
-                try Self.parkQueuedCommands(db, gatewayID: gatewayID, scope: scope, lastError: lastError)
+                try db.execute(
+                    sql: """
+                    UPDATE outbox_commands
+                    SET status = 'failed', last_error = CASE WHEN last_error IN (?, ?) THEN ? ELSE ? END
+                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
+                      AND status = 'queued'
+                    """,
+                    arguments: [
+                        Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry, Self.outboxUnconfirmedError,
+                        lastError,
+                        gatewayID,
+                        scope.sessionKey,
+                        scope.agentID ?? "",
+                    ])
                 return db.changesCount > 0
             }
             if changed {
@@ -998,6 +1011,30 @@ extension OpenClawChatSQLiteTranscriptCache {
             """,
             arguments: [gatewayID, id, attemptVersion])
         return db.changesCount > 0
+    }
+
+    public func markCommandDropped(
+        id: String,
+        attemptVersion: Int,
+        lastError: String) async -> OpenClawChatOutboxUpdateResult
+    {
+        guard !self.isRetired else { return .unavailable }
+        let gatewayID = self.gatewayID
+        do {
+            let (updated, isProven) = try await self.decideAgainstCanonicalProof(commandID: id) { db, isProven in
+                guard !isProven else { return false }
+                try db.execute(
+                    sql: """
+                    UPDATE outbox_commands SET status = 'failed', retry_count = 0, last_error = ?
+                    WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
+                    """,
+                    arguments: [lastError, gatewayID, id, attemptVersion])
+                return db.changesCount > 0
+            }
+            return isProven ? .confirmed : updated ? .updated : .missing
+        } catch {
+            return .unavailable
+        }
     }
 
     public func confirmCommand(
@@ -1163,82 +1200,6 @@ extension OpenClawChatSQLiteTranscriptCache {
         } catch { return false }
     }
 
-    public func replaceDisplayOnlyLeafEntryID(
-        _ leafEntryID: String,
-        replacing invalidLeafEntryID: String,
-        expectedEpoch: Int,
-        for scope: OpenClawChatOutboxScope) async -> Bool
-    {
-        let leaf = leafEntryID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let invalid = invalidLeafEntryID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !self.isRetired, !leaf.isEmpty, !invalid.isEmpty, leaf != invalid else { return false }
-        let gatewayID = self.gatewayID
-        do {
-            return try await self.databases.stateQueue.write { db in
-                try db.execute(
-                    sql: """
-                    UPDATE outbox_branch_scopes
-                    SET last_active_leaf_id = ?,
-                        branch_state_revision = branch_state_revision + 1
-                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-                      AND branch_epoch = ? AND switch_pending_since IS NULL
-                      AND needs_reconciliation = 0
-                      AND last_active_leaf_id = ?
-                    """,
-                    arguments: [
-                        leaf,
-                        gatewayID,
-                        scope.sessionKey,
-                        scope.agentID ?? "",
-                        expectedEpoch,
-                        invalid,
-                    ])
-                return db.changesCount > 0
-            }
-        } catch { return false }
-    }
-
-    public func holdCommandsForUnknownBranch(
-        in scope: OpenClawChatOutboxScope,
-        observed: OpenClawChatOutboxBranchState,
-        lastError: String) async -> Bool
-    {
-        guard !self.isRetired else { return false }
-        let gatewayID = self.gatewayID
-        do {
-            let changed = try await self.databases.stateQueue.write { db in
-                let state = try Self.readBranchState(db, gatewayID: gatewayID, scope: scope)
-                guard state.revision == observed.revision,
-                      state.lastActiveLeafEntryID == observed.lastActiveLeafEntryID
-                else { throw DatabaseError(message: "stale branch state") }
-                guard state.switchPendingSince == nil else { return false }
-                try db.execute(
-                    sql: """
-                    UPDATE outbox_branch_scopes
-                    SET branch_epoch = branch_epoch + 1, branch_state_revision = branch_state_revision + 1
-                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-                      AND EXISTS (
-                          SELECT 1 FROM outbox_commands c
-                          WHERE c.gateway_id = outbox_branch_scopes.gateway_id
-                            AND c.session_key = outbox_branch_scopes.session_key
-                            AND c.agent_id = outbox_branch_scopes.agent_id
-                            AND c.branch_epoch = outbox_branch_scopes.branch_epoch)
-                    """,
-                    arguments: [gatewayID, scope.sessionKey, scope.agentID ?? ""])
-                guard db.changesCount > 0 else { return false }
-                try Self.parkQueuedCommands(db, gatewayID: gatewayID, scope: scope, lastError: lastError)
-                return true
-            }
-            if changed {
-                self.outboxChangeHub.yield(.invalidated(gatewayID: gatewayID, scope: scope))
-            }
-            return true
-        } catch {
-            cacheLogger.error("outbox unknown-branch hold failed: \(error.localizedDescription, privacy: .public)")
-            return false
-        }
-    }
-
     public func reconcileBranchScope(
         _ scope: OpenClawChatOutboxScope,
         previousState: OpenClawChatOutboxBranchState,
@@ -1314,7 +1275,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
+                        lastActiveLeafEntryID: defersToGateway
+                            ? (previousState.lastActiveLeafEntryID ?? state.lastActiveLeafEntryID) : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)
@@ -1672,28 +1634,6 @@ extension OpenClawChatSQLiteTranscriptCache {
             lastActiveLeafEntryID: activeLeafEntryID)
         try Self.parkPendingCommands(
             db, gatewayID: gatewayID, scope: scope, lastError: lastError, excludingEpoch: nextEpoch)
-    }
-
-    private nonisolated static func parkQueuedCommands(
-        _ db: Database,
-        gatewayID: String,
-        scope: OpenClawChatOutboxScope,
-        lastError: String) throws
-    {
-        try db.execute(
-            sql: """
-            UPDATE outbox_commands
-            SET status = 'failed', last_error = CASE WHEN last_error IN (?, ?) THEN ? ELSE ? END
-            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-              AND status = 'queued'
-            """,
-            arguments: [
-                self.outboxUnconfirmedError, self.outboxExplicitUnconfirmedRetry, self.outboxUnconfirmedError,
-                lastError,
-                gatewayID,
-                scope.sessionKey,
-                scope.agentID ?? "",
-            ])
     }
 
     private nonisolated static func parkPendingCommands(

@@ -60,7 +60,7 @@ public struct OpenClawChatOutboxScope: Hashable, Sendable {
 /// Persisted branch ownership captured before bootstrap can advance the transcript tip.
 public struct OpenClawChatOutboxBranchState: Equatable, Sendable {
     public let epoch: Int
-    public let lastActiveLeafEntryID: String?
+    public internal(set) var lastActiveLeafEntryID: String?
     public let hadPendingCommands: Bool
     var hasPendingSteer = false
     public let switchPendingSince: TimeInterval?
@@ -330,19 +330,6 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         _ leafEntryID: String,
         expectedEpoch: Int,
         for scope: OpenClawChatOutboxScope) async -> Bool
-    /// Replaces a stored leaf that the cached transcript shows is a display-only import.
-    func replaceDisplayOnlyLeafEntryID(
-        _ leafEntryID: String,
-        replacing invalidLeafEntryID: String,
-        expectedEpoch: Int,
-        for scope: OpenClawChatOutboxScope) async -> Bool
-    /// Holds saved work when its original branch cannot be established. Advances the branch epoch in the
-    /// same write, so an unconfirmed row can match its receipt but cannot be resent on another branch.
-    /// Returns false when the hold was not saved or `observed` is out of date.
-    func holdCommandsForUnknownBranch(
-        in scope: OpenClawChatOutboxScope,
-        observed: OpenClawChatOutboxBranchState,
-        lastError: String) async -> Bool
     /// Retry only if the failed row still matches the version shown to the user.
     /// The default fails closed so a store cannot bypass branch-change parking.
     func markCommandRetriedIfPresent(
@@ -365,6 +352,10 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     func confirmCommand(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
     /// The Gateway cancelled this exact input. Remove its local echo in every observing view.
     func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
+    func markCommandDropped(
+        id: String,
+        attemptVersion: Int,
+        lastError: String) async -> OpenClawChatOutboxUpdateResult
     /// Cross-view-model invalidation.
     func changes() -> AsyncStream<OpenClawChatOutboxChange>
 }
@@ -375,6 +366,14 @@ extension OpenClawChatCommandOutbox {
     }
 
     public func confirmCancellation(id _: String, attemptVersion _: Int) async -> OpenClawChatOutboxUpdateResult {
+        .unavailable
+    }
+
+    public func markCommandDropped(
+        id _: String,
+        attemptVersion _: Int,
+        lastError _: String) async -> OpenClawChatOutboxUpdateResult
+    {
         .unavailable
     }
 
@@ -474,23 +473,6 @@ extension OpenClawChatCommandOutbox {
         _: String,
         expectedEpoch _: Int,
         for _: OpenClawChatOutboxScope) async -> Bool
-    {
-        false
-    }
-
-    public func replaceDisplayOnlyLeafEntryID(
-        _: String,
-        replacing _: String,
-        expectedEpoch _: Int,
-        for _: OpenClawChatOutboxScope) async -> Bool
-    {
-        false
-    }
-
-    public func holdCommandsForUnknownBranch(
-        in _: OpenClawChatOutboxScope,
-        observed _: OpenClawChatOutboxBranchState,
-        lastError _: String) async -> Bool
     {
         false
     }

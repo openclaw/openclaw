@@ -65,6 +65,7 @@ import {
 } from "./doctor-startup-migration-refusal.js";
 
 export type ConfigPreflightSnapshotRead = {
+  configRepairSource?: ConfigFileSnapshot;
   databaseEngineSelection?: DatabaseEngineSelection;
   snapshot: ConfigFileSnapshot;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -149,6 +150,7 @@ async function readConfigPreflightSnapshot(
       async () => {
         if (params.includePluginMetadata && !params.skipPluginValidation) {
           let result = await readConfigFileSnapshotWithPluginMetadata(readOptions);
+          let configRepairSource: ConfigFileSnapshot | undefined;
           const automaticRepair =
             params.purpose === "startup" &&
             isStartupConfigStateRead() &&
@@ -239,6 +241,7 @@ async function readConfigPreflightSnapshot(
                   }
                 : undefined);
             if (projected) {
+              configRepairSource = captured.snapshot;
               const pluginMetadataSnapshot = withEngineStoreAdmission(() =>
                 completePluginMetadataSnapshot({
                   snapshot: loadPluginMetadataSnapshot({
@@ -286,6 +289,7 @@ async function readConfigPreflightSnapshot(
                     await (doctorIssuesModule ??= import("./doctor/shared/legacy-config-issues.js"))
                   ).addDoctorLegacyIssues(result.snapshot, pluginMetadataSnapshot)
                 : result.snapshot,
+            ...(configRepairSource ? { configRepairSource } : {}),
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
           };
         }
@@ -500,6 +504,7 @@ export async function readAdmittedConfigSnapshot(params: {
                     mode: admitted.snapshot.config.gateway?.mode,
                   }).length === 0,
                 deferGatewayRunRecoveryCleanup,
+                "configRepairSource" in admitted ? admitted.configRepairSource : undefined,
               ),
             );
             if (upgrade?.status === "upgraded") {

@@ -45,10 +45,12 @@ public struct OpenClawChatSessionObserverDigest: Codable, Sendable, Hashable {
 public struct OpenClawChatThinkingLevelOption: Codable, Identifiable, Sendable, Hashable {
     public let id: String
     public let label: String
+    public let fallback: Bool?
 
-    public init(id: String, label: String) {
+    public init(id: String, label: String, fallback: Bool? = nil) {
         self.id = id
         self.label = label
+        self.fallback = fallback
     }
 }
 
@@ -696,9 +698,14 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
-    var activeLeafEntryId: String?
+    private(set) var activeLeafEntryId: String?
     var lastRunId: String?
+    var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
+    var awaitsPromisedResult: Bool {
+        self.yieldWaitReasons?.contains { $0 != "message" } == true
+    }
+
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?
@@ -718,6 +725,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var systemSent: Bool?
     public var abortedLastRun: Bool?
     public var thinkingLevel: String?
+    public var effectiveThinkingLevel: String?
     public var reasoningLevel: String?
     public var verboseLevel: String?
     public var fastMode: OpenClawChatFastMode?
@@ -854,7 +862,6 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
         self.lastRunError = lastRunError
         self.hasActiveRun = hasActiveRun
         self.activeRunIds = activeRunIds
-        self.activeLeafEntryId = nil
         self.hasActiveSubagentRun = hasActiveSubagentRun
         self.subagentRunState = subagentRunState
         self.swarmGroupId = swarmGroupId
@@ -991,6 +998,11 @@ public enum OpenClawChatChildSessionPager {
 }
 
 public struct OpenClawChatSessionsListResponse: Codable, Sendable {
+    public struct RowsDelta: Codable, Sendable {
+        public let baseRevision: String
+        public let order: [Int]
+    }
+
     public let ts: Double?
     public let activityExpiresAt: Double?
     public let path: String?
@@ -1008,6 +1020,9 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
     public let involvingProfileId: String?
     public var defaults: OpenClawChatSessionsDefaults?
     public var sessions: [OpenClawChatSessionEntry]
+    public private(set) var rowsRevision: String?
+    public private(set) var rowsUnchanged: Bool?
+    public private(set) var rowsDelta: RowsDelta?
 
     public init(
         ts: Double?,
@@ -1050,6 +1065,7 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case ts, activityExpiresAt, path, count, totalCount, offset, nextOffset, hasMore, defaults, sessions
         case owners, ownerSessionCounts, people, peopleIncomplete, peopleSessionCount, involvingProfileId
+        case rowsRevision, rowsUnchanged, rowsDelta
     }
 
     public init(from decoder: Decoder) throws {
@@ -1072,5 +1088,25 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
             involvingProfileId: container.decodeIfPresent(String.self, forKey: .involvingProfileId),
             defaults: container.decodeIfPresent(OpenClawChatSessionsDefaults.self, forKey: .defaults),
             sessions: ChatSessionSharedFacts.decodeRows(from: decoder))
+        self.rowsRevision = try container.decodeIfPresent(String.self, forKey: .rowsRevision)
+        self.rowsUnchanged = try container.decodeIfPresent(Bool.self, forKey: .rowsUnchanged)
+        self.rowsDelta = try container.decodeIfPresent(RowsDelta.self, forKey: .rowsDelta)
+    }
+
+    /// Fills in the rows a conditional answer left out. Returns nil when the answer builds on other rows than `base`.
+    public func applied(to base: Self?) -> Self? {
+        var page = self
+        if self.rowsUnchanged == true {
+            guard let base, base.rowsRevision == self.rowsRevision else { return nil }
+            page.sessions = base.sessions
+        } else if let delta = self.rowsDelta {
+            guard let base, base.rowsRevision == delta.baseRevision else { return nil }
+            let rows = base.sessions + self.sessions
+            guard delta.order.allSatisfy(rows.indices.contains) else { return nil }
+            page.sessions = delta.order.map { rows[$0] }
+        }
+        page.rowsUnchanged = nil
+        page.rowsDelta = nil
+        return page
     }
 }

@@ -319,15 +319,10 @@ async function connect(action) {
     }
     const snapshot = await invoke("bootstrap");
     if (snapshot.phase === "missingCli" || snapshot.phase === "unconfigured") {
-      firstRunPhase = snapshot.phase;
       if (firstRunBuild?.releaseBuild === false && !bundledRuntimeLabel()) {
         elements.channel.value = "dev";
       }
-      if (snapshot.setupError) {
-        renderConnectionChoices(snapshot.setupError);
-      } else {
-        renderWelcome();
-      }
+      if (!showPendingSetup(snapshot)) renderWelcome();
     } else if (snapshot.phase === "remoteError") {
       renderRemoteRetry(snapshot.detail);
     }
@@ -421,6 +416,14 @@ function syncRemoteAuthentication() {
   elements.remotePassword.disabled = !password;
 }
 
+function showPendingSetup(snapshot) {
+  firstRunPhase = snapshot.phase;
+  if (!snapshot.setupError) return false;
+  show(elements.logWrap, false);
+  renderConnectionChoices(snapshot.setupError);
+  return true;
+}
+
 async function continueLocalSetup() {
   if (firstRunPhase === "unconfigured") {
     render({
@@ -433,7 +436,7 @@ async function continueLocalSetup() {
       title: "Preparing your companion",
     });
     try {
-      await invoke("bootstrap", { explicitLocal: true });
+      showPendingSetup(await invoke("bootstrap", { explicitLocal: true }));
     } catch (error) {
       renderRetry(friendlyError(error));
     }
@@ -628,7 +631,10 @@ async function install() {
     title: "Preparing your companion",
   });
   try {
-    await invoke("install_cli", { channel: bundledRuntimeLabel() ? "stable" : elements.channel.value });
+    const snapshot = await invoke("install_cli", {
+      channel: bundledRuntimeLabel() ? "stable" : elements.channel.value,
+    });
+    if (showPendingSetup(snapshot)) return;
     elements.logStatus.textContent = "COMPLETE";
   } catch (error) {
     const message = friendlyError(error);

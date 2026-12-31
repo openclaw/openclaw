@@ -88,6 +88,11 @@ extension OpenClawChatViewModel {
         if reconciled.changed { self.narration = narration }
         guard self.messages != reconciled.messages || reconciled.changed else { return }
         self.retireStreamingSource(for: reconciled.messages)
+        if let cut = reconciled.messages.last(where: \.isTruncated),
+           let shown = self.messages.last(where: { $0.id == cut.id }), !shown.isTruncated
+        {
+            self.shownReply = shown
+        }
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
         #if os(iOS)
@@ -108,7 +113,21 @@ extension OpenClawChatViewModel {
         {
             guard self.streamingRetiredFinalIDs.insert(message.id).inserted else { continue }
             self.streamingRetiredSource = (message.id, raw, self.displayedStreamingAssistantTextUntracked)
+            self.shownReply = OpenClawChatMessage(
+                id: message.id, role: "assistant", content: [.init(type: "text", text: raw)], timestamp: nil)
         }
+    }
+
+    func refreshShownReply(with final: OpenClawChatMessage, runID: String?) {
+        guard let id = self.shownReply?.id, !final.isTruncated, final.inlinePreview().content == final.content,
+              let row = self.messages.first(where: { $0.id == id }),
+              row.workRunID == nil || row.workRunID == runID else { return }
+        self.shownReply = final
+        self.shownReply?.id = id
+    }
+
+    func shownReply(for message: OpenClawChatMessage) -> OpenClawChatMessage? {
+        self.shownReply?.id == message.id ? self.shownReply : nil
     }
 
     /// A structural read must not subscribe the whole transcript to every new word.
@@ -192,33 +211,27 @@ extension OpenClawChatViewModel {
 
     func persistTranscriptToCache(
         session: SessionSnapshot,
+        activeEntryID: String?,
         messages: [OpenClawChatMessage],
-        canonicalMessageIdempotencyKeys: Set<String>,
-        historyActiveLeafEntryID: String? = nil)
+        canonicalMessageIdempotencyKeys: Set<String>)
     {
         let transcriptCache = self.transcriptCache
         let outbox = self.outbox
         let scope = outbox == nil ? nil : self.outboxBranchScope(for: session)
-        let tip: String? = if scope == nil {
-            nil
-        } else {
-            ChatPayloadDecoding.trimmedNonEmptyString(historyActiveLeafEntryID)
-                ?? Self.transcriptLeafEntryID(in: messages)
-        }
+        let tip = scope == nil ? nil : ChatPayloadDecoding.trimmedNonEmptyString(activeEntryID)
+            ?? Self.transcriptLeafEntryID(in: messages)
         guard transcriptCache != nil || tip != nil else { return }
+        let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {
+            Task { await outbox.branchState(for: scope) }
+        } else {
+            nil
+        }
         // Chain writes so an older snapshot can never land after a newer one;
         // detached tasks alone give no ordering guarantee across awaits.
         let confirmedOlderIDs = self.olderHistoryMessageIDs.subtracting(self.provisionalOlderHistoryIDs)
         let previous = pendingCacheWriteTask
-        pendingCacheWriteTask = Task.detached { [weak self] in
+        pendingCacheWriteTask = Task.detached {
             await previous?.value
-            let recovered: OpenClawChatOutboxBranchState? = if let outbox, let scope, transcriptCache != nil {
-                await self?.outboxBranchState(for: scope, in: outbox)
-            } else if let outbox, let scope, tip != nil {
-                await outbox.branchState(for: scope)
-            } else {
-                nil
-            }
             if let transcriptCache {
                 let redacted = messages.contains { $0.privateCommandRedactedContent != nil }
                     ? messages.map(\.retiringPrivateCommandDisplay) : messages
@@ -243,30 +256,44 @@ extension OpenClawChatViewModel {
             if let outbox,
                let scope,
                let tip,
-               let expectedEpoch = recovered?.epoch
+               let branchStateTask,
+               let expectedEpoch = await branchStateTask.value?.epoch
             {
-                guard await outbox.updateLastActiveLeafEntryID(
+                _ = await outbox.updateLastActiveLeafEntryID(
                     tip,
                     expectedEpoch: expectedEpoch,
                     for: scope)
-                else { return }
-                await self?.recordVerifiedOutboxLeaf(tip, for: scope)
             }
         }
     }
 
-    static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
-        for message in messages.reversed() {
-            if self.isDisplayOnlyImportedRow(message) { continue }
-            if let entryID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) {
-                return entryID
-            }
-        }
-        return nil
+    static func transcriptLeafEntryID(in messages: some BidirectionalCollection<OpenClawChatMessage>) -> String? {
+        messages.reversed().lazy.compactMap(\.branchEntryID).first
     }
 
-    static func isDisplayOnlyImportedRow(_ message: OpenClawChatMessage) -> Bool {
-        message.sourceMetadata?.importedFrom != nil && message.sourceMetadata?.transcriptPosition == nil
+    func saveFetchedSessions(
+        _ sessions: [OpenClawChatSessionEntry],
+        isWholeRoster: Bool,
+        isCutOff: Bool,
+        session: SessionSnapshot) async
+    {
+        guard isWholeRoster else { return }
+        #if os(iOS)
+        if isCutOff, let transcriptCache {
+            await self.pendingCacheWriteTask?.value
+            var saved = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+            if saved.isEmpty {
+                self.persistSessionsToCache(sessions, agentID: session.deliveryAgentID)
+                await self.pendingCacheWriteTask?.value
+                saved = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+            }
+            if !saved.isEmpty {
+                await self.fetchSessions(limit: Self.sessionListFetchLimit, sessionSnapshot: session)
+            }
+            return
+        }
+        #endif
+        self.persistSessionsToCache(sessions, agentID: session.deliveryAgentID)
     }
 
     func persistSessionsToCache(_ sessions: [OpenClawChatSessionEntry], agentID: String?) {

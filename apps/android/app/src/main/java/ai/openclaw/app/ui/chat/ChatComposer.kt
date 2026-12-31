@@ -44,6 +44,9 @@ internal class ChatComposerTextDraftStore(
   private val onSnapshotChanged: (ArrayList<String>) -> Unit = {},
 ) {
   private val drafts = mutableStateListOf<Pair<ChatComposerOwner, String>>()
+  private var initialShareOwner: ChatComposerOwner? = null
+  private var initialShareCommandId: String? = null
+  private var saveInitialShare: (ArrayList<String>?) -> Unit = {}
 
   // Only in-flight rewind/fork requests retain a guard.
   private val restoreGuards = WeakHashMap<ChatDraftTextGuard, ChatComposerOwner>()
@@ -65,9 +68,27 @@ internal class ChatComposerTextDraftStore(
 
   fun takeRestoreOwner(guard: ChatDraftTextGuard): ChatComposerOwner? = synchronized(restoreGuards) { restoreGuards.remove(guard)?.takeIf { this[it] == guard.text } }
 
+  fun restoreInitialShareText(
+    checkpoint: List<String>?,
+    save: (ArrayList<String>?) -> Unit,
+  ) {
+    saveInitialShare = save
+    initialShareCommandId = checkpoint?.singleOrNull()
+    initialShareOwner = checkpoint?.let(::chatComposerOwnerFromCheckpointValues)
+  }
+
+  fun acknowledgeInitialShareText(owner: ChatComposerOwner) {
+    initialShareOwner = owner
+    publishSnapshot()
+  }
+
   private fun publishSnapshot() {
     synchronized(restoreGuards) { restoreGuards.entries.removeAll { (guard, owner) -> this[owner] != guard.text } }
-    onSnapshotChanged(snapshot())
+    val shared = initialShareOwner ?: return onSnapshotChanged(snapshot())
+    var omitted = false
+    onSnapshotChanged(snapshot { if (it == shared) omitted = true })
+    if (draftText(shared) == null) initialShareOwner = null
+    saveInitialShare(if (omitted) null else ArrayList(initialShareOwner?.toCheckpointValues().orEmpty()))
   }
 
   private fun draftText(owner: ChatComposerOwner): String? = drafts.firstOrNull { it.first == owner }?.second
@@ -95,6 +116,7 @@ internal class ChatComposerTextDraftStore(
     to: ChatComposerOwner,
   ) {
     if (from == to) return
+    if (initialShareOwner == from) initialShareOwner = to
     synchronized(restoreGuards) { restoreGuards.replaceAll { _, owner -> if (owner == from) to else owner } }
     val draft = draftText(from)
     drafts.removeAll { it.first == from }
@@ -141,6 +163,11 @@ internal class ChatComposerTextDraftStore(
     if (checkpointChars > CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS) return false
     pendingSends[commandId] = pending
     if (draftText(owner) == inputSnapshot) {
+      if (initialShareOwner == owner) {
+        initialShareOwner = null
+        initialShareCommandId = commandId
+        saveInitialShare(arrayListOf(commandId))
+      }
       drafts.removeAll { it.first == owner }
     }
     publishSnapshot()
@@ -153,6 +180,10 @@ internal class ChatComposerTextDraftStore(
     admitted: Boolean,
   ): PendingChatComposerSend? {
     val pending = pendingSends.remove(commandId) ?: return null
+    if (initialShareCommandId == commandId) {
+      initialShareCommandId = null
+      if (admitted) saveInitialShare(arrayListOf()) else initialShareOwner = pending.owner
+    }
     val current = draftText(pending.owner)
     if (!admitted) {
       val restored = mergeChatComposerDraftText(pending.inputSnapshot, current)
@@ -178,7 +209,7 @@ internal class ChatComposerTextDraftStore(
     publishSnapshot()
   }
 
-  internal fun snapshot(): ArrayList<String> {
+  internal fun snapshot(onOmitted: (ChatComposerOwner) -> Unit = {}): ArrayList<String> {
     var remainingChars = CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS
     val records = mutableListOf<List<String>>()
     // Pending ids are the crash-consistency boundary. Always checkpoint the marker; keep its
@@ -200,7 +231,10 @@ internal class ChatComposerTextDraftStore(
     for ((owner, text) in drafts.asReversed()) {
       val entry = listOf(CHAT_COMPOSER_DRAFT_RECORD) + owner.toCheckpointValues() + listOf("", text)
       val entryChars = entry.sumOf(String::length)
-      if (entryChars > remainingChars) continue
+      if (entryChars > remainingChars) {
+        onOmitted(owner)
+        continue
+      }
       retainedNewestFirst += entry
       remainingChars -= entryChars
     }

@@ -73,6 +73,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowPendingIntent
 import org.robolectric.shadows.ShadowTextToSpeech
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1116,6 +1117,36 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun freshOfflineNotificationRepliesKeepTheirRecoveryActions() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.sendErrorCode = "gateway_changed"
+      val manager = flow.replyToNotification("Meet at five")
+      val first = manager.activeNotifications.single()
+      flow.replyFromNotification(first.notification, "Bring the tickets")
+      assertEquals(2, manager.activeNotifications.size)
+      val second = manager.activeNotifications.single { it.tag != first.tag }
+      flow.replyFromNotification(manager.activeNotifications.single { it.tag == first.tag }.notification, "I will bring snacks")
+      assertEquals(3, manager.activeNotifications.size)
+      assertEquals(3, flow.sentRunIds.distinct().size)
+      val third = manager.activeNotifications.single { it.tag != first.tag && it.tag != second.tag }
+
+      flow.sendFails = false
+      for ((tag, text) in listOf(first.tag to "Meet at five", second.tag to "Bring the tickets", third.tag to "I will bring snacks")) {
+        flow.openReply(manager.activeNotifications.single { it.tag == tag }.notification)
+        val draft = checkNotNull(flow.vm.drafts.value[target])
+        assertEquals(text, draft.text)
+        assertTrue(flow.vm.sendReply(target, draft.text, draft))
+        flow.finishReply()
+        flow.emit("final")
+      }
+      assertTrue(manager.activeNotifications.isEmpty())
+      assertEquals(listOf("Meet at five", "Bring the tickets", "I will bring snacks", "Meet at five", "Bring the tickets", "I will bring snacks"), flow.sentMessages)
+    }
+
+  @Test
   fun offlineNotificationKeepsBothTextsUntilTheyFitInOneDraft() =
     withFlow { flow ->
       flow.observeMainActivity(WearLaunchTarget.Chat)
@@ -1313,6 +1344,79 @@ class WearChatEventFlowTest {
       }
     }
   }
+
+  @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun anAcknowledgedMessageThatFailsStaysAvailableToResend() {
+    for (failureSeen in listOf("live", "history", "another chat", "beside a newer draft")) {
+      withFlow { flow ->
+        flow.observeApp()
+        val target = checkNotNull(flow.state.draftTarget)
+        val chat = checkNotNull(flow.state.selectedSession)
+        flow.submitFromApp("Check my list")
+        assertNotNull(flow.state.pendingReply)
+        assertNull("A running message is not a draft", flow.editableDraft())
+        when (failureSeen) {
+          "live" -> {
+            flow.emit("error")
+          }
+
+          "history" -> {
+            flow.historyMessages = """[{"role":"user","content":"Check my list","idempotencyKey":"${flow.runId}:user"}]"""
+            flow.dropTerminal("failedRunId")
+            flow.vm.refresh()
+            flow.idle()
+          }
+
+          "another chat" -> {
+            flow.vm.openSession(chat.copy(key = "agent:main:other"))
+            flow.idle()
+            flow.emit("error", sessionKey = chat.key)
+            flow.vm.openSession(chat)
+            flow.idle()
+          }
+
+          else -> {
+            flow.vm.editDraft(target, "Meet at five")
+            flow.emit("error")
+          }
+        }
+        flow.settleApp()
+        val restored = if (failureSeen == "beside a newer draft") "Meet at five\n\nCheck my list" else "Check my list"
+        assertEquals(
+          "Keep the failed message without retyping",
+          restored,
+          flow.vm.drafts.value[target]
+            ?.text,
+        )
+        flow.clickAppAction("Send")
+        flow.idle()
+        assertEquals(listOf("Check my list", restored), flow.sentMessages)
+        assertEquals("A confirmed failure must start a fresh attempt", 2, flow.sentRunIds.distinct().size)
+      }
+    }
+  }
+
+  @Test
+  fun anExactStopAfterReopeningKeepsTheStoppedMessageAway() =
+    withFlow { flow ->
+      val target = checkNotNull(flow.state.draftTarget)
+      val chat = checkNotNull(flow.state.selectedSession)
+      flow.send()
+      flow.vm.openSession(chat.copy(key = "agent:main:other"))
+      flow.idle()
+      flow.vm.openSession(chat)
+      flow.idle()
+      assertNull(flow.state.pendingReply)
+      flow.emit("delta", text = "Working")
+      flow.abortGate = CompletableDeferred()
+      flow.vm.abort()
+      flow.idle()
+      flow.emit("error")
+      flow.abortGate?.complete(Unit)
+      flow.idle()
+      assertNull("A message the wearer stopped must not come back", flow.vm.drafts.value[target])
+    }
 
   @Test
   fun aLateAcknowledgmentCannotDiscardTheDraftOfAFailedMessage() =
@@ -2305,6 +2409,36 @@ class WearChatEventFlowTest {
           flow.idle()
           assertEquals(original, flow.runId)
         }
+      }
+    }
+  }
+
+  @Test
+  fun aCopyThatNeverReachedThePhoneKeepsTheUnconfirmedOriginal() {
+    for (refusal in listOf(WearableStatusCodes.TARGET_NODE_NOT_CONNECTED, CommonStatusCodes.INTERNAL_ERROR)) {
+      withFlow { flow ->
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.sendFails = true
+        flow.send()
+        val original = flow.runId
+        flow.vm.editDraft(target, "Edited message")
+        flow.sendFails = false
+        flow.transportRefusal = refusal
+        val edited = checkNotNull(flow.vm.drafts.value[target])
+        flow.vm.sendReply(target, edited.text, edited)
+        flow.idle()
+
+        val kept = checkNotNull(flow.vm.drafts.value[target])
+        assertEquals("Edited message", kept.text)
+        val notSent = refusal == WearableStatusCodes.TARGET_NODE_NOT_CONNECTED
+        val retryKey = checkNotNull(kept.attempt).idempotencyKey
+        assertEquals("refusal=$refusal", notSent, retryKey == original)
+        val retryMessage = if (notSent) "Hello" else "Edited message"
+        val received = flow.sentRunIds.size
+        assertTrue(flow.vm.sendReply(target, retryMessage, kept))
+        flow.idle()
+        assertEquals("refusal=$refusal", listOf(retryKey), flow.sentRunIds.drop(received))
+        assertEquals("refusal=$refusal", listOf(retryMessage), flow.sentMessages.drop(received))
       }
     }
   }
@@ -4067,9 +4201,8 @@ class WearChatEventFlowTest {
       flow.observeMainActivity(WearLaunchTarget.Chat)
       flow.scrollAppTo(3)
       flow.clickAppAction("Type")
-      flow.changeReachablePhone(null)
+      flow.transportRefusal = CommonStatusCodes.INTERNAL_ERROR
       flow.completeInput(dictate = false, text = "Original")
-      flow.changeReachablePhone("phone-a")
       val original = checkNotNull((flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt)
       flow.clickAppAction("Edit as a new message", inDialog = true)
       val field = checkNotNull(flow.editableDraft(inDialog = true))
@@ -4428,16 +4561,21 @@ class WearChatEventFlowTest {
       )
 
       if (!phoneReachable) changeReachablePhone(null)
+      replyFromNotification(manager.activeNotifications.single().notification, text)
+      return manager
+    }
+
+    fun replyFromNotification(
+      card: Notification,
+      text: String,
+    ) {
       val input = Intent()
       RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
-      manager.activeNotifications
-        .single()
-        .notification.actions
-        .single()
+      card.actions
+        .single { !it.remoteInputs.isNullOrEmpty() }
         .actionIntent
         .send(app, 0, input)
       finishReply()
-      return manager
     }
 
     fun openReply(card: Notification) {
@@ -4956,6 +5094,8 @@ class WearChatEventFlowTest {
       clientField.set(app, previousClient)
       repositoryField.set(app, previousRepository)
       originalScale?.let { Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, it) }
+      app.getSystemService(NotificationManager::class.java).cancelAll()
+      ShadowPendingIntent.reset()
     }
   }
 }

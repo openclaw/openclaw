@@ -19,11 +19,17 @@ struct RootSidebarObscuredEnvironment: ViewModifier {
     let presentation: RootSidebarPresentation
     let isDrawerLayout: Bool
     let isRootCovered: Bool
+    @State private var cover = OpenClawChatCover()
 
     func body(content: Content) -> some View {
-        content.environment(
-            \.openClawChatIsObscured,
-            self.isRootCovered || (self.isDrawerLayout && self.presentation.isSettledPresented))
+        content
+            .environment(\.openClawChatCover, self.cover)
+            .onChange(
+                of: self.isRootCovered || (self.isDrawerLayout && self.presentation.isSettledPresented),
+                initial: true)
+            { _, isCovered in
+                self.cover.isCovered = isCovered
+            }
     }
 }
 
@@ -178,6 +184,11 @@ struct RootTabs: View {
         self.rootPresentation(
             self.rootLifecycle(
                 self.rootOverlays(self.sidebarSplitContent)))
+            .onChange(of: self.completionLaunchResult, initial: true) { _, result in
+                guard let result else { return }
+                if result != .ready { self.showSidebarDestination(.sessions) }
+                self.appModel.finishCompletionLaunch(result)
+            }
             .overlay(alignment: .topLeading) {
                 self.uiTestReadinessMarker
             }
@@ -199,6 +210,10 @@ struct RootTabs: View {
             }
             // Pages that can't reach the Gateway, sheets included, offer the same recovery as the chat.
             .environment(\.gatewayPageRecovery, self.gatewayPageRecovery)
+    }
+
+    private var completionLaunchResult: NodeAppModel.CompletionLaunchResult? {
+        self.appModel.completionLaunch.flatMap { self.appModel.completionLaunchResult(for: $0) }
     }
 
     private var chatOwnerTaskIdentity: ChatOwnerTaskIdentity {
@@ -295,10 +310,11 @@ struct RootTabs: View {
                     geometry.frame(in: .global).maxY
                 } action: { self.sidebarPresentation.contentBottom = $0 }
                 .overlay(alignment: .bottomTrailing) {
-                    if isDrawerLayout, let edge = self.verticalToolbarEdge {
+                    if let edge = self.verticalToolbarEdge {
                         RootSideRail(
                             presentation: self.sidebarPresentation,
                             selectedDestination: self.selectedSidebarDestination,
+                            isDrawerLayout: isDrawerLayout,
                             showsPages: self.isPageRootUncovered,
                             animation: self.sidebarAnimation,
                             selectDestination: self.selectSidebarDestination,
@@ -338,6 +354,10 @@ struct RootTabs: View {
                     await self.sidebarModel.observePendingChats(appModel: self.appModel)
                 }
                 .background {
+                    IOSRecentChats(app: self.appModel, drawer: self.sidebarModel)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     self.sessionObserverVisibilityTask
                         // Observation-only content must not cover native accessibility hit targets.
                             .frame(width: 0, height: 0)
@@ -413,7 +433,7 @@ struct RootTabs: View {
                 selectSession: self.selectSidebarSession,
                 openPagesEditor: self.openSidebarPagesEditor,
                 openSearch: { self.setSearchPresented(true) },
-                showsFooter: drawerSafeAreaInsets == nil || !self.hasVerticalToolbar,
+                showsFooter: !self.hasVerticalToolbar,
                 drawerFooterBottomInset: drawerSafeAreaInsets.map { $0.bottom + 8 } ?? 0)
         }
         .padding(.top, drawerSafeAreaInsets.map {
@@ -971,6 +991,11 @@ extension RootTabs {
             self.showSettings(path: path)
             return
         }
+        self.appModel.cancelCompletionLaunch()
+        self.showSidebarDestination(destination)
+    }
+
+    private func showSidebarDestination(_ destination: SidebarDestination) {
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
         if destination != .chat { self.artifactStage.close() }
@@ -980,7 +1005,7 @@ extension RootTabs {
 
     private func handleOpenChatRequest(_ requestID: Int) {
         guard self.appModel.consumeOpenChatRequest(requestID) else { return }
-        self.selectSidebarDestination(.chat)
+        self.showSidebarDestination(.chat)
     }
 
     private func handleLiveVoiceStartRequest() {
@@ -1070,8 +1095,6 @@ extension RootTabs {
         }
         withAnimation(self.sidebarAnimation) {
             self.sidebarPresentation.isPresented = isPresented
-        } completion: {
-            self.sidebarPresentation.isSettledPresented = self.sidebarPresentation.isPresented
         }
     }
 

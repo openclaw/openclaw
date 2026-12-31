@@ -40,6 +40,7 @@ type FileCommand =
       extraPaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[1];
       multimodal?: Parameters<MemoryWorkspaceFiles["listFiles"]>[2];
       excludePaths?: Parameters<MemoryWorkspaceFiles["listFiles"]>[4];
+      reportUnreadable?: boolean;
     }
   | {
       operation: "inspect";
@@ -152,14 +153,17 @@ export async function serveMemoryFiles(options: {
         break;
       case "list": {
         const skipped: string[] = [];
+        const unreadable: Array<{ path: string; code?: string }> = [];
         const files = await listMemoryFiles(
           workspace,
           request.extraPaths,
           request.multimodal,
           (p) => skipped.push(p),
           request.excludePaths,
+          undefined,
+          request.reportUnreadable ? (p, code) => unreadable.push({ path: p, code }) : undefined,
         );
-        result = { files, skipped };
+        result = { files, skipped, ...(unreadable.length ? { unreadable } : {}) };
         break;
       }
       case "inspect":

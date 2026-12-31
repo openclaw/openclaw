@@ -368,7 +368,7 @@ suite.define(() => {
       await expect
         .poll(() =>
           page.evaluate(() =>
-            Object.keys(sessionStorage).filter((key) =>
+            [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter((key) =>
               key.startsWith("openclaw.new-session.session-placement-recovery.v1:"),
             ),
           ),

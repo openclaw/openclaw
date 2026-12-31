@@ -480,56 +480,6 @@ struct ChatToolResultIngestionTests {
         #expect(await store.claimNextCommand()?.id == "queued-before-history-advances")
     }
 
-    @Test func `history imported CLI rows are not persisted as the transcript leaf`() async throws {
-        let (store, _, directory) = try makeOutboxStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let saved = try Self.raw(
-            #"{"role":"user","timestamp":1,"content":"Hi","__openclaw":{"id":"saved","seq":1,"transcriptPosition":{"source":"jJNgVfRJaYtAo6MyNGqDhLcXCa600t510fw1bFuL0Ic","rawSeq":1},"importedFrom":"claude-cli","externalId":"a41322dc-a11a-4735-a2fd-cc57e71270c0","cliSessionId":"c995fa86-3d3e-4bd2-a673-e9d3963e539d"}}"#)
-        let imported = try Self.raw(
-            #"{"role":"assistant","timestamp":2,"content":"Working","__openclaw":{"id":"cli-only","importedFrom":"claude-cli","cliSessionId":"c995fa86-3d3e-4bd2-a673-e9d3963e539d","externalId":"cli-only","runId":"E77FE48C-369F-4F98-8126-0B5BC98771DF"}}"#)
-        let rows = [saved, imported]
-        let decoded = await OpenClawChatViewModel.decodeMessages(rows)
-        let leaf = OpenClawChatViewModel.transcriptLeafEntryID(in: decoded)
-        #expect(leaf == "saved")
-        let vm = OpenClawChatViewModel(
-            sessionKey: "main", transport: ToolResultIngestionTransport(), transcriptCache: store, outbox: store)
-        defer { vm.detachTransport() }
-        #expect(await vm.applyHistoryPayload(
-            .init(sessionKey: "main", sessionId: nil, messages: rows, thinkingLevel: nil),
-            for: vm.beginHistoryRequest(),
-            preservingOptimisticLocalMessages: false,
-            decodedMessages: decoded))
-        await vm.pendingCacheWriteTask?.value
-        let scope = try #require(vm.outboxBranchScope(for: vm.currentSessionSnapshot()))
-        let state = try #require(await store.branchState(for: scope))
-        #expect(state.lastActiveLeafEntryID == "saved")
-        #expect(vm.messages.map(\.transcriptMessageID) == ["saved", "cli-only"])
-    }
-
-    @Test func `live history records the Gateway leaf when the page is only a CLI import`() async throws {
-        let (store, _, directory) = try makeOutboxStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
-        {"sessionKey":"main","messages":[
-          {"role":"assistant","timestamp":2,"content":"Working","__openclaw":{"id":"cli-only","importedFrom":"claude-cli","cliSessionId":"c995fa86-3d3e-4bd2-a673-e9d3963e539d","externalId":"cli-only","runId":"E77FE48C-369F-4F98-8126-0B5BC98771DF"}}
-        ],"sessionInfo":{"key":"main","agentId":"main","activeLeafEntryId":"saved"}}
-        """#.utf8))
-        let decoded = await OpenClawChatViewModel.decodeMessages(payload.messages ?? [])
-        let vm = OpenClawChatViewModel(
-            sessionKey: "main", transport: ToolResultIngestionTransport(), transcriptCache: store, outbox: store)
-        defer { vm.detachTransport() }
-        #expect(await vm.applyHistoryPayload(
-            payload,
-            for: vm.beginHistoryRequest(),
-            preservingOptimisticLocalMessages: false,
-            decodedMessages: decoded))
-        await vm.pendingCacheWriteTask?.value
-        let scope = try #require(vm.outboxBranchScope(for: vm.currentSessionSnapshot()))
-        let stored = try #require(await store.branchState(for: scope)).lastActiveLeafEntryID
-        #expect(stored == "saved")
-        #expect(vm.messages.map(\.transcriptMessageID) == ["cli-only"])
-    }
-
     private static func branch(leaf: String) -> OpenClawChatSessionBranch {
         .init(leafEntryId: leaf, headline: "Current path", messageCount: 3, updatedAt: nil, active: true)
     }

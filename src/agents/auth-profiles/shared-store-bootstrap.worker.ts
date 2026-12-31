@@ -76,7 +76,6 @@ export function bootstrapSharedAuthStoreInWorker(
         );
         const relocated =
           ownership.location === "legacy-main" &&
-          emptySource &&
           !hasPendingSharedAuthCleanupInDatabase(db, input.sourcePath);
         const result: AuthProfileBootstrapResult = {
           ownership: relocated ? { location: "state-db" } : ownership,

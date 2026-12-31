@@ -263,6 +263,20 @@ describe("AgentSession small-context compaction", () => {
   it.each([
     { source: "recovery request", requestWindow: 8_000, limits: {}, servingWindow: 8_000 },
     {
+      source: "seed budget without a known model window",
+      requestWindow: 8_000,
+      replacementOnly: true as const,
+      limits: { contextWindow: 0 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "active endpoint during seed compaction",
+      requestWindow: 128_000,
+      replacementOnly: true as const,
+      limits: { servingContextLimit },
+      servingWindow: 8_000,
+    },
+    {
       source: "fallback model",
       requestWindow: 128_000,
       limits: { contextWindow: 8_000 },
@@ -290,7 +304,7 @@ describe("AgentSession small-context compaction", () => {
     },
   ])(
     "fits checkpoint history to the active window with a limit from the $source",
-    async ({ requestWindow, limits, servingWindow }) => {
+    async ({ requestWindow, replacementOnly, limits, servingWindow }) => {
       const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024, ...limits };
       const settingsManager = smallSettings();
       const sessionManager = SessionManager.inMemory();
@@ -313,12 +327,15 @@ describe("AgentSession small-context compaction", () => {
       );
 
       await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
-        requestBudget: createCompactionRequestBudget({
-          contextWindow: requestWindow,
-          reserveTokens: 1_024,
-          systemPrompt: session.agent.state.systemPrompt,
-          tools: session.agent.state.tools,
-        }),
+        requestBudget: {
+          ...createCompactionRequestBudget({
+            contextWindow: requestWindow,
+            reserveTokens: 1_024,
+            systemPrompt: session.agent.state.systemPrompt,
+            tools: session.agent.state.tools,
+          }),
+          replacementOnly,
+        },
       });
 
       expect(
@@ -414,14 +431,15 @@ describe("AgentSession small-context compaction", () => {
 
     expect(requests).toHaveLength(2);
     expect(requests[0]).toContain("Ask 0. detail");
-    expect(requests[1]?.includes("Ask 0. detail")).toBe(!overflow);
+    expect(requests[1]).toContain("Ask 0. detail");
+    expect(requests[1]!.length < requests[0]!.length).toBe(overflow);
     expect(requests[1]).toContain(latest);
     expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
       1,
     );
   });
 
-  it("drops the oldest sent reasoning when a summary request is refused", async () => {
+  it("drops earlier reasoning when a summary request is refused", async () => {
     const model = { ...testModel, reasoning: true, contextWindow: 64_000, maxTokens: 1_024 };
     const sessionManager = SessionManager.inMemory();
     await sessionManager.appendMessageAsync(makeUserMessage("Count every shelf.", 1));
@@ -477,7 +495,7 @@ describe("AgentSession small-context compaction", () => {
     await session.compact();
 
     const eligible = ["sealed-2", "sealed-3", "sealed-4", "sealed-5", "sealed-6", "sealed-7"];
-    expect(sent).toEqual([eligible, eligible.slice(1)]);
+    expect(sent).toEqual([eligible, []]);
   });
 
   it("fits a manual checkpoint's quotes to the model window", async () => {

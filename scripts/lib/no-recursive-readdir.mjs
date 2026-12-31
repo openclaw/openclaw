@@ -1,3 +1,4 @@
+import { indexReferences, isWrapper, unwrap } from "./oxlint-expressions.mjs";
 const FS_MODULES = new Map([
   ["fs", "fs"],
   ["node:fs", "fs"],
@@ -7,14 +8,6 @@ const FS_MODULES = new Map([
   ["node:module", "module"],
   ["process", "process"],
   ["node:process", "process"],
-]);
-const WRAPPERS = new Set([
-  "ChainExpression",
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
 ]);
 const LOOPS = new Set([
   "ForStatement",
@@ -26,13 +19,6 @@ const LOOPS = new Set([
 const UNKNOWN = Symbol("unknown");
 const ABSENT = Symbol("absent");
 
-function unwrap(node) {
-  let current = node;
-  while (current && WRAPPERS.has(current.type)) {
-    current = current.expression;
-  }
-  return current;
-}
 function propertyName(node, computed = false) {
   if (!node) {
     return undefined;
@@ -203,7 +189,7 @@ export default {
           reference.from.variableScope === useScope &&
           reference.identifier.start >= use.start;
         let node = reference.identifier;
-        while (WRAPPERS.has(node.parent?.type)) {
+        while (isWrapper(node.parent)) {
           node = node.parent;
         }
         if (node.parent?.type === "MemberExpression" && node.parent.object === node) {
@@ -287,11 +273,7 @@ export default {
     }
     return {
       Program() {
-        for (const scope of context.sourceCode.scopeManager.scopes) {
-          for (const reference of scope.references) {
-            references.set(reference.identifier.start, reference.resolved);
-          }
-        }
+        indexReferences(context, references);
       },
       CallExpression(node) {
         if (kind(node.callee) !== "read") {
