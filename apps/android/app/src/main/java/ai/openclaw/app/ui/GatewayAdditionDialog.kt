@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -177,6 +178,12 @@ internal fun GatewayAdditionDialog(
         }
     }
 
+  fun chooseImage() {
+    step = GatewayAdditionStep.ReadingImage()
+    gallery.launch("image/*")
+  }
+  LaunchedEffect(request) { if (request.chooseImage) chooseImage() }
+
   fun stageManual() {
     if (!isCurrent()) return
     if (manualTokenLooksLikeSetupCode(token)) {
@@ -221,10 +228,7 @@ internal fun GatewayAdditionDialog(
               onCameraError = { if (isCurrent() && step == GatewayAdditionStep.Scan) step = GatewayAdditionStep.ScanError(nativeString("Could not start the camera.")) },
             )
             ClawSecondaryButton(text = nativeString("Enter setup code"), onClick = { step = GatewayAdditionStep.Code() }, modifier = Modifier.fillMaxWidth())
-            ClawSecondaryButton(text = nativeString("Choose from gallery"), onClick = {
-              step = GatewayAdditionStep.ReadingImage()
-              gallery.launch("image/*")
-            }, modifier = Modifier.fillMaxWidth())
+            ClawSecondaryButton(text = nativeString("Choose from gallery"), onClick = ::chooseImage, modifier = Modifier.fillMaxWidth())
             TextButton(onClick = { step = GatewayAdditionStep.Manual() }) { Text(nativeString("Set up manually")) }
           }
 
