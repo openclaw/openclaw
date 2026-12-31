@@ -35,6 +35,8 @@ const enSessionAutomation = {
     automationsUnchecked: "Couldn’t load this chat’s automations.",
     automationsTryAgain: "Try again",
     automationsPaused: "Automations paused.",
+    automationsNotUpdated:
+      "Some automations are off, but couldn’t be updated. Check them in Automations.",
     archiveAutomationSkipped:
       "Only an administrator can pause these automations. They may still run.",
     archiveAdminOnly:

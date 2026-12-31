@@ -671,6 +671,45 @@ function restoreFixture() {
 
 describe("confirmed automation outcomes", () => {
   it.each([
+    {
+      name: "off but not updated",
+      enabled: false,
+      failures: { enabled: 0, disabled: 1, unknown: 0 },
+      messages: ["Some automations are off, but couldn’t be updated. Check them in Automations."],
+    },
+    {
+      name: "still on",
+      enabled: true,
+      failures: { enabled: 1, disabled: 1, unknown: 0 },
+      messages: ["Still on: “Nightly check”. Scheduled runs continue."],
+    },
+    { name: "settled", enabled: false, failures: undefined, messages: [] },
+  ])("shows at most one archive notice when a job is $name", async (row) => {
+    const { request, scope } = createHarness();
+    const { key, sessionId } = sessionRow(0);
+    const job = Object.assign(createCronJob("check", "Nightly check", { enabled: row.enabled }), {
+      canManage: true,
+      lifetime: "temporary",
+    });
+    request.mockImplementation(async (method) => {
+      if (method === "sessions.describe") {
+        return { session: { archived: true, sessionId } };
+      }
+      assert(method === "cron.list");
+      return { jobs: [job], total: 1 };
+    });
+    vi.mocked(showToast).mockClear();
+    await reportArchivedAutomations(
+      scope,
+      [{ key, sessionId, hasAutomation: true }],
+      row.failures
+        ? { status: "failed", reason: "update", paused: 0, skipped: 0, failures: row.failures }
+        : { status: "completed", paused: 0, retired: 1 },
+    );
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual(row.messages);
+  });
+
+  it.each([
     { during: "cron.list", writes: [] },
     { during: "cron.get", writes: ["first"] },
   ])("stops pausing silently when someone else signs in during $during", async (row) => {

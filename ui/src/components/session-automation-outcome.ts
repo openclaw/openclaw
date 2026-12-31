@@ -129,6 +129,8 @@ export async function reportArchivedAutomations(
     showToast({ severity: "success", message: t("sessionsView.automationsPaused") });
   } else if (linked && !jobs.length && result?.reason === "requires-admin") {
     warnWithRetry(t("sessionsView.archiveAutomationSkipped"));
+  } else if (!chosen && !left.length && result?.reason === "update" && result.failures.disabled) {
+    warnWithRetry(t("sessionsView.automationsNotUpdated"));
   }
 }
 
