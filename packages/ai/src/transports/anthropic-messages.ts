@@ -73,7 +73,7 @@ import {
   pendingSearchUses,
   restorePausedSearchReplay,
   restoreSearchReplay,
-  searchReplayStart,
+  searchReplayWindow,
 } from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
@@ -288,12 +288,10 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
-  const searchStart = discardSearchReplay
-    ? transformed.length
-    : searchReplayStart(transformed, model, options);
+  const searchWindow = searchReplayWindow(transformed, model, options, discardSearchReplay);
   const pausedSearches = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
   if (supportsTools && !replayThinkingEnabled) {
-    for (let i = transformed.length - 1; i >= Math.max(0, searchStart); i--) {
+    for (let i = transformed.length - 1; i >= 0; i--) {
       const paused = restorePausedSearchReplay(transformed[i], model, options);
       if (!paused) {
         break;
@@ -369,8 +367,8 @@ export async function buildAnthropicRequest(
       const reasoningContent: string[] = [];
       let omittedThinking = false;
       const search =
-        i < searchStart
-          ? undefined
+        i < searchWindow.start
+          ? searchWindow.pending.get(i)
           : (pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options));
       for (const [index, block] of msg.content.entries()) {
         const before = search?.before.get(index);
@@ -591,7 +589,8 @@ export async function buildAnthropicRequest(
         end++;
       }
     }
-    let reusable = !preparedRequestSuffix.has(context) && canReuse(msg);
+    let reusable =
+      !preparedRequestSuffix.has(context) && !searchWindow.pending.has(i) && canReuse(msg);
     for (let j = i + 1; reusable && j < end; j++) {
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
@@ -605,7 +604,7 @@ export async function buildAnthropicRequest(
             model.wireModelId,
             options?.sessionId,
             options?.authProfileId,
-            i < searchStart,
+            i < searchWindow.start,
           ])
         : baseKey;
     let projections = reusable ? anthropicMessageProjections.get(msg) : undefined;

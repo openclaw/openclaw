@@ -6,6 +6,7 @@ import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
+  isAnthropicSearchReset,
   matchesContextOverflowMessage,
   projectProviderError,
   resolveFailedAssistantReplay,
@@ -61,6 +62,7 @@ import {
 } from "../../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
+import { omitCompactedSearchReplay } from "../../compaction-replay.js";
 import {
   extractObservedOverflowInputLimit,
   extractObservedOverflowTokenCount,
@@ -152,6 +154,8 @@ export type CheckpointReply = Pick<
   "content" | "stopReason" | "errorMessage" | "errorBody" | "errorCode" | "errorType"
 > & {
   api?: AssistantMessage["api"];
+  providerReplay?: AssistantMessage["providerReplay"];
+  timestamp?: number;
   requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
@@ -971,14 +975,24 @@ export function createColdCheckpointRequest(params: {
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
+  let discardSearchReplayThrough: unknown;
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
       const message = projectSessionContextMessage(selected);
-      return message && message.role !== "compactionSummary"
+      if (message?.role === "compactionSummary") {
+        discardSearchReplayThrough = asOptionalRecord(message.details)?.discardSearchReplayThrough;
+        return [];
+      }
+      return message
         ? [
             {
               id: selected.entry.id,
-              message: withoutImages(projectRecordedModelPrompt(message), selected.entry.id),
+              message: withoutImages(
+                projectRecordedModelPrompt(
+                  omitCompactedSearchReplay(message, discardSearchReplayThrough),
+                ),
+                selected.entry.id,
+              ),
             },
           ]
         : [];
@@ -1279,6 +1293,7 @@ export async function runCheckpointCompaction(params: {
     additional: params.additionalInstructions,
     budgetTokens,
   });
+  let discardSearchReplayThrough = preparation.previousSummaryDetails?.discardSearchReplayThrough;
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
     return {
       summary: renderCheckpointSummary({
@@ -1299,6 +1314,7 @@ export async function runCheckpointCompaction(params: {
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
         ...(source.historyDropped ? { historyDropped: true } : {}),
+        ...(discardSearchReplayThrough !== undefined ? { discardSearchReplayThrough } : {}),
       },
     };
   };
@@ -1321,6 +1337,9 @@ export async function runCheckpointCompaction(params: {
     }
     const request: CheckpointRequest = async (...args) => {
       const reply = await summarize(...args);
+      if (isAnthropicSearchReset(reply.providerReplay) && reply.timestamp !== undefined) {
+        discardSearchReplayThrough = reply.timestamp;
+      }
       const { usage } = reply;
       if (usage && isBilledUsage(usage)) {
         params.recordUsage?.(usage);

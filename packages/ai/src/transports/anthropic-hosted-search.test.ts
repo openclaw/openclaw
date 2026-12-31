@@ -54,6 +54,7 @@ const call = async (
   baseUrl = model.baseUrl,
   sessionId = "same",
   api: Model["api"] = model.api,
+  cachePrewarm?: true,
 ) => {
   const stream = await createAnthropicMessagesTransportStreamFn()(
     { ...model, baseUrl, api },
@@ -62,6 +63,7 @@ const call = async (
       {
         apiKey: "fixture",
         sessionId,
+        cachePrewarm,
         onPayload: (payload: unknown) =>
           Object.assign({}, payload, {
             tools: [{ type: "web_search_20250305", name: "web_search" }],
@@ -85,6 +87,9 @@ const reject =
   (message: string, status = 400) =>
   () =>
     Response.json({ type: "error", error: { type: "invalid_request_error", message } }, { status });
+const invalidResult = (index: number) =>
+  reject(`messages.1.content.${index}: Invalid \`encrypted_content\` in \`search_result\` block`);
+const invalid = invalidResult(1);
 function respond(blocks: Record<string, unknown>[]) {
   fixture.guardedFetchMock.mockResolvedValueOnce(
     createSseResponse([
@@ -137,6 +142,11 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
       result,
       { type: "text", text: "A fact.", citations: [citation] },
     ]);
+    fixture.guardedFetchMock.mockResolvedValueOnce(invalidResult(2)());
+    const before = fixture.guardedFetchMock.mock.calls.length;
+    const prewarm = await call(history, vi.fn(), model.baseUrl, "same", api, true);
+    expect(prewarm.message.stopReason).toBe("error");
+    expect(fixture.guardedFetchMock.mock.calls).toHaveLength(before + 1);
     for (const [baseUrl, session] of [
       ["https://other.test/v1", "same"],
       [model.baseUrl, "different"],
@@ -192,9 +202,6 @@ it("replays hosted search until rejected, then retains the answer and source lin
       expect(requests[0]?.payload).not.toHaveProperty("tools");
     }
   }
-  const invalid = reject(
-    "messages.1.content.1: Invalid `encrypted_content` in `search_result` block",
-  );
   const messages = [question, terminal, question];
   for (const profile of ["provider", "transport"] as const) {
     const follow = {
@@ -382,6 +389,16 @@ it.each(["provider", "transport"] as const)(
         role: "assistant",
         content: [use, result, unfinished, { type: "text", text: "Searching." }],
       },
+    ]);
+    const resumed = await captureAnthropicExchange(profile, {
+      cacheRetention: "none",
+      onPayloadPatch,
+      context: { messages: history },
+      leadingResponses: [invalid],
+    });
+    expect(resumed.requests[1]?.payload.messages).toEqual([
+      { role: "user", content: question.content },
+      { role: "assistant", content: [unfinished, { type: "text", text: "Searching." }] },
     ]);
     const ordinary = await captureAnthropicExchange(profile, {
       cacheRetention: "none",

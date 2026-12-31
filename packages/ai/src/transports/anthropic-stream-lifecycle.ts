@@ -208,7 +208,7 @@ export async function runAnthropicStreamLifecycle(params: {
         };
       } catch (error) {
         const rejected = readRejectedSearchResult(error);
-        if (rejected && !discardSearchReplay && !prepared.options?.signal?.aborted) {
+        if (rejected && !prewarm && !discardSearchReplay && !prepared.options?.signal?.aborted) {
           const message = wireBody.messages[rejected.message];
           const block = Array.isArray(message?.content)
             ? message.content[rejected.block]

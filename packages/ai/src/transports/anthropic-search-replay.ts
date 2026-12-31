@@ -29,6 +29,9 @@ type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationPa
 type Entry = { index: number; block: SearchBlock | CitedText };
 const replayType = "anthropic-web-search";
 const resetId = "discard-prior-search";
+export function isAnthropicSearchReset(state: ProviderReplayState | undefined): boolean {
+  return state?.type === replayType && state.id === resetId;
+}
 const errors = new Set<string>([
   "invalid_tool_input",
   "unavailable",
@@ -330,17 +333,53 @@ export function restoreSearchReplay(
   return { before, text };
 }
 
-export function searchReplayStart(
+export function searchReplayWindow(
   messages: Context["messages"],
   model: Model,
-  options?: ReplayOptions,
+  options: ReplayOptions | undefined,
+  discard: boolean,
 ) {
-  return messages.findLastIndex(
-    (msg) =>
-      msg.role === "assistant" &&
-      msg.providerReplay?.id === resetId &&
-      restoreSearchReplay(msg, model, options) !== undefined,
-  );
+  const start = discard
+    ? messages.length
+    : messages.findLastIndex(
+        (msg) =>
+          msg.role === "assistant" &&
+          isAnthropicSearchReset(msg.providerReplay) &&
+          restoreSearchReplay(msg, model, options) !== undefined,
+      );
+  const pending = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
+  const completed = new Set<string>();
+  for (let i = start - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role === "user") {
+      break;
+    }
+    if (msg?.role !== "assistant") {
+      continue;
+    }
+    const replay = restoreSearchReplay(msg, model, options);
+    if (!replay) {
+      continue;
+    }
+    replay.text.clear();
+    for (const group of replay.before.values()) {
+      for (const block of group) {
+        if (block.type === "web_search_tool_result") {
+          completed.add(block.tool_use_id);
+        }
+      }
+    }
+    for (const [index, group] of replay.before) {
+      const uses = group.filter(
+        (block) => block.type === "server_tool_use" && !completed.has(block.id),
+      );
+      replay.before.set(index, uses);
+      if (uses.length) {
+        pending.set(i, replay);
+      }
+    }
+  }
+  return { start, pending };
 }
 
 export function restorePausedSearchReplay(

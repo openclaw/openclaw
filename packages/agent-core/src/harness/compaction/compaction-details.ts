@@ -9,6 +9,7 @@ export interface CompactionDetails {
   qualityDegraded?: true;
   summaryRefused?: true;
   historyDropped?: true;
+  discardSearchReplayThrough?: number;
 }
 
 export function parseCompactionDetails(value: unknown): CompactionDetails | undefined {
@@ -28,5 +29,9 @@ export function parseCompactionDetails(value: unknown): CompactionDetails | unde
     ...(details.qualityDegraded === true ? { qualityDegraded: true as const } : {}),
     ...(details.summaryRefused === true ? { summaryRefused: true as const } : {}),
     ...(details.historyDropped === true ? { historyDropped: true as const } : {}),
+    ...(typeof details.discardSearchReplayThrough === "number" &&
+    Number.isSafeInteger(details.discardSearchReplayThrough)
+      ? { discardSearchReplayThrough: details.discardSearchReplayThrough }
+      : {}),
   };
 }
