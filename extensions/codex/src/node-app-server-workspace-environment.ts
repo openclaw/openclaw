@@ -11,7 +11,6 @@ type WorkspaceLease = Awaited<
   ReturnType<NonNullable<CommandContext["acquireManagedWorkspaceAsync"]>>
 >;
 
-/** The app-server selects this worker-local carrier; only typed file/process effects wait. */
 export async function createCodexNodeWorkspaceEnvironment(params: {
   workspace: WorkspaceLease & {
     repositoryReadiness?: { wait(signal: AbortSignal): Promise<void>; assertCurrent(): void };
@@ -29,7 +28,6 @@ export async function createCodexNodeWorkspaceEnvironment(params: {
     host: "127.0.0.1",
     port: 0,
     maxPayload: 64 * 1024 * 1024,
-    // Refused peers must not receive the authenticated-size WebSocket receiver.
     verifyClient: ({ req }: { req: IncomingMessage }) => !isUnavailable(req),
   });
   try {
@@ -148,7 +146,6 @@ export async function createCodexNodeWorkspaceEnvironment(params: {
       try {
         return await operation;
       } catch (error) {
-        // A process stop can fail after the socket closes; retry only the unsettled owners.
         if (closing === operation) {
           closing = undefined;
         }

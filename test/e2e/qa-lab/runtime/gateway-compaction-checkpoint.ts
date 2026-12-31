@@ -24,6 +24,13 @@ import {
   type CompactionProofCase,
 } from "./gateway-compaction-provider.fixture.js";
 import {
+  createCompactionEnvironment,
+  loadCompactionRuntime,
+  requireCompactionEnvironment,
+  resolveCompactionPaths,
+  type CompactionRuntime as Runtime,
+} from "./gateway-compaction-runtime.fixture.js";
+import {
   adoptCompactionSessionIdentity,
   snapshotCompactionSession,
 } from "./gateway-compaction-state.fixture.js";
@@ -33,62 +40,8 @@ const SMALL_MODEL_REF = `mock-openai/${SMALL_MODEL_ID}`;
 const LARGE_MODEL_REF = `anthropic/${LARGE_MODEL_ID}`;
 const SMALL_WINDOW = 200_000;
 const TURN_TIMEOUT_MS = 180_000;
-/** ~25k estimated tokens per reply: a 200k window crosses its threshold every few turns. */
 const GROWTH_FILL_CHARS = 100_000;
 
-async function requireOwnedEnvironment() {
-  const tmp = process.env.TMPDIR;
-  assert.ok(tmp && path.isAbsolute(tmp), "Outer launcher must own TMPDIR before imports");
-  const root = await fs.realpath(tmp);
-  for (const name of [
-    "HOME",
-    "OPENCLAW_HOME",
-    "OPENCLAW_STATE_DIR",
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_OAUTH_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-  ]) {
-    const value = process.env[name];
-    assert.ok(value && path.isAbsolute(value), `Outer launcher must set ${name} before imports`);
-    const relative = path.relative(root, value);
-    assert.ok(
-      relative && !relative.startsWith("..") && !path.isAbsolute(relative),
-      `${name} must be inside the owned TMPDIR`,
-    );
-  }
-  assert.equal(process.env.OPENCLAW_HOME, process.env.HOME);
-  return root;
-}
-
-// Deferred: OpenClaw modules may open state at import, so they load only after the
-// isolated child proves it owns every state path.
-async function loadRuntime() {
-  const [qa, sessions, store, transcript, guards, evidence, writer, hostStore] = await Promise.all([
-    import("../../../../extensions/qa-lab/api.js"),
-    import("openclaw/plugin-sdk/agent-sessions"),
-    import("openclaw/plugin-sdk/session-store-runtime"),
-    import("openclaw/plugin-sdk/session-transcript-runtime"),
-    import("openclaw/plugin-sdk/string-coerce-runtime"),
-    import("./script-evidence.js"),
-    import("../../../../src/agents/embedded-agent-runner/run/session-bootstrap.js"),
-    import("../../../../src/config/sessions/session-accessor.js"),
-  ]);
-  return {
-    qa,
-    sessions,
-    store,
-    transcript,
-    isRecord: guards.isRecord,
-    evidence,
-    claimAgentSessionWriter: writer.claimAgentSessionWriter,
-    loadSessionEntry: hostStore.loadSessionEntry,
-    resolveSessionTranscriptDatabasePath: hostStore.resolveSessionTranscriptDatabasePath,
-  };
-}
-
-type Runtime = Awaited<ReturnType<typeof loadRuntime>>;
 type Provider = Awaited<ReturnType<typeof startCheckpointProofProvider>>;
 type BusState = ReturnType<Runtime["qa"]["createQaBusState"]>;
 type Transport = ReturnType<Runtime["qa"]["createQaChannelTransport"]>;
@@ -100,7 +53,6 @@ type Turn = SentMessage & {
   requests: ProviderRequest[];
 };
 
-/** One QA Channel direct conversation: its own per-peer session and provider plan. */
 type Conversation = {
   caseId: string;
   sender: string;
@@ -146,7 +98,6 @@ async function resolveSession(harness: Harness, conversation: Conversation) {
 async function sendTurn(harness: Harness, conversation: Conversation, fillChars: number) {
   const n = conversation.sent.length + 1;
   const token = `ckpt-${conversation.caseId}-${n}`;
-  // Short enough that the instruction's 100-character index preview carries the token.
   const text = `${token} remember note ${n} exactly`;
   conversation.plan.currentToken = token;
   conversation.plan.fillChars = fillChars;
@@ -158,7 +109,6 @@ async function sendTurn(harness: Harness, conversation: Conversation, fillChars:
     text,
   });
   conversation.sent.push({ n, token, text });
-  // Rejects a runtime failure reply for this inbound.
   await harness.transport.waitForCompletedReply({
     inbound,
     gateway: harness.gateway,
@@ -233,7 +183,6 @@ function assertSummaryRequest(summary: ProviderRequest) {
   assert.equal(summary.serverCompaction, false, "Summary request carried server compaction");
 }
 
-/** Headings in order, the mock's whole checkpoint, and the exact user texts it indexed. */
 function assertCheckpointEntry(
   entry: string,
   summary: ProviderRequest,
@@ -260,7 +209,6 @@ function assertCheckpointEntry(
   return indexed.map((message) => message.n);
 }
 
-/** Sends growth turns until one makes a summary request; nothing may commit before it. */
 async function growUntilSummary(
   harness: Harness,
   conversation: Conversation,
@@ -341,7 +289,6 @@ async function mixedModels(harness: Harness, evidence: Record<string, unknown>) 
   const first = await sendTurn(harness, conversation, 1_000);
   assert.equal(ofKind(first, "agent")[0]?.model, SMALL_MODEL_ID);
   let onLarge = false;
-  // Alternate models: large-model turns grow history, small-model turns probe its threshold.
   const trigger = await growUntilSummary(harness, conversation, 0, 40, async () => {
     onLarge = !onLarge;
     await harness.gateway.call("sessions.patch", {
@@ -401,7 +348,6 @@ async function mixedModels(harness: Harness, evidence: Record<string, unknown>) 
 
 async function overflowRecovery(harness: Harness, evidence: Record<string, unknown>) {
   const conversation = openConversation(harness, "overflow");
-  // ~75k estimated tokens: compactable history well under the 170k threshold.
   for (let index = 0; index < 5; index += 1) {
     const turn = await sendTurn(harness, conversation, 60_000);
     assert.equal(ofKind(turn, "summary").length, 0, "Setup history crossed the threshold");
@@ -445,7 +391,6 @@ async function failedFirstSummary(
     "Warm failure was not followed by exactly one cold request",
   );
   summaries.forEach(assertSummaryRequest);
-  // A regeneration appends the rejection; the cold variant reuses the instruction unchanged.
   assert.equal(summaries[1]!.instruction, summaries[0]!.instruction);
   assert.ok(!summaries[1]!.instruction!.includes(CHECKPOINT_REGENERATION_MARKER));
   const agent = ofKind(turn, "agent");
@@ -462,6 +407,34 @@ async function failedFirstSummary(
     assert.equal(after.compactionCount, 0);
     assert.deepEqual(agent[0]!.carriedSentinels, []);
   }
+}
+
+async function rateLimitedSummaryFallback(harness: Harness, evidence: Record<string, unknown>) {
+  const conversation = openConversation(harness, "ratelimited");
+  conversation.plan.summaryReplies = ["rate-limited", "rate-limited", "valid"];
+  const turn = await growUntilSummary(harness, conversation, 0, 20);
+  evidence.requests = turn.requests;
+  const summaries = ofKind(turn, "summary");
+  assert.deepEqual(
+    summaries.map((request) => [request.model, request.outcome]),
+    [
+      [SMALL_MODEL_ID, "rate-limited"],
+      [SMALL_MODEL_ID, "rate-limited"],
+      [LARGE_MODEL_ID, "valid"],
+    ],
+    "The configured fallback did not write the summary once",
+  );
+  const agent = ofKind(turn, "agent");
+  assert.deepEqual(
+    agent.map((request) => request.model),
+    [SMALL_MODEL_ID],
+    "The reply left the chat's model",
+  );
+  const after = snapshot(harness, conversation);
+  evidence.after = compactionState(after);
+  assert.equal(after.compactionIds.length, 1);
+  assertCheckpointEntry(after.compactionSummaries[0]!, summaries[2]!, conversation, "fallback");
+  assert.ok(agent[0]!.carriedSentinels.includes(summaries[2]!.sentinel!));
 }
 
 async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string, tmpRoot: string) {
@@ -496,7 +469,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         assert.ok(small, "QA config omitted the mock-openai provider");
         return {
           ...config,
-          // Each QA Channel sender owns one session.
           session: { ...config.session, dmScope: "per-peer" },
           cron: { ...config.cron, enabled: false },
           memory: { ...config.memory, search: { ...config.memory?.search, enabled: false } },
@@ -506,7 +478,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
               ...providers,
               "mock-openai": {
                 ...small,
-                // The config was built for this Gateway alone; adjust its model in place.
                 models: small.models.map((model) =>
                   model.id === SMALL_MODEL_ID
                     ? Object.assign(model, { contextWindow: SMALL_WINDOW })
@@ -519,10 +490,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
             ...config.agents,
             defaults: {
               ...config.agents?.defaults,
-              // No fallback: every turn runs on the session's selected model.
               model: { primary: SMALL_MODEL_REF },
-              // Utility completions (an auto-selected Haiku on Anthropic turns) would add
-              // provider traffic outside the turn under test.
               utilityModel: "",
               compaction: { memoryFlush: { enabled: false } },
             },
@@ -558,6 +526,7 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
         "warm-and-cold-fail",
         (evidence) => failedFirstSummary(harness, evidence, "bothfail", ["empty", "length"]),
       ],
+      ["rate-limited-fallback", (evidence) => rateLimitedSummaryFallback(harness, evidence)],
     ];
     for (const [name, run] of cases) {
       const evidence: Record<string, unknown> = { case: name };
@@ -587,7 +556,6 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
     await fs.writeFile(
       path.join(artifactBase, "channel-transcript.json"),
       `${JSON.stringify(
-        // Snapshot messages are clones; trim the large replies in place.
         state
           .getSnapshot()
           .messages.map((message) => Object.assign(message, { text: message.text.slice(0, 200) })),
@@ -655,7 +623,8 @@ async function runCases(runtime: Runtime, repoRoot: string, artifactBase: string
 }
 
 export async function runGatewayCompactionCheckpoint(argv: readonly string[]) {
-  const tmpRoot = await requireOwnedEnvironment();
+  const { tmpRoot } = await requireCompactionEnvironment();
+  assert.equal(process.env.OPENCLAW_HOME, process.env.HOME);
   const { values } = parseArgs({
     args: [...argv],
     options: {
@@ -664,22 +633,8 @@ export async function runGatewayCompactionCheckpoint(argv: readonly string[]) {
       "isolated-child": { type: "boolean" },
     },
   });
-  const repoRoot = path.resolve(
-    values["repo-root"] ?? fileURLToPath(new URL("../../../..", import.meta.url)),
-  );
-  const artifactBase = path.resolve(
-    repoRoot,
-    values["artifact-base"] ?? `.artifacts/qa-e2e/${SCENARIO_ID}-${randomUUID()}`,
-  );
-  const artifactRelative = path.relative(repoRoot, artifactBase);
-  assert.ok(
-    artifactRelative && !artifactRelative.startsWith("..") && !path.isAbsolute(artifactRelative),
-    "Artifacts must be inside the repository",
-  );
-  await fs.access(path.join(repoRoot, "dist", "index.js"));
-  await fs.access(path.join(repoRoot, "dist", "plugin-sdk", "qa-lab.js"));
-  await fs.mkdir(artifactBase, { recursive: true });
-  const runtime = await loadRuntime();
+  const { repoRoot, artifactBase, artifactRelative } = resolveCompactionPaths(SCENARIO_ID, values);
+  const runtime = await loadCompactionRuntime(repoRoot, artifactBase);
   const writer = runtime.evidence.createQaScriptEvidenceWriter({
     artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -718,43 +673,11 @@ async function launch(argv: string[]) {
   if (argv.includes("--isolated-child")) {
     return await runGatewayCompactionCheckpoint(argv);
   }
-  // The outer process imports only process tooling and owns the child's namespace
-  // until verified shutdown, as in gateway-compaction-abort.
   const { runManagedCommand } = await import("../../../../scripts/lib/managed-child-process.mts");
   const root = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-checkpoint-proof-")),
   );
-  const home = path.join(root, "home");
-  const state = path.join(root, "state");
-  const config = path.join(root, "openclaw.json");
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    CI: "1",
-    HOME: home,
-    OPENCLAW_HOME: home,
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: config,
-    OPENCLAW_OAUTH_DIR: path.join(state, "credentials"),
-    OPENCLAW_BUILD_PRIVATE_QA: "1",
-    TMPDIR: root,
-    TMP: root,
-    TEMP: root,
-    XDG_CONFIG_HOME: path.join(root, "xdg-config"),
-    XDG_DATA_HOME: path.join(root, "xdg-data"),
-    XDG_CACHE_HOME: path.join(root, "xdg-cache"),
-  };
-  for (const directory of [
-    home,
-    state,
-    env.OPENCLAW_OAUTH_DIR,
-    env.XDG_CONFIG_HOME,
-    env.XDG_DATA_HOME,
-    env.XDG_CACHE_HOME,
-  ]) {
-    assert.ok(directory);
-    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  }
-  await fs.writeFile(config, "{}\n", { mode: 0o600 });
+  const env = await createCompactionEnvironment(root);
   let joined = false;
   try {
     const code = await runManagedCommand({

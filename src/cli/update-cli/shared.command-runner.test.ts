@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backoff from "../../infra/backoff.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import {
@@ -96,14 +98,38 @@ it("refreshes standalone completion without a loose launcher", async () => {
 
 it.each([false, true])("propagates uncertain completion cleanup: %s", async (uncertain) => {
   await fs.writeFile(path.join(base, "openclaw.mjs"), "");
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   const error = uncertain ? new CommandProcessCleanupError() : new Error("cache write failed");
   runCommandWithTimeout.mockRejectedValueOnce(error);
-  const result = tryWriteCompletionCache(base, true, 500);
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const result = tryWriteCompletionCache(base, uncertain, 500);
   if (uncertain) {
     await expect(result).rejects.toBe(error);
   } else {
     await expect(result).resolves.toBe("failed");
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "refresh manually with: openclaw --profile work completion --write-state",
+      ),
+    );
   }
+});
+
+it("keeps an explicit default profile in the completion refresh hint", async () => {
+  await fs.writeFile(path.join(base, "openclaw.mjs"), "");
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  runCommandWithTimeout.mockRejectedValueOnce(new Error("cache write failed"));
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await expect(tryWriteCompletionCache(base, false, 500)).resolves.toBe("failed");
+
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "refresh manually with: openclaw --profile default completion --write-state",
+    ),
+  );
 });
 
 it("validates timeout seconds after trimming and preserves the absent default", () => {
@@ -130,7 +156,7 @@ it("closes install stdin without approval and retains failed command diagnostics
   });
 
   expect(result.stdoutTail).toContain("Build type error");
-  expect(result.stdoutTail?.length).toBeLessThanOrEqual(8001); // includes the truncation marker
+  expect(result.stdoutTail?.length).toBeLessThanOrEqual(8001);
   expect(result).toMatchObject({ stderrTail: "Command failed", exitCode: 1 });
   expect(runCommandWithTimeout.mock.calls[0]?.[1].input).toBe("");
 });
@@ -138,15 +164,32 @@ it("closes install stdin without approval and retains failed command diagnostics
 it.runIf(process.platform !== "win32")(
   "resolves update ownership from the lexical invocation path",
   async () => {
-    const storeRoot = path.join(base, "store", "openclaw");
+    const storeRoot = await fs.realpath(fileURLToPath(new URL("../../../", import.meta.url)));
     const packageRoot = path.join(base, "global", "v11", "install", "node_modules", "openclaw");
     await fs.mkdir(path.dirname(packageRoot), { recursive: true });
-    await fs.mkdir(storeRoot, { recursive: true });
-    await writeFixtureJson(path.join(storeRoot, "package.json"), { name: "openclaw" });
     await fs.symlink(storeRoot, packageRoot, "dir");
 
     const previousArgv = [...process.argv];
     process.argv[1] = path.join(packageRoot, "openclaw.mjs");
+    try {
+      await expect(resolveUpdateRoot()).resolves.toBe(packageRoot);
+    } finally {
+      process.argv.splice(0, process.argv.length, ...previousArgv);
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "updates the loaded package instead of the checkout enclosing its bin link",
+  async () => {
+    const packageRoot = await fs.realpath(fileURLToPath(new URL("../../../", import.meta.url)));
+    const launcher = path.join(checkoutDir, "prefix", "bin", "openclaw");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await writeFixtureJson(path.join(checkoutDir, "package.json"), { name: "openclaw" });
+    await fs.symlink(path.join(packageRoot, "openclaw.mjs"), launcher);
+
+    const previousArgv = [...process.argv];
+    process.argv[1] = launcher;
     try {
       await expect(resolveUpdateRoot()).resolves.toBe(packageRoot);
     } finally {

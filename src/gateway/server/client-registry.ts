@@ -18,7 +18,6 @@ const SESSION_SUBSCRIPTION_EVENTS = new Set([
   "chat.side_result",
   "session.observer",
   "session.narration",
-  // Mirrors raw agent tool snapshots; fully scoped clients must subscribe for both forms.
   "session.tool",
   "socket.drain",
 ]);
@@ -32,15 +31,12 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
   #nextOrder = 0;
   readonly #onRemove?: (client: GatewayWsClient) => void;
   readonly #activeRequests = new Map<GatewayWsClient, number>();
-  // Handshake capabilities stay fixed for an operator connection's lifetime.
   unscopedSessionRecipients(event: string, payload: unknown): ReadonlySet<string> | undefined {
-    // Talk consumes chat terminals by run ID even outside the visible session.
     if (event === "agent" || (event === "chat" && asOptionalRecord(payload)?.state === "delta")) {
       return this.#unscopedStreamConnIds;
     }
     return SESSION_SUBSCRIPTION_EVENTS.has(event) ? this.#unscopedSessionEventConnIds : undefined;
   }
-  // Revocation covers retained requests; presence and fanout still see live transports only.
   get authorityClients(): Iterable<GatewayWsClient> {
     return {
       [Symbol.iterator]: () => new Set([...this, ...this.#activeRequests.keys()]).values(),
@@ -76,6 +72,7 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
     if (!this.has(client)) {
       this.#byConnectionId.set(client.connId, { client, order: this.#nextOrder++ });
       if (
+        (client.connect.role ?? "operator") === "operator" &&
         normalizeGatewayClientName(client.connect.client?.id) !==
           GATEWAY_CLIENT_IDS.BROWSER_COPILOT &&
         !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS)
@@ -127,7 +124,6 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
     notifyListeners(this.#changeListeners, undefined);
   }
 
-  /** Observes committed connection additions/removals without replacing another owner. */
   subscribeChanges(listener: () => void): () => void {
     return registerListener(this.#changeListeners, listener);
   }
@@ -144,8 +140,6 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
         indexed.push(entry);
       }
     }
-    // Targeted fanout keeps authenticated-client insertion order without
-    // walking unrelated sockets.
     if (indexed.length > 1) {
       indexed.sort((a, b) => a.order - b.order);
     }

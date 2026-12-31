@@ -1,4 +1,3 @@
-/** Shared registration, wait, and cancellation for blocking Gateway questions. */
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import {
@@ -9,12 +8,10 @@ import { createAbortError } from "../../infra/abort-signal.js";
 import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
 import type { callGatewayTool } from "./gateway.js";
 
-/** Grace added to Gateway RPC deadlines so the question's own timeout wins. */
 const QUESTION_RPC_GRACE_MS = 10_000;
 
 export type GatewayQuestionCall = (...args: Parameters<typeof callGatewayTool>) => Promise<unknown>;
 
-/** Publication ends with the answer, before cancellation or post-answer work. */
 export function createQuestionPromptLifetime(signal?: AbortSignal) {
   const controller = new AbortController();
   const close = () => controller.abort(createAbortError("Question publication ended"));
@@ -67,11 +64,6 @@ export async function awaitGatewayQuestionAnswer(params: {
   return result;
 }
 
-/**
- * Cancels a pending question at most once. An answer that lands between the
- * caller's timeout and this cancel makes the Gateway reject it as terminal; the
- * recovery read returns that answer so a submitted response is never discarded.
- */
 export function createGatewayQuestionCanceller(params: {
   gatewayCall: GatewayQuestionCall;
   questionId: string;
@@ -111,7 +103,6 @@ export function createGatewayQuestionCanceller(params: {
   };
 }
 
-/** Keep the status-only waiter contract; the terminal record owns the cancellation reason. */
 export async function wasQuestionReplacedByComposer(
   gatewayCall: GatewayQuestionCall,
   questionId: string,

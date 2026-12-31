@@ -1,5 +1,10 @@
 import type { AnnotationStroke } from "./browser-annotation.ts";
-import type { BrowserInspectedNode, BrowserPanelTab, BrowserSelectMenu } from "./browser-client.ts";
+import type {
+  BrowserLogin,
+  BrowserInspectedNode,
+  BrowserPanelTab,
+  BrowserSelectMenu,
+} from "./browser-client.ts";
 import type { BrowserPanelView } from "./browser-panel-surface.ts";
 
 export type BrowserPanelMode = "interact" | "annotate" | "inspect";
@@ -7,7 +12,6 @@ export type BrowserPanelState = {
   running: boolean | null;
   canAutoResizeViewport: boolean;
   tabs: BrowserPanelTab[];
-  /** Stable tab handle (plugin alias when available), not a raw CDP target id. */
   activeTargetId: string | null;
   view: BrowserPanelView | null;
   loading: boolean;
@@ -22,9 +26,8 @@ export type BrowserPanelState = {
   inspectPointer: { x: number; y: number } | null;
   evaluateUnavailable: boolean;
   screenshotUnavailable: boolean;
-  /** This panel's connection holds operator control; other browser input is paused. */
   controlling: boolean;
-  /** The Gateway confirmed this route reaches a browser the panel can take control of. */
+  login: (BrowserLogin & { sending?: boolean; releaseElsewhere?: true }) | null;
   controlAvailable: boolean;
   urlDraft: string;
   pendingNewTab: boolean;
@@ -59,6 +62,7 @@ export function initialBrowserPanelState(): BrowserPanelState {
     evaluateUnavailable: false,
     screenshotUnavailable: false,
     controlling: false,
+    login: null,
     controlAvailable: false,
     urlDraft: "",
     pendingNewTab: false,

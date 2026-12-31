@@ -59,7 +59,6 @@ it("has retirement work while heartbeat cadence is unmigrated, and none after th
   const pending = (shouldRepair = true) =>
     checkHeartbeatRetirementPending({ cfg: f.cfg, env: f.env, shouldRepair });
 
-  // Before any store exists the configured cadence is the work; the check creates nothing.
   await expect(pending()).resolves.toBe("work");
   await expect(pending(false)).resolves.toBe("none");
   expect(fs.readdirSync(f.root)).toEqual([]);
@@ -123,7 +122,6 @@ it.each([
     env: f.env,
     shouldRepair: true,
   });
-  // The invalid block is refused with a warning and left in place.
   expect(result.changes).toHaveLength(valid ? 1 : 0);
   expect(result.warnings).toHaveLength(valid ? 0 : 1);
   await expect(pending()).resolves.toBe("none");

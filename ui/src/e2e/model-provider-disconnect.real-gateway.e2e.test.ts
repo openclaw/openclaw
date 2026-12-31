@@ -72,7 +72,6 @@ const suite = createControlUiE2eSuite({
     await instance.state.writeConfig({
       ...base,
       gateway: { ...base.gateway, controlUi: { enabled: true } },
-      // The plugin owns the selected model's provider, so the Gateway loads it at startup.
       agents: { ownership: "explicit", entries: { main: {} }, defaults: { model: "acme/ready" } },
       models: { catalogRefresh: { enabled: false } },
       cron: { enabled: false },
@@ -117,7 +116,6 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-/** Saved acme profiles as the Gateway reports them. */
 async function savedProfileIds(): Promise<string[]> {
   const result = await instance.cli([
     "gateway",
@@ -135,7 +133,6 @@ async function savedProfileIds(): Promise<string[]> {
 }
 
 async function openAccount(page: Page) {
-  // Each browser page signs in with its own one-time dashboard handoff.
   const handoff = await instance.cli(["dashboard", "--json"]);
   expect(handoff.code, handoff.stderr).toBe(0);
   const { browserUrl }: { browserUrl: string } = JSON.parse(handoff.stdout);
@@ -168,7 +165,6 @@ suite.define(() => {
             );
           const manage = account.getByRole("link", { name: "Manage connected apps" });
           expect(await manage.getAttribute("href")).toBe("https://acme.example/connections");
-          // Capture once the page may mutate, not while the actions are still disabled.
           await expect
             .poll(() =>
               account.getByRole("button", { name: /^Disconnect Acme Account/ }).isEnabled(),
@@ -198,7 +194,6 @@ suite.define(() => {
           await toast.getByRole("button", { name: "Try again" }).waitFor();
           expect(await savedProfileIds()).toContain(profileId);
           await expect.poll(() => account.isVisible()).toBe(true);
-          // Crop to the providers card and the toast above it; the rail holds operator identity.
           const box = await card.boundingBox();
           await page.screenshot({
             path: path.join(artifactDir, `revoke-failed-${colorScheme}.png`),

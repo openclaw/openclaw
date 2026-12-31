@@ -2,6 +2,9 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.foldSafeRegion
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,9 +14,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -37,6 +42,15 @@ internal fun ChatPaneLayout(
   status: @Composable () -> Unit,
   composer: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
 ) {
+  val keyboard = LocalSoftwareKeyboardController.current
+  val transcriptModifier =
+    Modifier.recalculateWindowInsets().clipToBounds().pointerInput(keyboard) {
+      awaitEachGesture {
+        val down = awaitFirstDown()
+        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+        if (up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) keyboard?.hide()
+      }
+    }
   SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
     val width = constraints.maxWidth
     val height = constraints.maxHeight
@@ -69,7 +83,7 @@ internal fun ChatPaneLayout(
         Layout(
           content = {
             Box { header(compact, tabletop) }
-            Box(Modifier.recalculateWindowInsets().clipToBounds()) { transcript() }
+            Box(transcriptModifier) { transcript() }
             Box(Modifier.clipToBounds().verticalScroll(rememberScrollState())) {
               if (tabletop) Column { status() }
             }

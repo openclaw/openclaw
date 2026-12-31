@@ -3,13 +3,16 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 
 export const MODEL_FALLBACK_NOTICE_KIND = "model-fallback" as const;
 
+export function isCompletedModelFallback(data: Record<string, unknown>): boolean {
+  return data.phase === "fallback" && Array.isArray(data.attemptSummaries);
+}
+
 export function readRequestedFastMode(value: unknown): FastMode | undefined {
   return typeof value === "boolean" || value === "auto" || value === "ultrafast"
     ? value
     : undefined;
 }
 
-/** Transcript-only operational fact; it never changes the selected model. */
 export type ModelFallbackNotice = {
   kind: typeof MODEL_FALLBACK_NOTICE_KIND;
   runId: string;
@@ -20,7 +23,6 @@ export type ModelFallbackNotice = {
   requestedFastMode?: FastMode;
 };
 
-/** Read only the bounded event fields used by the transcript divider. */
 export function readModelFallbackNotice(message: unknown): ModelFallbackNotice | undefined {
   const record = asOptionalRecord(message);
   const marker = asOptionalRecord(record?.openclawDeliveryMirror);

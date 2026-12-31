@@ -129,7 +129,6 @@ try {
       () =>
         withSqliteDatabaseAdmissionExchange(
           (admissions, location, create) => {
-            // Missing-fact refreshes carry no outgoing publications or path discovery.
             if (paused && admissions.length === 0 && location === undefined) {
               admissionRefreshes++;
             }

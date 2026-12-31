@@ -38,7 +38,6 @@ export function describeJobSchedule(job: CronJob): string {
     : `${t("cron.events.label")}: ${source}`;
 }
 
-/** Runtime facts, not the authored occurrence, decide what happens next. */
 export function describeJobNextRun(job: CronJob, absolute = false): string {
   if (isCronJobRunning(job)) {
     return t("cron.runs.runStatusRunning");
@@ -64,13 +63,11 @@ export function describeJobNextRun(job: CronJob, absolute = false): string {
       : t("cron.jobState.nextRelative", { at: formatRelativeTimestamp(next) });
 }
 
-/** The saved one-shot’s runtime belongs in the header, never in the authored time field. */
 export function describeEditedOneShotStatus(job: CronJob | undefined, form: CronFormState) {
   if (job?.schedule.kind !== "at" || !hasUnchangedCronSchedule(form, job)) {
     return undefined;
   }
   const status = describeJobNextRun(job, true);
-  // If the displayed time agrees with the input, there is no new information to show.
   return status === t("cron.form.nextRunAt", { at: formatMs(Date.parse(job.schedule.at)) })
     ? undefined
     : status;

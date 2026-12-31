@@ -35,7 +35,6 @@ export function ChatPastedText(props: {
     }
     const controller = new AbortController();
     onCleanup(() => controller.abort());
-    // Each source starts with a generic label without replacing the interactive chip.
     return createMemo(
       async () => {
         try {
@@ -47,7 +46,6 @@ export function ChatPastedText(props: {
             await import("../../../lib/chat/pasted-text-excerpt.ts");
           return controller.signal.aborted ? "" : derivePastedTextExcerpt(text);
         } catch {
-          // The side panel owns loading errors, retry and the original-file download.
           return "";
         }
       },

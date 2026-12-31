@@ -42,7 +42,6 @@ it.each(["published", "other-provider", "offline"])(
         ],
       });
     }
-    // A shipped model can become known offline and stop testing runtime-only discovery.
     const ref = "google/doctor-runtime-only-fixture";
     const typo = "google/doctor-runtime-only-fixtur";
     const findings = await detect(

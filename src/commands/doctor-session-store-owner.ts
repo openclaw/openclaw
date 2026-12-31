@@ -22,7 +22,6 @@ type SessionStoreOwnerRecovery = {
   warnings: string[];
 };
 
-/** Offers historical ownership without guessing whether its removal was intentional. */
 export async function prepareSessionStoreOwnerRecovery(params: {
   config: OpenClawConfig;
   snapshot: Pick<ConfigFileSnapshot, "path" | "parsed" | "valid">;
@@ -68,8 +67,6 @@ export async function prepareSessionStoreOwnerRecovery(params: {
       (store !== undefined && typeof store !== "string") ||
       !isSameAuthoredSessionStoreConfig(store, currentStore)
     ) {
-      // Today's aliases cannot prove historical ownership. Never search past an authored store
-      // change, even if an older backup matches again.
       break;
     }
     const owner = getRecord(getRecord(getRecord(backup.agents)?.defaults)?.sessionStore)?.agentId;
@@ -86,7 +83,9 @@ export async function prepareSessionStoreOwnerRecovery(params: {
       );
       break;
     }
-    const restoreCommand = formatCliCommand(`openclaw config set ${OWNER_KEY} ${owner.trim()}`);
+    // cmd.exe strips double quotes but keeps single quotes. Pass a JSON5 string
+    // through all shells. Valid agent IDs contain only letters, digits, "_" and "-".
+    const restoreCommand = formatCliCommand(`openclaw config set ${OWNER_KEY} "'${owner.trim()}'"`);
     const accepted = await params.prompter?.confirmRuntimeRepair({
       message: sanitizeDoctorNote(
         `Restore ${OWNER_KEY}=${JSON.stringify(owner)} from ${backupPath}? Its removal may have been intentional.`,
@@ -103,9 +102,7 @@ export async function prepareSessionStoreOwnerRecovery(params: {
     let currentBackup: string | undefined;
     try {
       currentBackup = readDoctorConfigBackup(backupPath);
-    } catch {
-      // Loss of readable evidence after confirmation must leave the candidate untouched.
-    }
+    } catch {}
     if (currentBackup !== raw) {
       unchanged.warnings.push(
         `${backupPath} changed or became unreadable while confirming ${OWNER_KEY}; nothing was restored. Rerun Doctor to inspect the current backup.`,

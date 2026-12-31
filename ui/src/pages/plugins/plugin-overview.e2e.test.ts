@@ -309,7 +309,6 @@ describeControlUiE2e("Plugin overview", () => {
           .getAttribute("disabled"),
       ).not.toBeNull();
       await captureScreenshot(page, `direct-settings-${entry}-permissions.png`, "viewport");
-      // The detail's Settings action opens Settings; an existing inline link still renders.
       expect(new URL(page.url())).toMatchObject(
         entry === "refresh"
           ? { pathname: `/settings/plugins/${plugin.id}`, search: "?view=settings&from=plugins" }
@@ -318,7 +317,7 @@ describeControlUiE2e("Plugin overview", () => {
     },
   );
 
-  it("explains a single-server integration instead of repeating setup instructions when enabled", async () => {
+  it("shows a single app with its original ID, connection details and setup", async () => {
     const summary = "Find, create, and update Linear issues, projects, and comments.";
     const setupText = "Enable this plugin and connect your account in OpenClaw.";
     const linear = {
@@ -392,10 +391,10 @@ describeControlUiE2e("Plugin overview", () => {
     await disable.waitFor();
     expect(await page.locator(".plugin-capabilities details").count()).toBe(0);
     expect(await page.locator(".plugin-capabilities").textContent()).not.toContain("OAuth");
-    const row = role(page.locator(".plugin-capabilities"), "button", "linear");
+    const row = page.locator(".plugin-capabilities").getByRole("button", { name: /Linear/ });
     await row.focus();
     await page.keyboard.press("Enter");
-    const details = role(page, "dialog", "linear");
+    const details = role(page, "dialog", "Linear");
     await details.getByText("OAuth", { exact: true }).waitFor();
     if (process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS === "1") {
       const artifactDir = createControlUiE2eArtifactDir("linear-mcp");
@@ -405,18 +404,19 @@ describeControlUiE2e("Plugin overview", () => {
       writeFileSync(path.join(artifactDir, "linear-mcp.png"), frame.png);
     }
     expect(await details.locator("dt").allTextContents()).toEqual([
+      "App ID",
       "Endpoint",
       "Transport",
       "Authentication",
-      "What this server does",
     ]);
     expect(await details.locator("dd").allTextContents()).toEqual([
+      "linear",
       "https://mcp.linear.app/mcp",
-      "streamable-http",
+      "Streamable HTTP",
       "OAuth",
-      summary,
     ]);
-    expect(await details.textContent()).not.toContain(setupText);
+    expect(await details.textContent()).toContain(summary);
+    expect(await details.textContent()).toContain(setupText);
     expect(await details.textContent()).not.toContain("MCP server");
     expect(await details.locator("header [aria-hidden='true'] svg").innerHTML()).toBe(
       await row.locator(".plugin-capability__icon svg").innerHTML(),
@@ -540,7 +540,7 @@ describeControlUiE2e("Plugin overview", () => {
     expect(await page.locator(".plugin-capabilities h2").allTextContents()).toEqual([
       "Skills",
       "Tools",
-      "MCP server",
+      "Apps",
     ]);
     const skills = page.locator(".plugin-skills-section");
     expect(await skills.textContent()).toContain("Calendar planning");
@@ -564,7 +564,6 @@ describeControlUiE2e("Plugin overview", () => {
     expect(modalBounds!.height).toBeLessThanOrEqual(804);
     await captureScreenshot(page, "overview-tool-mobile.png", "viewport");
     const body = page.locator(".plugin-tool-preview__body");
-    // Inputs lead, so a long description never pushes them out of the first view.
     expect(
       await body.evaluate(
         (element) =>
@@ -600,7 +599,6 @@ describeControlUiE2e("Plugin overview", () => {
     }
     await role(page.locator(".plugin-catalog-detail__actions"), "link", "Settings").click();
     await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("settings");
-    // Settings stay in Settings, which returns to the Plugins workspace.
     expect(new URL(page.url()).pathname).toBe("/settings/plugins/calendar-plus");
     expect(new URL(page.url()).searchParams.get("from")).toBe("plugins");
   });

@@ -1,6 +1,6 @@
 import { isKnownTransportErrorCode } from "../shared/assistant-error-format.js";
+import { API_KEY_EXPIRED_ERROR_CODE } from "../shared/provider-run-failure-shape.js";
 
-/** `objectPath` is false once an array is on the path: only object cause chains keep known codes. */
 export function shouldRedactStructuredAuthorizationCode(
   normalizedKey: string,
   path: readonly string[],
@@ -12,7 +12,6 @@ export function shouldRedactStructuredAuthorizationCode(
   }
   const transportCode = objectPath ? value : undefined;
   const normalizedPath = path.map((part) => part.toLowerCase());
-  // A tool call's multi-word `code` argument is source, such as a Code Mode script.
   if (normalizedPath.at(-2) === "arguments" && value !== undefined && /\s/u.test(value)) {
     return false;
   }
@@ -23,11 +22,17 @@ export function shouldRedactStructuredAuthorizationCode(
   ) {
     return false;
   }
+  const providerKeyCode =
+    transportCode === "invalid_api_key" || transportCode === API_KEY_EXPIRED_ERROR_CODE;
+  if (providerKeyCode && normalizedPath.length === 2 && normalizedPath[0] === "errorbody") {
+    return false;
+  }
   return !(
     transportCode !== undefined &&
     normalizedPath.length > 1 &&
     normalizedPath.slice(0, -1).every((part) => part === "cause") &&
-    (isKnownTransportErrorCode(transportCode) ||
+    (providerKeyCode ||
+      isKnownTransportErrorCode(transportCode) ||
       transportCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE")
   );
 }

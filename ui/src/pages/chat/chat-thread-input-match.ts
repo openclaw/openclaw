@@ -33,6 +33,9 @@ export function sameChatItemsStructuralInput(
     previous.messages === next.messages &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
+    previous.liveContextHandoff === next.liveContextHandoff &&
+    previous.liveContinuation === next.liveContinuation &&
+    previous.fallbackRunError === next.fallbackRunError &&
     previous.streamSegments === next.streamSegments &&
     previous.streamStartedAt === next.streamStartedAt &&
     previous.reasoning?.runId === next.reasoning?.runId &&
@@ -49,8 +52,6 @@ export function sameChatItemsStructuralInput(
       true) &&
     previous.queue === next.queue &&
     previous.initialTurnId === next.initialTurnId &&
-    // renderChat derives this list of immutable Gateway records on every render,
-    // including scroll-driven ones; identity would rebuild all loaded history.
     sameEntries(previous.pendingInputs, next.pendingInputs) &&
     previous.canResend === next.canResend &&
     previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
@@ -65,7 +66,6 @@ export function sameChatItemsStructuralInput(
     previous.subagentWait?.runId === next.subagentWait?.runId &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&
     previous.questionPrompts === next.questionPrompts &&
-    // Reuse the builder's pre-progress content fact; raw history may be hidden.
     (previous.loading === next.loading ||
       hasContentBeforeProgress ||
       (!next.runWorking && !next.subagentWait)) &&

@@ -8,7 +8,6 @@ const loadControlUiAssistantMediaHandler = createLazyRuntimeNamedExport(
 );
 
 export function getControlUiAssistantMediaHandler(urlRaw: string | undefined, basePath?: string) {
-  // Plugins can rewrite the URL after request stages are selected. Classify before importing.
   const url = urlRaw ? new URL(urlRaw, "http://localhost") : undefined;
   return url?.pathname === resolveAssistantMediaRoutePath(basePath)
     ? loadControlUiAssistantMediaHandler()
@@ -43,6 +42,9 @@ export const getSessionHistoryHttpModule = createLazyRuntimeModule(
 );
 export const getSessionKillHttpModule = createLazyRuntimeModule(
   () => import("./session-kill-http.js"),
+);
+export const getSessionForceKillHttpModule = createLazyRuntimeModule(
+  () => import("./session-force-kill-http.js"),
 );
 export const getToolsInvokeHttpModule = createLazyRuntimeModule(
   () => import("./tools-invoke-http.js"),

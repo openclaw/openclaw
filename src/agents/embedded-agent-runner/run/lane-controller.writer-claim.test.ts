@@ -173,7 +173,6 @@ describe("embedded run durable writer admission", () => {
     }
     const warm = createStableSkillAuthoring();
     warm(sessionKey, human, latest.entry);
-    // Older whole-row bookkeeping and expired follow-ups must keep the latest human catalog.
     const stale = { ...first.entry, activeWriterRunId: latest.expectedWriterRunId };
     await replaceSessionEntry(writerScope(), { ...stale, archivedAt: Date.now() });
     expect((await readSessionEntryInWorker(writerScope()))?.archivedAt).toBeDefined();
@@ -245,7 +244,6 @@ describe("embedded run durable writer admission", () => {
       entry: { activeWriterRunId: "run-b", ...sessionRevision },
     });
 
-    // Supersede is a controller Stop source: the incumbent turn records it as its outcome.
     expect(operationA.result).toEqual({ kind: "aborted", code: "aborted_for_supersession" });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("live=true"));
     expect(takeoverOrder).toEqual(["record:run-b", "cancel:run-b"]);
@@ -430,7 +428,6 @@ describe("embedded run durable writer admission", () => {
     } as InternalSessionEntry);
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
 
-    // Cold admission registers its native lease; observe the warmed claim mutation separately.
     expect(
       loadSessionEntry({ agentId: "main", sessionKey, storePath: fixture.storePath() }),
     ).toMatchObject({ activeWriterRunId: "completed-run" });

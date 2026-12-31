@@ -65,7 +65,6 @@ export function resolveRequestClientIp(
   trustedProxies?: string[],
   allowRealIpFallback = false,
 ): string | undefined {
-  // Legacy ports keep the channel's proxy policy; the Gateway port uses validated attribution.
   return (
     (req && !getWebhookLegacyListener(req) ? getPluginHttpRequestClientIp(req) : undefined) ??
     resolveRequestClientIpFromHeaders(req, trustedProxies, allowRealIpFallback)
@@ -83,8 +82,6 @@ export function createAuthRateLimiter(config?: RateLimitConfig): AuthRateLimiter
   if (!host) {
     const dispose = limiter.dispose.bind(limiter);
     limiter.dispose = () => {
-      // Only synchronous pruning uses this standalone owner. Dispose settles the
-      // request-owned penalty waits before closing it; no asynchronous jobs remain.
       dispose();
       void scheduler.stop();
     };

@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { formatErrorMessage as formatToolErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { computeBackoffSchedule, sleepWithAbort } from "@openclaw/retry";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composePreparedOnlySessionSource,
@@ -15,6 +17,8 @@ import {
   sameSessionTranscriptStorageEnvironment,
 } from "../../config/sessions/transcript-target-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
+import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -42,6 +46,7 @@ import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
+  findMediaGenerationOperation,
   isMediaGenerationOperationCurrent,
   registerGeneratedMediaTaskActivity,
   updateMediaGenerationOperation,
@@ -52,10 +57,14 @@ import {
   MUSIC_GENERATION_TASK_KIND,
   VIDEO_GENERATION_TASK_KIND,
 } from "../media-generation-task-status.js";
+import { hasRequesterSender } from "../requester-origin.js";
 import { tryResolveSubagentRequesterAgentId } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { resolveAnnounceOrigin } from "../subagents/announce/subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "../subagents/announce/subagent-requester-store-key.js";
-import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolCallerSteerEligible,
+} from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
@@ -72,8 +81,6 @@ const MEDIA_GENERATION_COMPLETION_HANDOFF_TIMEOUT_MS = 120_000;
 
 export type MediaGenerateBackgroundScheduler = (work: () => Promise<void>) => void;
 
-// A cron run is already background work and delivers its own output, so it
-// waits for its media inline instead of resuming after the run has ended.
 function shouldDetachMediaGenerationTask(sessionKey: string | undefined): boolean {
   const normalizedSessionKey = sessionKey?.trim();
   return Boolean(normalizedSessionKey && !parseCronRunScopeSuffix(normalizedSessionKey).runId);
@@ -92,6 +99,7 @@ type CreateMediaGenerationTaskRunParams = {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   prompt: string;
   providerId?: string;
   deliveryMode?: "review";
@@ -103,6 +111,7 @@ type RecordMediaGenerationTaskProgressParams = {
   progressSummary: string;
   provider?: string;
   model?: string;
+  usedFallback?: boolean;
 };
 
 type CompleteMediaGenerationTaskRunParams = {
@@ -138,8 +147,6 @@ async function wakeMediaGenerationTaskCompletionWithRetry(params: {
     if (!queueOwnsCompletion && remainingMs <= 0) {
       throw new Error("media completion did not settle before the handoff deadline");
     }
-    // The deadline bounds unconfirmed handoff, not work the queue already owns.
-    // Keep observing its receipt so real delivery failures still retain the media.
     const delayMs = computeBackoffSchedule(
       MEDIA_GENERATION_COMPLETION_HANDOFF_RETRY_DELAYS_MS,
       retryIndex + 1,
@@ -169,7 +176,6 @@ function touchMediaGenerationTaskRunContext(handle: MediaGenerationTaskHandle) {
   });
 }
 
-/** Preserve all launch authority across both requester lookup and its caller's return await. */
 export function captureMediaGenerationAdmission(
   assertSourceCurrent?: SessionSourceAssertion,
 ): SessionSourceAssertion {
@@ -205,19 +211,26 @@ async function createMediaGenerationTaskRun(
   }
   const requesterRunSessionKey = params.requesterRunSessionKey?.trim() || sessionKey;
   const runId = `tool:${params.toolName}:${crypto.randomUUID()}`;
-  // Detached completion retains its Gateway instance, never the originating request.
+  const caller = getGatewayToolCallerIdentity();
   const gatewayScope = getPluginRuntimeGatewayRequestScope();
   const resolveGatewayContext = captureGatewayContextResolver(
-    getGatewayToolCallerIdentity()?.gatewayContextResolver ??
+    caller?.gatewayContextResolver ??
       gatewayScope?.resolveGatewayContext ??
       gatewayScope?.context?.resolveGatewayContext,
   );
   const assertCurrent = captureMediaGenerationAdmission(params.assertCurrent);
   const env = captureSessionTranscriptStorageEnvironment(process.env);
   assertCurrent();
+  const operatorAuthority = readOperatorToolRunAuthority();
+  const requester =
+    operatorAuthority || caller?.requesterOrigin
+      ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
+      : undefined;
+  if (!requester && (operatorAuthority || hasRequesterSender(caller?.requesterOrigin))) {
+    throw new Error("Generation did not start: the Gateway is unavailable. Try again.");
+  }
   try {
-    // Pin the complete requester route when detached work starts. Completion-time
-    // session state can move to another peer while generation is still running.
+    assertCurrent();
     const cfg = getRuntimeConfig();
     const agentId = tryResolveSubagentRequesterAgentId(
       cfg,
@@ -250,8 +263,6 @@ async function createMediaGenerationTaskRun(
           )
         : undefined;
     assertCurrent();
-    // Interactive WebChat media returns to its session. Internal wakes can use
-    // the same channel sentinel and still need their saved external route.
     const internalOrigin =
       normalizeMessageChannel(params.requesterOrigin?.channel) === INTERNAL_MESSAGE_CHANNEL;
     const requesterOrigin =
@@ -285,6 +296,38 @@ async function createMediaGenerationTaskRun(
     const deliveryQueueContext = requesterTranscript
       ? captureOpenClawStateWorkerContext()
       : undefined;
+    const input = params.inputProvenance;
+    let requestedThreadOrigin: MediaGenerationTaskHandle["requestedThreadOrigin"] =
+      params.inboundEventKind === "user_request" && input?.kind === "external_user"
+        ? params.requesterOrigin
+        : undefined;
+    if (
+      requesterTranscript &&
+      input?.kind === "inter_session" &&
+      input.sourceTool === params.toolName &&
+      input.sourceSessionKey?.startsWith(params.toolName + ":")
+    ) {
+      requestedThreadOrigin = "private";
+      const source = findMediaGenerationOperation(
+        input.sourceSessionKey.slice(params.toolName.length + 1),
+      );
+      if (
+        source?.boundReplyOrigin &&
+        source.requesterSessionKey === sessionKey &&
+        source.requesterAgentId === params.requesterAgentId &&
+        source.requesterStorePath === requesterTranscript.storePath &&
+        matchesSessionGeneration(
+          {
+            exact: "transcript",
+            sessionId: source.requesterSessionId,
+            lifecycleRevision: source.requesterLifecycleRevision,
+          },
+          entry,
+        )
+      ) {
+        requestedThreadOrigin = source.boundReplyOrigin;
+      }
+    }
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -306,15 +349,21 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
+      steeringOrigin:
+        params.toolName === "image_generate" &&
+        input?.kind === "external_user" &&
+        caller?.sessionKey === canonicalKey &&
+        caller.agentId === agentId &&
+        caller.requesterOrigin?.sessionKey === canonicalKey &&
+        resolveGatewayToolCallerSteerEligible(caller)
+          ? caller.requesterOrigin
+          : undefined,
+      requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,
       deliveryQueueContext,
       acceptedOperation: task,
       requesterTranscript,
-      // Snapshot only the work that owns the requester now: the originating turn
-      // may still own terminal persistence when the media is ready, but later
-      // turns must not hold its delivery. Nothing survives a restart, so a
-      // recovered completion is not held.
       requesterSettlement:
         detach && requesterTranscript
           ? captureSessionControllerSettlement({
@@ -327,12 +376,13 @@ async function createMediaGenerationTaskRun(
             })
           : undefined,
       resolveGatewayContext,
+      requester,
       taskLabel: params.prompt,
     };
     touchMediaGenerationTaskRunContext(handle);
     return handle;
   } catch (error) {
-    // A stale admission owner cannot become an untracked foreground provider call.
+    requester?.release();
     assertCurrent();
     log.warn("Failed to admit media generation", {
       sessionKey,
@@ -353,12 +403,14 @@ function recordMediaGenerationTaskProgress(params: RecordMediaGenerationTaskProg
     progressSummary: params.progressSummary,
     ...(params.provider ? { provider: params.provider } : {}),
     ...(params.model ? { model: params.model } : {}),
+    ...(params.usedFallback ? { usedFallback: true } : {}),
   });
 }
 
 function clearMediaGenerationTaskRunContext(handle: MediaGenerationTaskHandle): void {
   clearGeneratedMediaTaskActivity(handle.runId);
   clearAgentRunContext(handle.runId);
+  handle.requester?.release();
 }
 
 export function createDefaultMediaGenerateBackgroundScheduler(params: {
@@ -396,6 +448,7 @@ export function scheduleMediaGenerationTaskCompletion(params: {
   const runBackgroundWork = async () => {
     let executed: MediaGenerationExecutionResult;
     if (!isMediaGenerationOperationCurrent(params.handle.runId)) {
+      clearMediaGenerationTaskRunContext(params.handle);
       return;
     }
     try {
@@ -468,8 +521,6 @@ export function scheduleMediaGenerationTaskCompletion(params: {
             attachments: executed.attachments,
             mediaUrls: executed.mediaUrls,
           }),
-        // Keep the native operation and process-local activity fresh
-        // while an exact cron continuation is still owned by its original run.
         beforeRetry: recordCompletionDeliveryProgress,
       });
       if (wakeOutcome.status !== "delivered") {
@@ -506,7 +557,6 @@ export function scheduleMediaGenerationTaskCompletion(params: {
       });
     }
   };
-  // Detached completion needs its own transcript lock after the parent attempt exits.
   params.scheduleBackgroundWork(() => runWithoutOwnedSessionTranscriptWrites(runBackgroundWork));
 }
 

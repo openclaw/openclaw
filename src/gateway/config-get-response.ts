@@ -7,10 +7,10 @@ import { projectPublicConfig } from "./config-public-projection.js";
 import type { GatewayHotReloadStatus } from "./config-reload-status.types.js";
 import type { GatewayConfigRevisionProjector } from "./config-revision-token.js";
 
-/** admin: the redacted snapshot; read: the public projection with no source text. */
 export type ConfigDisclosureTier = "admin" | "read";
 
 type ConfigGetResponse = Awaited<ReturnType<typeof createConfigGetResponse>>;
+const failedRevisions = new WeakMap<GatewayConfigRevisionProjector, string>();
 const configGetResponseCache = new Map<
   ConfigDisclosureTier,
   {
@@ -54,8 +54,10 @@ async function createConfigGetResponse(
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   return {
     ...disclosed,
+    ...(snapshot.hash && failedRevisions.get(revisionProjector) === snapshot.hash
+      ? { applyFailed: true }
+      : {}),
     hash: disclosed.hash ? revisionProjector.projectRawHash(disclosed.hash) : disclosed.hash,
-    // Diagnostic snapshots have no resolved revision until config is valid.
     configRevisionHash: snapshot.valid
       ? revisionProjector.projectResolvedHash(hashRuntimeConfigValue(snapshot.sourceConfig))
       : null,
@@ -65,15 +67,20 @@ async function createConfigGetResponse(
   };
 }
 
-/** Reads and projects config.get once per disclosure tier and watcher-owned revision. */
 export async function readConfigGetResponse(params: {
   disclosure: ConfigDisclosureTier;
   getHotReloadStatus?: () => GatewayHotReloadStatus | undefined;
   revisionProjector: GatewayConfigRevisionProjector;
 }): Promise<ConfigGetResponse> {
   const tier = params.disclosure;
+  // Startup and the reload watcher record config health. A read records nothing,
+  // so it never waits behind shared-state writes.
   const readResponse = async () =>
-    createConfigGetResponse(await readConfigFileSnapshot(), tier, params.revisionProjector);
+    createConfigGetResponse(
+      await readConfigFileSnapshot({ observe: false }),
+      tier,
+      params.revisionProjector,
+    );
   const getHotReloadStatus = params.getHotReloadStatus;
   if (!getHotReloadStatus || getHotReloadStatus() !== "active") {
     return readResponse();
@@ -81,8 +88,6 @@ export async function readConfigGetResponse(params: {
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   const pluginRegistryVersion = getActivePluginRegistryVersion();
   const cached = configGetResponseCache.get(tier);
-  // With an active watcher, cache hits never re-read the file. Candidate
-  // observation invalidates persisted bytes before runtime acceptance.
   if (
     cached?.getHotReloadStatus === getHotReloadStatus &&
     cached.revisionProjector === params.revisionProjector &&
@@ -97,7 +102,6 @@ export async function readConfigGetResponse(params: {
     getHotReloadStatus,
     revisionProjector: params.revisionProjector,
     appliedConfigHash,
-    // Metadata notification precedes registry activation; this version changes at handoff.
     pluginRegistryVersion,
     promise,
   });
@@ -111,7 +115,16 @@ export async function readConfigGetResponse(params: {
   }
 }
 
-/** Invalidates cached config.get work when the watcher observes or accepts a candidate. */
-export function invalidateConfigGetResponseCache(): void {
+export function invalidateConfigGetResponseCache(
+  gateway?: GatewayConfigRevisionProjector,
+  failedHash?: string,
+): void {
   configGetResponseCache.clear();
+  if (gateway) {
+    if (failedHash) {
+      failedRevisions.set(gateway, failedHash);
+    } else {
+      failedRevisions.delete(gateway);
+    }
+  }
 }

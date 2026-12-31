@@ -30,13 +30,13 @@ import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-re
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
 import { testing as spawnTesting } from "../subagents/spawn/subagent-spawn.test-support.js";
 import { observeSwarmSchedulerWork } from "../subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
-import { resolveAgentTimeoutMs } from "../timeout.js";
-import { createAgentsWaitTool } from "./agents-wait-tool.js";
-import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import {
   consumeSwarmStructuredOutput,
   peekSwarmStructuredOutput,
-} from "./structured-output-tool.js";
+} from "../subagents/swarm/swarm-structured-output.js";
+import { resolveAgentTimeoutMs } from "../timeout.js";
+import { createAgentsWaitTool } from "./agents-wait-tool.js";
+import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 
 vi.mock("../../browser-lifecycle-cleanup.js", { spy: true });
 vi.mock("../../context-engine/init.js", { spy: true });
@@ -217,7 +217,6 @@ it("spawns text and structured collectors with explicit collection guidance and 
     runIds.push(details.runId ?? "");
   }
   await waitsStarted.promise;
-  // These three collectors start below maxConcurrent and race; only overflow queues FIFO (docs/tools/swarm.md).
   expect(modelStructuredCalls.toSorted((a, b) => a - b)).toEqual([1, 3]);
 
   const pending = new Set(runIds);
@@ -250,7 +249,6 @@ it("spawns text and structured collectors with explicit collection guidance and 
   for (const runId of runIds) {
     expect(peekSwarmStructuredOutput(runId)).toBeUndefined();
   }
-  // Inspect the real spawn builders, not the mock model's own response.
   for (const note of guidance) {
     expect.soft(note).toMatch(/Collector run: no completion notification/);
     expect.soft(note).not.toMatch(/auto-announce|auto-reported|push-based/);

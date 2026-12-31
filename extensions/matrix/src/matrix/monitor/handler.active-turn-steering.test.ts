@@ -7,6 +7,10 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { FinalizedMsgContext, GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawStateDatabaseAsync,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
@@ -22,7 +26,13 @@ type MatrixInboundRun = MatrixMonitorHandlerParams["core"]["channel"]["inbound"]
 type MatrixInboundRunParams = Parameters<MatrixInboundRun>[0];
 type TurnAdoptionLifecycle = NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>;
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 const sendDraftMock = vi.hoisted(() => vi.fn(async () => ({ messageId: "$draft1", roomId: "!r" })));
 const sendMock = vi.hoisted(() => vi.fn());
 
@@ -131,10 +141,6 @@ describe("Matrix active-turn steering admission", () => {
         }),
         activeLifecycle,
       );
-      // The first turn in a worker also pays the cold reply-dispatch path (module
-      // graph, session store, plugin discovery); on a starved 2-vCPU runner that
-      // alone exceeded a 10 s budget. The resolver signals its own admission, so
-      // wait on that signal instead of a wall-clock poll.
       const activeOutcome = await Promise.race([
         activeResolverStarted.promise.then(() => "admitted"),
         activeTurn.then(() => "returned"),
@@ -151,8 +157,6 @@ describe("Matrix active-turn steering admission", () => {
         }),
         followupLifecycle,
       );
-      // Adoption can finish beside an active turn; handler cleanup still waits
-      // for that turn's foreground delivery lease.
       const followupOutcome = await Promise.race([
         followupResolverAdopted.promise.then(() => "adopted"),
         followupTurn.then(() => "returned"),
@@ -163,7 +167,6 @@ describe("Matrix active-turn steering admission", () => {
 
       expect(followupResolverContext?.CommandBody).toBe(followupBody);
       expect(inboundLifecycles.get(followupEventId)).toBe(followupLifecycle);
-      // Core wraps the lifecycle to record adoption state while preserving ingress ownership.
       expect(followupResolverLifecycle).toMatchObject({ admission: "exclusive" });
       expect(followupLifecycle.onDeferred).toHaveBeenCalledOnce();
       expect(followupLifecycle.onAdopted).toHaveBeenCalledOnce();

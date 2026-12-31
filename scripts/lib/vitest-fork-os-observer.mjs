@@ -1,4 +1,3 @@
-// Never read the target's argv, environment, executable names, or fd paths.
 import { closeSync, openSync, readSync, readdirSync } from "node:fs";
 
 const rootPid = Number(process.argv[2]);
@@ -36,7 +35,6 @@ function stat(pid, tid) {
   if (!raw) {
     return undefined;
   }
-  // comm can contain spaces and parentheses; omit it entirely from the result.
   const fields = raw.slice(raw.lastIndexOf(") ") + 2).split(/\s+/u);
   if (!/^[A-Z]$/u.test(fields[0] ?? "") || !/^\d+$/u.test(fields[1] ?? "")) {
     return undefined;

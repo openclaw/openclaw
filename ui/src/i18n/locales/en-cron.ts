@@ -15,18 +15,44 @@ const enCron = {
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
     changedOnGateway:
-      "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
+      "This automation changed on the Gateway. Check the latest settings shown here, then try again.",
     changedOnGatewayLoadFailed:
-      "This automation changed, but its latest settings couldn’t load. Copy any edits you want to keep before reloading the page.",
-    saveConflictReloaded:
-      "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
-    saveConflictReloadFailed:
-      "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them.",
+      "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
+    saveConflict:
+      "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+    saveConflictOwner:
+      "{name} took over this automation while you were editing. Your text is still here. Saving again can undo changes {name} made.",
     runQueued: "Run queued. Run ID: {runId}",
-    adminRequired: "Only the owner with automation access or an admin can change this automation.",
+    adminRequired: "Only this automation’s owner or an administrator can change it.",
+    adminRequiredCreate: "Only an administrator can create automations here.",
+    owner: {
+      line: "Owner: {name}",
+      takeOver: "Take over",
+      contact: "Email {name}",
+      reviewPaused: "Review paused automations",
+      signIn: "To take over this automation, sign in with your own profile.",
+      recreate: "This automation can’t be taken over. Create it again from your own chat.",
+      access:
+        "Waiting: {name} no longer has access to this Gateway. The automation continues by itself when they have access again.",
+      role: "Waiting: {name}’s role no longer allows this automation. It continues by itself when their role allows it again.",
+      stopped:
+        "Stopped: {name} can no longer run this automation. When they have access again, turn it off and on.",
+      invitation:
+        "Switched off: {name}’s invitation has ended. Taking over the automation turns it on again.",
+      removed: "Waiting: the owner’s profile no longer exists, so this automation can’t run.",
+      confirmTitle: "Take over “{name}”?",
+      confirmOn: "You become the owner. From now on, this runs with your access:",
+      confirmInput: "Input passed to the command:",
+      confirmEnv: "Environment settings (values hidden): {names}",
+      confirmOff:
+        "You become the owner. This stays off until you turn it on. Then it runs with your access:",
+      turnOnFailed:
+        "You’re the owner now, but the automation is still off. {error} Use the switch to try again.",
+    },
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
-      invalidSpec: "OpenClaw couldn’t start this automation with its saved settings.",
+      invalidSpec:
+        "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
       stopped: "The scheduler is stopped.",
       unknown: "Couldn’t start this automation. Try again.",
     },
@@ -39,7 +65,7 @@ const enCron = {
       scheduleAtInvalid: "Enter a valid date and time.",
       everyAmountInvalid: "Enter a number greater than 0 for the time between runs, such as 30.",
       triggerIntervalTooShort:
-        "Set an interval of at least 30 seconds for condition-triggered automations.",
+        "Set at least 30 seconds between runs when the automation checks a condition first.",
       cronExprRequired: "Enter a cron expression, such as 0 7 * * *.",
       cronExprInvalid:
         "Check the cron expression. For example, 0 7 * * * means every day at 7:00 AM.",
@@ -47,7 +73,8 @@ const enCron = {
       staggerAmountInvalid:
         "To spread out starts, enter a number greater than 0 or leave the field blank.",
       triggerScriptRequired: "Enter a trigger script or turn off “Check a condition first”.",
-      triggerScriptPayloadUnsupported: "Clear the saved condition check before saving this script.",
+      triggerScriptPayloadUnsupported:
+        "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
       triggerScheduleUnsupported:
         "This schedule can’t run a condition check. Choose a repeating schedule or turn off the check.",
       systemTextRequired: "Enter the message to post to the main session.",
@@ -57,7 +84,8 @@ const enCron = {
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
       timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
-      deliveryModeRequired: "Choose an option before saving.",
+      tokenBudgetInvalid: "Enter a whole number of tokens, or leave it blank for no limit.",
+      deliveryModeRequired: "Choose where to send results, or select “Don’t send”.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
       webhookUrlInvalid: "OpenClaw can’t read this URL. Check it for typos.",
@@ -112,8 +140,11 @@ const enCron = {
     attention: {
       title: "Last run failed",
       autoDisabledTitle: "Automatically stopped",
+      reauthorizationRequired: "Reauthorization required",
+      reauthorizationNotice:
+        "Reauthorization required. Ask the agent to save this automation’s tool permissions again from the creator’s authenticated turn in the original conversation, or recreate the automation from the intended account.",
       causeUnknown:
-        "No failure details were recorded. Review the run history for available evidence.",
+        "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
       noNextRun: "No further run is scheduled.",
       running: "A new run is in progress. Review its outcome before starting another run.",
@@ -186,10 +217,10 @@ const enCron = {
       deliveryNotRequested: "No delivery requested",
     },
     form: {
-      humanOwner: "Owner",
-      humanOwnerHelp:
-        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
-      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+      transferSuspended:
+        "Offered to {name}. An OpenClaw ID reset paused this automation. Turn it back on first; then the offer can be accepted or canceled.",
+      transferOffered:
+        "Offered to {name}. It keeps running for its current owner until {name} accepts.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
       ownerUnassigned: "Unassigned",
@@ -210,7 +241,6 @@ const enCron = {
       onExitHelp: "Runs when a watched command exits. The schedule cannot be edited here.",
       every: "Every",
       at: "At",
-      cronOption: "Cron",
       runAt: "Run at",
       unit: "Unit",
       minutes: "Minutes",
@@ -247,11 +277,9 @@ const enCron = {
       activeHoursStart: "From",
       activeHoursEnd: "Until",
       idleOnly: "Wait until the agent is free",
-      idleOnlyHelp:
-        "Starts only when the agent isn’t busy with chats or other automations. On a busy agent, this can wait a long time.",
+      idleOnlyHelp: "A busy agent can delay the run for a long time.",
       skipIfScratchEmpty: "Skip when scratch is empty",
-      skipIfScratchEmptyHelp:
-        "Skips the run when this automation’s scratch notes list no tasks. If it has no scratch at all, it still runs.",
+      skipIfScratchEmptyHelp: "If this automation has no scratch at all, it still runs.",
       deliveryTarget: "Send to",
       channelTarget: "A chat or person",
       ownerTarget: "The owner’s direct messages",
@@ -278,8 +306,10 @@ const enCron = {
       agentTurnHelp: "Starts an agent reply in a separate session using your prompt.",
       timeoutSeconds: "Time limit (seconds)",
       timeoutPlaceholder: "Default",
-      timeoutHelp:
-        "Stops the run if it takes longer. Leave blank for the default, or enter 0 for no limit.",
+      timeoutHelp: "Leave blank for the default or enter 0 for no limit.",
+      tokenBudget: "Token budget",
+      tokenBudgetPlaceholder: "No limit",
+      tokenBudgetHelp: "Stops the run once its reported token use reaches this number.",
       mainTimelineMessage: "Main timeline message",
       assistantTaskPrompt: "Prompt",
       promptPreview: "Prompt preview",
@@ -304,8 +334,7 @@ const enCron = {
       advancedTiming: "Timing",
       advancedResults: "Results",
       conditionTrigger: "Check a condition first",
-      conditionTriggerHelp:
-        "Before each scheduled run, a script checks something without using the model. The task runs only when it says so.",
+      conditionTriggerHelp: "Use a script to check the condition without calling the model.",
       triggerConfigured: "Trigger configured",
       triggerScript: "Trigger script",
       triggerScriptHelp:
@@ -317,7 +346,6 @@ const enCron = {
         "Condition checks are turned off for this Gateway. The saved check stays until you clear it.",
       clearTrigger: "Clear check",
       startEnabled: "Turn on after creating",
-      startEnabledHelp: "When off, the automation is saved paused.",
       deleteAfterRun: "Delete after it runs",
       deleteAfterRunHelp:
         "Removes the automation after one successful run. Good for one-time reminders.",
@@ -335,10 +363,8 @@ const enCron = {
       accountId: "Channel account",
       accountIdHelp: "Only needed if this channel has more than one connected account.",
       lightContext: "Lightweight start",
-      lightContextHelp:
-        "Starts without loading workspace files like AGENTS.md. Faster and cheaper, with less context.",
+      lightContextHelp: "Skips workspace files, including instructions in AGENTS.md.",
       includeReasoning: "Include reasoning",
-      includeReasoningHelp: "Adds the model’s reasoning to the results when it’s available.",
       model: "Model",
       customModel: "Custom model…",
       thinking: "Reasoning",
@@ -347,7 +373,6 @@ const enCron = {
       failureAlertInherit: "Default",
       failureAlertDisabled: "Off",
       failureAlertCustom: "Custom",
-      failureAlertsHelp: "Get a message when this automation fails.",
       failureAlertAfter: "Alert after (failures)",
       failureAlertAfterHelp: "How many failures in a row before an alert is sent.",
       failureAlertCooldown: "Time between alerts (seconds)",
@@ -420,12 +445,15 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
-    script: {
-      offerTitle: "Run this automation as a script?",
-      offerBody: "A script made the same choice on every run it could check.",
-      offerSavings: "Saves about {count} tokens per run.",
+    review: {
+      scriptTitle: "Run this automation as a script?",
+      promptTitle: "Improve this automation's instructions?",
+      savings: "Saves about {count} tokens per run.",
+      showScript: "Show script",
+      showPrompt: "Show new instructions",
       notNow: "Not now",
       switch: "Switch to script",
+      usePrompt: "Use new instructions",
     },
     events: {
       label: "Event",
@@ -444,7 +472,7 @@ const enCron = {
       noEvents: "This server advertises no supported events.",
       unavailable:
         "MCP Events is unavailable. Enable and configure the plugin to manage this source.",
-      discoveryFailed: "Couldn’t load events. Refresh the catalog before saving.",
+      discoveryFailed: "Couldn’t load events. Use “Refresh events and status” before saving.",
       catalogUnavailable: "Couldn’t load events.",
       catalogMismatch: "The event catalog returned a different server. Refresh and try again.",
       catalogCursor: "The event catalog repeated a page. Check the MCP server and refresh.",
@@ -456,9 +484,10 @@ const enCron = {
       subscription: "Subscription",
       pending: "Waiting for subscription status. Refresh to check activation.",
       paused: "Paused — events won’t start this automation.",
-      gap: "Replay gap: the server could not replay every event. Some events may be missing.",
+      gap: "The MCP server couldn’t resend every event. This automation may have missed some.",
       retryAt: "Next attempt: {at}",
-      agentTurnRequired: "Event automations need an agent task in a separate or existing session.",
+      agentTurnRequired:
+        "Events can only start agent tasks. To keep this task, choose a time-based schedule.",
       eventServerRequired: "Choose an MCP server.",
       eventNameRequired: "Choose an event from the current catalog.",
       eventArgumentsInvalid: "Enter a valid JSON object for subscription arguments.",
@@ -487,7 +516,7 @@ const enCron = {
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
       conflict:
-        "Scratch changed during editing. Your draft is preserved. Reload the latest version before saving again.",
+        "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
       redacted:
         "Sensitive content was redacted. Saving is disabled to protect the original. You can remove this scratch without revealing it.",
       saved: "Scratch saved.",
@@ -505,7 +534,6 @@ const enCron = {
       schedulerOff: "Scheduler disabled",
       refreshing: "Refreshing...",
       paused: "Paused",
-      tasksTab: "Automations",
       runHistory: "All runs",
       unread: "Unread",
     },

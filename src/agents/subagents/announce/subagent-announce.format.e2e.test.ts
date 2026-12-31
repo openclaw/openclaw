@@ -483,6 +483,34 @@ describe("subagent announce formatting", () => {
         expect(message).toContain(
           "Convert the reviewed outcome into a concise internal orchestration update for your parent agent",
         );
+      } else {
+        expect(message).toContain(
+          "Address that update to the user of this conversation directly, in second person",
+        );
+      }
+    },
+  );
+
+  it.each(["top-level parent", "failed child", "nested parent"] as const)(
+    "offers a quiet NO_REPLY ending only for a %s whose completion owes the user nothing",
+    async (name) => {
+      const nested = name === "nested parent";
+      const failed = name === "failed child";
+      const call = await expectAnnouncement({
+        childSessionKey: nested ? `${orchestratorKey}:subagent:worker` : childKey,
+        requesterSessionKey: nested ? orchestratorKey : requesterKey,
+        requesterOrigin: nested ? whatsappOrigin : undefined,
+        expectsCompletionMessage: nested,
+        terminalReply: { disposition: "visible", text: "late duplicate result" },
+        ...(failed ? { outcome: { status: "error" as const, error: "boom" } } : {}),
+      });
+      const message = getAgentCallContext(call);
+      if (name === "top-level parent") {
+        expect(message).toContain(
+          "If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly NO_REPLY: that settles this completion quietly.",
+        );
+      } else {
+        expect(message).not.toContain(SILENT_REPLY_TOKEN);
       }
     },
   );
@@ -503,7 +531,6 @@ describe("subagent announce formatting", () => {
           skipMaintenance: true,
         },
       );
-      // Drop both read overrides so the real announce reader reaches the session worker.
       deliveryTesting.setDepsForTest({
         ...deliveryDeps,
         loadSessionEntry: undefined,
@@ -600,8 +627,18 @@ describe("subagent announce formatting", () => {
     expectInputProvenance(call.params, childKey);
     expectText(
       getAgentCallContext(call),
-      [findings, "Keep this internal context private"],
-      [SILENT_REPLY_TOKEN, "✅ Subagent", "There are still", "wait for the remaining results"],
+      [
+        findings,
+        "Keep this internal context private",
+        "if replies there must go through the message tool, send the update with it",
+      ],
+      [
+        SILENT_REPLY_TOKEN,
+        "✅ Subagent",
+        "There are still",
+        "wait for the remaining results",
+        "is delivered to the user",
+      ],
     );
   });
 
@@ -712,6 +749,12 @@ describe("subagent announce formatting", () => {
       false,
     ],
     [
+      "a stored session-key target",
+      undefined,
+      { deliver: false, to: undefined, threadId: undefined },
+      () => setRequesterSession({ lastChannel: "telegram", lastTo: requesterKey }),
+    ],
+    [
       "explicit thread over stored thread",
       { ...telegramRoute, threadId: 99 },
       { ...telegramRoute, threadId: "99" },
@@ -770,7 +813,11 @@ describe("subagent announce formatting", () => {
         await announceWithDefaults({ timeoutMs: 1000, expectsCompletionMessage: !settled }),
       ).toBe(settled ? "delivered" : "undelivered");
       if (settled) {
-        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith("child-session-1", 1000);
+        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith(
+          "child-session-1",
+          1000,
+          "run-default",
+        );
         expectText(getAgentCallContext(), ["raw subagent reply"], ["(no output)"]);
       } else {
         expect(agentSpy).not.toHaveBeenCalled();

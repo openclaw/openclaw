@@ -5,7 +5,6 @@ import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { getOrCreatePromise } from "./lazy-promise.js";
 import { isOsRequirementSatisfied, type RequirementsMetadata } from "./requirements.js";
 
-/** Checks a config path with fallback defaults only when the path is unresolved. */
 export function isConfigPathTruthyWithDefaults(
   config: unknown,
   pathStr: string,
@@ -14,7 +13,12 @@ export function isConfigPathTruthyWithDefaults(
   const parts = pathStr.split(".").filter(Boolean);
   let value: unknown = config;
   for (const part of parts) {
-    if (typeof value !== "object" || value === null || isBlockedObjectKey(part)) {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      isBlockedObjectKey(part) ||
+      !Object.hasOwn(value, part)
+    ) {
       value = undefined;
       break;
     }
@@ -32,7 +36,6 @@ export function isConfigPathTruthyWithDefaults(
     : value !== undefined && value !== null && value !== false && value !== 0;
 }
 
-/** Enforces OS compatibility before allowing `always` to bypass runtime requirements. */
 export function evaluateRuntimeEligibility(
   params: RequirementsMetadata & {
     platform?: string;
@@ -86,16 +89,13 @@ function windowsPathExtensions(raw: string | undefined): string[] {
   return ["", ...list.filter(Boolean)];
 }
 
-// Share pending I/O only so completed misses are checked again on the next preparation.
 const pendingBinaryAccess = new Map<string, Promise<boolean>>();
 
-// Installs can create binaries under unchanged PATH/PATHEXT, so cache only successful probes.
 let binaryCache: { path: string; pathExt: string; cwd?: string; hits: Set<string> } | undefined;
 
 function resolveBinaryCache() {
   const pathEnv = process.env.PATH ?? "";
   const pathExt = process.platform === "win32" ? (process.env.PATHEXT ?? "") : "";
-  // Only relative PATH entries depend on cwd; absolute-only hits keep their cache.
   const cwd = pathEnv.split(path.delimiter).some((part) => part && !path.isAbsolute(part))
     ? tryProcessCwd()
     : undefined;
@@ -129,21 +129,17 @@ export function hasBinary(bin: string): boolean {
   const search = resolveBinarySearch(cache);
   for (const candidate of binaryCandidates(search, bin)) {
     try {
-      // Follow executable symlinks, but do not treat searchable directories as binaries.
       if (!fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
         continue;
       }
       fs.accessSync(candidate, fs.constants.X_OK);
       cache.hits.add(bin);
       return true;
-    } catch {
-      // keep scanning
-    }
+    } catch {}
   }
   return false;
 }
 
-/** Binary facts belong to one preparation; probe installations and removals again next time. */
 export async function prepareBinaryAvailability(
   bins: Iterable<string>,
   assertCurrent?: () => void,
@@ -160,7 +156,6 @@ export async function prepareBinaryAvailability(
       }
       assertCurrent?.();
       try {
-        // access uses the filesystem's case, permission, and symlink semantics.
         const resolvedCandidate = path.resolve(cwd, candidate);
         const isFile = await getOrCreatePromise(
           pendingBinaryAccess,
@@ -199,7 +194,6 @@ export async function prepareBinaryAvailability(
       failure ??= { error };
     }
   };
-  // Leave filesystem work bounded even when many skills require different missing tools.
   await Promise.all(Array.from({ length: 4 }, worker));
   if (failure) {
     throw failure.error;

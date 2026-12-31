@@ -9,7 +9,6 @@ import { readProcessCgroupV2Snapshot } from "./process-memory.mts";
 
 export type GatewayRpc = <T>(method: string, params: unknown, timeoutMs?: number) => Promise<T>;
 
-/** Gateway status observations; the existing Mb fields use MiB (1024 * 1024 bytes). */
 export type GatewayMemorySample = {
   atMs: number;
   heapTotalMb: number;
@@ -21,7 +20,6 @@ export type GatewayMemorySample = {
 
 const PROBE_REQUEST_TIMEOUT_MS = 100;
 
-/** Sample outside the Gateway process; unavailable kernel counters remain explicit. */
 export function readGatewayBenchHostCounters() {
   const read = (file: string) => {
     try {
@@ -168,7 +166,6 @@ export function startGatewayRssSampling(child: Pick<ChildProcess, "pid">) {
   let timer: ReturnType<typeof setTimeout>;
   const tick = () => {
     sample();
-    // PowerShell can take longer than the interval; leave time for probe I/O.
     timer = setTimeout(tick, 100);
     timer.unref?.();
   };
@@ -284,11 +281,9 @@ function requestStatus(port: number, pathname: string): Promise<number> {
     };
     const req = request({ host: "127.0.0.1", method: "HEAD", path: pathname, port }, (res) => {
       const status = res.statusCode ?? 0;
-      // Gateway probe HEAD responses carry the same status without a body to drain.
       settle(() => resolve(status));
     });
     req.on("error", (error) => settle(() => reject(error)));
-    // Socket timeouts reset on activity, so enforce the attempt budget as wall-clock time.
     const timer = setTimeout(() => {
       const error = new Error("probe timeout");
       settle(() => reject(error));

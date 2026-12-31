@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import * as entryList from "../config/sessions/session-accessor.sqlite-entry-list.read.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionGroupCategories from "../config/sessions/session-group-categories.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -32,6 +33,7 @@ import {
   mutateSessionGroupCatalogInDatabase,
   readSessionGroupCatalogSnapshot,
 } from "./session-group-catalog.kernel.js";
+import { readSessionGroupMembership } from "./session-group-membership.read.js";
 import {
   deleteSessionGroup,
   ensureSessionGroupRegistered,
@@ -205,7 +207,6 @@ describe("session groups catalog", () => {
   });
 
   it("keeps a stale defaults update schema-free on a legacy database", async () => {
-    // Publish fixture DDL before reopening; admitted files do not observe outside writers.
     const { db } = openOpenClawStateDatabase({ env });
     db.exec("ALTER TABLE session_groups DROP COLUMN cwd;");
     db.exec("ALTER TABLE session_groups DROP COLUMN worktree;");
@@ -326,8 +327,6 @@ describe("session groups catalog", () => {
 
   it("rechecks a missing category after another writer registers it", async () => {
     await put(["Work"]);
-    // This native kernel fixture interleaves catalog preparation and BEGIN.
-    // The real worker grants/refusals are covered in session-groups.registration.test.ts.
     const stages: string[] = [];
     vi.spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(
       (request) => {
@@ -337,7 +336,6 @@ describe("session groups catalog", () => {
     const originalTransaction = stateDatabase.runOpenClawStateWriteTransaction;
     vi.spyOn(stateDatabase, "runOpenClawStateWriteTransaction").mockImplementationOnce(
       (operation, options, transactionOptions) => {
-        // Commit a competing registration between the optimistic read and admission.
         originalTransaction(
           ({ db }) => {
             db.prepare(
@@ -371,7 +369,6 @@ describe("session groups catalog", () => {
     await put(["Old", "Other"], {
       sectionOrder: ["ungrouped", "category:Old", "work", "category:Other"],
     });
-    // Store saves run maintenance pruning; stale timestamps would be dropped.
     const updatedAtA = Date.now() - 1_000;
     const updatedAtB = Date.now() - 2_000;
     const sessionA = await seedMember("a", "Old", "main", "a1", { updatedAt: updatedAtA });
@@ -410,6 +407,46 @@ describe("session groups catalog", () => {
     const result = await deleteSessionGroup({ cfg: groupCfg, name: "Empty", env });
     expect(sweep).not.toHaveBeenCalled();
     expect(result.groups.map(({ name }) => name)).toEqual(["New"]);
+  });
+
+  it("loads only grouped sessions to find group members", async () => {
+    const { target } = await seedMember("member", " Old ");
+    await seedMember("blank", " ");
+    await seedMember("ungrouped", undefined, "main", "ungrouped", { category: undefined });
+    const list = vi.spyOn(entryList, "listSessionEntriesReadOnly");
+
+    const { groups: members } = readSessionGroupMembership(cfg, env);
+
+    expect(members).toEqual([["Old", [{ agentId: "main", sessionKey: target.sessionKey }]]]);
+    expect(list.mock.results.flatMap(({ value }) => value)).toHaveLength(1);
+  });
+
+  it("finishes a delete on retry when the last membership read failed", async () => {
+    await put(["Old"]);
+    const session = await seedMember("member");
+    const renameTable = (from: string, to: string) => {
+      const { DatabaseSync } = requireNodeSqlite();
+      const db = new DatabaseSync(
+        path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
+      );
+      db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+      db.close();
+    };
+    const update = sessionGroupCategories.updateSessionGroupCategoriesInWorker;
+    vi.spyOn(sessionGroupCategories, "updateSessionGroupCategoriesInWorker").mockImplementationOnce(
+      async (...args) => {
+        const updated = await update(...args);
+        renameTable("session_nodes", "hidden_nodes");
+        return updated;
+      },
+    );
+
+    await expect(remove("Old")).rejects.toThrow("Group changes may be partial");
+    renameTable("hidden_nodes", "session_nodes");
+    expect(session.category()).toBeUndefined();
+    expect(catalog().groups).toEqual(groups("Old"));
+
+    expect((await remove("Old")).groups).toEqual([]);
   });
 
   it.each([
@@ -543,7 +580,6 @@ describe("session groups catalog", () => {
     vi.spyOn(sessionGroupCategories, "updateSessionGroupCategoriesInWorker").mockImplementationOnce(
       async (params) => {
         const updated = await updateCategories(params);
-        // Interleave after member custody settles, before the rename retires its source.
         await defaults("Old", "/repos/after");
         return updated;
       },

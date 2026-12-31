@@ -28,7 +28,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   mergedChrome: boolean;
   navDrawerOpen?: boolean;
   gatewayStatus?: GatewayStatusProps | null;
-  savedConversation?: boolean;
   title: string;
   agent?: AgentIdentity & { name: string };
   titlePending?: boolean;
@@ -45,7 +44,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   renameValue: string;
   workspaceRoot: string | null;
   workspaceLabel: string | null;
-  /** Gateway-resolved project icon for the chip; absent keeps the folder glyph. */
   workspaceIcon: WorkspaceIconSource | null;
   parentSession: {
     key: string;
@@ -62,7 +60,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   dashboardWidgetMenu?: Parameters<typeof ChatDashboardMenu>[0]["widgetMenu"];
   setDashboardControls?: (action: Element | undefined) => void;
   panelActionDestinations?: { main: boolean; side: boolean };
-  /** The surrounding desktop frame supplies the Panels toggle. */
   externalPanelsToggle?: boolean;
   detailsControl?: ChatDetailsViewProps;
   onOpenDetails?: (source: HTMLElement) => void;
@@ -82,6 +79,16 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onMobilePlacementStop?: (machineName?: string) => Promise<void>;
   onMobilePlacementMove?: (presentation: SessionPlacementPresentation) => Promise<void>;
   placementControl?: Parameters<typeof ChatPanePlacement>[0];
+  sessionMenuView?: Pick<
+    HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
+    | "session"
+    | "onboarding"
+    | "preferencesBrowserOnly"
+    | "settings"
+    | "bubbleModeEnabled"
+    | "mainKey"
+    | "onSettingsChange"
+  >;
   sessionMenuAction?: Omit<
     HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
     keyof HTMLElement | "updateComplete" | "openMenu" | "readTrigger"
@@ -95,6 +102,7 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onOpenParentSession: (sessionKey: string) => void;
   onOpenAgentSettings?: (agentId: string) => void;
   onBranchSelect: (leafEntryId: string) => void;
+  onVersionsOpenChange?: (open: boolean, close?: () => void) => void;
 };
 
 export type ChatPaneHeaderPresentation = {

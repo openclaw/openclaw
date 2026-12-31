@@ -131,7 +131,6 @@ suite.define(() => {
       ]);
       await expect.poll(() => save.isEnabled()).toBe(true);
       expect(await schemaBody.isVisible()).toBe(true);
-      // Start another read, switch the server before it answers, then return the old replies last.
       await holdRefresh();
       const other = {
         serverName: "reviews",
@@ -185,6 +184,9 @@ suite.define(() => {
       const refresh = page.getByRole("button", { name: "Refresh events and status", exact: true });
       await alert.waitFor();
       expect(await headline.isVisible()).toBe(true);
+      expect(await page.locator("#cron-error-eventName").textContent()).toBe(
+        "Couldn’t load events. Use “Refresh events and status” before saving.",
+      );
       expect(await detail.isVisible()).toBe(false);
       await disclosure.press("Enter");
       await detail.waitFor();

@@ -7,6 +7,7 @@ import { runCapabilityCommand } from "./capability-cli/providers-command.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { removeCommandByName } from "./program/command-tree.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 const capabilityCommandGroups = [
   [
@@ -49,6 +50,7 @@ export async function registerCapabilityCli(
     .alias("capability")
     .description("Run provider-backed inference commands through a stable CLI surface")
     .addHelpText("after", () => formatDocsHelp("/cli/infer"));
+  applyParentDefaultHelpAction(capability.helpCommand(true));
 
   capability
     .command("list")
@@ -80,8 +82,6 @@ export async function registerCapabilityCli(
       }),
     );
 
-  // Root log levels are normalized after registration. Reuse that view for selection,
-  // leaving help and unknown options ahead of a domain on the complete-tree path.
   const selectionArgv = normalizeRootLogLevelArgv(argv);
   const commandPath = getCommandPathWithRootOptions(selectionArgv, 2);
   const primary = commandPath[0];
@@ -92,7 +92,6 @@ export async function registerCapabilityCli(
           mode: "command-path",
         })
       : undefined;
-  // The raw tail marks both leading and post-parent `--`; only the former retains a domain.
   const selectedName = commandArgs?.[0] === FLAG_TERMINATOR ? commandPath[1] : commandArgs?.[0];
   if (selectedName === "list" || selectedName === "inspect") {
     return;

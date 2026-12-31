@@ -9,8 +9,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 const text = (value: DecisionBatchV2["questions"][string]["instructions"]): string =>
   value == null ? "" : typeof value === "string" ? value : JSON.stringify(value);
 
-// Native contract: https://docs.parallel.ai/api-reference/decisions/decisions
-// This is a typed, web-grounded endpoint, not a chat-completions model.
 export function encodeParallelDecisionRequest(batch: DecisionBatchV2): string | undefined {
   const entries = Object.entries(batch.questions);
   if (
@@ -118,7 +116,6 @@ export function decodeParallelDecisionResult(
   const result: unknown = {
     ...decoded,
     usage: { ...asOptionalRecord(decoded.usage), units: { unit: "requests", amount: 1 } },
-    // Citations belong to the whole request, not individual answers.
     metadata: {
       ...asOptionalRecord(decoded.metadata),
       decisionId: root.decision_id,

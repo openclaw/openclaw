@@ -7,15 +7,6 @@ import { resolveSlackChatType } from "../channel-type.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import type { SlackBlockActionContext } from "./interactions.block-actions.context.js";
 
-/**
- * Delivers an agent-authored button tap that no plugin handled as the tapper's reply in
- * that conversation. Slack's message owner admits it as their typed text would be,
- * addressed to the bot. `onAdmitted` runs once the owner has admitted the tap, before
- * the turn starts.
- *
- * Resolves true when the message owner refused the tap without telling the tapper, and
- * undefined when the tap could not be delivered.
- */
 export async function deliverSlackAgentButtonTap(params: {
   action: SlackBlockActionContext;
   auth: { channelType?: "im" | "mpim" | "channel" | "group"; channelName?: string };
@@ -28,10 +19,6 @@ export async function deliverSlackAgentButtonTap(params: {
   if (!parsed.channelId) {
     return undefined;
   }
-  // action_ts is the tap's own identity (message id, replay and inbound dedupe), so two
-  // taps on one message stay two turns and a redelivered action stays one. A tap has no
-  // Slack message of its own: where this conversation threads replies (reply mode
-  // first/all, Agent View), the button's message is the thread they anchor on.
   const isRoom = params.auth.channelType === "channel" || params.auth.channelType === "group";
   const replyToMode =
     (isRoom
@@ -70,9 +57,6 @@ export async function deliverSlackAgentButtonTap(params: {
         senderAuthentication: params.senderAuthentication,
         eventScope,
         awaitDispatch: true,
-        // An interaction is not a durable ingress row, so adoption has nothing to settle
-        // and the owner keeps its own cancellation. It calls onSessionRouted after its gate
-        // admits the message and before the turn runs: the button changes right away.
         turnAdoptionLifecycle: {
           admission: "exclusive",
           onAdopted: () => {},

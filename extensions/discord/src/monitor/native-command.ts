@@ -21,7 +21,11 @@ import {
 } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveDiscordAccountDmPolicy } from "../accounts.js";
 import { Command, type CommandInteraction, type CommandOptions } from "../internal/discord.js";
@@ -453,7 +457,6 @@ async function dispatchDiscordCommandInteraction(
           route: effectiveRoute,
         })
       : null;
-  // Native /think must not wait on provider discovery; persisted rows retain its metadata.
   const menuModelCatalog =
     command.key === "think" && menuNeedsModelContext
       ? await loadCommandArgMenuModelCatalog({
@@ -461,7 +464,6 @@ async function dispatchDiscordCommandInteraction(
           ...(menuModelContext?.agentId ? { agentId: menuModelContext.agentId } : {}),
         })
       : undefined;
-  // Normal dispatch owns the unavailable-binding reply; do not offer choices it cannot apply.
   const menu =
     command.key === "verbose" && bindingReadiness?.ok === false
       ? null
@@ -469,7 +471,7 @@ async function dispatchDiscordCommandInteraction(
           command,
           args: commandArgs,
           cfg,
-          session: command.key === "verbose" ? effectiveRoute : undefined,
+          session: command.key === "verbose" || menuModelContext ? effectiveRoute : undefined,
           provider: menuModelContext?.provider,
           model: menuModelContext?.model,
           agentRuntime: menuModelContext?.agentRuntime,
@@ -516,9 +518,15 @@ async function dispatchDiscordCommandInteraction(
       (isThreadChannel ? threadBindings.getByThreadId(rawChannelId)?.agentId : undefined) ||
       routeState.configuredBinding?.statefulTarget.agentId ||
       effectiveRoute.agentId;
-    const targetSessionEntry = await getSessionEntryAsync({
+    const pluginSessionKey = canonicalizeMainSessionAlias({
+      cfg,
       agentId: pluginCommandAgentId,
       sessionKey: effectiveRoute.sessionKey,
+    });
+    const targetSessionEntry = await getSessionEntryAsync({
+      agentId: pluginCommandAgentId,
+      sessionKey: pluginSessionKey,
+      storePath: resolveStorePath(cfg.session?.store, { agentId: pluginCommandAgentId }),
     });
     const pluginReply = await params.pluginCommandDispatch.execute({
       senderId: sender.id,
@@ -527,7 +535,8 @@ async function dispatchDiscordCommandInteraction(
       isAuthorizedSender: commandAuthorized,
       senderIsOwner: authority.senderIsOwner,
       agentId: pluginCommandAgentId,
-      sessionKey: effectiveRoute.sessionKey,
+      sessionKey: pluginSessionKey,
+      sessionId: targetSessionEntry?.sessionId,
       authProfileId: targetSessionEntry?.authProfileOverride,
       commandBody: prompt,
       config: cfg,
@@ -541,7 +550,6 @@ async function dispatchDiscordCommandInteraction(
       messageThreadId,
       threadParentId: pluginThreadParentId,
     });
-    // A continuing command hands this turn to the agent through the normal reply path below.
     if (!pluginCommandResultContinuesAgent(pluginReply)) {
       if (pluginReply.suppressReply === true) {
         await settleDiscordInteractionWithoutVisibleReply(interaction);
@@ -551,7 +559,7 @@ async function dispatchDiscordCommandInteraction(
         await recordDeliveredCommandExchange({
           config: cfg,
           agentId: pluginCommandAgentId,
-          sessionKey: effectiveRoute.sessionKey,
+          sessionKey: pluginSessionKey,
           expectedSessionId: targetSessionEntry?.sessionId,
           commandText: prompt,
           commandId: `discord:${accountId}:${channelId}:${interaction.id}`,

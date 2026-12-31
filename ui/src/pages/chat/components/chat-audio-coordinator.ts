@@ -3,7 +3,6 @@ let activeAudio: {
   onSuperseded: () => void;
 } | null = null;
 
-/** Claims the page's audio slot and pauses any previously playing chat audio. */
 export function claimChatAudioPlayback(media: HTMLMediaElement, onSuperseded: () => void): void {
   if (activeAudio?.media === media) {
     activeAudio.onSuperseded = onSuperseded;

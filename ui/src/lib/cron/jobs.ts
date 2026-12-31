@@ -107,7 +107,6 @@ export async function loadCronJobsProjectionPage<Row extends CronInventoryJob>(
   const previous = cronInventoryScopes.get(state);
   const query = JSON.stringify([projection.compact === true, { ...params, offset: 0 }]);
   if (!append && previous?.scope === scope && previous?.query === query) {
-    // Runtime reprojection and same-query refreshes retain the expanded window.
     params.limit = Math.max(state.cronJobsLimit, state.cronJobs.length);
   }
   const request = {};
@@ -115,8 +114,6 @@ export async function loadCronJobsProjectionPage<Row extends CronInventoryJob>(
     cronInventoryRequests.get(state) === request &&
     (state.cronSessionFilter ?? state.cronAgentId) === scope &&
     cronInventoryScopes.get(state)?.requestedQuery === query;
-  // An editor can survive scope hydration; its inventory cannot. Retire both
-  // retained rows and late responses before a failed replacement can expose them.
   if (previous && previous.scope !== scope) {
     clearCronJobsSnapshot(state);
   }
@@ -145,7 +142,6 @@ export async function loadCronJobsProjectionPage<Row extends CronInventoryJob>(
       refresh: opts?.refresh,
       canRead: () => isCurrentScope() && state.canRefresh?.() !== false,
     });
-    // A queued filter owns the next page. Keep the accepted rows until it arrives.
     if (!isCurrentScope()) {
       return;
     }
@@ -155,8 +151,6 @@ export async function loadCronJobsProjectionPage<Row extends CronInventoryJob>(
       (page.snapshotRevision !== state.cronJobsSnapshotRevision ||
         page.total !== state.cronJobsTotal)
     ) {
-      // A changed snapshot can move rows behind the append boundary. Preserve
-      // the coherent table and let one serialized page-zero reload recover it.
       queueCronJobsSnapshotRecovery(state, opts?.tableFilters === true);
       return;
     }
@@ -167,8 +161,6 @@ export async function loadCronJobsProjectionPage<Row extends CronInventoryJob>(
     state.cronJobsTotal = page.total;
     state.cronJobsHasMore = page.hasMore;
     state.cronJobsNextOffset = page.nextOffset;
-    // A filtered/paged list is not deletion authority. Only an explicit remove
-    // may clear an editor opened from an exact job definition.
   } catch (err) {
     if (isCurrentScope()) {
       state.cronJobsError = formatUiError(err);
@@ -176,7 +168,6 @@ export async function loadCronJobsProjectionPage<Row extends CronInventoryJob>(
         err instanceof GatewayProtocolRequestError && err.gatewayCode === "FORBIDDEN";
       if (state.cronJobsReadDenied) {
         clearCronJobsSnapshot(state);
-        // A queued invalidation cannot extend a read that was authoritatively refused.
         state.cronJobsReloadPending = false;
         state.cronJobsReloadPendingTableFilters = false;
       }

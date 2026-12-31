@@ -1,4 +1,3 @@
-/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID. */
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -85,7 +84,6 @@ function resolveRepairScopes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   });
 }
 
-/** The existing agent databases the detection reads. */
 export function listTelegramGeneralTopicConversationDatabasePaths(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -95,7 +93,6 @@ export function listTelegramGeneralTopicConversationDatabasePaths(
   );
 }
 
-/** Finds stale General-topic rows without creating or migrating agent databases. */
 export async function detectTelegramGeneralTopicConversationRepairs(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -293,7 +290,6 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
   return true;
 }
 
-/** Canonicalizes stale rows and merges every durable reference in one transaction per agent DB. */
 export async function repairTelegramGeneralTopicConversations(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -306,8 +302,6 @@ export async function repairTelegramGeneralTopicConversations(params: {
       async () => {
         repaired += runOpenClawAgentWriteTransaction(
           (database) => {
-            // Detection is advisory. Re-read every candidate after BEGIN so a live
-            // session write cannot turn the doctor repair into a stale merge.
             let databaseRepairs = 0;
             for (const row of listLegacyRows(database.db)) {
               if (repairLegacyRow(database, row.conversation_id)) {

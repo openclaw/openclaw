@@ -84,7 +84,6 @@ describe.skipIf(!mixedAgentConnection).each(["shared-state", "agent"] as const)(
       expect(load().profiles).toEqual({});
 
       save("synthetic-corrupt-fixture", 400);
-      // Inject malformed persisted bytes inside the real writer's transaction.
       withEngineStoreAdmission(() =>
         runAuthProfileWriteTransaction(agentDir, ({ db }) => {
           db.prepare(

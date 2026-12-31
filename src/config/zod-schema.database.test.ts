@@ -51,7 +51,7 @@ describe("database config", () => {
     const hints = buildConfigSchemaCore().uiHints;
     expect(hints["database.postgres.connection"]?.sensitive).toBe(true);
     expect(hints.database?.label).toBe("Database");
-    expect(hints.database?.docsUrl).toBe("https://docs.openclaw.ai/reference/database-engines");
+    expect(hints.database?.docsUrl).toBe("https://docs.openclaw.ai/gateway/postgresql");
   });
 
   it.each([
@@ -68,6 +68,13 @@ describe("database config", () => {
     { engine: "sqlite", postgres: { ownership: "state-directory" } },
     { engine: "postgres", postgres: { ownership: "installation" } },
     { engine: "postgres", postgres: { ownership: "installation", recoveryCaptures: "server" } },
+    {
+      engine: "postgres",
+      postgres: {
+        recoveryCaptures: "server",
+        recoveryCaptureRetention: { maxEntries: 3, maxAgeDays: 30 },
+      },
+    },
     {
       engine: "postgres",
       postgres: { ownership: "state-directory", recoveryCaptures: "server" },
@@ -114,6 +121,9 @@ describe("database config", () => {
       postgres: { ownership: "installation" },
     },
     { engine: "postgres", postgres: { ownership: "none" } },
+    { postgres: { recoveryCaptureRetention: { maxEntries: 1 } } },
+    { postgres: { recoveryCaptureRetention: { maxAgeDays: 1.5 } } },
+    { postgres: { recoveryCaptureRetention: { keep: 3 } } },
     {
       engine: "postgres",
       postgres: { ownership: "installation" },

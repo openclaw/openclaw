@@ -78,7 +78,6 @@ describe("Code Mode source preparation", () => {
         (size) => ["assignment chain", size, `${`${name}=x `.repeat(size)}ls -1`, true] as const,
       ),
     ])("rejects %s at size %i without pathological rescanning", (_family, _size, source, shell) => {
-      // Source preparation is synchronous; exclude time spent waiting for the shared host CPU.
       const started = process.threadCpuUsage();
       expect(() => prepareSource(source)).toThrow(
         shell

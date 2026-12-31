@@ -101,6 +101,29 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     expect(runtime.skillUsagePaths).toEqual([{ ...original, readPath: deliveredPath("demo") }]);
   });
 
+  it.each([
+    ["docker", "/openclaw"],
+    ["podman", "/openclaw"],
+    ["openshell", "/agent"],
+  ])(
+    "advertises prepared skills for a read-only /agent workdir on %s under %s",
+    (backendId, root) => {
+      const original = usagePath("demo", "/agent-workspace/skills/demo/SKILL.md");
+      const runtime = resolveRuntime({
+        enabled: true,
+        backendId,
+        workspaceAccess: "ro",
+        containerWorkdir: "/agent",
+        skillsWorkspaceDir: "/state/sandbox-skills",
+        skillUsagePaths: [original],
+      });
+      expect(runtime.skillsPromptWorkspaceDir).toBe(root);
+      expect(runtime.skillUsagePaths).toEqual([
+        { ...original, readPath: `${root}/skills/demo/SKILL.md` },
+      ]);
+    },
+  );
+
   it("refuses a session catalog that appears twice instead of keeping host locations", () => {
     const twice = { ...snapshot, prompt: `${snapshot.prompt}\n${snapshot.prompt}` };
     expect(() =>
@@ -109,7 +132,6 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
   });
 
   it("keeps the configured catalog when the sandbox receives every skill", () => {
-    // A configured limit above the 18k default, with more skills than fit in 18k.
     const skills = Array.from({ length: 60 }, (_, index) =>
       recordSkillFileHost(
         {
@@ -138,7 +160,6 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       [...prompt.matchAll(/<description>(.*)<\/description>/g)].map((match) => match[1]);
     expect(produced.prompt.length).toBeGreaterThan(18_000);
     expect(descriptions(sandboxed)).toEqual(descriptions(produced.prompt));
-    // Every entry's location moves from the producer's host location to the sandbox copy.
     const producerEntries = parseSkillsPromptCatalog(produced.prompt);
     expect(producerEntries.some((entry) => entry.location === deliveredPath(entry.name))).toBe(
       false,

@@ -10,6 +10,7 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { createPluginApprovalHandlers } from "./plugin-approval.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 function createApprovalContext(hasExecApprovalClients = () => true) {
@@ -98,10 +99,10 @@ function expectResponseOk(source: unknown, index = 0) {
   return requireRecord(call.result, `response result ${index}`);
 }
 
-function expectResponseRejected(source: unknown, index = 0) {
-  const call = responseCall(source, index);
+function expectResponseRejected(source: unknown) {
+  const call = responseCall(source);
   expect(call.ok).toBe(false);
-  return requireRecord(call.error, `response error ${index}`);
+  return requireRecord(call.error, "response error 0");
 }
 
 function createOwnedClient(owner: "owner" | "other" = "owner", scopes?: string[]) {
@@ -143,8 +144,8 @@ async function registerOwnedApproval(
   return record;
 }
 
-function broadcastCall(opts: GatewayRequestHandlerOptions, index = 0) {
-  const call = mockCall(opts.context.broadcast, index, "broadcast call");
+function broadcastCall(opts: GatewayRequestHandlerOptions) {
+  const call = mockCall(opts.context.broadcast, 0, "broadcast call");
   return {
     event: call?.[0],
     payload: requireRecord(call?.[1], "broadcast payload"),
@@ -260,14 +261,10 @@ describe("createPluginApprovalHandlers", () => {
 
     it("sanitizes title/description/detail at creation so every surface gets safe text", async () => {
       const { opts, respond, pending, id } = await startRequest({
-        // Bidi override + zero-width space: the classic reviewer-spoof pair.
         title: "Deploy‮yolped",
         description: "safe​text",
-        // Passes the protocol's 16,384 raw cap but expands past it once
-        // invisibles become \u{...} escapes — the storage cap must re-apply.
         detail: `line‪one${"‮".repeat(2_100)}`,
         severity: "warning",
-        // Metadata is interpolated into channel approval text lines.
         pluginId: "plug‮in",
         toolName: "tool​run",
         agentId: "agent‪x",
@@ -281,11 +278,8 @@ describe("createPluginApprovalHandlers", () => {
         agentId: "agent\\u{202A}x",
       });
       expect(stored?.detail?.startsWith("line\\u{202A}one")).toBe(true);
-      // Stored detail is capped like the durable presentation's copy.
       expect(Array.from(stored?.detail ?? "").length).toBeLessThanOrEqual(16_384);
       expect(stored?.detail?.endsWith("…[truncated]")).toBe(true);
-      // The live broadcast payload is built from the stored record, so it is
-      // now safe for channels/push/web without per-surface re-sanitizing.
       const requestedBroadcast = broadcastCall(opts);
       expect(requestedBroadcast.payload.request).toMatchObject({
         title: "Deploy\\u{202E}yolped",
@@ -330,7 +324,8 @@ describe("createPluginApprovalHandlers", () => {
     it.each([
       { kind: "untyped", target: "email" },
       { kind: "external-post", target: "github", visibility: "public", extra: true },
-    ])("rejects malformed or non-closed owner-declared scope %j", async (scope) => {
+      { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+    ])("rejects malformed, non-closed or reserved owner-declared scope %j", async (scope) => {
       const opts = createMockOptions("plugin.approval.request", {
         title: "Sensitive action",
         description: "Review the action",
@@ -339,17 +334,11 @@ describe("createPluginApprovalHandlers", () => {
       });
       await invokeHandler(handlers, opts);
 
-      expect(opts.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: expect.any(String) }),
-      );
+      expectRpcError(opts.respond, { code: expect.any(String) });
       expect(await manager.listPendingRecords()).toHaveLength(0);
     });
 
     it("rejects a title whose sanitized form exceeds the display limit", async () => {
-      // 20 invisibles expand to \u{202E} escapes (8 chars each = 160 > 80 cap)
-      // while the raw title passes protocol validation at 26 code points.
       const respond = await call("request", {
         title: `spoof${"‮".repeat(20)}x`,
         description: "plain description",

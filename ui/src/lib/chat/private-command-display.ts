@@ -20,7 +20,6 @@ export function removePrivateChatDisplay(message: unknown): unknown {
   return removePairingQrContent(removePrivateCommandDisplay(message));
 }
 
-/** Only an admitted canonical row can retain this connection's command display. */
 export function retainPrivateChatEntries(
   previous: readonly SessionProjectionEntry[],
   incoming: readonly SessionProjectionEntry[],

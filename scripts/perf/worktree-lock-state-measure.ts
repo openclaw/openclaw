@@ -1,14 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-lock-state-measure.ts \
- *   --base <exact-parent> --output <new-directory> --leases 800
- * Run at 100, 800 and 2,000 unrelated leases. Each run exercises the real Gateway
- * WebSocket remove RPC against one repository, native Git registrations and
- * SQLite leases. Five counterbalanced A1/A2/B triplets after warmup.
- * A1/A2 use the same parent code. A foreign lock makes the RPC repeatable.
- * Timings include a localhost client in the same process. Lookup timings isolate
- * the synchronous match after Git's list completes. Counts run separately.
- * Only git-lock.ts differs between arms. No Team state, model or external service.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";

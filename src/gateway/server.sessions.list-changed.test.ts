@@ -427,7 +427,6 @@ test("sessions.changed does not publish a preparing source as running", async ()
 test("sessions.list yields for bulk metadata and later serves previews without repairing titles", async () => {
   const { storePath } = await createSessionStoreDir();
   const keys = await seedSessionListBackfillFixture(storePath, 11, 1);
-  // Durable rows publish while the request creates its projection, before the test holds it.
   const requestProjection = createDeferredCore<SessionRowProjection>();
   const backfilled = observeSessionRowBackfill(keys, requestProjection.promise);
   const releaseForeground = retainSessionListForegroundWork();
@@ -550,7 +549,6 @@ test("sessions.changed mutation events include session management metadata", asy
     unreadPayload.markedUnreadAt as number | undefined,
     "manual unread marker",
   );
-  expect(marker).toEqual(expect.any(Number));
   const staleRead = await invokeSessionMutation({
     key: "discord:group:dev",
     unread: false,
@@ -561,7 +559,15 @@ test("sessions.changed mutation events include session management metadata", asy
   expect(requireRecord(staleRead.responsePayload.entry, "stale read entry").markedUnreadAt).toBe(
     marker,
   );
-  await markRead({ expectedMarkedUnreadAt: marker });
+  const newer = await markUnread();
+  const superseded = await invokeSessionMutation({
+    key: "discord:group:dev",
+    unread: false,
+    expectedMarkedUnreadAt: marker,
+  });
+  expect(superseded.broadcastToConnIds).not.toHaveBeenCalled();
+  expect(superseded.responsePayload.entry).toMatchObject({ markedUnreadAt: newer.markedUnreadAt });
+  await markRead({ expectedMarkedUnreadAt: newer.markedUnreadAt });
   await markUnread();
   await markRead();
 });

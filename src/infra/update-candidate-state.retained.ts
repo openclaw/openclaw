@@ -4,7 +4,6 @@ import { createAgentDatabaseDeletionClassifier } from "../state/agent-deletion-d
 import { readRetainedAgentDeletionsFromDatabase } from "../state/agent-deletion-journal.read.js";
 import type { EngineConnection } from "./sql-connection.js";
 
-/** Classify held stores from the same private shared-state generation as the schema inventory. */
 export function readUpdateHeldAgentPaths(
   db: EngineConnection,
   shared: string,
@@ -32,7 +31,6 @@ export function readUpdateHeldAgentPaths(
         return false;
       }
       const deletion = classify(pathname);
-      // Doctor still migrates pending deletions; only its held stores are exempt.
       return (
         deletion &&
         (typeof deletion === "string" ||

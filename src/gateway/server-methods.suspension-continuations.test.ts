@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   prepareGatewaySuspend,
   resetGatewaySuspendCoordinatorForLifecycleRestart,
@@ -163,7 +163,7 @@ async function createLifecycleInvoke() {
   if (!node) {
     throw new Error("expected current worker supervisor");
   }
-  const ready = createDeferredCore<string>();
+  const ready = createTestCheckpoint<string>();
   const abort = new AbortController();
   const result = transport.invoke({
     node,
@@ -174,11 +174,7 @@ async function createLifecycleInvoke() {
     isDispatchAuthorized: () => ownerActive,
     onDispatchReady: ready.resolve,
   });
-  const invokeId = await awaitGateBeforeSettlement(
-    ready.promise,
-    result,
-    "lifecycle invocation finished before dispatch",
-  );
+  const invokeId = await ready.waitBefore(result, "lifecycle invocation finished before dispatch");
   return {
     client,
     send,
@@ -284,8 +280,6 @@ describe("draining Gateway completion ownership", () => {
       manager.request({ id: "question-owned", questions: questionChoices, timeoutMs: 60_000 });
     });
     root.release();
-    // question.request returns before question.waitAnswer begins. The pending
-    // question itself retains the exact admitted root across that RPC boundary.
     expect(getActiveGatewayRootWorkCount()).toBe(1);
     const answer = manager.waitAnswer("question-owned");
     closeAdmission("restart drain");
@@ -340,7 +334,6 @@ describe("draining Gateway completion ownership", () => {
         ...request,
         onResolved: () => {
           manager.reset();
-          // The second producer was admitted before drain, independently of the old question.
           replacement = replacementRoot.run(async () => {
             manager.request(request);
           });
@@ -389,7 +382,7 @@ describe("draining Gateway completion ownership", () => {
     registry.register(node, { pairingIdentity: "paired", pairingGeneration: "generation-live" });
     const context = createContext({ nodeRegistry: registry });
     const call = bindDispatch(context, node);
-    const invokeReady = createDeferredCore<string>();
+    const invokeReady = createTestCheckpoint<string>();
     const finishDelivery = createDeferredCore();
     const chunks: string[] = [];
     const root = expectDefined(tryBeginGatewayRootWorkAdmission(), "admitted owner");
@@ -406,8 +399,7 @@ describe("draining Gateway completion ownership", () => {
         return result;
       })
       .finally(root.release);
-    const invokeId = await awaitGateBeforeSettlement(
-      invokeReady.promise,
+    const invokeId = await invokeReady.waitBefore(
       owner,
       "node invocation finished before its dispatch became ready",
     );
@@ -480,8 +472,6 @@ describe("restart lifecycle completion ownership", () => {
           return handleNodeInvokeProgress(options);
         },
       );
-      // Lifecycle invokes have no stream consumer, but authenticated progress
-      // still records execution and prevents a contradictory not-ready replay.
       expect(progressed).toHaveBeenCalledWith(true, { ok: true, ignored: true }, undefined);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       if (mode !== "direct close") {
@@ -527,8 +517,7 @@ describe("restart lifecycle completion ownership", () => {
   ] as const)("rechecks %s identity at %s during restart drain", async (changed, phase) => {
     closeAdmission("restart drain");
     await using invoke = await createLifecycleInvoke();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const request = resultRequest(invoke.invokeId);
     let client = invoke.client;
     const revoke = () => {
@@ -552,21 +541,19 @@ describe("restart lifecycle completion ownership", () => {
         async (options) => {
           if (phase === "settlement") {
             expect(getActiveGatewayRootWorkCount()).toBe(0);
-            entered.resolve();
-            await release.promise;
+            await enteredGate.hold();
             expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
           }
           await handleNodeInvokeResult(options);
         },
       );
       if (phase === "settlement") {
-        await awaitGateBeforeSettlement(
-          entered.promise,
+        await enteredGate.waitForEntry(
           response,
           "lifecycle completion was rejected before reaching its handler",
         );
         revoke();
-        release.resolve();
+        enteredGate.release();
         expect(await response).toHaveBeenCalledWith(true, { ok: true, ignored: true }, undefined);
       } else {
         expectRejected(await response);
@@ -582,7 +569,7 @@ describe("restart lifecycle completion ownership", () => {
       }
       expect(getActiveGatewayRootWorkCount()).toBe(0);
     } finally {
-      release.resolve();
+      enteredGate.release();
     }
   });
 });

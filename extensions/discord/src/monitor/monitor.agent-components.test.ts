@@ -78,7 +78,6 @@ beforeEach(() => {
   });
 });
 
-/** Renders one core-marked presentation the way a message action sends it, through the send parser. */
 function sendMarked(blocks: Record<string, unknown>[]) {
   const { presentation } = stampAgentControls({ presentation: { blocks } });
   const spec = readDiscordComponentSpec(
@@ -103,7 +102,6 @@ const controlIds = (components: ReturnType<typeof sendMarked>) =>
     ),
   );
 
-/** Routes a tap to the registered control the way the Discord client resolves it. */
 async function tap(params: {
   components: ReturnType<typeof sendMarked>;
   customId: string;
@@ -111,7 +109,7 @@ async function tap(params: {
   values?: string[];
   allowFrom?: string[];
   ctx?: AgentComponentContext;
-  thread?: { id: string; parentId: string; guildId: string };
+  thread?: { id: string; parentId?: string; guildId: string; name?: string };
   update?: ReturnType<typeof vi.fn>;
   editReply?: ReturnType<typeof vi.fn>;
 }) {
@@ -167,7 +165,6 @@ it.each([
 
   expect(reply).not.toHaveBeenCalled();
   expect(lastBody).toBe(`callback_data: ${value}`);
-  // Single use: the tap disables the controls and keeps the rest of the message.
   expect(update).toHaveBeenCalledExactlyOnceWith({
     components: [
       expect.objectContaining({
@@ -230,6 +227,13 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       update,
       editReply,
     });
+  const outbound = await import("openclaw/plugin-sdk/channel-outbound");
+  const results = [{ channel: "discord", messageId: "button-reply" }];
+  const send = vi.spyOn(outbound, "sendDurableMessageBatch").mockResolvedValue({
+    status: "sent",
+    results,
+    receipt: outbound.createMessageReceiptFromOutboundResults({ results }),
+  });
   registerSessionBindingAdapter(adapter);
   try {
     const { interaction } = createComponentButtonInteraction();
@@ -243,13 +247,24 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       earlyThreadParentId: thread.parentId,
     });
     expect(typed.baseSessionKey).toBe(bound);
+    dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver({ text: "Picked B" }, { kind: "final" });
+      return { queuedFinal: true, counts: { block: 0, final: 1, tool: 0 } };
+    });
     await click();
     expect(dispatchReplyMock.mock.calls[0]?.[0].ctx).toMatchObject({
       SessionKey: bound,
       BodyForAgent: "callback_data: pick:b",
     });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      to: `channel:${thread.id}`,
+      payloads: [{ text: "Picked B" }],
+      session: { key: bound, agentId: "worker" },
+    });
     expect(JSON.stringify(update.mock.calls)).toContain('"disabled":true');
   } finally {
+    send.mockRestore();
     unregisterSessionBindingAdapter({ ...scope, adapter });
   }
   update.mockClear();
@@ -265,6 +280,53 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
   await expect(click()).rejects.toMatchObject({ code: "AGENT_SELECTION_REQUIRED" });
   expect(editReply).toHaveBeenCalledWith({ components });
 });
+
+it.each([
+  ["known", "246"],
+  ["unknown", undefined],
+])(
+  "uses the server's current tool rules for a button in a thread whose parent is %s",
+  async (_name, parentId) => {
+    const server = {
+      tools: { deny: ["exec"] },
+      channels: { "*": {}, focus: { tools: { allow: ["*"] } } },
+    };
+    const config = (guild: object): OpenClawConfig => ({
+      channels: { discord: { groupPolicy: "allowlist", guilds: { "145": guild } } },
+    });
+    const cfg = config({ ...server, toolsBySender: { "id:123456789": { allow: ["exec"] } } });
+    const components = sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]);
+
+    await tap({
+      components,
+      customId: controlIds(components)[0]!,
+      type: ComponentType.Button,
+      thread: { id: "357", parentId, guildId: "145", name: "focus" },
+      ctx: {
+        ...context(),
+        cfg,
+        discordConfig: cfg.channels?.discord,
+        guildEntries: { "145": { channels: { "*": {}, focus: {} } } },
+      },
+    });
+
+    const payload = dispatchReplyMock.mock.calls[0]![0].ctx;
+    expect(payload).toMatchObject({ GroupChannel: "#focus", GroupSubject: "#focus" });
+    const policy = (current: OpenClawConfig) =>
+      payload.ConversationToolPolicy ??
+      discordPlugin.groups?.resolveToolPolicy?.({
+        cfg: current,
+        accountId: payload.AccountId,
+        groupId: "357",
+        groupParentId: payload.ThreadParentId,
+        groupChannel: payload.GroupPolicyChannel ?? payload.GroupChannel,
+        groupSpace: payload.GroupSpace,
+        senderId: payload.SenderId,
+      });
+    expect(policy(cfg)).toEqual({ allow: ["exec"] });
+    expect(policy(config(server))).toEqual({ deny: ["exec"] });
+  },
+);
 
 it("starts a tapped turn under the sender's ingress decision bound to it", async () => {
   const base = context();
@@ -294,7 +356,6 @@ it("starts a tapped turn under the sender's ingress decision bound to it", async
         MessageSid: "interaction-1",
         ReplyThreading: { implicitCurrentMessage: "deny" },
       });
-      // Without it the host never attaches the sender's linked profile or role to the turn.
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(turn!)),
       ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });

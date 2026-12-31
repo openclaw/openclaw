@@ -66,7 +66,6 @@ function writeToolCalls(response: ServerResponse): void {
 
 async function withIngressFixture(options: {
   senderId: string;
-  /** Deprecated plugin claim; the host must ignore it. */
   senderIsOwner?: boolean;
   toolsAllow: string[];
   cancel?: boolean;
@@ -124,12 +123,10 @@ async function withIngressFixture(options: {
         });
         cfg.plugins = { enabled: false };
         cfg.agents = { ...cfg.agents, entries: { main: { workspace: state.workspaceDir } } };
-        // The voice speaker `owner-1` is the configured owner; nobody else is.
         cfg.commands = { ownerAllowFrom: ["discord:owner-1"] };
         cfg.tools = {
           allow: ["sessions", "write", "read"],
           codeMode: { enabled: false },
-          // The synthetic provider emits direct tool calls instead of catalog lookups.
           toolSearch: false,
         };
         await state.writeConfig(cfg);
@@ -168,7 +165,6 @@ async function withIngressFixture(options: {
             5_000,
             "Ingress did not cancel the agent and provider request",
           );
-          // Late provider output must never revive the cancelled run's tool authority.
           writeToolCalls(response);
         } else {
           await turn;

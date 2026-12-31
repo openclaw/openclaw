@@ -68,7 +68,6 @@ if (mode === "held") {
 console.log("LIVE_SKILL_RESULT=" + JSON.stringify(receipt));
 `;
 
-// Linux /proc proves execution stayed beneath the real node process, not the Gateway.
 describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resources", () => {
   it(
     "uses delivered skill paths and recovers failed cleanup before a no-skill turn",
@@ -280,7 +279,6 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
                   );
                 }
               }, WAIT);
-              // Hide only after copying finishes; a colocated node must not succeed using Gateway files.
               await fs.rename(skillDir, hiddenSource);
               try {
                 const receipt: SkillReceipt = await vi.waitFor(
@@ -322,7 +320,6 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
               "held",
               `$${SKILL} Run the held probe and report the result.`,
               async (receipt, runId) => {
-                // A moved real allocation leaves cleanup's captured path unavailable without replacing its implementation.
                 await fs.rename(path.dirname(receipt.directory), abandoned);
                 await fs.writeFile(path.join(remote, "cleanup-release"), "release\n");
                 const failed = await wait(runId);

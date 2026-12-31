@@ -1,4 +1,3 @@
-/** Tests target-registry data built from the current runtime snapshot. */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -175,7 +174,6 @@ describe("getSecretTargetRegistry metadata reuse", () => {
         id: "missing",
         rootDir: makeTrackedTempDir("openclaw-target-registry-missing", tempDirs),
       };
-      // A dependency failure can resemble the old missing-artifact message; it is not absence.
       const failure = "Unable to resolve bundled plugin public surface fixture dependency failed";
       fs.writeFileSync(
         path.join(broken.rootDir, "secret-contract-api.cjs"),

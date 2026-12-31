@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createCronScriptRuntimeFixture } from "./trigger-script.test-helpers.js";
 
-// Model a host Gateway even when the test runner itself is containerized.
 vi.mock("../agents/sandbox/docker-mount-source.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/sandbox/docker-mount-source.js")>()),
   resolveDockerSourceNamespace: async () => undefined,
@@ -36,7 +35,6 @@ it.skipIf(process.platform === "win32")(
       fs.mkdirSync(bin);
       writeState({ exists: false, running: false });
 
-      // The two Docker transports share the same daemon state.
       await using daemon = createServer((request, response) => {
         if (request.method !== "GET" || request.url !== `/containers/${containerId}/json`) {
           response.writeHead(400).end();
@@ -163,7 +161,6 @@ finish(1, "Unexpected Docker fixture command: " + JSON.stringify(args));
       stop();
       await runPayload();
 
-      // A failed restart must prevent user code and leave the next condition able to recover.
       stop(true);
       const checkpoint = readCalls().length;
       await expect(runtime.evaluateTrigger(input)).resolves.toMatchObject({
@@ -188,7 +185,6 @@ finish(1, "Unexpected Docker fixture command: " + JSON.stringify(args));
         Array.from({ length: 4 }, () => ["start", containerId]),
       );
 
-      // A missing ID can also signal that the daemon changed.
       writeState({ exists: false, running: false });
       await expect(runtime.executePayload(input)).resolves.toMatchObject({ kind: "error" });
       expect(

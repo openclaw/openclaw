@@ -33,8 +33,8 @@ run_apple_command_logged() {
   shift
   mkdir -p "$(dirname "$log_path")" || return
 
-  # Simulator log forwarding can block a test's timed work when Actions stops
-  # draining its pipe. Keep both descriptors on a file until the command exits.
+
+
   local exit_code=0
   "$@" >"$log_path" 2>&1 || exit_code=$?
   tail -c 8192 "$log_path" || true

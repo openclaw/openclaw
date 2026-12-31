@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { findMarkdownCodeRegions } from "../../markdown-core/src/reasoning-tags.js";
 import {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
+  findOpenTextToolCallNames,
   findPlainTextToolCallName,
 } from "./attempt.js";
 
@@ -14,7 +16,6 @@ const wrappedXml =
   "<tool_call><function=read><parameter=path>proof.txt</parameter></function></tool_call>";
 const react = 'Action: read\nAction Input: {"path":"proof.txt"}';
 const legacy = '[TOOL_CALL]{tool => "read", args => {"path":"proof.txt"}}[/TOOL_CALL]';
-// Byte-for-byte what OpenAI-compatible replay renders for a call it cannot send natively.
 const replayed = '[tool call id=call_read name=read] {"path":"notes.txt"}';
 
 it.each([
@@ -153,7 +154,6 @@ it("names the tool in a replay-notation call", () => {
   expect(detectToolCallShapedText("[tool call id=call_read name=read] done")).toBeNull();
 });
 
-// Each reply shape below took seconds on the former single-regex checks.
 it.each([
   [
     "a wrapper tag followed by blank characters",
@@ -184,4 +184,49 @@ it.each([
   const started = performance.now();
   expect(run()).toBe(expected);
   expect(performance.now() - started).toBeLessThan(500);
+});
+
+const write = "<function=write>\n<parameter=x>";
+const close = "\n</parameter>\n</function>";
+const open = `<function=read>\n<parameter=x>\nx </parameter> y </function> z${close}`;
+it.each([
+  ["spread quoted tags", `Let me check.\n${open}\n</tool_call>`, ["read"]],
+  ["every line-start opener", `<function=other>\n<parameter=x>\n${open}`, ["other", "read"]],
+  ["an inline mention", `The token <function=write> is a header.\n${open}`, ["read"]],
+  ["more than 16 fenced openers", `\`\`\`xml\n${`${write}\n`.repeat(17)}\`\`\`\n${open}`, ["read"]],
+  ["CRLF lines", open.replaceAll("\n", "\r\n"), ["read"]],
+  ["an earlier closing pair", `${open}\nAgain:\n${open}`, []],
+  ["text after it", `${open}\nThat is all.`, []],
+  ["a closing pair in prose", `${write}\nIt ends with </parameter></function>`, []],
+  ["an open code fence", `\`\`\`xml\n${open}`, []],
+  ["a header without a parameter", `<function=read>\nIt ends with:${close}`, []],
+  ["a reply over the size limit", `${"x".repeat(256_000)}\n${open}`, []],
+  ["more than 16 openers", `${`${write}\n`.repeat(16)}${open}`, []],
+])("finds the calls still open at the end: %s", (_name, content, expected) => {
+  expect(findOpenTextToolCallNames({ content }, findMarkdownCodeRegions)).toEqual(expected);
+});
+
+const parts = [
+  "<function=read>",
+  "<parameter=x>",
+  "x",
+  "</parameter>",
+  "</function>",
+  "</tool_call>",
+];
+it.each(
+  parts.flatMap(
+    (part, index) =>
+      [
+        [part, "plain", index, part],
+        [part, "fenced", index, `\`\`\`xml\n${part}\n\`\`\``],
+        [part, "indented", index, `\n    ${part}\n`],
+        [part, "inline", index, `\`${part}\``],
+      ] as const,
+  ),
+)("reads %s only outside code: %s", (part, layout, index, code) => {
+  const content = parts.with(index, code).join("\n");
+  expect(findOpenTextToolCallNames({ content }, findMarkdownCodeRegions)).toEqual(
+    part === "x" || layout === "plain" ? ["read"] : [],
+  );
 });

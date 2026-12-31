@@ -790,7 +790,6 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
       "matrix-e2ee-sync-state-loss-crypto-intact",
       "driver",
     );
-    // Cached client readiness does not imply that this newly created room has synced.
     await driver.waitForJoinedMember({
       roomId,
       timeoutMs: context.timeoutMs,

@@ -6,13 +6,22 @@ import type { CronFormState } from "./types.ts";
 
 registerCronEnglish();
 
+export function parseCronTokenBudget(raw: string): number | "invalid" | undefined {
+  const text = raw.trim();
+  if (!text) {
+    return undefined;
+  }
+  const value = /^[1-9]\d*$|^[1-9]\d{0,2}(,\d{3})+$/.test(text)
+    ? Number(text.replaceAll(",", ""))
+    : Number.NaN;
+  return Number.isSafeInteger(value) ? value : "invalid";
+}
+
 export function buildCronPayload(
   form: CronFormState,
   source: CronPayload | null,
   isUpdate: boolean,
 ) {
-  // Clones carry public restrictions, not the source's capture markers or authority.
-  // Updates must omit caps so the Gateway retains that job's existing authority.
   const toolsAllow = !isUpdate && source && "toolsAllow" in source ? source.toolsAllow : undefined;
   const restrictions = toolsAllow ? { toolsAllow: [...toolsAllow] } : {};
   if (!isUpdate && form.payloadKind === "script" && source?.kind === "script") {
@@ -40,7 +49,6 @@ export function buildCronPayload(
   }
   const original = source?.kind === "agentTurn" ? source : undefined;
   const cloned = isUpdate ? undefined : original;
-  // Blank stored overrides clear on update; a new job leaves them inherited.
   const model =
     form.payloadModel.trim() || (isUpdate && original?.model !== undefined ? null : undefined);
   const thinking =
@@ -48,6 +56,8 @@ export function buildCronPayload(
     (isUpdate && original?.thinking !== undefined ? null : undefined);
   const timeoutRaw = form.timeoutSeconds.trim();
   const timeoutSeconds = toNumber(timeoutRaw, Number.NaN);
+  const tokenBudget =
+    form.sessionTarget === "isolated" ? parseCronTokenBudget(form.tokenBudget) : undefined;
   const lightContext =
     form.payloadLightContext || original?.lightContext !== undefined
       ? form.payloadLightContext
@@ -61,6 +71,11 @@ export function buildCronPayload(
       ? { timeoutSeconds }
       : isUpdate && original?.timeoutSeconds !== undefined
         ? { timeoutSeconds: null }
+        : {}),
+    ...(typeof tokenBudget === "number"
+      ? { tokenBudget }
+      : isUpdate && original?.tokenBudget !== undefined
+        ? { tokenBudget: null }
         : {}),
     ...(lightContext !== undefined ? { lightContext } : {}),
     ...(form.payloadSkipIfScratchEmpty || original?.skipIfScratchEmpty !== undefined

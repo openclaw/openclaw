@@ -37,7 +37,11 @@ function createRequests(profileId: string, expectedProfileId?: string, cfg: Open
         logGateway: { warn: vi.fn() },
       } as unknown as GatewayRequestContext,
     });
-    return respond.mock.calls[0];
+    const response = respond.mock.calls[0];
+    if (!response) {
+      throw new Error(`No response from ${method}`);
+    }
+    return response;
   };
 }
 
@@ -70,6 +74,7 @@ it.each(["person", "shared owner"] as const)(
       const request = createRequests(admin.id, admin.id, cfg);
       const email = { email: "secondary@example.test", targetProfileId: person.id };
       const operations = [
+        ["create", { displayName: "Alex" }, { profileId: expect.any(String) }],
         ["linkChannelIdentity", link, link],
         ["listChannelIdentities", { profileId: person.id }, { links: [link] }],
         ["unlinkChannelIdentity", link, { removed: true }],
@@ -83,7 +88,6 @@ it.each(["person", "shared owner"] as const)(
       expect(resolveUserChannelIdentity(identity)).toBeUndefined();
       {
         using queries = vi.spyOn(DatabaseSync.prototype, "prepare");
-        // Cover admission, worker grants and response guards without a WS worker brand.
         for (const [method, params, expected] of operations) {
           const result = await request(method, params);
           expect(result?.[0]).toBe(true);
@@ -101,6 +105,32 @@ it.each(["person", "shared owner"] as const)(
     });
   },
 );
+
+it("creates distinct people with the same name without a login or channel link", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const owner = ensureGatewayOwnerProfile(null);
+    const request = createRequests(owner.id);
+    const create = async () => {
+      const [ok, result] = await request("create", { displayName: "Alex" });
+      expect(ok).toBe(true);
+      const { profileId } = result;
+      expect(profileId).not.toBe(owner.id);
+      const [, { profiles }] = await request("list", {});
+      expect(profiles).toContainEqual(
+        expect.objectContaining({
+          id: profileId,
+          displayName: "Alex",
+          emails: [],
+          githubIdentity: null,
+        }),
+      );
+      expect(readResidentUserProfileIdentity(profileId)?.role).toBeNull();
+      expect(await request("listChannelIdentities", { profileId })).toEqual([true, { links: [] }]);
+      return profileId;
+    };
+    expect(await create()).not.toBe(await create());
+  });
+});
 
 it("rejects malformed or conflicting assignments without changing the saved binding", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
