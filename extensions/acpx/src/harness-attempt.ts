@@ -2186,9 +2186,10 @@ export async function runAcpHarnessAttempt(params: {
       assertRefreshCurrent();
       publicationStarted = true;
       await params.bindings?.publish(bindingKey, refresh, assertRefreshCurrent);
-      await retirePreviousBinding(refresh.expectedRevision);
-      assertRefreshCurrent();
       publicationCommitted = true;
+      // The predecessor no longer owns this turn. Its worker shutdown must not delay submission.
+      void retirePreviousBinding(refresh.expectedRevision);
+      assertRefreshCurrent();
     }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);

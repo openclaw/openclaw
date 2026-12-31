@@ -112,7 +112,7 @@ async function resumeAfterInterruptedRequest(
     bindings?: NativeSessionBindings;
     cancelAtEnsure?: AbortController;
     abortSignal?: AbortSignal;
-    closePrevious?: (target: unknown) => void;
+    closePrevious?: (target: unknown) => void | Promise<void>;
   },
   recorded = true,
 ) {
@@ -315,7 +315,7 @@ it("replays steers another turn or agent received", async () => {
   expect(count("CURRENT")).toBe(1);
 });
 
-it("publishes the prepared binding before sending the queued prompt", async () => {
+it("publishes the prepared binding and sends the queued prompt while the predecessor closes", async () => {
   const pending = {
     expectedRevision: "initial",
     operationId: "request-1",
@@ -323,7 +323,8 @@ it("publishes the prepared binding before sending the queued prompt", async () =
   };
   const publish = vi.fn<NativeSessionBindings["publish"]>(async () => {});
   const ensured: unknown[] = [];
-  const closePrevious = vi.fn();
+  const retire = Promise.withResolvers<void>();
+  const closePrevious = vi.fn(() => retire.promise);
   const count = await resumeAfterInterruptedRequest(
     [
       input("previous", "PREVIOUS question", "run-0"),
@@ -342,7 +343,7 @@ it("publishes the prepared binding before sending the queued prompt", async () =
         publish,
       },
     },
-  );
+  ).finally(retire.resolve);
   expect(ensured).toEqual([
     expect.objectContaining({
       sessionKey: expect.stringMatching(
@@ -364,7 +365,7 @@ it("publishes the prepared binding before sending the queued prompt", async () =
   expect(publish.mock.invocationCallOrder[0]).toBeLessThan(
     closePrevious.mock.invocationCallOrder[0]!,
   );
-  expect(closePrevious.mock.invocationCallOrder[0]).toBeLessThan(
+  expect(publish.mock.invocationCallOrder[0]).toBeLessThan(
     streamMock.consume.mock.invocationCallOrder[0]!,
   );
   expect(count("PREVIOUS answer")).toBe(1);
