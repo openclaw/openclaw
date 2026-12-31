@@ -304,6 +304,7 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        diagnosticTrace: trace,
         startedByTaskRunId: task?.taskRunId,
         taskOwnershipChecked: Boolean(taskCleanup),
         pendingSubagentTask: task?.pendingTask,
