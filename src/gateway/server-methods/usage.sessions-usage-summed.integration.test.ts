@@ -955,6 +955,7 @@ it.each([
   "family",
   "matching-family",
   "missed-family",
+  "missed-family-sql",
 ] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
@@ -1015,7 +1016,8 @@ it.each([
           db.exec("DROP TRIGGER fail_usage");
         }
       };
-      if (archive === "family" || archive === "matching-family" || archive === "missed-family") {
+      const missedFamily = archive === "missed-family" || archive === "missed-family-sql";
+      if (archive === "family" || archive === "matching-family" || missedFamily) {
         const matching = archive === "matching-family";
         const current = { ...target, sessionId: "ordinary" };
         await upsertSessionEntryCore(current, {
@@ -1040,13 +1042,13 @@ it.each([
               range: "7d",
               groupBy: "family",
               projection: "overview",
-              query: "provider:fixture",
+              query: archive === "missed-family-sql" ? undefined : "provider:fixture",
               creatorModel: { provider: "fixture", model: "unknown" },
             },
             undefined,
             config,
           );
-        if (archive === "missed-family") {
+        if (missedFamily) {
           const at = now + 40;
           await missUsageWrite(() =>
             persistSessionTranscriptTurn(current, {

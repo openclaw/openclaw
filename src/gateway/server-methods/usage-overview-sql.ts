@@ -242,7 +242,11 @@ export function summarizeUsageOverviewSql(params: {
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number };
 }): UsageOverviewSqlSummary {
   const profiles = new Map<string, SessionActorProfileIdentity | undefined>();
-  const modelTokens = params.page.creatorModel ? new Map<string, number>() : undefined;
+  const modelTokens =
+    params.page.creatorModel &&
+    params.agents.every(({ report }) => report.creatorModelTokens !== undefined)
+      ? new Map<string, number>()
+      : undefined;
   const counts = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
