@@ -1032,7 +1032,7 @@
   }
 
   &[data-file-kind="circuit"]::before {
-    --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect width='12' height='12' x='6' y='6' rx='2'/><path d='M9 2v4m6-4v4m-6 12v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4'/></svg>");
+    --file-glyph: url("/file-icons/overlays/circuit.svg");
   }
 
   &:where([data-file-kind="model"], [data-file-kind="circuit"]) {
