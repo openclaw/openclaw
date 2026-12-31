@@ -100,9 +100,7 @@ async function resolveSlackGroupAllowlist(params: {
   const credentialKey = accountWithTokens.config.postAs === "user" ? "userToken" : "botToken";
   const selected = new Set(params.entries);
   const channels = accountWithTokens.config.channels ?? {};
-  const hidden = Object.entries(channels)
-    .filter(([key, rule]) => key !== "*" && rule.enabled === false && !selected.has(key))
-    .map(([key]) => key);
+  const unselected = Object.keys(channels).filter((key) => key !== "*" && !selected.has(key));
   let preserveRules =
     params.credentialValues["__slackOriginalCredential"] ===
       JSON.stringify(auth || accountWithTokens.config[credentialKey] || null) &&
@@ -111,9 +109,9 @@ async function resolveSlackGroupAllowlist(params: {
     ) &&
     !(
       params.entries.every((entry) => parseSlackChannelMention(entry).id) &&
-      hidden.some((entry) => !parseSlackChannelMention(entry).id)
+      unselected.some((entry) => !parseSlackChannelMention(entry).id)
     );
-  const entries = preserveRules ? [...params.entries, ...hidden] : params.entries;
+  const entries = preserveRules ? [...params.entries, ...unselected] : params.entries;
   let keys = params.entries;
   let bindings: Map<string, string> | undefined;
   if (params.entries.length > 0) {

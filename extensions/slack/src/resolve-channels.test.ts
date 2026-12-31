@@ -94,6 +94,9 @@ it.each([true, false])("keeps sibling access disabled (local policy: %s)", async
       },
     },
   });
+  expect(mergeSlackAccountConfig(result.cfg, "default").groupPolicy).toBe(
+    ownsPolicy ? "allowlist" : "disabled",
+  );
   const sibling = mergeSlackAccountConfig(result.cfg, "sibling");
   expect(sibling.groupPolicy !== "disabled" && sibling.channels?.CROOT0001?.enabled === true).toBe(
     false,
@@ -257,6 +260,17 @@ it.each<{
       staff: { systemPrompt: "Keep this.", requireMention: true },
     },
     entries: "staff, #staff, #new-room",
+    lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
+    expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
+    allowed: true,
+  },
+  {
+    name: "omitted enabled alias",
+    channels: {
+      "#staff": { enabled: true, users: ["UOWNER001"] },
+      staff: { enabled: true, tools: { deny: ["exec"] } },
+    },
+    entries: "#staff, #new-room",
     lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
     expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
     allowed: true,

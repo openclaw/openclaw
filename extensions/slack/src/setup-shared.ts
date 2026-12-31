@@ -188,8 +188,7 @@ export function setSlackChannelAllowlist(
       saved?.enabled === false ? { ...saved, enabled: true } : (saved ?? { enabled: true }),
     );
   }
-  const patch: Pick<SlackAccountConfig, "channels" | "groupPolicy"> = {
-    groupPolicy: "allowlist",
+  const patch: Pick<SlackAccountConfig, "channels"> = {
     channels: Object.fromEntries(
       [...channels].map(([key, rule]) => [resolved.get(key) ?? key, rule]),
     ),
