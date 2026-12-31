@@ -346,7 +346,7 @@ describeLive("embedded Responses output-limit recovery live", () => {
           cleanupBundleMcpOnRunEnd: true,
           onAgentEvent: (event) => {
             events.push(event);
-            if (event.stream === "run_status" && event.data.phase === "retrying") {
+            if (event.stream === "run_status" && event.data.retryAttempt !== undefined) {
               retryReasons.push(event.data.reason);
             }
           },
