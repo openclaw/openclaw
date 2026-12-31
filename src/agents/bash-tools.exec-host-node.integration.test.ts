@@ -1634,7 +1634,7 @@ it.each(["exact-command", "patterns"] as const)(
   },
 );
 
-it("shows the same login and strict inline warnings in the record and pending reply", async () => {
+it("keeps both warnings and omits repeat access from the one-time login reply", async () => {
   nodeHost.platform = "linux";
   onTestCleanup(() => {
     nodeHost.platform = "darwin";
@@ -1648,12 +1648,19 @@ it("shows the same login and strict inline warnings in the record and pending re
   resolveDecision({ decision: "deny" });
   const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
   expect(approval?.systemRunPlan).toHaveProperty("loginOperation");
-  expect(result.details.status).toBe("approval-pending");
-  const pending = result.content[0];
-  expect(pending).toMatchObject({ text: expect.stringContaining("strict inline-eval") });
   expect(approval?.warningText.match(/strict inline-eval/g)).toHaveLength(1);
   expect(approval?.warningText.match(/even if what runs at startup changes/g)).toHaveLength(1);
-  expect(pending).toMatchObject({ text: expect.stringContaining(approval?.warningText) });
+  expect(result.details).toMatchObject({
+    status: "approval-pending",
+    allowedDecisions: ["allow-once", "deny"],
+    warningText: expect.stringContaining(approval?.warningText),
+  });
+  const pending = result.content[0];
+  const text = pending?.type === "text" ? pending.text : "";
+  expect(text).toContain("anything your shell runs automatically at startup.");
+  expect(text.match(/strict inline-eval/g)).toHaveLength(1);
+  expect(text).toMatch(/--reviewed-login \S+ allow-once/);
+  expect(text).not.toMatch(/Always allow|allow-always/);
   expect(invokeCount).toBe(0);
 });
 
