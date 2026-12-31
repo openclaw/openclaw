@@ -16,6 +16,15 @@ import { prepareRestartCompletionCustody } from "../../../gateway/session-restar
 import { resumeMarkedSessions } from "../../../gateway/session-restart-resume.js";
 import { emitAgentEvent, onAgentEvent } from "../../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  emitTrustedDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
+  runWithSubagentDiagnostics,
+} from "../../../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { describeWatchdogStop } from "../../../sessions/session-controller.watchdog-error.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
@@ -65,7 +74,13 @@ const noop = () => {};
 const REQUESTER = "agent:main:main";
 
 let lifecycleHandler: Parameters<typeof onAgentEvent>[0] | undefined;
-type ParentWake = { id: string; to: string; text: string; resumesRunId?: string };
+type ParentWake = {
+  id: string;
+  to: string;
+  text: string;
+  resumesRunId?: string;
+  trace?: DiagnosticTraceContext;
+};
 let parentWakes: ParentWake[] = [];
 let heldTurns = new Map<string, ReturnType<typeof createDeferred<void>>>();
 let wakeWaits: ReturnType<typeof createParentWakeWaits>;
@@ -168,8 +183,13 @@ beforeEach(async () => {
   );
   vi.useFakeTimers();
   wakeWaits = createParentWakeWaits(() => parentWakes.length);
-  vi.mocked(wakeForOwed).mockImplementation(({ owed, options }) => {
-    const wake: ParentWake = { id: owed.id, to: owed.to.sessionKey, text: owed.text };
+  vi.mocked(wakeForOwed).mockImplementation(({ owed, options, diagnosticTrace }) => {
+    const wake: ParentWake = {
+      id: owed.id,
+      to: owed.to.sessionKey,
+      text: owed.text,
+      trace: diagnosticTrace,
+    };
     parentWakes.push(wake);
     wakeWaits.notifyWake();
     const readByParent = async () => {
@@ -509,11 +529,25 @@ it.each(["transient-error", "terminal-error"] as const)(
     const retried = kind === "transient-error";
     const text = retried ? "Final answer transient" : "fatal summary";
     const { runId } = await prepareRun(kind, text);
-    emitLifecycleEvent(runId, {
-      phase: "error",
-      error: retried ? "rate limit" : "fatal failure",
-      endedAt: Date.now(),
-    });
+    const trace = createDiagnosticTraceContext();
+    onTestFinished(onTrustedInternalDiagnosticEvent(noop));
+    runWithSubagentDiagnostics(
+      (id) => id === runId,
+      () => {
+        emitTrustedDiagnosticEvent({
+          type: "run.completed",
+          runId,
+          trace,
+          outcome: "error",
+          durationMs: 1,
+        });
+        emitLifecycleEvent(runId, {
+          phase: "error",
+          error: retried ? "rate limit" : "fatal failure",
+          endedAt: Date.now(),
+        });
+      },
+    );
     await flushAsync();
     expect(parentWakes).toHaveLength(0);
     if (retried) {
@@ -543,6 +577,7 @@ it.each(["transient-error", "terminal-error"] as const)(
     expect(parentWakes[0]?.text).toContain(
       retried ? "status: completed" : "status: error: fatal failure",
     );
+    expect(parentWakes[0]?.trace).toEqual(retried ? undefined : trace);
   },
 );
 

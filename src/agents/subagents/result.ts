@@ -13,6 +13,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.j
 import { getRuntimeConfig } from "../../config/config.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
 import { isRunAnswerCollected } from "../../infra/resumed-agent-run-replies.js";
 import {
   bindGatewayContextResolver,
@@ -270,6 +271,7 @@ export function wakeForSubagentResult(
   );
   return {
     owed,
+    diagnosticTrace: getActiveDiagnosticTraceContext(),
     sessionId: parentSessionId,
     requester: JSON.stringify(owed.originFacts?.operatorSource) ?? "",
     options: {

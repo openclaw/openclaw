@@ -16,6 +16,11 @@ import {
   getSubagentRunByRunId,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import {
   findSessionControllerEntry,
@@ -311,6 +316,18 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         });
       const wait = (runId: string) =>
         gateway.client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 30_000 });
+      const completed = new Map<string, DiagnosticTraceContext>();
+      const harnesses = new Map<string, DiagnosticTraceContext>();
+      const unsubscribe = onTrustedInternalDiagnosticEvent(
+        (event) => {
+          if (event.type === "run.completed" && event.runId && event.trace) {
+            completed.set(event.runId, event.trace);
+          } else if (event.type === "harness.run.started" && event.runId && event.trace) {
+            harnesses.set(event.runId, event.trace);
+          }
+        },
+        { include: ["run.completed", "harness.run.started"] },
+      );
       try {
         await within(gateway.server.startupSettled);
         await wait((await send(ROOT)).runId);
@@ -383,6 +400,20 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
             ...new Set(model.receivedAnswers),
           ]);
         }
+        if (revocation === "none") {
+          await waitForDiagnosticEventsDrained();
+          const harness = expectDefined(
+            harnesses.get(settleRunId),
+            "harness that reads the results",
+          );
+          for (const leaf of leaves) {
+            expect(completed.get(leaf.runId)?.traceId).toBe(harness.traceId);
+          }
+          expect(completed.get(settleRunId)).toMatchObject({
+            traceId: harness.traceId,
+            parentSpanId: expectDefined(harness.spanId, "harness span"),
+          });
+        }
         const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
           "chat.history",
           { sessionKey: runner.childSessionKey },
@@ -397,6 +428,7 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           failedReplies: revocation === "model error" ? 1 : 0,
         });
       } finally {
+        unsubscribe();
         model.allowEffect();
         model.allowFollowupReply();
         model.releaseLeaf();
