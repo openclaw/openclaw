@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import * as wakeOwner from "../sessions/wake.js";
 import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
@@ -24,7 +25,7 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { waitForTestChatRun } from "./test-helpers.e2e.js";
 import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
-it.for(["completed", "interrupted"] as const)(
+it.for(["completed", "interrupted", "replayed"] as const)(
   "updates the chat's progress card when a yielded command wakes it (%s)",
   { timeout: 90_000 },
   async (outcome) => {
@@ -135,6 +136,14 @@ it.for(["completed", "interrupted"] as const)(
         if (outcome === "completed") {
           await fs.writeFile(path.join(workspace, "release"), "");
         } else {
+          if (outcome === "replayed") {
+            using held = vi.spyOn(wakeOwner, "wakeForOwed").mockReturnValue({
+              withdraw: () => false,
+              settled: Promise.resolve(false),
+            });
+            await fixture.restart();
+            await expect.poll(() => held.mock.calls[0]?.[0].owed.text).toContain("was stopped");
+          }
           await fixture.restart();
         }
         await expect.poll(() => cardResult ?? fixture.errors[0], { timeout: 20_000 }).toBeDefined();
@@ -146,7 +155,7 @@ it.for(["completed", "interrupted"] as const)(
         expect(await fixture.client.request("progressCard.get", { sessionKey })).toMatchObject({
           card: { markdown: "Job complete" },
         });
-        if (outcome === "interrupted") {
+        if (outcome !== "completed") {
           expect(link).toBe(`00-${traceId}-${spanId}-01`);
           expect(run.traceId).not.toBe(parent.traceId);
           return;

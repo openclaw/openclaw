@@ -70,7 +70,7 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId" | "restartTraceparent">;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
@@ -439,6 +439,7 @@ export function enqueueOwedTurn(
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            restartTraceparent: owed.originFacts?.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: stored,
             execDelivery: owed.originFacts?.execDelivery,

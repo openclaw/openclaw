@@ -878,6 +878,7 @@ it("atomically retires legacy owed output without model context or duplicate dis
   expect(await readReports()).toHaveLength(1);
 });
 
+const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
 const stageLimitedResult = () =>
   stage("owed-limit", {
     message: {
@@ -885,24 +886,29 @@ const stageLimitedResult = () =>
       kind: "exec",
       originFacts: {
         sourceRunId: "launch",
+        restartTraceparent,
         sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
       },
     } as PersistedUserTurnMessage,
   });
 
-it("leaves a result's saved limit and sender out of the chat history", async () => {
+it("leaves a result's private recovery fields out of the chat history", async () => {
   const receipt = await stageLimitedResult();
-  expect(JSON.stringify(pendingRows("message_json"))).toContain("Anna");
+  const stored = JSON.stringify(pendingRows("message_json"));
+  expect(stored).toContain("Anna");
+  expect(stored).toContain(restartTraceparent);
+  expect(JSON.stringify(await listSessionPendingInputs(scope()))).not.toContain(restartTraceparent);
   expect(await promote(receipt)).toMatchObject({ appended: true });
   expect(await promote(receipt)).toMatchObject({ appended: false });
   const history = JSON.stringify(await loadTranscriptEvents(scope()));
   expect(history).toContain("launch");
   expect(history).not.toMatch(/sourcePolicy|Anna/);
+  expect(history).not.toContain(restartTraceparent);
   expect(pendingRows("message_json")).toEqual([]);
 });
 
 it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
-  "keeps a result's saved limit and sender only while it can still run: %s",
+  "keeps a result's private recovery fields only while it can still run: %s",
   async (ending) => {
     const receipt = await stageLimitedResult();
     if (ending === "withdrawn") {
@@ -923,6 +929,7 @@ it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
       {
         sourceRunId: "launch",
         ...(ending === "interrupted" && {
+          restartTraceparent,
           sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
         }),
       },

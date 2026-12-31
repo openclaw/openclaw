@@ -611,7 +611,6 @@ async function notifyOnExit(
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
-      restartTraceparent: session.restartTraceparent,
       ...(session.resumesYieldedRun && session.resumeOwnerRunId
         ? { resumesRunId: session.resumeOwnerRunId }
         : {}),
@@ -648,6 +647,7 @@ async function notifyOnExit(
           operatorSource,
           sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,
           sourceRunId: session.startedByRunId,
+          restartTraceparent: session.restartTraceparent,
           execDelivery,
           mcpTask: session.mcpTask,
         },
