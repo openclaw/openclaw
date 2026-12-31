@@ -159,8 +159,22 @@ it("does not load a cold subscription capability to suggest a viewer", async () 
   finalizeAgentToolAvailability([...tools, viewer]);
   const runtime = await import("../plugins/capability-provider-runtime.js");
   using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
-  await notice("pixel.png");
+  expect(await notice("pixel.png")).toContain("view_image");
   expect(resolve).not.toHaveBeenCalled();
+});
+
+it("does not load provider setup for a configured automatic image candidate", async () => {
+  const root = tempDirs.make("read-setup-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    auto: true,
+    maxBytes: 4096,
+  });
+  finalizeAgentToolAvailability(withViewer);
+  const setup = await import("../plugins/setup-registry.js");
+  using resolve = vi.spyOn(setup, "resolvePluginSetupProviderCore").mockReturnValue(undefined);
+  expect(await notice("pixel.png")).toContain("view_image");
+  expect(resolve).not.toHaveBeenCalledWith(expect.objectContaining({ provider: "proof" }));
 });
 
 it("suggests the run file relative to the viewer workspace", async () => {

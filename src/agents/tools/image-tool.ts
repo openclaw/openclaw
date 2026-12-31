@@ -30,6 +30,7 @@ import { bindLocalImageCheck } from "../agent-tool-availability.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
+import { createRuntimeProviderAuthLookup } from "../model-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
 import type { AgentToolResult } from "../runtime/index.js";
@@ -131,12 +132,29 @@ function resolveImageModelConfigForTool(params: {
   }
 
   const primary = resolveDefaultModelRef(params.cfg);
+  // A hint may consult manifest and scoped profile facts, but never a setup module.
+  const runtimeLookup = params.localOnly
+    ? {
+        envApiKey: createRuntimeProviderAuthLookup({
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          includePluginSyntheticAuth: false,
+        }).envApiKey,
+      }
+    : undefined;
   let verifiedSubstituteProvider: string | undefined;
   const resolveCodexMediaRoute = () => {
     const preparedProviders =
       params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
     if (params.localOnly && !preparedProviders) {
-      return undefined;
+      const model = resolveDefaultMediaModel({
+        cfg: params.cfg,
+        workspaceDir: params.workspaceDir,
+        providerId: "codex",
+        capability: "image",
+        includeConfiguredImageModels: false,
+      });
+      return model ? { model } : undefined;
     }
     const provider = preparedProviders
       ? findCapabilityProviderById({
@@ -168,6 +186,7 @@ function resolveImageModelConfigForTool(params: {
       workspaceDir: params.workspaceDir,
       authStore: params.authStore,
       openAiModel,
+      runtimeLookup,
       resolveCodexMediaRoute,
     });
     if (decision.kind === "substitute") {
@@ -261,6 +280,7 @@ function resolveImageModelConfigForTool(params: {
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
     authStore: params.authStore,
+    runtimeLookup,
     candidates: [...primaryAliasCandidates, ...primaryCandidates, ...remainingAutoCandidates],
     isProviderConfigured: (provider) =>
       verifiedSubstituteProvider && provider === verifiedSubstituteProvider ? true : undefined,

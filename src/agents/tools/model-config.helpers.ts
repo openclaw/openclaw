@@ -236,6 +236,7 @@ function hasDirectProviderApiKeyAuthForTool(params: {
   cfg?: OpenClawConfig;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
+  runtimeLookup?: RuntimeProviderAuthLookup;
   modelApi?: string;
 }): boolean {
   const providerEntryProfileAuth = resolveDirectProviderEntryAuthFromProfileReference(params);
@@ -248,6 +249,7 @@ function hasDirectProviderApiKeyAuthForTool(params: {
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
       modelApi: params.modelApi,
+      runtimeLookup: params.runtimeLookup,
       allowPluginSyntheticAuth: false,
       store: params.authStore,
     })
@@ -305,6 +307,7 @@ export function resolveOpenAiImageMediaCandidate(params: {
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   openAiModel: string;
+  runtimeLookup?: RuntimeProviderAuthLookup;
   resolveCodexMediaRoute?: () => { model: string } | undefined;
 }): OpenAiImageMediaCandidateDecision {
   if (
@@ -327,6 +330,7 @@ export function resolveOpenAiImageMediaCandidate(params: {
       workspaceDir: params.workspaceDir,
       authStore: params.authStore,
       modelApi: OPENAI_RESPONSES_MODEL_API,
+      runtimeLookup: params.runtimeLookup,
     })
   ) {
     return {
@@ -375,6 +379,7 @@ export function buildToolModelConfigFromCandidates(params: {
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   candidates: Array<string | null | undefined>;
+  runtimeLookup?: RuntimeProviderAuthLookup;
   isProviderConfigured?: (provider: string) => boolean | undefined;
 }): ToolModelConfig | null {
   if (hasToolModelConfig(params.explicit)) {
@@ -392,6 +397,7 @@ export function buildToolModelConfigFromCandidates(params: {
       params.isProviderConfigured?.(provider) ??
       hasProviderAuthForTool({
         provider,
+        runtimeLookup: params.runtimeLookup,
         cfg: params.cfg,
         workspaceDir: params.workspaceDir,
         authStore: params.authStore,
