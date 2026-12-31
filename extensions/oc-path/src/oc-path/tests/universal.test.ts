@@ -695,6 +695,38 @@ describe("setOcPath", () => {
     );
   });
 
+  it("treats a blank line right before the separator comma as the end of the header", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = [
+      "    1",
+      "    // Remaining entries are optional",
+      "",
+      "    , /* Default fallback */",
+      "    2",
+    ];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap([
+        "    1",
+        "    // Remaining entries are optional",
+        "",
+        "    ,",
+        "    3,",
+        "    /* Default fallback */",
+        "    2",
+      ]),
+    );
+  });
+
+  it("puts an indexed item above a multiline block that ends on the displaced item's line", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = ["    1, // describes 1", "    /* describes 2", "    continued */ 2"];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap(["    1, // describes 1", "    3,", "    /* describes 2", "    continued */ 2"]),
+    );
+  });
+
   it("moves an attached separator comment group down with the next entry", () => {
     const wrap = (lines: readonly string[]) =>
       ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");

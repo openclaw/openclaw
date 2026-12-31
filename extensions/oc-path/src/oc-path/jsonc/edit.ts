@@ -202,6 +202,9 @@ function findSeparator(
   for (;;) {
     const char = raw[index];
     if (char === ",") {
+      if (BLANK_LINE.test(raw.slice(gapStart, index))) {
+        nextGroup = undefined;
+      }
       return { index, lineBreak: lineBreak || gapBreak, nextGroup };
     }
     if (char === " " || char === "\t" || char === "\r" || char === "\n") {
@@ -300,7 +303,12 @@ function insertEntryOnOwnLine(
   if (!anchor) {
     return undefined;
   }
-  const lineStart = lineStartBefore(raw, anchor.offset);
+  let lineStart = lineStartBefore(raw, anchor.offset);
+  for (const [start, end] of commentRanges(raw, container.offset, anchor.offset).toReversed()) {
+    if (start < lineStart && end > lineStart) {
+      lineStart = lineStartBefore(raw, start);
+    }
+  }
   const indent = indentBeforeComments(raw, lineStart, anchor.offset);
   const anchorEnd = anchor.offset + anchor.length;
   const newline = raw.slice(anchorEnd).search(/[\r\n]/);
