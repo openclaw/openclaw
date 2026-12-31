@@ -1,4 +1,3 @@
-import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -32,6 +31,7 @@ import type {
   UsageOverviewSqlViewer,
 } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
+import type { UsageCostRefreshRequest } from "./session-cost-usage-refresh.types.js";
 import {
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
@@ -59,14 +59,13 @@ const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
-type UsageCostRefreshState = {
-  agentId: string;
-  config?: OpenClawConfig;
+type UsageCostRefreshState = Pick<
+  UsageCostRefreshRequest,
+  "agentId" | "config" | "storePath" | "env" | "sessionActor"
+> & {
   databasePath: string;
   statePath: string;
   queueKey: string;
-  env?: NodeJS.ProcessEnv;
-  sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
@@ -74,27 +73,12 @@ type UsageCostRefreshState = {
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
-  storePath: string;
   dirtySessionFiles: Set<string>;
   readingSessionFiles: Map<string, Deferred>;
   runningSessionFiles: Set<string> | "all";
   agentBusy: boolean;
   idleAt: number;
   resume?: () => void;
-};
-
-export type UsageCostRefreshRequest = Pick<
-  UsageCostRefreshState,
-  "agentId" | "config" | "storePath"
-> & {
-  databasePath?: string;
-  env?: NodeJS.ProcessEnv;
-  sessionActor?: SessionActorStorageBinding;
-  sessionFiles?: string[];
-  rebuildRows?: SessionCostUsageRollupRow[];
-  staleFiles?: number;
-  coalesce?: boolean;
-  publish?: boolean;
 };
 
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
@@ -313,6 +297,7 @@ export async function loadCostUsageSummaryFromCache(params: {
   agentId: string;
   requestRefresh?: boolean;
   onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
+  onInterim?: (summary: CostUsageSummary) => void;
 }): Promise<CostUsageSummary> {
   return loadAggregateCostUsageSummary(params, false);
 }
@@ -368,7 +353,13 @@ async function loadAggregateCostUsageSummary(
     }
     result = await run();
   } else {
-    result = await runUsageReportAfterRefresh(prepared, params, run, losses);
+    result = await runUsageReportAfterRefresh(prepared, params, run, losses, ({ summary }) =>
+      params.onInterim?.({
+        ...summary,
+        updatedAt: Date.now(),
+        cacheStatus: { ...summary.cacheStatus!, status: "refreshing" },
+      }),
+    );
   }
   if (refreshFirst && result.invalidRows.length > 0) {
     requestCostUsageCacheRefresh({
@@ -408,6 +399,7 @@ export async function runUsageReportAfterRefresh<
   },
   run: () => Promise<T>,
   { missing, record, handleMissing } = collectMissingTranscripts(),
+  onInterim?: (result: T) => void,
 ): Promise<T> {
   const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
   const remaining = () => Math.max(0, deadline - monotonicNow());
@@ -451,6 +443,7 @@ export async function runUsageReportAfterRefresh<
     return first;
   }
   if (first.staleSessionFiles.length) {
+    onInterim?.(first);
     await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
     refresh.lossReaders.add(record);

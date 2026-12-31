@@ -5640,6 +5640,52 @@ ${step.run}`,
     expect(goSetup.with?.cache).toBe(false);
   });
 
+  it("reports tabs across both workflow suffixes in component order", () => {
+    const cwd = tempDirs.make("openclaw-workflow-tabs-");
+    const dir = path.join(cwd, ".github", "workflows");
+    const run = expectDefined(
+      requiredWorkflowStep(
+        readWorkflowSanityWorkflow().jobs.actionlint.steps,
+        "Fail on tabs in workflow files",
+      ).run,
+      "workflow tab check",
+    );
+    mkdirSync(path.join(dir, "a"), { recursive: true });
+    writeFileSync(path.join(dir, "good.yaml"), "name: clean\n");
+    writeFileSync(path.join(dir, "ignored.txt"), "\t");
+    // Linux permits non-UTF-8 filenames. Both filesystem lookup and output must keep the bytes.
+    const rawName = Buffer.from([0xfe, 0x2e, 0x79, 0x6d, 0x6c]);
+    const rawFile = Buffer.concat([Buffer.from(dir + "/"), rawName]);
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "clean");
+    }
+    const clean = runWorkflowShellScript(run, { cwd });
+    expect([clean.status, clean.stdout, clean.stderr]).toEqual([0, "", ""]);
+
+    const names = ["a/nested.yml", "a-sibling.yml", "\uE000.yml", ".hidden.yaml"];
+    for (const name of names) {
+      writeFileSync(path.join(dir, name), Buffer.from([0xff, 0x09]));
+    }
+    const expected = names.map((name) => Buffer.from(name));
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "\t");
+      expected.splice(2, 0, rawName);
+    }
+    const rejected = runWorkflowShellScript(`(\n${run}\n) > diagnostics`, { cwd });
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toBe("");
+    expect(readFileSync(path.join(cwd, "diagnostics"))).toEqual(
+      Buffer.concat([
+        Buffer.from("Tabs found in workflow file(s):\n"),
+        ...expected.flatMap((name) => [
+          Buffer.from("- .github/workflows/"),
+          name,
+          Buffer.from("\n"),
+        ]),
+      ]),
+    );
+  });
+
   it("bounds the workflow sanity ShellCheck download", () => {
     const workflow = readWorkflowSanityWorkflow();
     const shellcheckStep = requiredWorkflowStep(
@@ -6036,7 +6082,7 @@ ${buildScript}`,
       (step: WorkflowStep) => step.id === "swift-build-cache",
     );
     const nativeCachePrefix =
-      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
+      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
       "${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-";
 
     expect(buildCache.with).toMatchObject({
@@ -6055,7 +6101,9 @@ ${buildScript}`,
     expect(restoreMetadata.if).toBe(
       "steps.validate-swift-build-cache.outputs.cache-valid == 'true' && env.HISTORICAL_TARGET != 'true'",
     );
-    expect(restoreMetadata.run).toBe("python3 -I -S scripts/swift-build-cache-metadata.py restore");
+    expect(restoreMetadata.run).toBe(
+      "node .ci-harness/scripts/swift-build-cache-metadata.mjs restore",
+    );
     const stepIndex = (step: WorkflowStep) => macosSwift.steps.indexOf(step);
     expect(stepIndex(restoreMetadata)).toBeLessThan(stepIndex(testStep));
     expect(stepIndex(recordMetadata)).toBeGreaterThan(stepIndex(testStep));

@@ -2,6 +2,7 @@ import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
+import { LegacyContextEngine } from "../../context-engine/legacy.js";
 import {
   registerContextEngineForOwner,
   resolveContextEngine,
@@ -20,6 +21,7 @@ import {
 import { limitHistoryTurns } from "../embedded-agent-runner/history.js";
 import * as pressure from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../internal-runtime-context.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import {
   assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
@@ -300,6 +302,82 @@ describe("harness context engine lifecycle", () => {
       expect(bounded.messages).toEqual(messages.slice(3));
       expect(Buffer.byteLength(JSON.stringify(bounded.messages))).toBeLessThanOrEqual(cap);
       expect(JSON.stringify(messages)).toBe(original);
+    },
+  );
+
+  it.each([
+    { name: "keeps every message", keep: 0, shortened: undefined },
+    { name: "drops an older message", keep: 1, shortened: true },
+  ])("reports whether an engine that calls itself legacy $name", async ({ keep, shortened }) => {
+    const messages = ["first", "second", "third"].map((content, timestamp) => ({
+      role: "user" as const,
+      content,
+      timestamp,
+    }));
+    const prepared = await prepareHarnessContextEnginePrompt({
+      sessionId: "coverage",
+      modelId: "synthetic",
+      promptBudget: {
+        contextTokens: 100_000,
+        reserveTokens: 0,
+        systemPrompt: "stable",
+        prompt: "hello",
+      },
+      messages,
+      contextEngine: createContextEngine({
+        info: { id: "legacy", name: "Plugin" },
+        assemble: async (params) => ({
+          messages: params.messages.slice(keep),
+          estimatedTokens: 0,
+        }),
+      }),
+      repairToolUseResultPairing: false,
+      isOpenAIResponsesApi: false,
+      warn: () => {},
+    });
+    expect(prepared.historyShortened).toBe(shortened);
+  });
+
+  it.each([true, false])(
+    "reports complete history from the built-in engine after tool repair (OpenAI Responses: %s)",
+    async (isOpenAIResponsesApi) => {
+      const messages: AgentMessage[] = [
+        { role: "user", content: "read it", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [
+            { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+            { type: "toolCall", id: "call_2", name: "read", arguments: {} },
+          ],
+          stopReason: "toolUse",
+          timestamp: 2,
+        }),
+        {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "read",
+          content: [{ type: "text", text: "first file" }],
+          isError: false,
+          timestamp: 3,
+        },
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }], timestamp: 4 }),
+      ];
+      const prepared = await prepareHarnessContextEnginePrompt({
+        sessionId: "coverage",
+        modelId: "synthetic",
+        promptBudget: {
+          contextTokens: 100_000,
+          reserveTokens: 0,
+          systemPrompt: "stable",
+          prompt: "hello",
+        },
+        messages,
+        contextEngine: new LegacyContextEngine(),
+        repairToolUseResultPairing: true,
+        isOpenAIResponsesApi,
+        warn: () => {},
+      });
+      expect(prepared.messages.length).toBeGreaterThanOrEqual(messages.length);
+      expect(prepared).not.toHaveProperty("historyShortened");
     },
   );
 

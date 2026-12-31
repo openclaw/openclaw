@@ -968,6 +968,33 @@ it.each([
   },
 );
 
+it.each([
+  {
+    status: "error",
+    summary: "failed",
+    error: "No answer was returned. Ask again if you still need one.",
+  },
+  {
+    status: "timeout",
+    summary: "aborted",
+    error: "Reply ran out of time, with exec pending for 2 minutes",
+  },
+])("prints the Gateway $status detail instead of the summary in text mode", async (outcome) => {
+  callGateway.mockImplementation(() =>
+    settleGatewayAgentRequest({
+      response: {
+        ok: true,
+        payload: { runId: "idem-1", ...outcome, result: { payloads: [] } },
+      },
+    }),
+  );
+
+  await runTo();
+
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith(outcome.error);
+  expect(process.exitCode).toBe(1);
+});
+
 it("surfaces duplicate in-flight gateway runs without pretending a reply arrived", async () => {
   callGateway.mockResolvedValue({
     runId: "idem-1",
@@ -1314,6 +1341,7 @@ it.each([
     'Agent id "ops" does not match session key agent "main".',
   ],
   ["partial timeout", { to: "+1555", timeout: "10s" }, "Invalid --timeout"],
+  ["negative local timeout", { agent: "main", local: true, timeout: "-5" }, "Invalid --timeout"],
   [
     "inline and file messages together",
     { messageFile: "task.md", sessionKey: "agent:main:incident-42" },

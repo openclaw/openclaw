@@ -31,6 +31,7 @@ export type CronFormState = {
   sessionKey: string;
   clearAgent: boolean;
   enabled: boolean;
+  lifetime?: CronJob["lifetime"];
   deleteAfterRun: boolean;
   scheduleKind: CronJob["schedule"]["kind"];
   eventServer: string;
@@ -83,6 +84,7 @@ export type CronFormState = {
   failureAlertAccountId: string;
   failureAlertThreadId: CronDelivery["threadId"] | undefined;
   timeoutSeconds: string;
+  tokenBudget: string;
 };
 
 export type CronFieldKey =
@@ -104,6 +106,7 @@ export type CronFieldKey =
   | "payloadModel"
   | "payloadThinking"
   | "timeoutSeconds"
+  | "tokenBudget"
   | "deliveryMode"
   | "deliveryDirectPolicy"
   | "deliveryTo"

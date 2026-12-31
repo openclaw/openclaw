@@ -283,6 +283,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.gateway.ts",
     replacement: "Set gateway.bind to loopback for localhost or lan for 0.0.0.0",
     docsPath: "/gateway/configuration",
+    notes:
+      "Keep normalizing literal gateway.bind hosts until supported upgrades no longer need this repair (#120868). Preserve Control UI origin handling for non-loopback binds. The last literal-host writer is unverified (#224291).",
   }),
   compatRecord("doctor-audio-transcription-command", "removal-pending", {
     owner: "audio",
@@ -355,6 +357,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "tts.providers.<provider> and microsoft instead of edge",
     docsPath: "/tools/tts",
+    notes:
+      "Keep migrating messages.tts and Voice Call TTS aliases until supported upgrades no longer need this repair (#120868). Normalize edge to microsoft and fill only missing canonical provider settings.",
   }),
   compatRecord("doctor-tts-enabled-auto-mode", "removal-pending", {
     owner: "tts",
@@ -395,11 +399,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     deprecated: "2026-04-26",
     warningStarts: "2026-04-26",
     source: "plugins.allow configs created before bundled provider discovery was explicit",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.providers.ts",
-    replacement: "plugins.bundledDiscovery allowlist mode plus explicit plugin/provider entries",
+    migration: "src/infra/state-migrations.config-machine-state.ts",
+    replacement:
+      "Use explicit plugin IDs in plugins.allow and plugins.entries.<id>.enabled as appropriate. Bundled discovery mode is machine-owned.",
     docsPath: "/cli/plugins#registry",
     notes:
-      "Doctor preserves the shipped upgrade path only; runtime compatibility should stay behind explicit bundledDiscovery config.",
+      "Supported upgrades can carry the v2026.6.35 bundledDiscovery marker or legacy restrictive allowlists (#120868). Keep importing the marker or inferring compatibility without overriding existing machine state.",
   }),
   compatRecord("doctor-codex-supervisor-plugin-config", "removal-pending", {
     owner: "plugin",

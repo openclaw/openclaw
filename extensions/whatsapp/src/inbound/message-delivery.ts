@@ -425,6 +425,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         reply,
         sendMedia,
       },
+      ...(enriched.forwarded ? { forwarded: true as const } : {}),
       quote: enriched.replyContext
         ? {
             context: enriched.replyContext,

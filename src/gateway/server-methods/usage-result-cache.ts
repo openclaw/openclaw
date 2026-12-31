@@ -2,8 +2,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-cache-runtime.js";
 import { getSessionCostUsageUpdatedAt } from "../../infra/session-cost-usage-events.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
@@ -33,7 +33,11 @@ import {
 } from "../../state/user-profile-events.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
-import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
+import {
+  loadUsageResultCached,
+  readRetainedUsageResult,
+  type UsageCacheEntry,
+} from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
 import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import {
@@ -314,7 +318,9 @@ export async function loadSessionsUsageSnapshotCached(
   });
 }
 
-export async function loadCostUsageSummaryCached(params: {
+type ReadInterimCostSummary = () => CostUsageSummary | undefined;
+
+type CostUsageSummaryParams = {
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
@@ -322,64 +328,109 @@ export async function loadCostUsageSummaryCached(params: {
   agentId?: string;
   agentScope?: "all";
   onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
-}): Promise<CostUsageSummary> {
+};
+
+function costUsageCacheLookup(params: CostUsageSummaryParams) {
   const allAgents = params.agentScope === "all";
   const agentId = allAgents
     ? undefined
     : normalizeAgentId(params.agentId ?? resolveSessionAgentId({ config: params.config }));
   const dayBucketKey = usageDayBucketCacheKey(params.dayBucket);
   const cacheKey = `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`;
+  const revision = `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`;
+  return {
+    allAgents,
+    agentId,
+    entry: { cache: costUsageCache, cacheKey, configRef: params.config, revision },
+  };
+}
+
+export function isCostUsageSummaryComplete(summary: CostUsageSummary): boolean {
+  return !summary.cacheStatus || summary.cacheStatus.status === "fresh";
+}
+
+export function readRetainedCostUsageSummary(
+  params: CostUsageSummaryParams,
+): CostUsageSummary | undefined {
+  return readRetainedUsageResult(costUsageCacheLookup(params).entry);
+}
+
+export async function loadCostUsageSummaryCached(
+  params: CostUsageSummaryParams,
+  onInterim?: (read: ReadInterimCostSummary) => void,
+): Promise<CostUsageSummary> {
+  const { allAgents, agentId, entry } = costUsageCacheLookup(params);
   return await loadUsageResultCached({
-    cache: costUsageCache,
+    ...entry,
     shareInFlight: false,
     revisionOnly: true,
-    cacheKey,
-    configRef: params.config,
-    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
-    load: async () => {
-      const read = async () => {
-        const pending: UsageCostRefreshRequest[] = [];
-        const options = {
-          ...params,
-          onPendingRefresh: params.onPendingRefresh
-            ? (target: UsageCostRefreshRequest) => pending.push(target)
-            : undefined,
-        };
-        const summary = allAgents
-          ? await loadAllAgentCostUsageSummary(options)
-          : await loadCostUsageSummaryFromCache({
-              ...options,
-              agentId: expectDefined(agentId, "non-aggregate usage agent id"),
-              requestRefresh: true,
-            });
-        return { summary, pending };
-      };
-      const result = allAgents ? await readWithSessionStoreTopology(read) : await read();
-      for (const target of result.pending) {
-        params.onPendingRefresh?.(target);
+    load: () => {
+      if (allAgents) {
+        return loadAllAgentCostUsageSummary(params, onInterim);
       }
-      return result.summary;
+      let interim: CostUsageSummary | undefined;
+      onInterim?.(() => interim);
+      return loadCostUsageSummaryFromCache({
+        ...params,
+        agentId: expectDefined(agentId, "non-aggregate usage agent id"),
+        requestRefresh: true,
+        onInterim: (summary) => {
+          interim = summary;
+        },
+      });
     },
-    isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
+    isComplete: isCostUsageSummaryComplete,
   });
 }
 
 async function loadAllAgentCostUsageSummary(
-  params: Parameters<typeof loadCostUsageSummaryCached>[0],
+  params: CostUsageSummaryParams,
+  onInterim?: (read: ReadInterimCostSummary) => void,
 ): Promise<CostUsageSummary> {
-  const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
-    normalizeAgentId(agent.id),
-  );
-  const summaries = await runUsageAgentTasks(
-    agentIds.map(
-      (agentId) => () =>
-        loadCostUsageSummaryFromCache({
+  let rosterChanged = false;
+  let interim: ReadInterimCostSummary | undefined;
+  onInterim?.(() => interim?.());
+  const read = async () => {
+    const pending: UsageCostRefreshRequest[] = [];
+    interim = undefined;
+    const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
+      normalizeAgentId(agent.id),
+    );
+    const available: CostUsageSummary[] = [];
+    if (!rosterChanged) {
+      interim = () =>
+        Object.keys(available).length === agentIds.length
+          ? mergeAgentCostUsageSummaries(available)
+          : undefined;
+    }
+    const summaries = await runUsageAgentTasks(
+      agentIds.map((agentId, index) => async () => {
+        const summary = await loadCostUsageSummaryFromCache({
           ...params,
           agentId,
           requestRefresh: true,
-        }),
-    ),
-  );
+          onPendingRefresh: params.onPendingRefresh ? (target) => pending.push(target) : undefined,
+          onInterim: (current) => {
+            available[index] = current;
+          },
+        });
+        available[index] = summary;
+        return summary;
+      }),
+    );
+    return { summary: mergeAgentCostUsageSummaries(summaries), pending };
+  };
+  const { summary, pending } = await readWithSessionStoreTopology(read, () => {
+    rosterChanged = true;
+    interim = undefined;
+  });
+  for (const target of pending) {
+    params.onPendingRefresh?.(target);
+  }
+  return summary;
+}
+
+function mergeAgentCostUsageSummaries(summaries: CostUsageSummary[]): CostUsageSummary {
   const dailyByDate = new Map<string, CostUsageTotals & { date: string }>();
   const totals = createEmptyCostUsageTotals();
   let cacheStatus: UsageCacheStatus | undefined;

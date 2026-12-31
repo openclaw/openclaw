@@ -20,7 +20,7 @@ import type {
   PluginApprovalRequest,
   PluginApprovalRequestPayload,
 } from "../../infra/plugin-approvals.js";
-import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-cache-runtime.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import type {
   SystemAgentApprovalRequest,
   SystemAgentApprovalRequestPayload,
@@ -565,6 +565,8 @@ export type GatewayRequestHandlerOptions = Omit<
     assertCurrent: () => void;
     resolveOnly?: true;
   }) => Promise<void>;
+  /** Commit resolved for this opening turn, never a pin loaded from an earlier attempt. */
+  resolvedWorktreeBase?: string;
   sessionCreationOperation?: import("../../config/sessions/session-creation-operation.js").SessionCreationOperation;
   markSessionCreateEffects?: () => void;
   withSessionTurnAuthority?: <T>(
@@ -631,6 +633,7 @@ export type NotificationRunFacts = Readonly<{
   > & { sessionId: string; sessionKey: string; agentId?: string };
   automation: boolean;
   replied?: true;
+  hiddenHelper?: boolean;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
 }>;
 

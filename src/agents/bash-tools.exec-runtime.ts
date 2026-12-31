@@ -6,6 +6,7 @@ import {
   captureDiagnosticToolExecutionAwaiting,
   recordDiagnosticToolExecutionDeadline,
 } from "../infra/diagnostic-tool-execution-liveness.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
   resolveExecApprovalAllowedDecisions,
@@ -237,6 +238,7 @@ export async function runExecProcess({
   agentId?: string;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
+  replyOnExit?: boolean;
   timeoutSec: number | null;
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
@@ -262,6 +264,7 @@ export async function runExecProcess({
   const operatorSignal = operatorAuthority?.signal;
   let releaseOperatorAuthority: (() => void) | undefined;
   const startedAt = Date.now();
+  const trace = getActiveDiagnosticTraceContext();
   const timeoutMs = resolveExecTimeoutMs(opts.timeoutSec);
   if (timeoutMs !== undefined) {
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
@@ -356,6 +359,7 @@ export async function runExecProcess({
     opts.subagentSession === true,
     opts.sessionsYieldAvailable === true,
     opts.runtimePolicySessionKey,
+    opts.replyOnExit,
   );
   if (notificationTarget) {
     await notificationTarget;
@@ -632,6 +636,7 @@ export async function runExecProcess({
       outcome,
       sessionKey: opts.sessionKey,
       target: opts.sandbox ? "sandbox" : "host",
+      trace,
     });
   const spawn = async (input: SpawnInput) => {
     const assertHostPolicyCurrent = () => assertPolicyCurrent?.();

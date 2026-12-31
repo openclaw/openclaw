@@ -3,7 +3,7 @@ import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
-import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isDroppedProviderConnection, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import {
   isModelInCredentialListing,
   type ProviderCatalogOutcome,
@@ -299,11 +299,17 @@ export async function handleEmbeddedAssistantFailure(input: {
     assistantFailoverReason === null &&
     replaySafeSilentErrorFailure &&
     (historySummaryFailed || input.emptyErrorRetries >= MAX_EMPTY_ERROR_RETRIES);
+  const droppedConnectionHandoff =
+    continuation === "model_fallback" &&
+    assistantFailoverReason === null &&
+    isDroppedProviderConnection(failedAssistant);
   const effectiveFailoverReason = exhaustedUnclassifiedSilentError
     ? ("unknown" as const)
     : listedModelRejection
       ? ("format" as const)
-      : assistantFailoverReason;
+      : droppedConnectionHandoff
+        ? ("timeout" as const)
+        : assistantFailoverReason;
 
   let overloadProfileRotations = input.overloadProfileRotations;
   const profileRotationCount = () =>
@@ -384,7 +390,9 @@ export async function handleEmbeddedAssistantFailure(input: {
       ? ({ action: "fallback_model", reason: "rate_limit" } as const)
       : exhaustedUnclassifiedSilentError
         ? ({ action: "fallback_model", reason: "unknown" } as const)
-        : resolveDecision(false);
+        : droppedConnectionHandoff
+          ? ({ action: "fallback_model", reason: "timeout" } as const)
+          : resolveDecision(false);
   const authMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
     : undefined;

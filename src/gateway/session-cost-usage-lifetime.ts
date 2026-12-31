@@ -5,10 +5,8 @@ import { isInternalSessionEffectsKey } from "../config/sessions/internal-session
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  requestCostUsageCacheRefresh,
-  type UsageCostRefreshRequest,
-} from "../infra/session-cost-usage-cache-runtime.js";
+import { requestCostUsageCacheRefresh } from "../infra/session-cost-usage-cache-runtime.js";
+import type { UsageCostRefreshRequest } from "../infra/session-cost-usage-refresh.types.js";
 import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
