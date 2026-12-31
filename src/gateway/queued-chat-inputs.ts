@@ -173,7 +173,7 @@ async function failQueuedInput(
   stop?: { replayGeneration: string; onTransaction: () => void },
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
-  if (endCause === "restart-unrecoverable") {
+  if (endCause === "restart-unrecoverable" || endCause === "revoked") {
     await noticeUndeliveredSend(
       context,
       target,

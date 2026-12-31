@@ -405,6 +405,10 @@ it.each([
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
       { id: inputId, state: "cancelled", endCause },
     ]);
+    const events = await loadSessionTranscriptEvents(retained.target);
+    expect(
+      events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
+    ).toHaveLength(sender === "without access" ? 1 : 0);
   },
 );
 
