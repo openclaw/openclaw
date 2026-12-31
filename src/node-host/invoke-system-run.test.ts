@@ -3970,6 +3970,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["f() { export PATH=bin; report; }; f", "exact", "lookup"],
     ["f() { export PATH=bin; /bin/echo ok; }; f", "exact", "allow"],
     ["id() { /bin/echo local; }; id", "exact", "local"],
+    ["env() { /bin/echo local; }; env /bin/echo other", "exact", "local"],
+    ['sh() { /bin/echo local; }; sh -c "/bin/echo other"', "exact", "local"],
     ["f() { export PATH=bin; report; }; /bin/echo ok", "exact", "allow"],
     ["PATH=bin; echo ok", "exact", "lookup"],
     ["PATH=bin; /bin/echo ok", "exact", "allow"],

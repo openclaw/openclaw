@@ -100,6 +100,7 @@ export type ExecAuthorizationPlan =
 type CommandStepWithSegment = {
   step: CommandStep;
   segment: ExecCommandSegment;
+  mayCallFunction?: boolean;
 };
 
 type PlanningContext = {
@@ -887,6 +888,23 @@ async function planFromExplanation(params: {
     );
     const nested = nestedSteps.filter(({ step }) => !projected.has(step));
     if (nested.length) {
+      for (const risk of params.explanation.risks) {
+        if (risk.kind !== "function-definition") {
+          continue;
+        }
+        const owner =
+          params.explanation.nestedCommands.findLast((step) => riskInsideStep(risk, step)) ??
+          topLevelStep;
+        for (const entry of nested) {
+          if (
+            entry.step.parentCommandId === owner.id &&
+            entry.step.executable === risk.name &&
+            entry.step.span.startIndex >= risk.span.endIndex
+          ) {
+            entry.mayCallFunction = true;
+          }
+        }
+      }
       plan.nestedSteps = nested;
     }
   }

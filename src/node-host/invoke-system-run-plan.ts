@@ -401,6 +401,7 @@ function shellSteps(plan: ExecAuthorizationPlan) {
     step?: ExecAuthorizationCandidate["sourceStep"];
     segment: ExecCommandSegment;
     index?: number;
+    mayCallFunction?: boolean;
   }[] = [];
   if (!plan.ok) {
     if (Array.isArray(plan.inspection)) {
@@ -721,7 +722,7 @@ export async function resolveSystemRunFiles(params: {
     });
     const payload = { ...lookup, shellCommand: true };
     const candidates = plan.groups.flatMap((group) => group.candidates);
-    for (const { step, segment, index } of shellSteps(plan)) {
+    for (const { step, segment, index, mayCallFunction } of shellSteps(plan)) {
       const owner = (step?.parentCommandId && scopes.get(step.parentCommandId)) || outer;
       const { changedDirectory, loginPath } = owner;
       const scoped = index !== undefined && params.cwdBoundSegments?.has(index) === true;
@@ -729,7 +730,7 @@ export async function resolveSystemRunFiles(params: {
         argvIndex: null,
         changedDirectory,
         loginPath,
-        pin: owner.pinLookup,
+        pin: owner.pinLookup && (params.delegated || !mayCallFunction),
         dynamicArguments: !hasLiteralShellWords(segment),
       };
       const {
@@ -747,9 +748,7 @@ export async function resolveSystemRunFiles(params: {
         owner,
         Boolean(params.delegated),
       );
-      const pinProgram =
-        owner.pinLookup && (params.delegated || index !== undefined || launchers.length > 0);
-      if (unbound || (pinProgram && primary && !primary.resolvedPath)) {
+      if (unbound || (context.pin && primary && !primary.resolvedPath)) {
         return { ok: false, message: unbound ?? APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       delegatedBuiltin ||= Boolean(params.delegated && builtin);
@@ -829,7 +828,7 @@ export async function resolveSystemRunFiles(params: {
       }
       if (primary?.resolvedPath) {
         const { resolvedPath, rawExecutable, argv } = primary;
-        const pin = pinProgram && !path.isAbsolute(rawExecutable);
+        const pin = context.pin && !path.isAbsolute(rawExecutable);
         if (
           params.delegated &&
           pin &&
