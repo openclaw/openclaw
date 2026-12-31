@@ -1092,6 +1092,25 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
+test.each(["resolver", "late"] as const)(
+  "retains an event-only processing parent when the exporter reloads: %s",
+  async (phase) => {
+    const { service, ctx } = await startOtelService({
+      traces: true,
+      configure(fixture) {
+        delete fixture.internalDiagnostics!.registerTracePropagationBridge;
+      },
+    });
+    await sendOtelChannelReply("discord", phase, { when: "after", run: () => service.start(ctx) });
+    const spans = sdk.exporter.getFinishedSpans();
+    const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+    expect(turns).toHaveLength(1);
+    const delivery = spans.find((s) => s.name === "openclaw.message.delivery");
+    expect(delivery?.parentSpanContext?.spanId).toBe(turns[0]?.spanContext().spanId);
+    expect(delivery?.spanContext().traceId).toBe(turns[0]?.spanContext().traceId);
+  },
+);
+
 test("resumes direct dispatch before exporting its first delivery", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   await sendOtelBufferedReply("discord", false, {

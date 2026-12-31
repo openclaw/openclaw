@@ -411,13 +411,11 @@ export function createDiagnosticsTraceRuntime(
         evt.type === "message.dispatch.started"
       ) {
         owners.set(span, { kind: "turn", trace: context });
-        if (evt.type !== "message.dispatch.started") {
-          retainChannelTurn(
-            retainedTrustedSpanContextKey(context.traceId, context.spanId),
-            span,
-            true,
-          );
-        }
+        retainChannelTurn(
+          retainedTrustedSpanContextKey(context.traceId, context.spanId),
+          span,
+          evt.type !== "message.dispatch.started",
+        );
       }
     }
     return span;
@@ -496,10 +494,7 @@ export function createDiagnosticsTraceRuntime(
     endTimeMs: number,
   ) => {
     if (context?.spanId) {
-      const key = retainedTrustedSpanContextKey(context.traceId, context.spanId);
-      if (channelTurnSpans.has(span) || retainedChannelTurns.has(key)) {
-        retainChannelTurn(key, span, true);
-      }
+      retainChannelTurn(retainedTrustedSpanContextKey(context.traceId, context.spanId), span, true);
       if (activeTrustedSpans.get(context.spanId) === span) {
         completeTrackedLifecycleSpan(context, span, endTimeMs);
         return;
