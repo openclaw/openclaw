@@ -132,9 +132,13 @@ export function createAgentTextDelivery({
     const previous = state?.bufferedEvent;
     const delta = payload.data.delta;
     if (state && payload.stream === "assistant") {
+      const { itemId, occurrenceId } = payload.data;
       if (last === undefined) {
-        state.openingItem = { id: payload.data.itemId };
-      } else if (state.openingItem?.id !== payload.data.itemId) {
+        state.openingItem = { itemId, occurrenceId };
+      } else if (
+        state.openingItem?.itemId !== itemId ||
+        state.openingItem?.occurrenceId !== occurrenceId
+      ) {
         delete state.openingItem;
       }
     }

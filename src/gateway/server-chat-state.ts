@@ -100,7 +100,7 @@ export type ChatRunPlanSnapshot = {
 
 type ChatRunAgentTextState = {
   lastSentAt?: number;
-  openingItem?: { id: unknown };
+  openingItem?: { itemId: unknown; occurrenceId: unknown };
   bufferedEvent?: BufferedAgentEvent;
   snapshot?: { text: string; itemId?: string };
 };
@@ -132,6 +132,7 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   >;
   abortMarker?: ChatAbortMarker;
   toolRecipient?: ChatRunToolRecipientState;
+  openingSlot?: Partial<Record<"chat" | "agent", number>>;
   pendingTextFlushes?: Partial<Record<"chat" | "agent", PendingLiveTextFlush>>;
 };
 
@@ -164,6 +165,7 @@ function clearPendingLiveTextFlushes(record: ChatRunRecord): void {
     clearTimeout(pending.timer);
   }
   delete record.pendingTextFlushes;
+  delete record.openingSlot;
 }
 
 type ChatRunRegistry = {

@@ -402,7 +402,8 @@ export function scheduleLiveTextFlush(
   if (existing) {
     clearTimeout(existing.timer);
   }
-  const anchor = existing?.lastSentAt ?? lastSentAt;
+  const anchor =
+    existing?.lastSentAt ?? Math.max(lastSentAt, run.openingSlot?.[stream] ?? lastSentAt);
   const dueAt = anchor + (openingBurst ? BURST_PACING_MS : LIVE_TEXT_PACING_MS);
   const timer = setSafeTimeout(() => {
     const pending = run.pendingTextFlushes?.[stream];
@@ -410,6 +411,9 @@ export function scheduleLiveTextFlush(
       return;
     }
     cancelPendingLiveTextFlush(run, stream);
+    if (pending.openingBurst) {
+      (run.openingSlot ??= {})[stream] = pending.lastSentAt + LIVE_TEXT_PACING_MS;
+    }
     pending.flush();
   }, dueAt - Date.now()).unref();
   pendingFlushes[stream] = { timer, pendingChars, lastSentAt: anchor, openingBurst, flush };

@@ -1127,6 +1127,41 @@ describe("agent event handler", () => {
     expect(h.deltas()).toHaveLength(2);
   });
 
+  it("ends opening eligibility when an assistant item starts a new occurrence", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("occurrence");
+    const runId = "run-occurrence";
+    const delta = "x".repeat(192);
+    const text = "start" + delta;
+    const item = { itemId: "same", occurrenceId: "second" };
+    await h.emit(runId, "assistant", {
+      ...item,
+      occurrenceId: "first",
+      text: "start",
+      delta: "start",
+    });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { ...item, text, delta }, { seq: 2 });
+    vi.advanceTimersByTime(50);
+    await h.emit(runId, "assistant", { ...item, text: text + "!", delta: "!" }, { seq: 3 });
+    vi.advanceTimersByTime(14);
+    expect(h.agent()).toHaveLength(1);
+    expect(h.deltas()).toEqual(["start"]);
+    vi.advanceTimersByTime(1);
+    expect(h.agent()).toHaveLength(2);
+    expect(h.deltas()).toEqual(["start", delta + "!"]);
+    await h.end(runId, 4);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(["start", delta + "!"]);
+    expect(h.deltas()).toEqual(["start", delta + "!"]);
+  });
+
   it("keeps the normal frame budget after an opening burst", async () => {
     vi.useFakeTimers();
     const h = createHarness();
@@ -1140,9 +1175,18 @@ describe("agent event handler", () => {
       await h.emit(runId, "assistant", { text, delta }, { seq });
       vi.advanceTimersByTime(40);
     }
-    expect(h.deltas()).toEqual(["start", delta, delta + delta]);
+    const frames = ["start", delta, delta.repeat(3)];
+    expect(h.deltas()).toEqual(frames);
     expect(h.agent()).toHaveLength(3);
     await h.end(runId, 6);
+    vi.advanceTimersByTime(100);
+    expect(
+      h
+        .agent()
+        .filter(([, payload]) => payload.stream === "assistant")
+        .map(([, payload]) => payload.data.delta),
+    ).toEqual(frames);
+    expect(h.deltas()).toEqual(frames);
     expect(h.deltas().join("")).toBe(text);
   });
 
