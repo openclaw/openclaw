@@ -1423,8 +1423,8 @@ it("emits one JSON failure for an unknown server in show", async () => {
   expect(mockError).not.toHaveBeenCalled();
 });
 
-it("rejects an empty server name instead of probing all servers", async () => {
-  expect(await readJsonFailure("probe", "")).toMatchObject({
+it.each(["", "  "])("rejects blank server name %j instead of probing all servers", async (name) => {
+  expect(await readJsonFailure("probe", name)).toMatchObject({
     ok: false,
     error: { message: expect.stringContaining("MCP server name must not be blank") },
   });
