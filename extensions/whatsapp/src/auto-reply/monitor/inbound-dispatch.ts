@@ -219,10 +219,23 @@ export async function prepareWhatsAppInboundContext(params: {
 
   const payload = params.msg.payload;
   const attachments = inboundMedia(payload);
+  // A hidden quote stays out entirely; the message's own media is unaffected.
+  const quotedAudio = params.visibleReplyTo ? payload.quotedAudio : undefined;
   const media = await toInboundMediaFactsWithMetadata(
     !payload.albumMedia && payload.media?.quoted
       ? attachments?.map((entry) => ({ ...entry, replyTarget: Boolean(params.visibleReplyTo) }))
-      : attachments,
+      : quotedAudio
+        ? [
+            ...(attachments ?? []),
+            {
+              path: quotedAudio.path,
+              url: quotedAudio.path,
+              contentType: quotedAudio.type,
+              kind: "audio" as const,
+              replyTarget: true,
+            },
+          ]
+        : attachments,
     { transcribed: (_entry, index) => params.mediaTranscribedIndexes?.includes(index) === true },
   );
   const mentions =

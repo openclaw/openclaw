@@ -371,6 +371,14 @@ export async function runAgentHarnessAttempt(
       ) {
         inputAudio = false;
       }
+      if (
+        nativeSessionRuntime?.auth === "native" &&
+        Array.isArray(requestedAudio) &&
+        requestedAudio.some((fact) => fact.audioTurnOnly)
+      ) {
+        // This session keeps its own thread, so it could not drop the recording after an opt-out.
+        inputAudio = false;
+      }
     }
   }
   const audio = inputAudio ? undefined : requestedAudio;

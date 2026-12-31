@@ -80,7 +80,10 @@ export function audioUploadText(
   const ref = resolveMediaFactLocalRef(original);
   const uri = ref && normalizeManagedInboundMediaRef(ref.resolved);
   if (!uri?.startsWith("media://inbound/")) {
-    return undefined;
+    // A remote attachment has no local reference, so it keeps its ordinary note.
+    return original !== fact && !original.path && /^https?:\/\//i.test(original.url ?? "")
+      ? buildInboundMediaNoteProjection({ media: [asOrdinaryAudioUpload(original)] }).text
+      : undefined;
   }
   const transcript = transcripts?.get(uri);
   return transcript

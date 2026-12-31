@@ -73,7 +73,8 @@ export async function attachNativeAudio(params: {
         attachmentIndex: index,
         maxBytes: MAX_AUDIO_BYTES,
         timeoutMs,
-        signal,
+        // Local reads only observe the signal, so it carries the deadline as well.
+        signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
       });
       const limit = Math.max(0, Math.min(remaining, clipLimit));
       const mime = await detectMime({

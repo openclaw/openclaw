@@ -12,6 +12,7 @@ import {
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { MediaAttachmentCache } from "./attachments.cache.js";
 import { attachNativeAudio } from "./native-audio.js";
 
 const transcode = vi.hoisted(() => vi.fn());
@@ -92,6 +93,22 @@ describe("attachNativeAudio", () => {
     expect(transcode).toHaveBeenCalledWith(
       expect.objectContaining({ timeoutMs: testCase.timeoutMs }),
     );
+  });
+
+  it("falls back when a local read exceeds the time limit", async () => {
+    const read = vi.spyOn(MediaAttachmentCache.prototype, "getBuffer").mockImplementation(
+      async ({ signal }) =>
+        await new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    try {
+      const media = await run("all", undefined, true, undefined, "telegram", undefined, 1);
+      expect(media.some((fact) => fact.nativeAudio)).toBe(false);
+      expect(media[0]).toMatchObject({ contentType: "audio/ogg", transcribed: true });
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("attaches every inbound recording and keeps its transcription state", async () => {

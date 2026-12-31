@@ -714,6 +714,34 @@ describe("WhatsApp main route", () => {
   });
 
   it.each([
+    { name: "visible", visibleReplyTo: { id: "voice-1", body: "voice" }, quoted: 1 },
+    { name: "hidden", visibleReplyTo: undefined, quoted: 0 },
+  ])("keeps both recordings when a voice note quotes a $name one", async (testCase) => {
+    const prepared = await prepare({
+      msg: message({
+        payload: {
+          body: "",
+          media: { path: "/tmp/own.ogg", type: "audio/ogg", kind: "audio" },
+          quotedAudio: { path: "/tmp/quoted.ogg", type: "audio/ogg" },
+        },
+      }),
+      bodyForAgent: "",
+      combinedBody: "",
+      route: route({}),
+      sender: { id: "+15550001111", name: "Alice", e164: "+15550001111" },
+      visibleReplyTo: testCase.visibleReplyTo,
+    });
+    const media = prepared.ctxPayload.media ?? [];
+    expect(media[0]).toMatchObject({ path: "/tmp/own.ogg" });
+    expect(media[0]?.replyTarget).toBeUndefined();
+    expect(media.slice(1)).toEqual(
+      testCase.quoted
+        ? [expect.objectContaining({ path: "/tmp/quoted.ogg", kind: "audio", replyTarget: true })]
+        : [],
+    );
+  });
+
+  it.each([
     { name: "visible", visibleReplyTo: { id: "voice-1", body: "voice" }, replyTarget: true },
     { name: "hidden", visibleReplyTo: undefined, replyTarget: false },
   ])(

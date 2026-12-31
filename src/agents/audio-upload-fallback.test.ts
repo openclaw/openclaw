@@ -15,6 +15,31 @@ vi.mock("../auto-reply/reply/get-reply-preprocessing.js", async (importOriginal)
 }));
 
 describe("withAudioUploadPrompt", () => {
+  it("keeps the note of a remote attachment on text fallback", async () => {
+    const original: MediaFact = {
+      url: "https://files.example.test/voice.ogg",
+      contentType: "audio/ogg",
+      kind: "audio",
+    };
+    const clip: MediaFact = {
+      url: "media://inbound/converted.mp3",
+      contentType: "audio/mpeg",
+      kind: "audio",
+      nativeAudio: true,
+      audioUpload: true,
+      audioTurnOnly: true,
+      [ORIGINAL_AUDIO_FACT]: original,
+    };
+    const result = await withAudioUploadPrompt({ prompt: "typed", media: [clip] }, [clip], {
+      config: {},
+      provider: "anthropic",
+      modelId: "text-only",
+      assertCurrent: () => {},
+    });
+    expect(result.prompt).toContain("https://files.example.test/voice.ogg");
+    expect(result.prompt).not.toContain("converted.mp3");
+  });
+
   it("does not reselect a skipped or failed upload on text fallback", async () => {
     const file: MediaFact = {
       url: "media://inbound/second.mp3",

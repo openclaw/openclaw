@@ -388,6 +388,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       },
       mediaMaxMb: options.mediaMaxMb,
       authDir: options.authDir,
+      loadQuotedAudio: ["quoted", "all"].includes(
+        (options.loadConfig?.() ?? options.cfg).tools?.media?.audio?.native ?? "off",
+      ),
     }).catch((error: unknown) => {
       receipt?.finish(false);
       throw error;
@@ -500,6 +503,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         channelStructuredContext:
           channelStructuredContext.length > 0 ? channelStructuredContext : undefined,
         media,
+        ...(enriched.quotedAudio ? { quotedAudio: enriched.quotedAudio } : {}),
       },
       platform: {
         chatJid: inbound.remoteJid,

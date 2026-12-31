@@ -62,6 +62,8 @@ export async function enrichWhatsAppInboundMessage(params: {
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
+  /** Also load a quoted voice note when the message has media of its own. */
+  loadQuotedAudio?: boolean;
 }) {
   const { msg, sock, authDir } = params;
   const messageProjection = projectWhatsAppInboundMessage(msg.message ?? undefined);
@@ -153,6 +155,32 @@ export async function enrichWhatsAppInboundMessage(params: {
     }
   }
 
+  let quotedAudio: { path: string; type?: string; fileName?: string } | undefined;
+  if (
+    params.loadQuotedAudio &&
+    !header &&
+    !mediaQuoted &&
+    nativeMedia &&
+    replyContext?.media?.kind === "audio"
+  ) {
+    try {
+      const quoted = await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes);
+      quotedAudio = quoted && {
+        path: quoted.saved.path,
+        type: quoted.mimetype ?? replyContext.media.contentType ?? undefined,
+        fileName: quoted.fileName,
+      };
+    } catch (error) {
+      logMediaMaterializationFailure({
+        messageId: msg.key?.id,
+        mediaKind: "audio",
+        mimeType: replyContext.media.contentType ?? undefined,
+        failureStage: "quoted",
+        error,
+      });
+    }
+  }
+
   if (mediaKind === "document" && savedContentType?.startsWith("image/")) {
     mediaKind = "image";
   }
@@ -170,6 +198,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaFileName,
     mediaKind,
     mediaQuoted,
+    quotedAudio,
     nativeMedia,
     album: link?.album,
     albumIndex: link?.index,
