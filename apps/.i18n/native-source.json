@@ -5945,6 +5945,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.8f8966f7b4a10572","source":"This is the name $gatewayName sees."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.5612f86c979555bf","source":"This is the name your Gateway sees."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.edff80561e044e78","source":"This phone"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.1100c545beec9c25","source":"Your Gateway sees this name the next time this phone connects."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-named-argument","surface":"android","id":"native.android.0159dfc2d44e8c20","source":"Android"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMediaAudioAttachment.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.39fe2ba6556fce57","source":"Audio position"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMediaAudioAttachment.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.850c589f4bf984d8","source":"Audio unavailable"},
