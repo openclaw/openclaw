@@ -118,8 +118,12 @@ class VoiceSettingsGatewayOwnerTest {
           }
         }
       }
+      composeRule.onNodeWithText("Voice Wake").performScrollTo().performClick()
       editor("openclaw").performScrollTo().performTextReplacement("Unsent gateway A phrase")
       composeRule.waitForIdle()
+      prefs.setVoiceWakeWords(listOf("Words from another device"))
+      composeRule.waitForIdle()
+      editor("Unsent gateway A phrase").assertIsDisplayed()
 
       // Connectivity and equal authoritative refreshes must not discard this owner's edits.
       runtime.disconnect()
@@ -141,20 +145,17 @@ class VoiceSettingsGatewayOwnerTest {
       composeRule.waitForIdle()
       editor("Unsent gateway A phrase").assertDoesNotExist()
       editor("openclaw").performScrollTo().performTextReplacement("Gateway B phrase")
-      composeRule.onNodeWithText("Save wake words").performScrollTo().performClick()
+      composeRule.onNodeWithText("Save wake words").performClick()
       composeRule.waitForIdle()
       awaitRuntime {
-        while (
-          runtime.voiceWakeWordsSaving.value || runtime.voiceWakeWordsNoticeText.value == null
-        ) {
-          delay(10)
-        }
+        while (runtime.voiceWakeWords.value.first() != "Gateway B phrase") delay(10)
       }
       assertEquals(
         listOf(gatewayB.stableId to listOf("Gateway B phrase", "claude", "computer")),
         writes.toList(),
       )
-      assertEquals("Wake words saved", runtime.voiceWakeWordsNoticeText.value)
+      composeRule.waitForIdle()
+      editor("Gateway B phrase").assertIsDisplayed()
     } finally {
       composeRule.runOnIdle { mounted.value = false }
       try {
@@ -175,8 +176,7 @@ class VoiceSettingsGatewayOwnerTest {
     assertDictationReadiness(
       deviceAvailable = true,
       transcriptionReady = false,
-      expectedStatus = "Available",
-      expectedDescription = "On-device speech recognition is available.",
+      expectedDescription = "On-device recognition available",
     )
   }
 
@@ -186,15 +186,13 @@ class VoiceSettingsGatewayOwnerTest {
     assertDictationReadiness(
       deviceAvailable = false,
       transcriptionReady = true,
-      expectedStatus = "Unavailable",
-      expectedDescription = "On-device speech recognition is unavailable.",
+      expectedDescription = "On-device recognition unavailable",
     )
   }
 
   private fun assertDictationReadiness(
     deviceAvailable: Boolean,
     transcriptionReady: Boolean,
-    expectedStatus: String,
     expectedDescription: String,
   ) {
     val app = RuntimeEnvironment.getApplication() as NodeApp
@@ -252,7 +250,7 @@ class VoiceSettingsGatewayOwnerTest {
       }
       composeRule.onNodeWithText("Dictation").performScrollTo()
       composeRule
-        .onNode(hasText("Dictation") and hasText(expectedStatus) and hasText(expectedDescription))
+        .onNode(hasText("Dictation") and hasText(expectedDescription))
         .assertIsDisplayed()
       composeRule
         .onNode(hasText("Realtime Talk") and hasText("Ready") and hasText("OpenAI Realtime via Gateway relay"))

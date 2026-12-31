@@ -129,6 +129,7 @@ import ai.openclaw.app.voice.VoiceWakeManager
 import ai.openclaw.app.voice.VoiceWakeMatch
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.VoiceWakeSuppressionReason
+import ai.openclaw.app.voice.VoiceWakeWordsSave
 import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearProxyController
 import ai.openclaw.app.wear.WearProxyGatewayException
@@ -990,10 +991,8 @@ class NodeRuntime internal constructor(
   private val voiceWakeWordsLock = Any()
   private var voiceWakeWordsRevision = 0L
   private var voiceWakeWordsGatewayStableId: String? = null
-  private val _voiceWakeWordsSaving = MutableStateFlow(false)
-  val voiceWakeWordsSaving: StateFlow<Boolean> = _voiceWakeWordsSaving.asStateFlow()
-  private val _voiceWakeWordsNoticeText = MutableStateFlow<NativeText?>(null)
-  val voiceWakeWordsNoticeText: StateFlow<String?> = _voiceWakeWordsNoticeText.resolveOptionalNativeText()
+  private val voiceWakeWordsSaveState = MutableStateFlow<VoiceWakeWordsSave?>(null)
+  internal val voiceWakeWordsSave: StateFlow<VoiceWakeWordsSave?> = voiceWakeWordsSaveState.asStateFlow()
 
   private val externalAudioCaptureActive = MutableStateFlow(false)
   private val _voiceCaptureMode = MutableStateFlow(VoiceCaptureMode.Off)
@@ -1869,8 +1868,7 @@ class NodeRuntime internal constructor(
     talkSetupRefreshGuard.invalidate()
     _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
     voiceWakeWordsSaveSeq.incrementAndGet()
-    _voiceWakeWordsSaving.value = false
-    _voiceWakeWordsNoticeText.value = null
+    voiceWakeWordsSaveState.value = null
     cronRefreshGuard.invalidate()
     _cronStatus.value = GatewayCronStatus(enabled = false, jobs = 0, nextWakeAtMs = null)
     _cronJobs.value = emptyList()
@@ -4283,18 +4281,17 @@ class NodeRuntime internal constructor(
     if (mode == NodeRuntimeMode.ScreenshotFixture) {
       prefs.setVoiceWakeWords(sanitized)
       voiceWakeManager.updateTriggerWords(sanitized)
-      _voiceWakeWordsNoticeText.value = nativeText("Wake words saved")
+      voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Saved
       return
     }
     val gatewayScope = captureGatewayDataScope()
     if (gatewayScope == null || !isVoiceWakeWordsReadyFor(gatewayScope.stableId)) {
-      _voiceWakeWordsNoticeText.value = nativeText("Connect to a Gateway to save wake words")
+      voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Failed
       return
     }
     val saveSeq = voiceWakeWordsSaveSeq.incrementAndGet()
     val requestRevision = currentVoiceWakeWordsRevision()
-    _voiceWakeWordsSaving.value = true
-    _voiceWakeWordsNoticeText.value = null
+    voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Saving
     scope.launch {
       var published = false
       try {
@@ -4315,8 +4312,7 @@ class NodeRuntime internal constructor(
                 gatewayStableId = gatewayScope.stableId,
                 expectedRevision = requestRevision,
               )
-              _voiceWakeWordsSaving.value = false
-              _voiceWakeWordsNoticeText.value = nativeText("Wake words saved")
+              voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Saved
             }
           }
       } catch (_: CancellationException) {
@@ -4324,16 +4320,18 @@ class NodeRuntime internal constructor(
       } catch (err: Throwable) {
         Log.d("OpenClawRuntime", "voicewake.set failed: ${err.message ?: err::class.java.simpleName}")
         if (saveSeq == voiceWakeWordsSaveSeq.get() && isGatewayDataScopeCurrent(gatewayScope)) {
-          _voiceWakeWordsSaving.value = false
-          _voiceWakeWordsNoticeText.value = nativeText("Could not save wake words")
+          voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Failed
         }
       } finally {
         if (!published && saveSeq == voiceWakeWordsSaveSeq.get() && !isGatewayDataScopeCurrent(gatewayScope)) {
-          _voiceWakeWordsSaving.value = false
-          _voiceWakeWordsNoticeText.value = null
+          voiceWakeWordsSaveState.value = null
         }
       }
     }
+  }
+
+  internal fun acknowledgeVoiceWakeWordsSave() {
+    voiceWakeWordsSaveState.compareAndSet(VoiceWakeWordsSave.Saved, null)
   }
 
   internal fun setVoiceWakeBackgroundListeningAllowed(allowed: Boolean) {

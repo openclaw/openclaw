@@ -68,7 +68,7 @@ internal fun SettingsDetailScreen(
   when (route) {
     SettingsRoute.Home -> Unit
     SettingsRoute.Profile -> ProfileSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Voice -> VoiceSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Voice -> VoiceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenPhoneCapabilities = { onOpenRoute(SettingsRoute.PhoneCapabilities) })
     SettingsRoute.Agents -> AgentsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.ProvidersModels -> ProvidersModelsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Approvals -> ApprovalsSettingsScreen(viewModel = viewModel, onBack = onBack)
