@@ -1207,6 +1207,9 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --experimental-shadow-realm ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --no-experimental_shadow_realm -- report.js >out'", "report.js"],
+          ["bash -lc 'node --harmony-shadow-realm report.js input.txt >out'", "report.js"],
           ["bash -lc 'node --permission --allow-fs-read=. ./report.js >out'", "report.js"],
           [
             "bash -lc 'node --permission --allow-fs-read input.txt --allow-fs-write . -- report.js --completion-bash >out'",
@@ -1338,6 +1341,7 @@ describe("mutable file operand binding", () => {
           "/usr/bin/php8.4 ./report.php",
           "php8 --file=report.php -- -m",
           "php8.4 ./report.php --modules",
+          "php8.4 ./report.php --ini",
         ]) {
           const line = `${invocation} input.txt`;
           for (const command of [
@@ -1551,6 +1555,15 @@ describe("mutable file operand binding", () => {
       expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
       const neighbor = path.join(app, "__main__");
       fs.mkdirSync(neighbor);
+      const windows = process.platform === "win32";
+      const foreign = windows ? "so" : "pyd";
+      const native = windows ? "pyd" : "so";
+      fs.writeFileSync(path.join(app, `__main__.${foreign}`), "");
+      fs.writeFileSync(path.join(neighbor, `__init__.other.${foreign}`), "");
+      const windowed = path.join(neighbor, "__init__.pyw");
+      if (!windows) {
+        fs.writeFileSync(windowed, "");
+      }
       fs.writeFileSync(entry, "print(1)");
       const binding = await bind(command, cwd);
       expect(scriptPaths(binding)).toEqual([entry]);
@@ -1559,7 +1572,12 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd, false);
       const fresh = await bind(command, cwd);
       await expectRevalidation(fresh, cwd);
-      for (const competing of [path.join(app, "__main__.so"), path.join(neighbor, "__init__.py")]) {
+      for (const competing of [
+        path.join(app, `__main__.${native}`),
+        path.join(neighbor, `__init__.abi3.${native}`),
+        path.join(neighbor, "__init__.py"),
+        ...(windows ? [windowed] : []),
+      ]) {
         fs.writeFileSync(competing, "");
         await expectRevalidation(fresh, cwd, false);
         expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
@@ -1592,6 +1610,9 @@ describe("mutable file operand binding", () => {
         "php8.4 -nm",
         "php -mn",
         "php8 -n --modules",
+        "php --ini",
+        "php8.4 -n --ini",
+        "php --ini=diff",
         "php --rf strlen",
         "php -n --rclass=Exception",
         "php --re date",
@@ -2225,6 +2246,8 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php -ccustom.ini app.php >out'", runtime],
           ["bash -lc 'php8.4 -c input.ini -m >out'", runtime],
           ["bash -lc 'php --modules -d precision=10 >out'", runtime],
+          ["bash -lc 'php --ini --php-ini=input.ini >out'", runtime],
+          ["bash -lc 'php8.4 -d precision=10 --ini >out'", runtime],
           ["bash -lc 'php8 -mdprecision=10 >out'", runtime],
           ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
           ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],

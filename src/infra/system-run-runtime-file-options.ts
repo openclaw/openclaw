@@ -43,7 +43,12 @@ export function resolveRuntimeFile(
       return entry ?? (positional ? { index, file: token } : null);
     }
     const option = token.replace(/^-[CeHlmnqsw]+/u, "-");
-    if (option === "--modules" || (option === "-" && token.includes("m"))) {
+    if (
+      option === "--ini" ||
+      option === "--ini=diff" ||
+      option === "--modules" ||
+      (option === "-" && token.includes("m"))
+    ) {
       diagnostic = true;
       continue;
     }
