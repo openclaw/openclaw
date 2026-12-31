@@ -384,7 +384,7 @@ private fun CronSummary(
 ) {
   val nextRun = offlineGateway ?: cronNextRunText(job)
   val textColor = ClawTheme.colors.text
-  Column(Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+  Column(Modifier.padding(start = 12.dp, top = 9.dp, end = 12.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
     Text(
       job.name,
       Modifier.semantics { heading() },
@@ -505,7 +505,6 @@ private fun CronConfigurationPage(
           job.scheduleAt?.let { copy(nativeString("Run at"), it) }
           job.scheduleCommand?.let { copy(nativeString("Command"), it) }
           job.scheduleCwd?.let { copy(nativeString("Working directory"), it) }
-          copy(nativeString("Automation ID"), job.id)
           job.scheduleEveryMs?.let { WorkRow(nativeString("Interval"), value = job.scheduleLabel.resolveNativeText()) }
           job.scheduleAnchorMs?.let { WorkRow(nativeString("Starts"), value = formatCronTimestamp(it)) }
           job.scheduleStaggerMs?.takeIf { it > 0L }?.let { WorkRow(nativeString("Stagger"), value = cronDurationLabel(it)) }
@@ -530,6 +529,7 @@ private fun CronConfigurationPage(
           WorkRow(nativeString("Consecutive errors"), value = (job.consecutiveErrors ?: 0L).toString())
           job.consecutiveSkipped?.takeIf { it > 0L }?.let { WorkRow(nativeString("Consecutive skips"), value = it.toString()) }
           job.lastDeliveryStatus?.let { WorkRow(nativeString("Last delivery"), value = cronDeliveryStatusLabel(it)) }
+          copy(nativeString("Automation ID"), job.id)
         },
       )
     }
