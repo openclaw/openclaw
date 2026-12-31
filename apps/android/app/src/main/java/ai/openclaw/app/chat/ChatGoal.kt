@@ -186,9 +186,13 @@ internal class ChatGoalChanges(
           put("objective", JsonPrimitive(action.objective))
         }
 
-        ChatGoalAction.Pause -> put("action", JsonPrimitive("pause"))
+        ChatGoalAction.Pause -> {
+          put("action", JsonPrimitive("pause"))
+        }
 
-        ChatGoalAction.Resume -> put("action", JsonPrimitive("resume"))
+        ChatGoalAction.Resume -> {
+          put("action", JsonPrimitive("resume"))
+        }
 
         ChatGoalAction.Delete -> {}
       }

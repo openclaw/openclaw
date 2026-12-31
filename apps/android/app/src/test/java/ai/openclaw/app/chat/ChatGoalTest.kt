@@ -76,6 +76,12 @@ class ChatGoalTest {
       runCurrent()
       assertTrue(changes.bySession.value.isEmpty())
       assertEquals(ChatGoalStatus.Blocked, published?.status)
-      assertEquals("pause", writes.single().getValue("action").jsonPrimitive.content)
+      assertEquals(
+        "pause",
+        writes
+          .single()
+          .getValue("action")
+          .jsonPrimitive.content,
+      )
     }
 }

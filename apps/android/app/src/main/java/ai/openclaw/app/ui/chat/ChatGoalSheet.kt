@@ -236,14 +236,35 @@ private fun GoalChangeStatus(
 ) {
   val spacing = Modifier.padding(bottom = 8.dp)
   when {
-    !actions.connected -> ClawStatusStrip(nativeString("Reconnect to change the goal."), spacing, symbol(R.drawable.ic_symbol_cloud_off))
+    !actions.connected -> {
+      ClawStatusStrip(nativeString("Reconnect to change the goal."), spacing, symbol(R.drawable.ic_symbol_cloud_off))
+    }
+
     change == null -> {}
-    change.state == ChatGoalChangeState.Sending -> ClawStatusStrip(nativeString("Saving the goal"), spacing)
-    change.state == ChatGoalChangeState.Checking -> ClawStatusStrip(nativeString("Checking the goal"), spacing)
-    change.state == ChatGoalChangeState.Rejected -> ClawStatusStrip(nativeString("Couldn’t change the goal. Review its status and try again."), spacing, symbol(R.drawable.ic_symbol_error_outline))
-    change.action is ChatGoalAction.Edit -> ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem))
-    change.state == ChatGoalChangeState.NotSaved -> ClawStatusStrip(nativeString("The saved goal hasn’t changed."), spacing, symbol(R.drawable.ic_symbol_sync_problem))
-    else -> ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem), actionLabel = nativeString("Check again"), onAction = actions.onCheck)
+
+    change.state == ChatGoalChangeState.Sending -> {
+      ClawStatusStrip(nativeString("Saving the goal"), spacing)
+    }
+
+    change.state == ChatGoalChangeState.Checking -> {
+      ClawStatusStrip(nativeString("Checking the goal"), spacing)
+    }
+
+    change.state == ChatGoalChangeState.Rejected -> {
+      ClawStatusStrip(nativeString("Couldn’t change the goal. Review its status and try again."), spacing, symbol(R.drawable.ic_symbol_error_outline))
+    }
+
+    change.action is ChatGoalAction.Edit -> {
+      ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem))
+    }
+
+    change.state == ChatGoalChangeState.NotSaved -> {
+      ClawStatusStrip(nativeString("The saved goal hasn’t changed."), spacing, symbol(R.drawable.ic_symbol_sync_problem))
+    }
+
+    else -> {
+      ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem), actionLabel = nativeString("Check again"), onAction = actions.onCheck)
+    }
   }
 }
 
