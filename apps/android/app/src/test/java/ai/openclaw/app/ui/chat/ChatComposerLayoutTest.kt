@@ -160,6 +160,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -821,6 +822,14 @@ class ChatComposerLayoutTest {
 
       transcript.performTouchInput { swipeDown() }
       assertReaderControl("Jump to latest")
+      for (rise in listOf(6.dp, 22.dp)) {
+        transcript.performTouchInput { longClick(Offset(40.dp.toPx(), height - rise.toPx())) }
+        composeRule.onNodeWithText(nativeString("Copy")).assertDoesNotExist()
+      }
+      val reading = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+      transcript.performTouchInput { swipeUp(startY = height - 10.dp.toPx(), endY = centerY) }
+      assertTrue(transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() < reading)
+      transcript.performTouchInput { swipeDown() }
       readerControl("Chat actions").performClick()
       val refresh = composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction())
       refresh.assertIsDisplayed()
