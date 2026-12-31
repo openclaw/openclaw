@@ -324,7 +324,8 @@ describe("image generation task lifecycle through QA-channel", () => {
             (message) => message.direction === "outbound" && message.conversation.id === group.id,
           );
         return {
-          failures: messages.filter((message) => message.isError).length,
+          failures: messages.filter((message) => message.text.includes("stopped responding"))
+            .length,
           pictures: messages.flatMap((message) => message.attachments ?? []).length,
           replies: messages.filter((message) => message.text.includes(COMPLETION_TEXT)).length,
         };
