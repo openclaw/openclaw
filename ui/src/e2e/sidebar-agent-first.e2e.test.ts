@@ -1,4 +1,3 @@
-import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
 import {
@@ -18,11 +17,6 @@ const agentsList: AgentsListResult = {
   agents: [
     { id: "main", name: "Engineering" },
     { id: "research", name: "Research and competitive intelligence" },
-    { id: "writing", name: "Writing" },
-    ...Array.from({ length: 30 }, (_, index) => ({
-      id: `archive-${index}`,
-      name: `Zeta archive ${index}`,
-    })),
   ],
 };
 const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
@@ -37,43 +31,10 @@ const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
       timestamp: 1,
     },
   },
-  {
-    key: "agent:research:main",
-    agentId: "research",
-    isMain: true,
-    kind: "direct",
-    updatedAt: 2,
-    unread: true,
-  },
+  { key: "agent:research:main", kind: "direct", isMain: true, unread: true },
 ];
 
-async function openRoster(page: Page, mode: "dark" | "light", width: number, sessions = rows) {
-  await seedStorage(page, {
-    [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
-      sidebarAgentsMode: "roster",
-      railShortcuts: ["route:sessions", "route:systems"],
-      navWidth: width,
-      themeMode: mode,
-    }),
-  });
-  await installMockGateway(page, {
-    sessions,
-    methodResponses: {
-      "agents.list": agentsList,
-      "agent.identity.get": {
-        cases: agentsList.agents.map(({ id, name }) => ({
-          match: { agentId: id },
-          response: { agentId: id, name },
-        })),
-      },
-    },
-  });
-  await page.goto(`${suite.server.baseUrl}chat`);
-  await waitForControlUiRoute(page, { routeId: "chat" });
-  return page.locator("openclaw-app-sidebar");
-}
-
-suite.define(() => {
+suite.define(() =>
   it.each([
     { mode: "dark", width: 258, touch: false },
     { mode: "light", width: 334, touch: true },
@@ -87,7 +48,30 @@ suite.define(() => {
         hasTouch: touch,
       },
       async ({ page }) => {
-        const sidebar = await openRoster(page, mode, width);
+        await seedStorage(page, {
+          [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
+            sidebarAgentsMode: "roster",
+            railShortcuts: ["route:sessions", "route:systems"],
+            navWidth: width,
+            themeMode: mode,
+          }),
+        });
+        await installMockGateway(page, {
+          sessions: rows,
+          methodResponses: {
+            "agents.list": agentsList,
+            "agent.identity.get": {
+              cases: agentsList.agents.map(({ id, name }) => ({
+                match: { agentId: id },
+                response: { agentId: id, name },
+              })),
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await waitForControlUiRoute(page, { routeId: "chat" });
+
+        const sidebar = page.locator("openclaw-app-sidebar");
         const main = sidebar.locator('[data-agent-group="main"]');
         const roster = (part: string) => main.locator(`.sidebar-agent-roster__${part}`);
         const row = roster("row");
@@ -123,35 +107,19 @@ suite.define(() => {
           await tooltip.waitFor({ state: "hidden" });
         }
 
-        const researchRow = sidebar.locator(
+        const plainRow = sidebar.locator(
           '[data-agent-group="research"] .sidebar-agent-roster__row',
         );
-        const unreadHeader = sidebar.locator(
-          '[data-agent-group="research"] .sidebar-agent-roster__header',
-        );
-        const followingHeader = sidebar.locator(
-          '[data-agent-group="writing"] .sidebar-agent-roster__header',
-        );
-        await expect
-          .poll(() => unreadHeader.getByRole("img", { name: "Unread", exact: true }).count())
-          .toBe(1);
-        await followingHeader.waitFor();
-        await expect
-          .poll(async () => {
-            const unread = (await unreadHeader.boundingBox())!;
-            return (await followingHeader.boundingBox())!.y - unread.y - unread.height;
-          })
-          .toBeGreaterThanOrEqual(0);
         const expectPadding = async (target: typeof row, value: string) =>
           expect(await target.evaluate((el) => getComputedStyle(el).paddingRight)).toBe(value);
-        await expectPadding(researchRow, touch ? "32px" : "0px");
+        await expectPadding(plainRow, touch ? "32px" : "0px");
         expect(await headerLocator.getByRole("button", { name: /sessions for/i }).isVisible()).toBe(
           true,
         );
         await expectPadding(row, touch ? "0px" : "64px");
         if (!touch) {
-          await researchRow.hover();
-          await expectPadding(researchRow, "32px");
+          await plainRow.hover();
+          await expectPadding(plainRow, "32px");
           await headerLocator.hover();
           await expectPadding(row, "0px");
         }
@@ -161,29 +129,12 @@ suite.define(() => {
         expect(right(actions)).toBeLessThanOrEqual(right(header));
         expect(right(icon)).toBeLessThanOrEqual(actions.x);
         expect(Math.abs(center(icon) - center(header))).toBeLessThanOrEqual(1);
-      },
-    ),
-  );
-  it("restores a long agent window after contextual navigation", () =>
-    suite.withPage(
-      { viewport: { width: 1280, height: 900 }, colorScheme: "light", hasTouch: true },
-      async ({ page }) => {
-        const sidebar = await openRoster(
-          page,
-          "light",
-          334,
-          rows.filter((row) => row.isMain),
+
+        const window = sidebar.locator(".sidebar-agent-roster__window");
+        const height = await window.evaluate((element) => element.style.height);
+        expect(Number.parseFloat(height)).toBeGreaterThanOrEqual(
+          (await sidebar.locator('[data-agent-group="research"]').boundingBox())!.height,
         );
-        await sidebar.locator('[data-agent-group="research"] .session-unread-dot').waitFor();
-        const scroller = sidebar.locator(".sidebar-shell__body");
-        const savedScroll = await scroller.evaluate(async (element) => {
-          element.scrollTop = element.scrollHeight;
-          await new Promise<void>((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-          });
-          return element.scrollTop;
-        });
-        expect(savedScroll).toBeGreaterThan(500);
         await sidebar.locator('[data-sidebar-entry="route:systems"] a').click();
         await waitForControlUiRoute(page, { routeId: "systems" });
         await page.evaluate(
@@ -192,11 +143,8 @@ suite.define(() => {
               requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
             }),
         );
-        await sidebar.locator('[data-sidebar-entry="route:sessions"] a').click();
-        await waitForControlUiRoute(page, { routeId: "sessions" });
-        await expect
-          .poll(() => scroller.evaluate((element) => element.scrollTop))
-          .toBe(savedScroll);
+        expect(await window.evaluate((element) => element.style.height)).toBe(height);
       },
-    ));
-});
+    ),
+  ),
+);

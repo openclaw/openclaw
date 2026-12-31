@@ -137,7 +137,6 @@ export function SidebarAgentRoster(props: {
             host().selectedAgentMainSessionKey(card.id),
           ),
       )?.id,
-    (id) => (host().visibleHomeSession(id)?.unread ? 59 : 46),
   );
   const agentMenuItems = (card: AgentMenuCard): MenuEntry[] => {
     const pinned = pinnedIds().has(card.id);
@@ -408,6 +407,8 @@ export function SidebarAgentRoster(props: {
           top: position(),
         }}
         onFocusIn={() => rosterWindow.focus(card().id)}
+        data-index={rosterWindow.index(card().id)}
+        ref={rosterWindow.measure()}
         data-agent-group={card().id}
         aria-label={card().name}
       >

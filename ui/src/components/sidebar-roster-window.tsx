@@ -1,6 +1,7 @@
 import {
   defaultRangeExtractor,
   elementScroll,
+  measureElement,
   observeElementOffset,
   observeElementRect,
   Virtualizer,
@@ -13,7 +14,6 @@ import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 export function createSidebarRosterWindow<T extends { id: string }>(
   cards: () => readonly T[],
   activeId: () => string | undefined,
-  rowHeight: (id: string) => number,
 ) {
   const scroll = useContext(SidebarScrollContext);
   let list: HTMLDivElement;
@@ -25,15 +25,25 @@ export function createSidebarRosterWindow<T extends { id: string }>(
       cards,
       height: () => undefined,
       position: (_id: string) => undefined,
+      index: (_id: string) => undefined,
+      measure: () => (_element: HTMLElement) => {},
       focus: (_id: string) => {},
     };
   }
   const viewport = () => scroll.element();
   const publish = () => setItemsInView(virtualizer.getVirtualItems());
-  const virtualizer = new Virtualizer<HTMLElement, HTMLDivElement>({
+  const virtualizer = new Virtualizer<HTMLElement, HTMLElement>({
     count: 0,
     getScrollElement: () => viewport() ?? null,
     estimateSize: () => 46,
+    measureElement: (element, entry, instance) => {
+      const height = measureElement(element, entry, instance);
+      const index = instance.indexFromElement(element);
+      return height > 0
+        ? height
+        : (instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+            instance.options.estimateSize(index));
+    },
     observeElementRect,
     observeElementOffset,
     scrollToFn: elementScroll,
@@ -45,15 +55,7 @@ export function createSidebarRosterWindow<T extends { id: string }>(
     return mountVirtualizer();
   });
   createLayoutMeasurement(
-    () => {
-      const current = cards();
-      return {
-        cards: current,
-        heights: current.map((card) => rowHeight(card.id)),
-        active: activeId(),
-        focused: focusedId(),
-      };
-    },
+    () => ({ cards: cards(), active: activeId(), focused: focusedId() }),
     (next) => {
       const scroller = viewport();
       if (!next || !scroller) {
@@ -68,7 +70,6 @@ export function createSidebarRosterWindow<T extends { id: string }>(
       virtualizer.setOptions({
         ...virtualizer.options,
         count: next.cards.length,
-        estimateSize: (index) => next.heights[index]!,
         getItemKey: (index) => next.cards[index]!.id,
         scrollMargin:
           list.getBoundingClientRect().top -
@@ -97,6 +98,16 @@ export function createSidebarRosterWindow<T extends { id: string }>(
     height: () => {
       itemsInView();
       return `${virtualizer.getTotalSize()}px`;
+    },
+    index: (id: string) => items().get(id)?.index,
+    measure: () => {
+      let element: HTMLElement;
+      onSettled(() => {
+        if (element.hasAttribute("data-index")) {
+          virtualizer.measureElement(element);
+        }
+      });
+      return (node: HTMLElement) => (element = node);
     },
     position: (id: string) => {
       const item = items().get(id);

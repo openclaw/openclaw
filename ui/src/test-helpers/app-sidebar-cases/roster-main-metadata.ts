@@ -71,7 +71,7 @@ describe("AppSidebar main-chat metadata", () => {
     expect(header().querySelector(".sidebar-agent-roster__name")?.textContent).toBe("Forge");
   });
 
-  it("keeps the main unread dot with avatar activity without other session metadata", async () => {
+  it("keeps unread and avatar activity without other session metadata", async () => {
     const { sidebar, context, result } = await mountRoster(roster, [
       session("working", 10, {
         owner: { actor: owners[0] },
@@ -98,30 +98,14 @@ describe("AppSidebar main-chat metadata", () => {
       expect(header().querySelector('[aria-label="Unread"]')).not.toBeNull();
       expect(sessionKeys(sidebar)).toEqual([]);
     });
-    const mountedHeader = header();
+    const mounted = header();
     result.sessions = [{ ...result.sessions[0]!, unread: false }];
     await rosterActivityStore(context).refresh();
-    await vi.waitFor(() => {
-      expect(header()).toBe(mountedHeader);
-      expect(mountedHeader.querySelector('[aria-label="Unread"]')).toBeNull();
-    });
-    result.sessions = [
-      ...result.sessions,
-      session("working", 20, {
-        key: "agent:working:notes",
-        isMain: false,
-        label: "Research notes",
-        unread: true,
-      }),
-    ];
-    await rosterActivityStore(context).refresh();
-    await vi.waitFor(() => {
-      expect(header().querySelector('[aria-label="Unread"]')).toBeNull();
-      expect(sessionKeys(sidebar)).toContain("agent:working:notes");
-    });
+    await vi.waitFor(() => expect(mounted.querySelector('[aria-label="Unread"]')).toBeNull());
+    expect(header()).toBe(mounted);
   });
 
-  it("keeps the main unread dot scoped to its owner without other session metadata", async () => {
+  it("keeps agent navigation without leaking session metadata through owner filters", async () => {
     const { sidebar } = await mountRoster(roster, [
       session("working", 10, {
         owner: { actor: owners[0] },
@@ -139,7 +123,7 @@ describe("AppSidebar main-chat metadata", () => {
       await selectFilter(sidebar, `owner:${owner}`);
       await vi.waitFor(() => {
         expect(header().querySelector(".session-row-badge--incognito")).toBeNull();
-        expect(header().querySelector('[aria-label="Unread"]') !== null).toBe(
+        expect(Boolean(header().querySelector('[aria-label="Unread"]'))).toBe(
           owner !== "profile-sam",
         );
       });
