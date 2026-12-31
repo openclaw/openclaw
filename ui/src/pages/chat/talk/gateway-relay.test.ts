@@ -765,8 +765,9 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
         result: {
           status: "working",
           tool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-          message:
-            "Tell the person briefly that you are checking, then wait for the final OpenClaw result before answering with the actual result.",
+          message: expect.stringMatching(
+            /acknowledge the request once.*Vary the wording.*Wait for the final OpenClaw result/i,
+          ),
         },
         options: { willContinue: true },
       }),

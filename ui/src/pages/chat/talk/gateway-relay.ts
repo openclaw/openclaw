@@ -3,6 +3,7 @@ import {
   validateTalkSessionCancelOutputResult,
   type TalkCatalogResult,
 } from "../../../../../packages/gateway-protocol/src/index.js";
+import { buildTalkAgentConsultWorkingResponse } from "../../../../../src/talk/agent-consult-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
@@ -498,16 +499,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
         return;
       }
       if (event.forced) {
-        await this.submitToolResult(
-          callId,
-          {
-            status: "working",
-            tool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-            message:
-              "Tell the person briefly that you are checking, then wait for the final OpenClaw result before answering with the actual result.",
-          },
-          true,
-        );
+        await this.submitToolResult(callId, buildTalkAgentConsultWorkingResponse(), true);
         if (this.completedToolCalls.has(callId)) {
           return;
         }
