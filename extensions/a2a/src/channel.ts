@@ -49,7 +49,7 @@ import {
 } from "./protocol.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
-import { clearA2aTaskReadReceipts, taskReceiptSource } from "./task-receipts.js";
+import { startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -154,7 +154,7 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         accountId: ctx.accountId,
         to: ctx.to,
         text: ctx.text,
-        receiptSource: taskReceiptSource(ctx.messageActionSource),
+        sessionKey: ctx.sessionKey,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       });
       return {
@@ -162,7 +162,7 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         meta: {
           taskId: result.taskId,
           ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
-          readAvailable: result.readAvailable,
+          ...(result.readId ? { readId: result.readId } : {}),
         },
         receipt: createMessageReceiptFromOutboundResults({
           results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
@@ -593,10 +593,11 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             );
           }
 
+          startTaskReceipts();
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           await waitUntilAbort(ctx.abortSignal);
         } finally {
-          clearA2aTaskReadReceipts();
+          stopTaskReceipts();
           for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
           }

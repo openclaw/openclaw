@@ -9,7 +9,6 @@ import type { ChatType } from "../../channels/chat-type.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
-import { receivesMessageActionSource } from "../../channels/plugins/message-action-source.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
@@ -296,9 +295,6 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
     session: producerSession,
-    messageActionSource: receivesMessageActionSource(channelPlugin)
-      ? params.ctx.input.messageActionSource
-      : undefined,
     mediaUrl: params.mediaUrl || undefined,
     mediaUrls: params.mediaUrls,
     buffer: params.buffer,

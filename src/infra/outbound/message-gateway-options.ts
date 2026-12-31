@@ -43,8 +43,6 @@ export type OutboundGatewayRequest = Pick<
 >;
 
 export type OutboundGatewayRequestContext = {
-  /** The channel stores a receipt that ties this send to the session that made it. */
-  bindsMessageActionSource?: boolean;
   sourceReplyFinal?: boolean;
   sourceReplyToolCallId?: string;
 };

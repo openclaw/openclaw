@@ -28,7 +28,7 @@ import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 
 export function resolveAgentRuntimeMessageActionAuthorization(
   client: GatewayClient | null,
-): ReturnType<typeof resolveMessageActionTurnAuthorization> {
+): MessageActionAuthorization | undefined {
   const identity = client?.internal?.agentRuntimeIdentity;
   const messageActionContext = identity?.messageActionContext;
   return identity && messageActionContext?.turnCapability
@@ -153,12 +153,6 @@ export function resolveTrustedMessageActionToolContext(params: {
       sourceReplyFinal: boolean | undefined;
       sourceReplyToolCallId: string | undefined;
       runtimeAgentId: string | undefined;
-      messageActionSource?: {
-        agentId: string;
-        sessionKey: string;
-        sessionId: string;
-        sessionLifecycleRevision?: string | null;
-      };
       messageActionAuthorization?: MessageActionAuthorization;
       messageActionConfig?: OpenClawConfig;
     } & ReturnType<typeof selectMessageActionRequesterIdentity>)
@@ -224,18 +218,6 @@ export function resolveTrustedMessageActionToolContext(params: {
     sourceReplyFinal: messageActionContext.sourceReplyFinal,
     sourceReplyToolCallId: messageActionContext.sourceReplyToolCallId,
     runtimeAgentId: identityAgentId,
-    ...(messageActionAuthorization?.sessionId &&
-    messageActionAuthorization.sessionLifecycleRevision !== undefined &&
-    messageActionAuthorization.sessionId === messageActionContext.sessionId
-      ? {
-          messageActionSource: {
-            agentId: identityAgentId,
-            sessionKey: identity.sessionKey.trim(),
-            sessionId: messageActionAuthorization.sessionId,
-            sessionLifecycleRevision: messageActionAuthorization.sessionLifecycleRevision,
-          },
-        }
-      : {}),
     messageActionAuthorization,
     messageActionConfig: messageActionAuthorization?.scheduled
       ? readMessageActionInvocationConfig(messageActionContext.turnCapability)

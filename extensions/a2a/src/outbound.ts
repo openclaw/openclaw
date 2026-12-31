@@ -9,18 +9,18 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isJsonContentType } from "openclaw/plugin-sdk/webhook-request-guards";
 import { z } from "zod";
 import { resolveA2aChannelAccount } from "./accounts.js";
 import {
   a2aPeerScope,
   currentReceiptGeneration,
   isStorableContextId,
-  recordAcceptedSend,
-  revokeTaskReceipt,
+  issueTaskReadId,
+  revokeTaskReceipts,
 } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
+const A2A_ERROR_BODY_IDLE_MS = 2_000;
 const A2A_TASK_READ_MAX_BYTES = 1024 * 1024;
 
 const A2aOutboundResponseSchema = z.object({
@@ -147,16 +147,16 @@ export async function requestA2aPeer(params: {
         body: JSON.stringify(request),
       },
     });
-    const readBody = () =>
+    const readBody = (chunkTimeoutMs = timeoutMs) =>
       readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
         requestHeaders: headers,
-        chunkTimeoutMs: timeoutMs,
+        chunkTimeoutMs,
         ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
       });
     try {
       if (!response.ok) {
-        if (!reading && isJsonContentType(response.headers.get("content-type") ?? undefined)) {
-          const body = await readBody().catch(() => undefined);
+        if (!reading) {
+          const body = await readBody(A2A_ERROR_BODY_IDLE_MS).catch(() => undefined);
           params.onRejectedResult?.(reportedResult(body));
         }
         const message = `outbound A2A request to peer ${peer.name} failed (HTTP ${response.status})`;
@@ -214,13 +214,13 @@ export async function sendA2aChannelText(params: {
   to: string;
   text: string;
   assertDirectAdapterHandoff?: () => void;
-  receiptSource?: string;
+  sessionKey?: string;
 }): Promise<{
   to: string;
   messageId: string;
   taskId?: string;
   contextId?: string;
-  readAvailable: boolean;
+  readId?: string;
 }> {
   const peer = resolveA2aOutboundPeer(params);
   const messageId = randomUUID();
@@ -242,7 +242,7 @@ export async function sendA2aChannelText(params: {
     onRejectedResult: (rejected) => {
       const taskId = A2aSendResultSchema.safeParse(rejected).data?.task?.id;
       if (taskId) {
-        revokeTaskReceipt(peer.scope, taskId);
+        revokeTaskReceipts(peer.scope, taskId);
       }
     },
   });
@@ -253,18 +253,24 @@ export async function sendA2aChannelText(params: {
 
   const task = accepted.data.task;
   const contextId = task?.contextId === undefined ? sentContextId : task.contextId;
-  const readAvailable = recordAcceptedSend({
-    peerScope: peer.scope,
-    taskId: task?.id,
-    source: correlated ? params.receiptSource : undefined,
-    contextId,
-    generation,
-  });
+  const storableContextId = isStorableContextId(contextId) ? contextId : undefined;
+  let readId: string | undefined;
+  if (task?.id && correlated && storableContextId) {
+    readId = issueTaskReadId({
+      peerScope: peer.scope,
+      taskId: task.id,
+      contextId: storableContextId,
+      sessionKey: params.sessionKey,
+      generation,
+    });
+  } else if (task?.id) {
+    revokeTaskReceipts(peer.scope, task.id);
+  }
   return {
     to: params.to,
     messageId: task?.id || messageId,
     ...(correlated && task?.id ? { taskId: task.id } : {}),
-    ...(isStorableContextId(contextId) ? { contextId } : {}),
-    readAvailable,
+    ...(storableContextId ? { contextId: storableContextId } : {}),
+    ...(readId ? { readId } : {}),
   };
 }

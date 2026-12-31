@@ -12,7 +12,6 @@ import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../../channels/plugins/conversation-read-origin.js";
-import { receivesMessageActionSource } from "../../channels/plugins/message-action-source.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -56,7 +55,6 @@ export type MessageActionInput = Pick<
   | "runId"
   | "executionIdentityToken"
   | "gatewayClientScopes"
-  | "messageActionSource"
   | "mediaAccess"
   | "deps"
   | "preparedMessageId"
@@ -330,9 +328,6 @@ export function createChannelActionContext(params: {
     ),
     sessionKey: params.ctx.input.sessionKey,
     sessionId: params.ctx.input.sessionId,
-    ...(receivesMessageActionSource(params.ctx.channelPlugin) && {
-      sessionLifecycleRevision: params.ctx.input.messageActionSource?.sessionLifecycleRevision,
-    }),
     inboundEventKind: params.ctx.input.inboundEventKind,
     agentId: params.ctx.agentId,
     gateway: params.ctx.gateway,

@@ -21,7 +21,6 @@ import {
   getReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { isFencedProviderReadAction } from "../../channels/plugins/message-action-dispatch.js";
-import { executesMessageActionInGateway } from "../../channels/plugins/message-action-source.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -678,12 +677,10 @@ export async function runMessageAction(
           const preserveSendBuffer =
             action === "send" &&
             Boolean(gateway) &&
-            (executesMessageActionInGateway({
-              plugin: channelPlugin,
-              action,
+            (channelPlugin.actions?.resolveExecutionMode?.({
+              action: "send",
               args: params,
-              gateway,
-            }) ||
+            }) === "gateway" ||
               channelPlugin.outbound?.deliveryMode === "gateway");
 
           const hydrateActionAttachmentParams = () =>

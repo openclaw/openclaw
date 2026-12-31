@@ -29,7 +29,6 @@ import {
   type ChannelMessageActionName,
   type ChannelMessageActionReadPolicy,
 } from "./message-action-names.js";
-import { receivesMessageActionSource } from "./message-action-source.js";
 import { resolveChannelPluginRegistration } from "./registry.js";
 import type { ChannelMessageActionContext } from "./types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "./types.plugin.js";
@@ -331,14 +330,9 @@ function prepareMessageActionReadContext(
         : "delegated"
       : normalizeConversationReadInvocationOrigin(ctx.conversationReadOrigin)
   ) as ServerOwnedConversationReadOrigin;
-  const {
-    messageActionAuthorization: _authorization,
-    sessionLifecycleRevision,
-    ...pluginContext
-  } = ctx;
+  const { messageActionAuthorization: _authorization, ...pluginContext } = ctx;
   const actionContext: ChannelMessageActionContext = {
     ...pluginContext,
-    ...(receivesMessageActionSource(registration.plugin) && { sessionLifecycleRevision }),
     action,
     conversationReadOrigin: origin,
   };

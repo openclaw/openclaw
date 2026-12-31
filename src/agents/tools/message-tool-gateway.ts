@@ -27,8 +27,6 @@ export function createMessageToolGateway(
   options?: {
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     messageActionTurnCapability?: string;
-    /** Presented only for sends whose channel binds a receipt to the sending session. */
-    receiptTurnCapability?: string;
     agentSessionKey?: string;
     runId?: string;
     sessionId?: string;
@@ -62,19 +60,13 @@ export function createMessageToolGateway(
           throw new Error("Scheduled message actions require an active bound Gateway.");
         }
       : undefined;
-  const identityParams = ({
-    bindsMessageActionSource,
-    ...context
-  }: OutboundGatewayRequestContext = {}) => ({
+  const identityParams = {
     target: boundRequest ? ("local" as const) : target,
-    turnCapability:
-      options?.messageActionTurnCapability ??
-      (bindsMessageActionSource ? options?.receiptTurnCapability : undefined),
+    turnCapability: options?.messageActionTurnCapability,
     turnCapabilitySessionKey: options?.agentSessionKey,
     runId: options?.runId,
     sessionId: options?.sessionId,
-    ...context,
-  });
+  };
   return {
     ...connection,
     clientName: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
@@ -88,9 +80,10 @@ export function createMessageToolGateway(
               request: OutboundGatewayRequest,
               context?: OutboundGatewayRequestContext,
             ) => {
-              const identity = await resolveMessageActionAgentRuntimeIdentity(
-                identityParams(context),
-              );
+              const identity = await resolveMessageActionAgentRuntimeIdentity({
+                ...identityParams,
+                ...context,
+              });
               return boundRequest<T>(
                 withAgentToolGatewayRuntimeIdentity(
                   { ...request, signal: request.signal ?? signal },
@@ -101,7 +94,7 @@ export function createMessageToolGateway(
           }
         : {
             resolveAgentRuntimeIdentityToken: (context?: OutboundGatewayRequestContext) =>
-              resolveMessageActionAgentRuntimeIdentityToken(identityParams(context)),
+              resolveMessageActionAgentRuntimeIdentityToken({ ...identityParams, ...context }),
           }),
   };
 }

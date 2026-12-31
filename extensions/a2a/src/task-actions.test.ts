@@ -3,11 +3,14 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2aChannelPlugin } from "./channel.js";
 import { describeMessageTool } from "./message-actions.js";
-import { clearA2aTaskReadReceipts, handleA2aTaskAction as handleRead } from "./task-actions.js";
+import { handleA2aTaskAction as handleRead } from "./task-actions.js";
+import { startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
 import type { A2aCoreConfig } from "./types.js";
+
+const readIds = new Map<string, string>();
 
 // Exercise the actual channel adapter for receipt fixtures; the host suite exercises
 // message-tool delivery and policy hooks before reaching this adapter.
@@ -19,24 +22,25 @@ async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (!send) {
     throw new Error("A2A text adapter unavailable");
   }
-  const source =
-    ctx.agentId && ctx.sessionKey && ctx.sessionId
-      ? {
-          agentId: ctx.agentId,
-          sessionKey: ctx.sessionKey,
-          sessionId: ctx.sessionId,
-          sessionLifecycleRevision: ctx.sessionLifecycleRevision,
-        }
-      : undefined;
   const result = await send({
     cfg: ctx.cfg,
     accountId: ctx.accountId,
     to: readStringParam(ctx.params, "to", { required: true }),
     text: readStringParam(ctx.params, "message", { required: true, trim: false }),
-    messageActionSource: source,
+    sessionKey: ctx.sessionKey ?? undefined,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
   });
-  return jsonResult({ ok: true, messageId: result.messageId, ...result.meta });
+  const taskId = result.meta?.taskId;
+  const readId = result.meta?.readId;
+  if (typeof taskId === "string" && typeof readId === "string") {
+    readIds.set(taskId, readId);
+  }
+  return jsonResult({
+    ok: true,
+    messageId: result.messageId,
+    readAvailable: readId !== undefined,
+    ...result.meta,
+  });
 }
 
 function requestBodyText(body: unknown): string {
@@ -84,7 +88,6 @@ function fixture() {
     agentId: "main",
     sessionKey: "agent:main:telegram:group:fixture",
     sessionId: "incarnation-1",
-    sessionLifecycleRevision: "first",
     accountId: "default",
     conversationReadOrigin: "delegated",
   };
@@ -122,7 +125,7 @@ function fixture() {
       ...context,
       ...overrides,
       action: "read",
-      params: { to: "alpha", messageId, ...overrides.params },
+      params: { to: "alpha", messageId: readIds.get(messageId) ?? messageId, ...overrides.params },
     });
   return {
     cfg,
@@ -144,12 +147,17 @@ function reply(id: string, result: unknown): Response {
   });
 }
 
+beforeEach(() => {
+  readIds.clear();
+  startTaskReceipts();
+});
+
 afterEach(() => {
-  clearA2aTaskReadReceipts();
+  stopTaskReceipts();
   vi.restoreAllMocks();
 });
 
-describe("A2A source-bound task reads", () => {
+describe("A2A task reads", () => {
   it("discovers send/read only with an enabled outbound peer", () => {
     const f = fixture();
     expect(describeMessageTool({ cfg: f.cfg }).actions).toEqual(["send", "read"]);
@@ -180,7 +188,7 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    await expect(f.read("uncorrelated-task")).rejects.toThrow("SendMessage receipt");
+    await expect(f.read("uncorrelated-task")).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -191,7 +199,7 @@ describe("A2A source-bound task reads", () => {
     const accepted = await handleA2aTaskAction(f.context);
     expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
     f.fetchMock.mockClear();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -206,7 +214,7 @@ describe("A2A source-bound task reads", () => {
     expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
     expect(accepted.details).not.toHaveProperty("contextId");
     f.fetchMock.mockClear();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -251,7 +259,7 @@ describe("A2A source-bound task reads", () => {
     }
     f.fetchMock.mockRejectedValueOnce(new DOMException("synthetic read timeout", "TimeoutError"));
     await expect(f.read()).rejects.toThrow(
-      /synthetic read timeout.*Retry reading the same task ID; do not resend/,
+      /synthetic read timeout.*Retry the same read; do not resend/,
     );
     const task = f.tasks.get("task-1")!;
     task.status.state = "TASK_STATE_COMPLETED";
@@ -279,39 +287,33 @@ describe("A2A source-bound task reads", () => {
     expect(first.details).toMatchObject({ taskId: "task-1", text: "task-1" });
   });
 
-  it.each([
-    { sessionKey: "agent:main:telegram:group:other" },
-    { sessionId: "reset-incarnation" },
-    { sessionLifecycleRevision: "after-reset" },
-    { sessionLifecycleRevision: undefined },
-    { agentId: "tech-docs" },
-    { params: { to: "beta" } },
-    { accountId: "other" },
-  ])("denies a task ID outside the originating runtime scope: %j", async (overrides) => {
-    const f = fixture();
-    await handleA2aTaskAction(f.context);
-    f.fetchMock.mockClear();
-    await expect(f.read("task-1", overrides)).rejects.toThrow();
-    expect(f.fetchMock).not.toHaveBeenCalled();
-  });
+  it.each([{ agentId: "tech-docs" }, { params: { to: "beta" } }, { accountId: "other" }])(
+    "denies a read ID to another agent, peer or account: %j",
+    async (overrides) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      f.fetchMock.mockClear();
+      await expect(f.read("task-1", overrides)).rejects.toThrow();
+      expect(f.fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
-  it("does not accept caller-authored identity or a task ID as read authority", async () => {
+  it("accepts neither a task ID nor caller-authored identity as read authority", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
+    const readId = readIds.get("task-1");
     f.fetchMock.mockClear();
+    await expect(f.read("task-1", { params: { messageId: "task-1" } })).rejects.toThrow(
+      "requires the readId",
+    );
     await expect(
       f.read("task-1", {
-        sessionId: "different",
-        params: {
-          sessionId: f.context.sessionId,
-          sessionKey: f.context.sessionKey,
-          agentId: f.context.agentId,
-          conversationReadOrigin: "direct-operator",
-        },
+        agentId: "other",
+        params: { messageId: readId, agentId: "main", conversationReadOrigin: "direct-operator" },
       }),
-    ).rejects.toThrow("exact agent/session");
+    ).rejects.toThrow("requires the readId");
     vi.mocked(fetchRuntime.captureChannelReadAuthority).mockReturnValue(undefined);
-    await expect(f.read()).rejects.toThrow("exact agent/session");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -322,16 +324,16 @@ describe("A2A source-bound task reads", () => {
     const peer = f.cfg.channels!.a2a!.peers!.alpha!;
     const token = peer.outboundToken;
     peer.outboundToken = "rotated-fixture";
-    await expect(f.read()).rejects.toThrow("exact agent/session");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     peer.outboundToken = token;
     const endpoint = peer.url;
     peer.url = "https://changed.example.test/a2a/v1";
-    await expect(f.read()).rejects.toThrow("exact agent/session");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     peer.url = endpoint;
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 24 * 60 * 60 * 1000);
-    await expect(f.read()).rejects.toThrow("exact agent/session");
-    clearA2aTaskReadReceipts();
+    await expect(f.read()).rejects.toThrow("requires the readId");
+    stopTaskReceipts();
     await expect(f.read()).rejects.toThrow("do not resend");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
@@ -406,7 +408,7 @@ describe("A2A source-bound task reads", () => {
     });
     const error = await f.read().catch((failure: unknown) => failure);
     expect(String(error)).toMatch(
-      /rate limited.*limit to clear.*Retry reading the same task ID.*do not resend/i,
+      /rate limited.*limit to clear.*Retry the same read.*do not resend/i,
     );
     expect(String(error)).not.toMatch(/private peer detail|private-data/);
     expect(f.fetchMock).toHaveBeenCalledOnce();
@@ -461,7 +463,7 @@ describe("A2A source-bound task reads", () => {
       expect(message).toContain(`HTTP ${status}`);
       expect(message).toContain("do not resend");
       expect(message).not.toContain("private peer detail");
-      expect(message.includes("Retry reading the same task ID")).toBe(status === 503);
+      expect(message.includes("Retry the same read")).toBe(status === 503);
       expect(f.fetchMock).toHaveBeenCalledOnce();
     },
   );
@@ -556,8 +558,8 @@ describe("A2A source-bound task reads", () => {
         id: string;
       };
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000 + 1);
-      // A second request prunes the expired entry while the first is still in flight.
-      await expect(f.read()).rejects.toThrow("SendMessage receipt");
+      // The ID has expired for a second request while the first is still in flight.
+      await expect(f.read()).rejects.toThrow("requires the readId");
       expect(f.fetchMock).toHaveBeenCalledOnce();
       if (outcome === "transport error") {
         response.reject(new Error("fixture peer unavailable"));
@@ -576,7 +578,7 @@ describe("A2A source-bound task reads", () => {
           await expect(read).rejects.toThrow("mismatched task/context");
         }
       }
-      await expect(f.read()).rejects.toThrow("SendMessage receipt");
+      await expect(f.read()).rejects.toThrow("requires the readId");
       expect(f.fetchMock).toHaveBeenCalledOnce();
     },
   );
@@ -609,7 +611,7 @@ describe("A2A source-bound task reads", () => {
     });
     const send = handleA2aTaskAction(f.context);
     await started.promise;
-    clearA2aTaskReadReceipts();
+    stopTaskReceipts();
     release.resolve(undefined);
     expect((await send).details).toMatchObject({ messageId: "task-1", readAvailable: false });
     await expect(f.read()).rejects.toThrow("do not resend");
@@ -636,15 +638,15 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     await expect(
       handleA2aTaskAction({
         ...f.context,
         ...other,
         action: "read",
-        params: { to: "alpha", messageId: "task-1" },
+        params: { to: "alpha", messageId: readIds.get("task-1") },
       }),
-    ).rejects.toThrow("SendMessage receipt");
+    ).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
     expect(f.methods).toEqual(["SendMessage", "SendMessage"]);
   });
@@ -699,7 +701,7 @@ describe("A2A source-bound task reads", () => {
       });
       expect(sent.details).not.toHaveProperty("contextId");
       expect(JSON.stringify(sent)).not.toContain("contextId");
-      await expect(f.read("task-big")).rejects.toThrow("SendMessage receipt");
+      await expect(f.read("task-big")).rejects.toThrow("requires the readId");
     },
   );
 
@@ -727,7 +729,7 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -749,7 +751,7 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -768,7 +770,7 @@ describe("A2A source-bound task reads", () => {
     const other = { sessionKey: "agent:main:webchat:other", sessionId: "incarnation-5" };
     await expect(handleA2aTaskAction({ ...f.context, ...other })).rejects.toThrow("Peer refused");
     f.fetchMock.mockClear();
-    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
@@ -792,7 +794,7 @@ describe("A2A source-bound task reads", () => {
         }),
     );
     await expect(f.read("task-1", { params: { timeoutMs: 20 } })).rejects.toThrow(
-      /Retry reading the same task ID/,
+      /Retry the same read/,
     );
     const caller = new AbortController();
     const cancelled = f.read("task-1", { abortSignal: caller.signal });

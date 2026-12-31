@@ -1,30 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
 
-export function taskReceiptSource(source?: {
-  agentId?: string | null;
-  sessionKey?: string | null;
-  sessionId?: string | null;
-  sessionLifecycleRevision?: string | null;
-}): string | undefined {
-  if (
-    !source?.agentId ||
-    !source.sessionKey ||
-    !source.sessionId ||
-    source.sessionLifecycleRevision === undefined
-  ) {
-    return undefined;
-  }
-  return JSON.stringify([
-    source.agentId,
-    source.sessionKey,
-    source.sessionId,
-    source.sessionLifecycleRevision,
-  ]);
-}
-
-export type TaskReceipt = {
-  source: string;
+type TaskReceipt = {
+  peerScope: string;
+  taskId: string;
   contextId: string;
+  sessionKey: string;
+  agentId: string;
   createdAt: number;
 };
 
@@ -32,7 +14,11 @@ const receipts = new Map<string, TaskReceipt>();
 const MAX_RECEIPTS = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CONTEXT_ID_BYTES = 512;
-let receiptGeneration = 0;
+let generation: symbol | undefined;
+
+function isExpired(receipt: TaskReceipt): boolean {
+  return Date.now() - receipt.createdAt >= RECEIPT_TTL_MS;
+}
 
 export function isStorableContextId(value: unknown): value is string {
   return (
@@ -56,67 +42,70 @@ export function a2aPeerScope(parts: {
     .digest("hex");
 }
 
-function taskReceiptKey(peerScope: string, taskId: string): string {
-  return createHash("sha256")
-    .update(JSON.stringify([peerScope, taskId]))
-    .digest("hex");
+export function startTaskReceipts(): void {
+  receipts.clear();
+  generation = Symbol("a2a-task-receipts");
 }
 
-export function pruneTaskReceipts(): void {
-  for (const [key, receipt] of receipts) {
-    if (Date.now() - receipt.createdAt >= RECEIPT_TTL_MS || receipts.size > MAX_RECEIPTS) {
-      receipts.delete(key);
+export function stopTaskReceipts(): void {
+  receipts.clear();
+  generation = undefined;
+}
+
+export function currentReceiptGeneration(): symbol | undefined {
+  return generation;
+}
+
+export function getTaskReceipt(readId: string): TaskReceipt | undefined {
+  const receipt = receipts.get(readId);
+  return receipt && !isExpired(receipt) ? receipt : undefined;
+}
+
+export function revokeTaskReceipts(peerScope: string, taskId: string): void {
+  for (const [readId, receipt] of receipts) {
+    if (receipt.peerScope === peerScope && receipt.taskId === taskId) {
+      receipts.delete(readId);
     }
   }
 }
 
-export function clearA2aTaskReadReceipts(): void {
-  receiptGeneration += 1;
-  receipts.clear();
-}
-
-export function currentReceiptGeneration(): number {
-  return receiptGeneration;
-}
-
-export function getTaskReceipt(peerScope: string, taskId: string): TaskReceipt | undefined {
-  return receipts.get(taskReceiptKey(peerScope, taskId));
-}
-
-export function revokeTaskReceipt(peerScope: string, taskId: string): void {
-  receipts.delete(taskReceiptKey(peerScope, taskId));
-}
-
-export function recordAcceptedSend(input: {
+export function issueTaskReadId(input: {
   peerScope: string;
-  taskId: string | undefined;
-  source: string | undefined;
-  contextId: unknown;
-  generation: number;
-}): boolean {
-  if (!input.taskId) {
-    return false;
+  taskId: string;
+  contextId: string;
+  sessionKey: string | undefined;
+  generation: symbol | undefined;
+}): string | undefined {
+  const { peerScope, taskId, contextId, sessionKey } = input;
+  for (const [readId, receipt] of receipts) {
+    if (isExpired(receipt)) {
+      receipts.delete(readId);
+    }
   }
-  const key = taskReceiptKey(input.peerScope, input.taskId);
-  pruneTaskReceipts();
-  const previous = receipts.get(key);
-  const source = input.source;
-  const contextId = input.contextId;
-  const collision = previous !== undefined && previous.source !== source;
-  if (
-    collision ||
-    source === undefined ||
-    input.generation !== receiptGeneration ||
-    !isStorableContextId(contextId)
-  ) {
-    receipts.delete(key);
-    return false;
+  const reported = [...receipts.values()].filter(
+    (receipt) => receipt.peerScope === peerScope && receipt.taskId === taskId,
+  );
+  if (!sessionKey || reported.some((receipt) => receipt.sessionKey !== sessionKey)) {
+    revokeTaskReceipts(peerScope, taskId);
+    return undefined;
   }
-  receipts.set(key, {
-    source,
+  if (!generation || input.generation !== generation) {
+    return undefined;
+  }
+  const readId = `read-${randomUUID()}`;
+  receipts.set(readId, {
+    peerScope,
+    taskId,
     contextId,
+    sessionKey,
+    agentId: resolveAgentIdFromSessionKey(sessionKey),
     createdAt: Date.now(),
   });
-  pruneTaskReceipts();
-  return true;
+  for (const oldest of receipts.keys()) {
+    if (receipts.size <= MAX_RECEIPTS) {
+      break;
+    }
+    receipts.delete(oldest);
+  }
+  return readId;
 }

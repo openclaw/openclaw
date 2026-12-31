@@ -83,10 +83,6 @@ export function createMessageToolTurnAuthority(params: {
           !currentPromptReaction,
         ),
         gatewayTurnCapability: readOnly && !isRead ? undefined : token,
-        receiptTurnCapability:
-          action === "send" && dashboardRead && !authorization?.channelReadSource
-            ? token
-            : undefined,
         scheduledRead: isRead ? authorization?.scheduled : undefined,
         assertDashboardReadCurrent: isRead ? dashboardRead : undefined,
       };

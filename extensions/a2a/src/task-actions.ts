@@ -10,9 +10,7 @@ import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { z } from "zod";
 import { A2aPeerReadError, requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { getTaskReceipt, pruneTaskReceipts, taskReceiptSource } from "./task-receipts.js";
-
-export { clearA2aTaskReadReceipts } from "./task-receipts.js";
+import { getTaskReceipt } from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -45,9 +43,9 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (ctx.action !== "read") {
     throw new Error(`Unsupported A2A action: ${ctx.action}`);
   }
-  const taskId = readStringParam(ctx.params, "messageId", { required: true, trim: false });
-  if (!taskId) {
-    throw new Error("A2A read requires the remote task ID as messageId");
+  const messageId = readStringParam(ctx.params, "messageId", { required: true, trim: false });
+  if (!messageId) {
+    throw new Error("A2A read requires the readId of a sent task as messageId");
   }
   const assertAuthority = captureChannelReadAuthority();
   const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
@@ -55,16 +53,15 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
   assertAuthority?.();
   ctx.assertDirectAdapterHandoff?.();
-  pruneTaskReceipts();
-  const receipt = getTaskReceipt(peer.scope, taskId);
-  if (
-    !directOperator &&
-    (!assertAuthority || !receipt || receipt.source !== taskReceiptSource(ctx))
-  ) {
+  const issued = getTaskReceipt(messageId);
+  const receipt =
+    issued?.peerScope === peer.scope && issued.agentId === ctx.agentId ? issued : undefined;
+  if (!directOperator && (!assertAuthority || !receipt)) {
     throw new Error(
-      "A2A task read requires a SendMessage receipt from this exact agent/session incarnation and configured peer. Missing, expired or restarted receipts cannot be recovered from a task ID alone; ask an operator to reconcile, do not resend the task.",
+      "A2A task read requires the readId from the result of the send. It ends after 24 hours, when the Gateway restarts or when the peer settings change. Ask an operator to check the task; do not resend it.",
     );
   }
+  const taskId = receipt?.taskId ?? messageId;
   if (ctx.dryRun) {
     return jsonResult({ to, taskId, dryRun: true });
   }
@@ -82,7 +79,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     const retryable =
       error instanceof A2aPeerReadError ? error.retryable : isTransientNetworkError(error);
     const hint = retryable
-      ? "Retry reading the same task ID; do not resend the task."
+      ? "Retry the same read; do not resend the task."
       : "Ask an operator to reconcile the task; do not resend it.";
     throw new Error(`${error instanceof Error ? error.message : "A2A task read failed"}. ${hint}`, {
       cause: error,
@@ -92,7 +89,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (
     !task.success ||
     task.data.id !== taskId ||
-    (!directOperator && receipt && task.data.contextId !== receipt.contextId)
+    (receipt && task.data.contextId !== receipt.contextId)
   ) {
     throw new Error(
       "A2A peer returned an invalid or mismatched task/context. Do not resend the task; ask an operator to reconcile.",

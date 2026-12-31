@@ -280,7 +280,6 @@ function* createMessageToolSteps(
         assertDashboardReadCurrent,
         hasChannelTurnContext,
         gatewayTurnCapability,
-        receiptTurnCapability,
       } = turnAuthority.beginInvocation(action);
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
@@ -427,11 +426,7 @@ function* createMessageToolSteps(
         );
       }
 
-      const gatewayContext = {
-        ...options,
-        messageActionTurnCapability: gatewayTurnCapability,
-        receiptTurnCapability,
-      };
+      const gatewayContext = { ...options, messageActionTurnCapability: gatewayTurnCapability };
       const gateway = createMessageToolGateway(params, gatewayContext, signal, {
         resolveConfig: () => cfg,
         preserveWriteOutcome: Boolean(

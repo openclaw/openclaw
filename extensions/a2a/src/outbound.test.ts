@@ -9,10 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { sendA2aChannelText } from "./outbound.js";
 import {
   a2aPeerScope,
-  clearA2aTaskReadReceipts,
   currentReceiptGeneration,
   getTaskReceipt,
-  recordAcceptedSend,
+  issueTaskReadId,
+  startTaskReceipts,
+  stopTaskReceipts,
 } from "./task-receipts.js";
 import type { A2aCoreConfig, A2aPeerConfig } from "./types.js";
 
@@ -70,7 +71,8 @@ async function trackGuardedFetch(params: Parameters<typeof guardedFetch>[0]) {
 }
 
 beforeEach(() => {
-  clearA2aTaskReadReceipts();
+  stopTaskReceipts();
+  startTaskReceipts();
   fetchMock = vi.spyOn(globalThis, "fetch");
   releases.length = 0;
   completedReleases = 0;
@@ -180,15 +182,15 @@ describe("A2A outbound channel delivery", () => {
       url: "https://hermes.example/a2a/v1",
       outboundToken: undefined,
     });
-    const source = "prior-session";
-    recordAcceptedSend({
+    const sessionKey = "agent:main:prior";
+    const readId = issueTaskReadId({
       peerScope,
       taskId: "shared",
-      source,
+      sessionKey,
       contextId: "ctx",
       generation: currentReceiptGeneration(),
-    });
-    expect(getTaskReceipt(peerScope, "shared")).toBeDefined();
+    })!;
+    expect(getTaskReceipt(readId)).toBeDefined();
     fetchMock.mockImplementationOnce(async (_url, init) =>
       Response.json({
         jsonrpc: "2.0",
@@ -197,15 +199,15 @@ describe("A2A outbound channel delivery", () => {
       }),
     );
 
-    await expect(
-      sendA2aChannelText({
-        cfg: createA2aOutboundConfig(),
-        to: "hermes",
-        text: "hello",
-        receiptSource: source,
-      }),
-    ).resolves.toMatchObject({ messageId: "shared", readAvailable: false });
-    expect(getTaskReceipt(peerScope, "shared")).toBeUndefined();
+    const sent = await sendA2aChannelText({
+      cfg: createA2aOutboundConfig(),
+      to: "hermes",
+      text: "hello",
+      sessionKey,
+    });
+    expect(sent.messageId).toBe("shared");
+    expect(sent.readId).toBeUndefined();
+    expect(getTaskReceipt(readId)).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -214,7 +216,8 @@ describe("A2A outbound channel delivery", () => {
     ["a method rejection", 200, { error: { code: -32601, message: "Method not found" } }],
     ["a malformed error", 200, { error: { code: "invalid" } }],
     ["an HTTP error", 500, {}],
-  ])("revokes the receipt of a task reported alongside %s", async (_name, status, fields) => {
+    ["an HTTP error labelled as text", 500, {}, "text/plain"],
+  ])("revokes the read ID of a task reported alongside %s", async (_name, status, fields, type) => {
     const { url } = createA2aOutboundConfig().channels!.a2a!.peers!.hermes!;
     const peerScope = a2aPeerScope({
       accountId: "default",
@@ -222,15 +225,15 @@ describe("A2A outbound channel delivery", () => {
       url: url!,
       outboundToken: undefined,
     });
-    for (const taskId of ["reassigned", "untouched"]) {
-      recordAcceptedSend({
+    const [reassigned, untouched] = ["reassigned", "untouched"].map((taskId) =>
+      issueTaskReadId({
         peerScope,
         taskId,
-        source: "prior-session",
+        sessionKey: "agent:main:prior",
         contextId: "ctx",
         generation: currentReceiptGeneration(),
-      });
-    }
+      }),
+    );
     fetchMock.mockImplementationOnce(async (_url, init) =>
       Response.json(
         {
@@ -239,14 +242,14 @@ describe("A2A outbound channel delivery", () => {
           result: { task: { id: "reassigned", contextId: "ctx" } },
           ...fields,
         },
-        { status },
+        { status, ...(type ? { headers: { "content-type": type } } : {}) },
       ),
     );
 
     await expect(send()).rejects.toThrow(status === 500 ? "HTTP 500" : undefined);
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(getTaskReceipt(peerScope, "reassigned")).toBeUndefined();
-    expect(getTaskReceipt(peerScope, "untouched")).toBeDefined();
+    expect(getTaskReceipt(reassigned!)).toBeUndefined();
+    expect(getTaskReceipt(untouched!)).toBeDefined();
   });
 
   it("reports a proxy's HTTP failure without waiting for its stalled page", async () => {

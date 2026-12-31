@@ -24,8 +24,6 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   resolveExecutionMode: ({ action }) => (action === "read" ? "gateway" : "local"),
   // Send must use core delivery so message_sending policy gates peer I/O.
   supportsAction: ({ action }) => action === "read",
-  prepareSendPayload: ({ payload }) => payload,
-  forwardMessageActionSource: true,
   handleAction: async (ctx) => {
     if (ctx.action !== "read") {
       throw new Error(`Unsupported A2A action: ${ctx.action}`);

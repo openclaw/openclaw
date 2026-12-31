@@ -4,17 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { a2aChannelPlugin } from "./channel.js";
 import { createA2aGatewayFixture } from "./gateway.test-support.js";
 import {
-  a2aPeerScope,
-  clearA2aTaskReadReceipts,
   currentReceiptGeneration,
   getTaskReceipt,
-  recordAcceptedSend,
+  issueTaskReadId,
+  stopTaskReceipts,
 } from "./task-receipts.js";
 import * as taskStores from "./task-store.js";
 import { createTerminalStoreFixture } from "./task-store.test-support.js";
 
 afterEach(() => {
-  clearA2aTaskReadReceipts();
+  stopTaskReceipts();
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
 });
@@ -60,25 +59,18 @@ describe("A2A gateway account lifecycle", () => {
     });
     const lifecycle = a2aChannelPlugin.gateway!.startAccount!(fixture.ctx);
     await vi.waitFor(() => expect(fixture.ctx.getStatus().lifecycle).toBe("ready"));
-    const scope = a2aPeerScope({
-      accountId: "default",
-      peerName: "hermes",
-      url: "https://peer.example/a2a",
-      outboundToken: undefined,
-    });
-    expect(
-      recordAcceptedSend({
-        peerScope: scope,
-        taskId: "task-1",
-        source: "fixture-source",
-        contextId: "fixture-context",
-        generation: currentReceiptGeneration(),
-      }),
-    ).toBe(true);
+    const readId = issueTaskReadId({
+      peerScope: "fixture-scope",
+      taskId: "task-1",
+      sessionKey: "agent:main:main",
+      contextId: "fixture-context",
+      generation: currentReceiptGeneration(),
+    })!;
+    expect(getTaskReceipt(readId)).toBeDefined();
     fixture.controller.abort();
     await beganStopping;
     try {
-      expect(getTaskReceipt(scope, "task-1")).toBeUndefined();
+      expect(getTaskReceipt(readId)).toBeUndefined();
     } finally {
       release();
       await expect(lifecycle).rejects.toThrow("synthetic store stop failure");
