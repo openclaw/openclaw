@@ -45,7 +45,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -63,10 +62,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -95,7 +94,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -119,7 +117,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -130,11 +127,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -258,6 +253,8 @@ internal fun ChatComposer(
   onOpenPermissions: () -> Unit,
   onOpenAttachments: () -> Unit,
   onRemoveAttachment: (String) -> Unit,
+  onRetryAttachment: (String) -> Unit,
+  shareReview: @Composable () -> Unit,
   voiceNoteState: VoiceNoteRecorderState,
   voiceNoteElapsedMs: Long,
   voiceNoteLevel: Float,
@@ -295,7 +292,7 @@ internal fun ChatComposer(
       voiceNoteState = voiceNoteState,
       talkActive = talkActive,
       hasContent = hasContent,
-      shareStaging = shareStaging,
+      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
       sendInFlight = sendInFlight,
       dictationActive = dictationActive,
       modelUnavailable = modelUnavailableMessage != null,
@@ -318,10 +315,8 @@ internal fun ChatComposer(
         }
       }
     }
-    if (attachments.isNotEmpty()) {
-      AttachmentStrip(attachments = attachments, onRemoveAttachment = onRemoveAttachment)
-    }
-
+    // Short panes keep their height for the text being written; files stay reachable in Details.
+    if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
     if (shouldShowSlashCommandMenu(value)) {
       SlashCommandPanel(
         commands = slashCommands,
@@ -409,6 +404,7 @@ internal fun ChatComposer(
     ) {
       ChatComposerFrame(
         expanded = expanded,
+        attachments = { if (attachments.isNotEmpty() && !compactHeight && !detailsExpanded) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment) },
         editor = {
           ChatTextFieldValueAdapter(
             value = value,
@@ -464,7 +460,16 @@ internal fun ChatComposer(
                   .toDp()
               }
             val sixLineHeight = with(density) { sixLines.toDp() } + 24.dp
-            val editorLimit = minOf(sixLineHeight, maxOf(72.dp, paneHeight * 0.26f), if (density.fontScale >= 1.6f) 120.dp else Dp.Infinity)
+            val editorLimit =
+              minOf(
+                sixLineHeight,
+                maxOf(72.dp, paneHeight * 0.26f),
+                when {
+                  density.fontScale < 1.6f -> Dp.Infinity
+                  attachments.isEmpty() -> 120.dp
+                  else -> sixLineHeight / 3 + 16.dp
+                },
+              )
             BasicTextField(
               value = textFieldValue,
               enabled = inputEnabled,
@@ -524,7 +529,16 @@ internal fun ChatComposer(
           if (onOpenDetails != null) {
             ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_more_vert), nativeString("Details"), onOpenDetails)
           }
-          ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_add), nativeString("Add"), onOpenAttachments, enabled = inputEnabled)
+          Box {
+            ClawPlainIconButton(
+              ImageVector.vectorResource(R.drawable.ic_symbol_add),
+              nativeString("Add"),
+              onOpenAttachments,
+              modifier = if (attachments.size > 1) Modifier.offset((-3).dp, 2.dp) else Modifier,
+              enabled = inputEnabled,
+            )
+            if (attachments.size > 1) ChatAttachmentTotal(attachments.size)
+          }
           if (expanded) {
             ClawPlainIconButton(
               ImageVector.vectorResource(R.drawable.ic_symbol_verified_user),
@@ -628,13 +642,14 @@ internal fun ChatComposer(
 
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     val paneWidth = maxWidth
+    val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
-      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier).padding(horizontal = 10.dp),
+      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier),
       verticalArrangement = Arrangement.spacedBy(if (attachedProgress && !compactHeight && !detailsExpanded) (-18).dp else 4.dp),
     ) {
       if (!compactHeight && !detailsExpanded) {
-        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        BoxWithConstraints(Modifier.weight(1f, fill = false).padding(horizontal = gutter)) {
           val auxiliaryHeight = maxHeight
           Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -644,8 +659,9 @@ internal fun ChatComposer(
           }
         }
       }
+      if (!compactHeight && !detailsExpanded) shareReview()
       Row(
-        modifier = Modifier.fillMaxWidth().heightIn(max = inputHeightLimit),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
@@ -699,6 +715,7 @@ internal fun ChatComposer(
 @Composable
 private fun ChatComposerFrame(
   expanded: Boolean,
+  attachments: @Composable () -> Unit,
   editor: @Composable () -> Unit,
   activity: @Composable () -> Unit,
   start: @Composable RowScope.() -> Unit,
@@ -707,13 +724,16 @@ private fun ChatComposerFrame(
 ) {
   Layout(
     content = {
+      Box { attachments() }
       Box { editor() }
       Box { activity() }
       Row(content = start)
       Box(contentAlignment = Alignment.CenterEnd) { if (expanded) middle() }
       Row(content = end)
     },
-  ) { (editorItem, activityItem, startItem, middleItem, endItem), constraints ->
+  ) { measurables, constraints ->
+    val attachmentsItem = measurables.first()
+    val (editorItem, activityItem, startItem, middleItem, endItem) = measurables.drop(1)
     val width = constraints.maxWidth
     val edge = 4.dp.roundToPx()
     val loose = Constraints(maxWidth = width)
@@ -724,15 +744,18 @@ private fun ChatComposerFrame(
     if (expanded) {
       val top = 2.dp.roundToPx()
       val side = edge + 14.dp.roundToPx()
+      val attachmentsPart = attachmentsItem.measure(Constraints.fixedWidth(width - edge * 2))
       val activityPart = activityItem.measure(loose)
       val room =
-        if (constraints.hasBoundedHeight) (constraints.maxHeight - top - edge - controls - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
+        if (constraints.hasBoundedHeight) (constraints.maxHeight - top - edge - controls - attachmentsPart.height - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
       val editorPart = editorItem.measure(Constraints.fixedWidth(width - side * 2).copy(maxHeight = room))
       val middlePart = middleItem.measure(Constraints(minWidth = between, maxWidth = between, maxHeight = controls))
-      val row = top + editorPart.height + activityPart.height
+      val text = top + attachmentsPart.height
+      val row = text + editorPart.height + activityPart.height
       layout(width, row + controls + edge) {
-        editorPart.placeRelative(side, top)
-        activityPart.placeRelative(0, top + editorPart.height)
+        attachmentsPart.placeRelative(edge, top)
+        editorPart.placeRelative(side, text)
+        activityPart.placeRelative(0, text + editorPart.height)
         startPart.placeRelative(edge, row + (controls - startPart.height) / 2)
         middlePart.placeRelative(edge + startPart.width, row + (controls - middlePart.height) / 2)
         endPart.placeRelative(width - edge - endPart.width, row + (controls - endPart.height) / 2)
@@ -1558,82 +1581,6 @@ private fun LiveTalkWaveform(
         strokeWidth = strokeWidth,
         cap = StrokeCap.Round,
       )
-    }
-  }
-}
-
-@Composable
-private fun AttachmentStrip(
-  attachments: List<PendingAttachment>,
-  onRemoveAttachment: (String) -> Unit,
-) {
-  BoxWithConstraints(Modifier.fillMaxWidth()) {
-    // Capture the composer width before horizontal scrolling makes the row unbounded.
-    val chipMaxWidth = maxWidth
-    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      attachments.forEach { attachment ->
-        if (attachment.mimeType.startsWith("image/")) {
-          Column(modifier = Modifier.width(minOf(160.dp, chipMaxWidth)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ChatBase64Image(base64 = attachment.base64, mimeType = attachment.mimeType, source = Base64ImageSource.Composer)
-            AttachmentChip(attachment = attachment, maxWidth = minOf(160.dp, chipMaxWidth), onRemove = { onRemoveAttachment(attachment.id) })
-          }
-        } else {
-          AttachmentChip(attachment = attachment, maxWidth = chipMaxWidth, onRemove = { onRemoveAttachment(attachment.id) })
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun AttachmentChip(
-  attachment: PendingAttachment,
-  maxWidth: Dp,
-  onRemove: () -> Unit,
-) {
-  val videoThumbnail =
-    remember(attachment.videoThumbnailBase64) {
-      attachment.videoThumbnailBase64?.let(::decodeBase64Bitmap)
-    }
-  Surface(
-    modifier = Modifier.widthIn(max = maxWidth),
-    shape = RoundedCornerShape(ClawTheme.radii.pill),
-    color = ClawTheme.colors.surfaceRaised,
-    contentColor = ClawTheme.colors.text,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Row(
-      modifier = Modifier.padding(start = 9.dp, top = 5.dp, end = 5.dp, bottom = 5.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      if (attachment.mimeType.startsWith("audio/")) {
-        Icon(imageVector = Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.textMuted)
-      } else if (attachment.mimeType.startsWith("video/")) {
-        if (videoThumbnail != null) {
-          Image(
-            bitmap = videoThumbnail.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(5.dp)),
-          )
-        } else {
-          Icon(imageVector = Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.textMuted)
-        }
-      }
-      Text(
-        text =
-          attachment.durationMs?.let { duration -> nativeString("Voice note · \${formatVoiceNoteDuration(duration)}", formatVoiceNoteDuration(duration)) }
-            ?: attachment.fileName,
-        modifier = Modifier.weight(1f, fill = false),
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      ChatRoundButton(onRemove, contentColor = ClawTheme.colors.text, background = ClawTheme.colors.canvas) {
-        Icon(imageVector = Icons.Default.Close, contentDescription = nativeString("Remove attachment"), modifier = Modifier.size(13.dp))
-      }
     }
   }
 }
