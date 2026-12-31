@@ -1937,6 +1937,7 @@ class ChatControllerModelSelectionTest {
             respond("chat.history", historyResponse("session-ops", emptyList()))
             respond("chat.metadata") { paramsJson ->
               val params = json.parseToJsonElement(paramsJson.orEmpty()) as JsonObject
+              require(params["includeModels"].toString() == "false")
               require(params.keys - "includeModels" == if (advertised == true) setOf("agentId", "sessionKey") else setOf("agentId"))
               """{"commands":[{"name":"new","textAliases":["/new"]}]}"""
             }

@@ -137,19 +137,32 @@ class ChatControllerCommandControlsTest {
       assertEquals(listOf("r1"), names())
 
       revision = "r2"
+      controller.readSwarmSnapshotFor("agent:main:watch", "main")
+      controller.readSwarmSnapshotFor("agent:main:watch", "main")
+      assertTrue("The watch keeps the list it received", lastParams().contains("\"ifRevision\":\"r2\""))
       controller.refreshCommands()
       advanceUntilIdle()
       assertEquals(listOf("r2"), names())
+
+      controller.clearGatewayCache("gateway-test") {}
+      controller.refreshCommands()
+      advanceUntilIdle()
+      assertFalse("Signing out drops the list", lastParams().contains("ifRevision"))
     }
 
   @Test
   fun sessionChangeReloadsMetadataOnlyWhenItsModelRevisionChanges() =
     runTest {
       var modelRevision = "m1"
+      var slowReload: CompletableDeferred<Unit>? = null
       val (controller, requests) =
         chatControllerTestSetup {
           respond("chat.metadata", commandResponse("model"))
-          respond("models.list") { """{"models":[],"sessionModelRevision":"$modelRevision"}""" }
+          respond("models.list") {
+            slowReload?.await()
+            if (modelRevision == "offline") error("connection lost")
+            """{"models":[],"sessionModelRevision":"$modelRevision"}"""
+          }
           respond("chat.history", """{"sessionId":"loaded-session","messages":[]}""")
           respond("health", "{}")
         }
@@ -183,7 +196,25 @@ class ChatControllerCommandControlsTest {
       advanceUntilIdle()
       assertEquals("Older Gateways send no revision", loaded + 2, reads())
 
-      for (event in listOf(""""reason":"patch","catalogChanged":true""", """"reason":"reset"""", """"phase":"reset"""")) {
+      val overtaken = CompletableDeferred<Unit>()
+      slowReload = overtaken
+      changed("m1")
+      runCurrent()
+      slowReload = null
+      changed("m2")
+      overtaken.complete(Unit)
+      advanceUntilIdle()
+      assertEquals("Switching back must replace the reload already running", loaded + 4, reads())
+
+      modelRevision = "offline"
+      controller.handleGatewayEvent("chat.metadata.changed", "{}")
+      advanceUntilIdle()
+      modelRevision = "m2"
+      changed("m2")
+      advanceUntilIdle()
+      assertEquals("A failed reload must be tried again", loaded + 6, reads())
+
+      for (event in listOf(""""reason":"model-retry","catalogChanged":true""", """"reason":"patch","catalogChanged":true""", """"reason":"reset"""", """"phase":"reset"""")) {
         val before = reads()
         changed("m2", event)
         advanceUntilIdle()
