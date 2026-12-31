@@ -648,13 +648,7 @@ extension SettingsProTab {
         case .skills: String(localized: "Skills")
         case .plugins: String(localized: "Plugins")
         case .advanced: String(localized: "Advanced")
-        case .gateway:
-            self.gatewayRegistry.entries.first {
-                GatewayStableIdentifier.matches(
-                    $0.stableID,
-                    self.appModel.activeGatewayConnectConfig?.effectiveStableID ??
-                        self.appModel.connectedGatewayID ?? self.gatewayRegistry.activeStableID)
-            }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
+        case .gateway: String(localized: "Gateway")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
         case .espSetup: String(localized: "ESP device setup")
