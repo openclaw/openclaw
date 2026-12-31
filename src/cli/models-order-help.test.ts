@@ -85,19 +85,26 @@ describe("models auth order help", () => {
         ["models", "--agent", "worker", "auth", "order"],
       ]) {
         startupMocks.ensureCliExecutionBootstrap.mockClear();
+        startupMocks.applyCliExecutionStartupPresentation.mockClear();
         process.argv = ["node", "openclaw", ...args];
         await hook(order, order);
+        expect(startupMocks.applyCliExecutionStartupPresentation).not.toHaveBeenCalled();
         expect(startupMocks.ensureCliExecutionBootstrap).not.toHaveBeenCalled();
       }
 
       for (const args of [
         ["models", "auth", "order", "get", "--provider", "openai"],
-        ["models", "auth", "order", "--", "-nope"],
+        ["models", "auth", "order", "extra-operand"],
       ]) {
+        startupMocks.applyCliExecutionStartupPresentation.mockClear();
         startupMocks.ensureCliExecutionBootstrap.mockClear();
         process.argv = ["node", "openclaw", ...args];
-        await hook(getLeaf, getLeaf).catch(() => {});
-        expect(startupMocks.ensureCliExecutionBootstrap).toHaveBeenCalled();
+        try {
+          await hook(getLeaf, getLeaf);
+        } catch {
+          // Downstream config/plugin guards are outside this test's mocks.
+        }
+        expect(startupMocks.applyCliExecutionStartupPresentation).toHaveBeenCalled();
       }
     } finally {
       process.argv = previousArgv;
