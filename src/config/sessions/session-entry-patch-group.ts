@@ -4,9 +4,14 @@ import { sqliteSessionIdWriteScope } from "../../infra/sqlite-database-admission
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import {
+  settleTurnObjectScope,
+  type registerSessionPatchEntry,
+} from "../../infra/turn-object-census.js";
 import { assertAgentSessionWriteAdmission } from "../../sessions/session-agent-work-admission.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
+import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import {
   runGroupedSqliteSessionWrite,
@@ -15,12 +20,13 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import type { SqliteSessionWriteOperation } from "./session-accessor.sqlite-write-operation.js";
 import {
-  decodeSessionEntryPatchDelta,
+  decodeAndRegisterSessionEntryPatchCandidate,
   runSessionEntryWorkerOperation,
   tryResolveResidentNoopSessionEntryPatch,
 } from "./session-entry-patch.js";
 import type {
   SessionEntryPatchCommitObserver,
+  SessionEntryPatchCommitted,
   SessionEntryPatchGroupCommitted,
   SessionEntryPatchGuard,
   SessionEntryPatchReduction,
@@ -62,6 +68,12 @@ type GroupMember = Omit<
   "scope" | "operationLabel" | "caller" | "reentrant" | "runAlone"
 > & {
   assertAdmitted: () => void;
+  decodeCandidate: (
+    patch: Pick<SessionEntryPatchCommitted, "entry" | "entryDelta">,
+    publication: SessionEntryReplacementPublication | undefined,
+    retainedEntry: SessionEntry | undefined,
+  ) => void;
+  settleCensus: (outcome: "ok" | "error") => void;
   alone?: true;
   settle?: () => SessionEntryPatchGroupOutcome;
 };
@@ -83,10 +95,28 @@ export function commitSessionEntryPatchInGroup({
   const guardAssertMutationAllowed = guard?.assertMutationAllowed;
   const onCommitted = request.onCommitted;
   const onCommittedSource = request.onCommittedSource;
+  let standaloneCensus: ReturnType<typeof registerSessionPatchEntry>;
   const member: GroupMember = {
     ...request,
     assertAdmitted: () =>
       inCallerContext(() => assertAgentSessionWriteAdmission(databaseOptions, scope.agentId)),
+    decodeCandidate: (patch, publication, retainedEntry) => {
+      inCallerContext(() => {
+        standaloneCensus = decodeAndRegisterSessionEntryPatchCandidate(
+          patch,
+          publication,
+          retainedEntry,
+          request.reduction.selection,
+          standaloneCensus,
+        );
+      });
+    },
+    settleCensus: (outcome) => {
+      inCallerContext(() => {
+        settleTurnObjectScope(standaloneCensus, outcome);
+        standaloneCensus = undefined;
+      });
+    },
     assertCurrent: () => inCallerContext(request.assertCurrent),
     assertCommitAllowed: assertCommitAllowed
       ? () => inCallerContext(assertCommitAllowed)
@@ -154,6 +184,37 @@ function collectReductionWriteKeys(reduction: SessionEntryPatchReduction): strin
   return [...keys];
 }
 
+function sameExpectedCreationIdentity(
+  left: DatabasePathIdentity | undefined,
+  right: DatabasePathIdentity | undefined,
+): boolean {
+  return (
+    left?.key === right?.key &&
+    left?.canonicalPath === right?.canonicalPath &&
+    left?.birthtime === right?.birthtime
+  );
+}
+
+function matchesAdmittedFileIdentity(
+  member: GroupMember,
+  identity: AgentDatabaseExecutionFileIdentity,
+): boolean {
+  if (
+    member.databaseIdentity !== undefined &&
+    member.databaseIdentity !== identity.physicalIdentity
+  ) {
+    return false;
+  }
+  const expected = member.expectedCreationIdentity;
+  if (!expected?.key.startsWith("file:")) {
+    return true;
+  }
+  return (
+    expected.key === `file:${identity.physicalIdentity}` &&
+    (expected.birthtime === undefined || expected.birthtime === identity.birthtime)
+  );
+}
+
 function takeIndependentPatches(
   leader: GroupMember,
   following: Iterable<GroupMember>,
@@ -164,8 +225,12 @@ function takeIndependentPatches(
     if (
       member.alone ||
       member.agentId !== leader.agentId ||
+      member.database.path !== leader.database.path ||
       member.databaseIdentity !== leader.databaseIdentity ||
-      member.expectedCreationIdentity?.key !== leader.expectedCreationIdentity?.key
+      !sameExpectedCreationIdentity(
+        member.expectedCreationIdentity,
+        leader.expectedCreationIdentity,
+      )
     ) {
       return false;
     }
@@ -205,12 +270,17 @@ function refuse(member: GroupMember, error: unknown): void {
   };
 }
 
+type StagedGroupOutcome = {
+  failed: boolean;
+  settle: () => SessionEntryPatchGroupOutcome;
+};
+
 async function commitGroup(members: GroupMember[]): Promise<void> {
   const leader = members[0]!;
   let admitted: GroupMember[] = [];
   let retainedEntries = new Map<number, SessionEntry>();
   let sourceErrors = new Map<GroupMember, unknown>();
-  let stagedOutcomes: Array<() => SessionEntryPatchGroupOutcome> = [];
+  let stagedOutcomes: StagedGroupOutcome[] = [];
   let acknowledged = false;
   try {
     await runSessionEntryWorkerOperation<SessionEntryPatchGroupCommitted, true>({
@@ -221,7 +291,11 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
       candidateKind: "session-entry-patch-group",
       decodeCandidate(candidate) {
         for (const [index, patch] of candidate.patches.entries()) {
-          decodeSessionEntryPatchDelta(patch, candidate.publication, retainedEntries.get(index));
+          admitted[index]!.decodeCandidate(
+            patch,
+            candidate.publication,
+            retainedEntries.get(index),
+          );
         }
       },
       assertCurrent() {
@@ -273,7 +347,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
       async run(worker, commit, identity) {
         const prefix: GroupMember[] = [];
         for (const member of members) {
-          if (!isCurrent(member)) {
+          if (!matchesAdmittedFileIdentity(member, identity) || !isCurrent(member)) {
             break;
           }
           prefix.push(member);
@@ -298,8 +372,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
               hasObservers: Boolean(member.onCommitted || member.onCommittedSource),
             });
             if (fastPath.resolved) {
-              member.settle = () => ({ entry: fastPath.entry });
-              continue;
+              break;
             }
             const index = admitted.length;
             admitted.push(member);
@@ -381,14 +454,20 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
             }
             stagedOutcomes[index] =
               failures.length > 0
-                ? () => {
-                    throwSqliteLifecycleErrors(failures, "Session commit publication failed");
-                    throw failures[0];
+                ? {
+                    failed: true,
+                    settle: () => {
+                      throwSqliteLifecycleErrors(failures, "Session commit publication failed");
+                      throw failures[0];
+                    },
                   }
-                : () => ({
-                    entry: patch.entry ?? null,
-                    writtenSource: patch.published ? fileIdentity : undefined,
-                  });
+                : {
+                    failed: false,
+                    settle: () => ({
+                      entry: patch.entry ?? null,
+                      writtenSource: patch.published ? fileIdentity : undefined,
+                    }),
+                  };
           }
         } finally {
           if (published) {
@@ -407,10 +486,14 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
     for (const [index, member] of admitted.entries()) {
       const outcome = stagedOutcomes[index];
       if (outcome) {
-        member.settle = outcome;
+        member.settleCensus(outcome.failed ? "error" : "ok");
+        member.settle = outcome.settle;
       }
     }
   } catch (error) {
+    for (const member of admitted) {
+      member.settleCensus("error");
+    }
     if (acknowledged || hasSqliteWorkerOutcomeUnknown(error)) {
       admitted.forEach((member) => refuse(member, error));
     }

@@ -2,6 +2,12 @@ import "./session-entry-patch-delivery.test-support.js";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
+import {
+  enableTurnObjectCensus,
+  readTurnObjectCensus,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
 import {
@@ -11,6 +17,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   applySessionEntryOperation,
+  applySessionEntryTargetOperation,
   loadSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.sqlite-entry.js";
@@ -308,6 +315,173 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
       ).toBe(603);
     } finally {
       gate.resolve();
+    }
+  });
+});
+
+it("keeps stale captured birthtime followers out of groups, orders guarded resident no-ops behind leader observers, and records turn-object census entries", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    const keys = [
+      "agent:main:sec-a",
+      "agent:main:sec-b",
+      "agent:main:noop-a",
+      "agent:main:noop-b",
+      "agent:main:census-a",
+      "agent:main:census-b",
+    ];
+    await seedWarmSessions(storePath, state.env, keys);
+    const delivery = getSessionEntryPatchDelivery();
+    const realIdentity = readDatabasePathIdentitySync(storePath);
+    const physicalIdentity = realIdentity.key.slice("file:".length);
+
+    const holdOnce = async () => {
+      const entered = createDeferred();
+      const gate = createDeferred();
+      const hold = runOpenClawAgentWriteAdmission(
+        { agentId: "main", path: storePath },
+        async () => {
+          entered.resolve();
+          await gate.promise;
+        },
+      );
+      await entered.promise;
+      return { gate, hold };
+    };
+
+    const staleHold = await holdOnce();
+    try {
+      const leader = applySessionEntryTargetOperation(
+        {
+          agentId: "main",
+          env: state.env,
+          storePath,
+          readSource: {
+            agentId: "main",
+            path: storePath,
+            databaseIdentity: physicalIdentity,
+            databaseBirthtime: realIdentity.birthtime,
+          },
+          target: { canonicalKey: keys[0]!, storeKeys: [keys[0]!] },
+        },
+        { kind: "fields", patch: { totalTokens: 701 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      const staleFollower = applySessionEntryTargetOperation(
+        {
+          agentId: "main",
+          env: state.env,
+          storePath,
+          readSource: {
+            agentId: "main",
+            path: storePath,
+            databaseIdentity: physicalIdentity,
+            databaseBirthtime: "999999999",
+          },
+          target: { canonicalKey: keys[1]!, storeKeys: [keys[1]!] },
+        },
+        { kind: "fields", patch: { totalTokens: 702 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      await waitForQueued(2);
+      staleHold.gate.resolve();
+      await staleHold.hold;
+      const [leaderRes, staleRes] = await Promise.allSettled([leader, staleFollower]);
+      expect(leaderRes.status).toBe("fulfilled");
+      expect(staleRes.status).toBe("rejected");
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keys[0]!, storePath, env: state.env })
+          ?.totalTokens,
+      ).toBe(701);
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keys[1]!, storePath, env: state.env })
+          ?.totalTokens,
+      ).toBe(10);
+      expect(delivery.commands).toEqual(["session.entry.patch.commit"]);
+    } finally {
+      staleHold.gate.resolve();
+    }
+
+    await applySessionEntryOperation(
+      { agentId: "main", sessionKey: keys[3]!, storePath, env: state.env },
+      { kind: "fields", patch: { totalTokens: 710 } },
+      { preserveActivity: true, skipMaintenance: true },
+    );
+    delivery.commands = [];
+    const noopHold = await holdOnce();
+    let allowFollower = true;
+    try {
+      const leaderWrite = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 720 } },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          onCommitted: () => {
+            allowFollower = false;
+          },
+        },
+      );
+      const guardedNoop = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[3]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 710 } },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          shouldCommit: () => allowFollower,
+        },
+      );
+      await waitForQueued(2);
+      noopHold.gate.resolve();
+      await noopHold.hold;
+      const [leaderEntry, noopEntry] = await Promise.all([leaderWrite, guardedNoop]);
+      expect(leaderEntry?.totalTokens).toBe(720);
+      expect(noopEntry).toBeNull();
+    } finally {
+      noopHold.gate.resolve();
+    }
+
+    enableTurnObjectCensus();
+    const countPatchEntries = () =>
+      readTurnObjectCensus()
+        .filter((row) => row.kind === "session_patch_entry")
+        .reduce((sum, row) => sum + row.created, 0);
+    const beforeCreated = countPatchEntries();
+    delivery.commands = [];
+    const censusHold = await holdOnce();
+    try {
+      const censusA = runWithTurnObjectCensus(
+        "embedded",
+        "chat",
+        {},
+        () =>
+          applySessionEntryOperation(
+            { agentId: "main", sessionKey: keys[4]!, storePath, env: state.env },
+            { kind: "fields", patch: { totalTokens: 801 } },
+            { preserveActivity: true, skipMaintenance: true },
+          ),
+        () => "ok",
+      );
+      const censusB = runWithTurnObjectCensus(
+        "embedded",
+        "chat",
+        {},
+        () =>
+          applySessionEntryOperation(
+            { agentId: "main", sessionKey: keys[5]!, storePath, env: state.env },
+            { kind: "fields", patch: { totalTokens: 802 } },
+            { preserveActivity: true, skipMaintenance: true },
+          ),
+        () => "ok",
+      );
+      await waitForQueued(2);
+      censusHold.gate.resolve();
+      await censusHold.hold;
+      await Promise.all([censusA, censusB]);
+      expect(delivery.commands).toEqual(["session.entry.patch.commitGroup"]);
+      expect(countPatchEntries() - beforeCreated).toBe(2);
+    } finally {
+      censusHold.gate.resolve();
     }
   });
 });

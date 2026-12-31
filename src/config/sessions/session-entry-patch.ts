@@ -165,6 +165,26 @@ export function decodeSessionEntryPatchDelta(
   return entry;
 }
 
+export function decodeAndRegisterSessionEntryPatchCandidate(
+  candidate: Pick<SessionEntryPatchCommitted, "entry" | "entryDelta">,
+  publication: SessionEntryReplacementPublication | undefined,
+  retainedEntry: SessionEntry | undefined,
+  selection: SessionEntryPatchSelection,
+  standaloneCensus: ReturnType<typeof registerSessionPatchEntry>,
+): ReturnType<typeof registerSessionPatchEntry> {
+  const decoded = decodeSessionEntryPatchDelta(candidate, publication, retainedEntry);
+  if (decoded) {
+    return registerSessionPatchEntry(decoded, standaloneCensus);
+  }
+  const key = normalizeStoreSessionKey(
+    selection.kind === "entry" ? selection.sessionKey : selection.target.canonicalKey,
+  );
+  return registerSessionPatchEntry(
+    publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+    standaloneCensus,
+  );
+}
+
 export async function patchSessionEntryInWorker(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
@@ -206,18 +226,11 @@ export async function patchSessionEntryInWorker(params: {
     releaseSource,
     candidateKind: "session-entry-patch",
     decodeCandidate(candidate) {
-      const decoded = decodeSessionEntryPatchDelta(candidate, candidate.publication, retainedEntry);
-      if (decoded) {
-        standaloneCensus = registerSessionPatchEntry(decoded, standaloneCensus);
-        return;
-      }
-      const key = normalizeStoreSessionKey(
-        params.selection.kind === "entry"
-          ? params.selection.sessionKey
-          : params.selection.target.canonicalKey,
-      );
-      standaloneCensus = registerSessionPatchEntry(
-        candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+      standaloneCensus = decodeAndRegisterSessionEntryPatchCandidate(
+        candidate,
+        candidate.publication,
+        retainedEntry,
+        params.selection,
         standaloneCensus,
       );
     },
