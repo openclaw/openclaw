@@ -8,6 +8,7 @@ import type {
   SessionEntryCurrentFacts,
 } from "../../../config/sessions/session-entry-current.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import {
   isTerminalSessionStatus,
   type InternalSessionEntry,
@@ -132,6 +133,9 @@ export async function persistSubagentSessionTiming(
     : undefined;
   const update = (sessionEntry: InternalSessionEntry) => {
     const settled = options?.settledQueuedCancellation;
+    if (isIndependentSessionOwnedByAnotherRun(sessionEntry, entry.runId)) {
+      return null;
+    }
     if (
       settled &&
       (entry.collect !== true ||

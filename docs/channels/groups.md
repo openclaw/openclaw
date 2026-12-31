@@ -424,7 +424,7 @@ This WhatsApp config allows only one sender, in two groups:
 
 ## Activation (owner-only)
 
-Owners can toggle activation in a group with a standalone `/activation mention` or `/activation always` message. Owner means the sender matches `commands.ownerAllowFrom`, not channel `allowFrom`. The stored mode overrides that group's `requireMention` on Google Chat, QQBot, Telegram, and WhatsApp.
+Owners can toggle activation in a group with a standalone `/activation mention` or `/activation always` message. Owner means the sender matches `commands.ownerAllowFrom`, not channel `allowFrom`. The stored mode overrides that group's `requireMention` on Google Chat, iMessage, QQBot, Telegram, and WhatsApp.
 
 ## Context fields
 

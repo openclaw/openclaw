@@ -9,11 +9,23 @@ import {
 } from "./event-stream.js";
 import { assistantStream } from "./stream.test-support.js";
 
+function textDelta(delta: string) {
+  return { type: "text_delta", contentIndex: 0, delta } as const;
+}
+
+async function onlyEvent(stream: AsyncIterable<AssistantMessageEvent>) {
+  const events = await collect(stream);
+  expect(events).toHaveLength(1);
+  const [event] = events;
+  assert.isDefined(event);
+  return event;
+}
+
 function fixture() {
   const { message, stream } = assistantStream([{ type: "text", text: "Hello world" }]);
-  const append = (delta: string) => {
-    const event = { type: "text_delta", contentIndex: 0, delta } as const;
-    stream.push(event);
+  const append = (delta: string, at?: number) => {
+    const event = textDelta(delta);
+    stream.push(event, at);
     return event;
   };
   return { message, stream, append };
@@ -27,7 +39,7 @@ describe("queued assistant text appends", () => {
     const { message } = fixture();
     const provider = duplicate.createAssistantMessageEventStream();
     expect(duplicate.getEventStreamCompletion).not.toBe(getEventStreamCompletion);
-    const event = { type: "text_delta" as const, contentIndex: 0, delta: "Hello world" };
+    const event = textDelta("Hello world");
     provider.push(event, 60);
     provider.push({ type: "done", reason: "stop", message }, 100);
     expect.soft(getEventStreamCompletion(provider)).toBe(provider.result());
@@ -42,28 +54,21 @@ describe("queued assistant text appends", () => {
   it.each([1, 1000])(
     "bounds passive ranges after leading whitespace across %i appends",
     async (count) => {
-      const { stream, message } = fixture();
-      const delta = (text: string) => ({
-        type: "text_delta" as const,
-        contentIndex: 0,
-        delta: text,
-      });
-      stream.push(delta("\n"), 10);
+      const { stream, message, append } = fixture();
+      append("\n", 10);
       for (let i = 0; i < count; i++) {
-        stream.push(delta(" "), 20);
+        append(" ", 20);
       }
-      stream.push(delta("Hello"), 60);
+      append("Hello", 60);
       for (let i = 0; i < count; i++) {
-        stream.push(delta("!"), 90);
+        append("!", 90);
       }
       const text = "\n" + " ".repeat(count) + "Hello" + "!".repeat(count);
       message.content = [{ type: "text", text }];
       stream.end(message);
       expect(await stream.result()).toBe(message);
-      const events = await collect(stream);
-      expect(events).toEqual([delta(text)]);
-      const [queued] = events;
-      assert.isDefined(queued);
+      const queued = await onlyEvent(stream);
+      expect(queued).toEqual({ type: "text_delta", contentIndex: 0, delta: text });
       const timing = getAssistantEventTimes(queued);
       expect(timing).toMatchObject({ first: 60, last: 90 });
       let ranges = 0;
@@ -84,18 +89,11 @@ describe("queued assistant text appends", () => {
         ["Hello", buffered],
         [" world", !buffered],
       ] as const) {
-        stream.push({
-          type: "text_delta",
-          contentIndex: 0,
-          delta,
-          ...(held ? { buffered: true } : {}),
-        });
+        stream.push({ ...textDelta(delta), ...(held ? { buffered: true } : {}) });
       }
       stream.end(message);
-      const events = await collect(stream);
-      expect(events).toEqual([{ type: "text_delta", contentIndex: 0, delta: "  \nHello world" }]);
-      const [queued] = events;
-      assert.isDefined(queued);
+      const queued = await onlyEvent(stream);
+      expect(queued).toEqual({ type: "text_delta", contentIndex: 0, delta: "  \nHello world" });
       expect(Boolean(Object.getOwnPropertyDescriptor(queued, "buffered")?.value)).toBe(buffered);
     },
   );
@@ -115,10 +113,8 @@ describe("queued assistant text appends", () => {
       stream.push(first, 20);
       stream.push(last, 90);
       stream.end(message);
-      const events = await collect(stream);
-      expect(events).toEqual([{ ...last, delta: mode === "empty last" ? "Hello" : "Hello world" }]);
-      const [queued] = events;
-      assert.isDefined(queued);
+      const queued = await onlyEvent(stream);
+      expect(queued).toEqual({ ...last, delta: mode === "empty last" ? "Hello" : "Hello world" });
       expect(getAssistantEventTimes(queued)).toMatchObject({ first: 20, last: 90 });
       expect(Object.getOwnPropertyDescriptor(queued, "buffered")?.value).toBe(
         mode === "buffered" ? true : undefined,
@@ -134,13 +130,8 @@ describe("queued assistant text appends", () => {
       const { stream: source, message } = fixture();
       const done = { type: "done" as const, reason: "stop" as const, message };
       source.push(done, 100);
-      const calls = ["read", "write"].map((name) => ({
-        type: "toolCall" as const,
-        name,
-        id: "call-" + name,
-        arguments: {},
-      }));
-      const copies = calls.map((toolCall, contentIndex) => {
+      const copies = ["read", "write"].map((name, contentIndex) => {
+        const toolCall = { type: "toolCall" as const, name, id: "call-" + name, arguments: {} };
         const event = { type: "toolcall_end" as const, toolCall, contentIndex, partial: message };
         copyAssistantEventTimes(done, event, true);
         return event;
@@ -154,17 +145,11 @@ describe("queued assistant text appends", () => {
         stream.end(message);
         expect(await collect(stream)).toEqual([event]);
       }
-      expect(copies.map((event) => getAssistantEventTimes(event)?.toolPreview?.id)).toEqual([
-        observed ? "call-read" : undefined,
-        "call-write",
+      expect(copies.map((event) => getAssistantEventTimes(event))).toMatchObject([
+        { first: 100, toolPreview: observed ? { id: "call-read" } : null },
+        { first: 100, toolPreview: { id: "call-write" } },
       ]);
-      if (!observed) {
-        const first = copies[0];
-        assert.isDefined(first);
-        expect(getAssistantEventTimes(first)?.toolPreview).toBeNull();
-      }
       expect(getAssistantEventTimes(done)?.toolPreview).toBeUndefined();
-      expect(copies.map((event) => getAssistantEventTimes(event)?.first)).toEqual([100, 100]);
     },
   );
 
@@ -221,18 +206,14 @@ describe("queued assistant text appends", () => {
 
   it("bounds an unknown replayed slice at the last contributing append", async () => {
     const { stream, append, message } = fixture();
-    const clock = vi.spyOn(Date, "now");
-    try {
-      clock.mockReturnValue(20);
+    {
+      using clock = vi.spyOn(Date, "now").mockReturnValue(20);
       append("prefix");
       clock.mockReturnValue(90);
       append("answer");
       stream.end(message);
-    } finally {
-      clock.mockRestore();
     }
-    const [queued] = await collect(stream);
-    assert.isDefined(queued);
+    const queued = await onlyEvent(stream);
     expect(queued).toMatchObject({ delta: "prefixanswer" });
     const replay = { type: "text_delta", delta: "answer" };
     copyAssistantEventTimes(queued, replay, true);

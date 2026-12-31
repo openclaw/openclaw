@@ -9,6 +9,7 @@ import {
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -354,6 +355,7 @@ function reserveOrJoinSessionControllerSource(
   ].filter((signal): signal is AbortSignal => Boolean(signal));
   const input: SessionControllerInput = {
     [inputCancellation]: cancellation,
+    diagnosticTrace: getActiveDiagnosticTraceContext(),
     abortSignal: signals.length > 1 ? AbortSignal.any(signals) : cancellation.signal,
     instance: Object.freeze({ id: randomUUID() }),
     sequence: ++mailbox.nextSequence,
