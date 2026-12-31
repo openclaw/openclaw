@@ -3576,6 +3576,7 @@ resolve_package_install_spec() {
 }
 
 install_openclaw() {
+    installer_warn_blank_npm_version "$OPENCLAW_VERSION"
     local package_name="openclaw"
     if [[ -z "${OPENCLAW_VERSION}" ]]; then
         OPENCLAW_VERSION="latest"
