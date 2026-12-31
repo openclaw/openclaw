@@ -803,6 +803,7 @@ export type DiagnosticEventPrivateData = Readonly<{
   toolContent?: DiagnosticToolCallContent;
   messageContent?: { userPrompt?: string; finalResponse?: string };
   harnessContent?: { userPrompt?: string; finalResponse?: string };
+  restartTraceparent?: string;
 }>;
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &

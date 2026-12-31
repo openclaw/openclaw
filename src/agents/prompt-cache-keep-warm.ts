@@ -98,7 +98,11 @@ import {
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  readOwedNotesSource,
+  restoreHeldIdleSummary,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   cancelSummaries,
   clearPromptCacheKeepWarmState,
@@ -140,6 +144,7 @@ import {
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "./sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "./sessions/context-token-pressure.js";
+import { findUnseenImageMessages } from "./sessions/image-omission.js";
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
@@ -358,7 +363,7 @@ async function readPlan(
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
-    (ahead || !(entry.chatType === "direct" && getMemoryProviderRuntime()));
+    (ahead || readOwedNotesSource(entry) === undefined);
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
   if (held) {
@@ -969,6 +974,7 @@ async function summarizeIdleSession(params: {
       historyDropped:
         manager.startsAfterOmittedHistory() &&
         !pathEntries.some((entry) => entry.type === "compaction"),
+      unseenImageMessages: findUnseenImageMessages(pathEntries, preparation.firstKeptEntryId),
     },
     // Pinned schemas preserve the cache prefix. Only the turn that uses this
     // checkpoint knows which tools are callable, including deferred tools.
@@ -1442,12 +1448,13 @@ async function processCandidate(
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
+    const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
     const idle: PromptCacheIdleCompaction = {
       source,
       ...preparation.prefix,
       route: model,
       ...summary,
-      notesDue: true,
+      notesDue: summarize && notesNeedOwner ? "return" : true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
@@ -1456,7 +1463,9 @@ async function processCandidate(
     };
     if (current === candidate) {
       preparation.hold(idle);
-      if (summarize && state.held.get(key, target) === idle) {
+      if (idle.notesDue === "return") {
+        await persistIdleSummary(idle);
+      } else if (summarize && state.held.get(key, target) === idle) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,

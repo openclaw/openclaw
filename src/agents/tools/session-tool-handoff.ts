@@ -69,6 +69,7 @@ export async function handoffSessionTool(
     retainWork?: (scope: HandoffScope) => () => void;
     sessionId?: string;
     runId?: string;
+    toolCallId?: string;
     operation?: ReplyOperation;
     requestOwners?: readonly ExecRequestOwner[];
     onYield?: SessionsYieldCallback;
@@ -250,7 +251,7 @@ export async function handoffSessionTool(
     if (params.terminal || valueDelivery) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
-          getAgentToolExecutionContext()?.toolCall.id,
+          params.toolCallId ?? getAgentToolExecutionContext()?.toolCall.id,
           handoffReceipt,
         ),
       });

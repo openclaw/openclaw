@@ -157,7 +157,7 @@ With `payload.skipIfScratchEmpty: true`, scratch containing only blank text, com
 Command payloads run a process on the Gateway host without a model turn, record stdout/stderr in history, and support `announce`, `webhook`, and `none` delivery.
 
 <Note>
-Command payloads run outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations). If your role requires a sandbox, you can save only a disabled draft; use an `agentTurn` job instead.
+Command payloads run outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, or delete them. An administrator can [take them over](/gateway/operator-scopes#automations). If your role requires a sandbox, you can save only a disabled draft; use an `agentTurn` job instead.
 
 When an agent-turn automation's exec needs approval, the run waits for a connected approval surface. **Always allow** grants later occurrences; see [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 </Note>

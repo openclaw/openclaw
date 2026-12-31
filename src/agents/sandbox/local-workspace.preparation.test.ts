@@ -65,6 +65,7 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
   ) => prepare(() => {}),
   reuseLocalWorkspaceProjection: () => fixture.reuse(),
   readSettledLocalWorkspaceProjection: () => fixture.settled(),
+  hasUnsavedLocalWorkspaceChanges: async () => false,
   withLocalWorkspaceProjection: async <T>(
     _owner: LocalWorkspaceOwner,
     run: (state: Projection) => Promise<T>,

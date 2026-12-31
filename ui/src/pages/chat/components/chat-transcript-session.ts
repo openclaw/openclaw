@@ -1,7 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import type { Virtualizer } from "@tanstack/virtual-core";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
 import type { ChatMessageEntryAnimations } from "./chat-message-entry.ts";
@@ -9,22 +7,12 @@ import type {
   TranscriptAnnouncement,
   TranscriptAnnouncementState,
 } from "./chat-transcript-announcement.ts";
-import { measureTranscriptRow, readConnectedTranscriptRows } from "./chat-transcript-geometry.ts";
 import type {
   ComposerActivityLayout,
   TranscriptLayoutOwner,
 } from "./chat-transcript-layout-owner.ts";
 import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.ts";
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
-import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
-
-export type ChatTranscriptPendingScrollOffset = {
-  offset: number;
-  observedMaxOffset?: number;
-  stableFrames: number;
-  zeroMaxFrames: number;
-  onSettled?: (position: ChatSessionScrollPosition) => void;
-};
 
 export type TranscriptCallbacks = {
   geometryEventTarget?: HTMLElement;
@@ -33,15 +21,13 @@ export type TranscriptCallbacks = {
   onViewportResize?: () => void;
   deferInitialReveal?: () => boolean | void;
   onReaderScroll?: (towardEnd?: boolean) => void;
+  onRequestStart?: () => void;
   onRequestEnd?: () => void;
   onNativeScroll?: (event: Event) => void;
   canFollowEnd?: () => boolean;
 };
 
 export const CHAT_TRANSCRIPT_ESTIMATED_ROW_PX = 120;
-export const CHAT_TRANSCRIPT_OVERSCAN = 1;
-export const CHAT_TRANSCRIPT_SCROLL_RESTORE_STABLE_FRAMES = 12;
-export const CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES = 60;
 
 export type TranscriptHeader = {
   content: JSX.Element;
@@ -87,99 +73,3 @@ export type ChatTranscriptSession = {
   handleFocusIn(event: FocusEvent): void;
   handleFocusOut(event: FocusEvent): void;
 };
-
-export type TranscriptRenderSnapshot<T> = {
-  rows: readonly TranscriptRow<T>[];
-  renderRow: (row: TranscriptRow<T>) => TranscriptContent;
-  announcement: TranscriptAnnouncement | null;
-  announce: boolean;
-  header: TranscriptHeader | null;
-  messageRows: ReadonlyMap<string, string>;
-  renderKeyRows: ReadonlyMap<string, string>;
-  entryKeys: ChatMessageEntryAnimations["projectedKeys"];
-  presented: PresentationValue;
-  applicationContext?: ApplicationContext;
-};
-
-export function createTranscriptPresentation(
-  scrollElement: () => HTMLDivElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  rowElements: () => Iterable<HTMLElement>,
-  beforeMeasure: () => void,
-  measureRow = measureTranscriptRow,
-) {
-  const redraw = {};
-  let pendingChange: (() => void) | undefined;
-  const flushChange = () => {
-    const commit = pendingChange;
-    if (commit) {
-      pendingChange = undefined;
-      cancelLayout(redraw);
-      commit();
-    }
-  };
-  let resizeOffsetSynced = false;
-  const readConnectedRows = (): (() => boolean) | null => {
-    const apply = readConnectedTranscriptRows(scrollElement(), virtualizer, rowElements());
-    return apply
-      ? () => {
-          beforeMeasure();
-          return apply();
-        }
-      : null;
-  };
-
-  const presentation = {
-    commitChange(commit: () => void, defer: boolean) {
-      pendingChange = commit;
-      if (defer) {
-        scheduleLayout(redraw, () => flushChange);
-      } else {
-        flushChange();
-      }
-    },
-    flushChange,
-    cancelChange() {
-      pendingChange = undefined;
-      cancelLayout(redraw);
-    },
-    measureElement(element: HTMLElement, entry: ResizeObserverEntry | undefined) {
-      if (entry && !resizeOffsetSynced) {
-        resizeOffsetSynced = true;
-        queueMicrotask(() => {
-          resizeOffsetSynced = false;
-        });
-        beforeMeasure();
-      } else if (!entry && !virtualizer.targetWindow?.ResizeObserver) {
-        beforeMeasure();
-      }
-      return measureRow(element, entry, virtualizer);
-    },
-    measureInitialRows(messages: TranscriptMessageElements) {
-      const applyRows = readConnectedRows();
-      const applyRail = messages.prepareInitialLayout();
-      return [applyRows?.() ?? false, applyRail] as const;
-    },
-    measureRows: () => readConnectedRows()?.() ?? false,
-    measureRowsWithoutScrollAdjustment() {
-      const adjustScroll = virtualizer.shouldAdjustScrollPositionOnItemSizeChange;
-      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
-      try {
-        return presentation.measureRows();
-      } finally {
-        virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjustScroll;
-      }
-    },
-    queueRowMeasure() {
-      const element = scrollElement();
-      scheduleLayout(presentation, () =>
-        element === scrollElement() ? (readConnectedRows() ?? undefined) : undefined,
-      );
-    },
-    disconnect() {
-      cancelLayout(presentation);
-      presentation.cancelChange();
-    },
-  };
-  return presentation;
-}

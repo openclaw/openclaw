@@ -90,9 +90,12 @@ struct ChatViewModelOutboxSettingsTests {
             let messageID = try #require(await MainActor.run {
                 vm.messages.first { vm.outboxState(for: $0.id)?.isFailed == true }?.id
             })
+            let claimRelease = DeleteGate()
+            await outbox.holdClaims(until: claimRelease)
             await MainActor.run { vm.retryOutboxMessage(messageID) }
             await waitForObservedState { vm.outboxState(for: messageID) == .queued }
             #expect(await store.loadCommands().first?.status == .queued)
+            await claimRelease.open()
         }
         await transport.state.waitForState { $0.sentMessages.count >= 1 }
         #expect(await transport.state.sentMessages == ["review before replay"])

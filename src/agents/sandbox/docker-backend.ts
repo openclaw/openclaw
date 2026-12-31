@@ -346,6 +346,7 @@ async function createContainerSandboxBackend(
         const bridge = createSandboxFsBridge({
           sandbox: { ...sandbox, backend: sandbox.backend ?? handle },
           containerOnlyMounts,
+          assertCurrent,
         });
         bindSandboxInputStager(
           bridge,
