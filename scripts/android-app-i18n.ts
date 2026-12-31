@@ -512,7 +512,7 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/GatewaySettingsScreen.kt",
-    new Set(["${endpoint.host}:${endpoint.port}"]),
+    new Set(["${endpoint.host}:${endpoint.port}", "gateway.example.test"]),
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/GatewayTrustDialog.kt",
