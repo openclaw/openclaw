@@ -13843,7 +13843,6 @@
 ["updates.history.errorOutput","Error output","Sortie d’erreur","2026-12-04T22:50:09.821Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Retour à une version antérieure","2026-12-07T10:18:17.096Z"]
 ["updates.history.facts.installedAs","Installed as","Type d’installation","2026-12-07T10:18:17.096Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} sur {branch}","2026-12-07T10:18:17.096Z"]
 ["updates.history.facts.typical","Typical update","Mise à jour habituelle","2026-12-07T10:18:17.096Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Passerelle hors ligne pendant environ {downtime}","2026-12-07T14:38:35.685Z"]
 ["updates.history.facts.typicalValue","About {total}","Environ {total}","2026-12-07T10:18:17.096Z"]
