@@ -83,7 +83,8 @@ it.each([
     for (let i = 0; i < retries; i++) {
       new PluginAdmittedWorkTimeoutError(ids, [instance], cause, 20_000).recordAutomaticRetry();
     }
-    const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
+    const handoff = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
+    expect(instance.replacementPending).toBe(retries < 2);
     const status = vi.fn();
     const observation = cleanup.drainRetainedWork(new Set([pluginRecord.id]), signal, status, {
       includeConsumers: true,
@@ -107,7 +108,7 @@ it.each([
       expect(instance.acceptingCalls).toBe(true);
       expect(instance.retentionSnapshot().references[0]!.referenceId).toBe(referenceId);
     }
-    releaseReservation();
+    handoff.release();
     release();
     if (outcome === "release") {
       await expect(observation).resolves.toBeUndefined();

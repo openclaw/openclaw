@@ -396,17 +396,20 @@ export async function reloadGatewayPlugins(
           recordWarning(warning);
         }
         await checkpoint();
+        let reserveAfterDrain: (() => void) | undefined;
         if (!overlap) {
           const capture = await withPluginCache(cache, () =>
             preparePlugins({ ...loadParams, stagedArtifacts }),
           );
           capture.retireGatewayRuntimeBindings();
           await checkpoint();
-          facts.releaseResourceHandoff = assertResourceHandoff(
+          const handoff = assertResourceHandoff(
             drainPluginIds,
             !params.pluginLifecycle,
             params.drainedPluginInstances,
           );
+          facts.releaseResourceHandoff = handoff.release;
+          reserveAfterDrain = handoff.reserveAfterDrain;
         }
         const configEffects = params.prepareConfigEffects({
           pluginIds: changedPluginIds,
@@ -424,6 +427,7 @@ export async function reloadGatewayPlugins(
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
+          reserveAfterDrain?.();
           await checkpoint();
           decisionReplacement = prepareDecisionProviderReload(previousRegistry, changedPluginIds);
           channels.pause();

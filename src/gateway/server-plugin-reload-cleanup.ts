@@ -600,22 +600,35 @@ export function createPluginReloadCleanup({
           );
         }
       }
-      if (automatic && drainedPluginInstances && !waitForDrain) {
-        const retrying = instances.filter(
+      const waitForTurns =
+        automatic &&
+        !waitForDrain &&
+        instances.some(
           (instance) =>
-            drainedPluginInstances.has(instance) && pluginHandsOverTurns(instance.owner?.record),
+            drainedPluginInstances?.has(instance) &&
+            pluginHandsOverTurns(instance.owner?.record) &&
+            (retryTimeouts.get(instance) ?? 0) >= 2,
         );
-        if (retrying.some((instance) => (retryTimeouts.get(instance) ?? 0) >= 2)) {
-          admittedWorkTimeoutMs = resolveTimeoutMs("gateway.plugin-retry-drain", 45_000);
-          log.info(
-            `Plugin update still waiting for running work; new turns wait up to ${admittedWorkTimeoutMs / 1_000}s for it to finish.`,
-          );
+      const release = () => releases.splice(0).forEach((stop) => stop());
+      const reserve = () => {
+        try {
+          for (const instance of previousInstances(pluginIds)) {
+            releases.push(instance.reserveReplacement(replacementOperation));
+          }
+        } catch (error) {
+          release();
+          throw error;
         }
+      };
+      if (waitForTurns) {
+        admittedWorkTimeoutMs = resolveTimeoutMs("gateway.plugin-retry-drain", 45_000);
+        log.info(
+          `Plugin update still waiting for running work; new turns wait up to ${admittedWorkTimeoutMs / 1_000}s for it to finish.`,
+        );
+      } else {
+        reserve();
       }
-      for (const instance of previousInstances(pluginIds)) {
-        releases.push(instance.reserveReplacement(replacementOperation));
-      }
-      return () => releases.forEach((release) => release());
+      return { release, reserveAfterDrain: waitForTurns ? reserve : undefined };
     },
     drainInstances,
     drainMemory: async (drain: () => Promise<{ errors: readonly unknown[] }>) => {
