@@ -2,6 +2,7 @@ import type {
   createTerminalDefaultColorQueryResponder,
   GhosttyTerminalController,
 } from "@openclaw/libterminal/browser";
+import type { NativeTerminalToolbar } from "../../app/native-terminal-toolbar.ts";
 import { parseCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
@@ -50,6 +51,7 @@ export type TerminalInputs = {
   tabsInHeader: boolean;
   page: boolean;
   routeTarget: TerminalRouteTarget;
+  toolbar: NativeTerminalToolbar | undefined;
 };
 
 export type TerminalOperation = {

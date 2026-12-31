@@ -90,37 +90,46 @@ internal fun ControlUiScreenFrame(
   modifier: Modifier = Modifier,
   headerActions: @Composable () -> Unit = {},
   compact: Boolean = false,
+  headerVisible: Boolean = true,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  ClawScaffold(
-    contentPadding = PaddingValues(start = ClawTheme.spacing.lg, top = if (compact) 4.dp else 14.dp, end = ClawTheme.spacing.lg, bottom = if (compact) 4.dp else 6.dp),
-  ) {
+  val contentPadding =
+    if (headerVisible) {
+      PaddingValues(start = ClawTheme.spacing.lg, top = if (compact) 4.dp else 14.dp, end = ClawTheme.spacing.lg, bottom = if (compact) 4.dp else 6.dp)
+    } else {
+      PaddingValues(0.dp)
+    }
+  ClawScaffold(contentPadding = contentPadding) {
     val touchTarget = ClawTheme.spacing.touchTarget
     // Keep the content at one composition site when the header moves beside it.
     Layout(
       modifier = Modifier.fillMaxSize().then(modifier),
       content = {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-          ClawPlainIconButton(
-            icon = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = nativeString("Back"),
-            onClick = onBack,
-          )
-          if (!compact) {
-            Text(
-              text = title,
-              style = ClawTheme.type.title,
-              color = ClawTheme.colors.text,
-              modifier = Modifier.weight(1f),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            headerActions()
-            Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
+        Box {
+          if (headerVisible) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+              ClawPlainIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = nativeString("Back"),
+                onClick = onBack,
+              )
+              if (!compact) {
+                Text(
+                  text = title,
+                  style = ClawTheme.type.title,
+                  color = ClawTheme.colors.text,
+                  modifier = Modifier.weight(1f),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                headerActions()
+                Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
+              }
+            }
           }
         }
         Box(content = content)
@@ -128,8 +137,18 @@ internal fun ControlUiScreenFrame(
     ) { measurables, constraints ->
       val width = constraints.maxWidth
       val height = constraints.maxHeight
-      val gap = (if (compact) 8.dp else 10.dp).roundToPx()
-      val headerWidth = if (compact) touchTarget.roundToPx().coerceAtMost(width) else width
+      val gap =
+        when {
+          !headerVisible -> 0
+          compact -> 8.dp.roundToPx()
+          else -> 10.dp.roundToPx()
+        }
+      val headerWidth =
+        when {
+          !headerVisible -> 0
+          compact -> touchTarget.roundToPx().coerceAtMost(width)
+          else -> width
+        }
       val header = measurables[0].measure(Constraints(minWidth = headerWidth, maxWidth = headerWidth, maxHeight = height))
       val contentWidth = if (compact) (width - header.width - gap).coerceAtLeast(0) else width
       val contentHeight = if (compact) height else (height - header.height - gap).coerceAtLeast(0)
@@ -170,6 +189,7 @@ internal fun ControlUiWebView(
   onUnhandledBack: (() -> Unit)? = null,
   onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
+  terminalToolbar: TerminalToolbarBridge? = null,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
@@ -239,6 +259,7 @@ internal fun ControlUiWebView(
               }
             },
             onRendererGone = { rendererGeneration += 1 },
+            terminalToolbar = terminalToolbar,
           )
         webView.webViewClient = client
         if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
@@ -402,6 +423,7 @@ private class ControlUiWebViewClient(
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,
   private val onRendererGone: () -> Unit,
+  private val terminalToolbar: TerminalToolbarBridge? = null,
 ) : WebViewClient() {
   private var released = false
   private var navigationRetired = false
@@ -475,6 +497,11 @@ private class ControlUiWebViewClient(
             }
             download(message.arrayBuffer)
           }
+        }
+        terminalToolbar?.install(view, origin) { source, sourceOrigin, isMainFrame ->
+          source === view && isMainFrame && isActiveDocument(view) &&
+            controlUiPath(view.url.orEmpty()) == "$root/focus/terminal" &&
+            sameControlUiOrigin(sourceOrigin, page.baseUrl)
         }
         authInstalled = true
         val payload = controlUiStartupAuth(page)
@@ -575,6 +602,7 @@ private class ControlUiWebViewClient(
     if (authInstalled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       WebViewCompat.removeWebMessageListener(view, NATIVE_GATEWAY_AUTH_BRIDGE)
       WebViewCompat.removeWebMessageListener(view, DOWNLOAD_BRIDGE)
+      terminalToolbar?.retire(view)
     }
     authInstalled = false
   }
