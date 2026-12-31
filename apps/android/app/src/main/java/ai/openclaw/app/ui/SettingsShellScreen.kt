@@ -55,6 +55,7 @@ internal fun SettingsShellScreen(
   val gateways by viewModel.pairedGateways.collectAsState()
   val themeMode by viewModel.appearanceThemeMode.collectAsState()
   val gatewayName = settingsGatewayName(viewModel)
+  val gatewayState = gatewaySummary(connection)
 
   SettingsRefreshOnConnect(connection.isConnected) {
     viewModel.refreshNodesDevices()
@@ -98,10 +99,10 @@ internal fun SettingsShellScreen(
           R.drawable.ic_symbol_dns,
           value =
             when {
-              connection.isConnected -> gatewayName
-              gateways.isEmpty() -> nativeString("Add Gateway")
-              connection.statusText.contains("connecting", ignoreCase = true) -> nativeString("Reconnecting")
-              else -> nativeString("Offline")
+              connection.isConnected && gatewayState == nativeString("Online and ready") -> gatewayName
+              !connection.isConnected && gateways.isEmpty() -> nativeString("Add Gateway")
+              !connection.isConnected && connection.statusText.contains("connecting", ignoreCase = true) -> nativeString("Reconnecting")
+              else -> gatewayState
             },
         )
         Page(
