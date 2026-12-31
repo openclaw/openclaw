@@ -168,10 +168,6 @@ export function truncateErrorDetail(detail: string, limit = 220): string {
   return detail.length <= limit ? detail : `${truncateUtf16Safe(detail, limit - 1)}…`;
 }
 
-function redactProviderErrorBody(body: string): string {
-  return truncateErrorDetail(redactSensitiveText(body), ERROR_BODY_METADATA_LIMIT);
-}
-
 export async function readResponseTextLimited(
   response: Response,
   limitBytes = 16 * 1024,
@@ -230,7 +226,8 @@ function resolveProviderErrorPayloadMetadata(
     trimToUndefined(root?.error) ??
     trimToUndefined(root?.detail);
   const type = trimToUndefined(subject.type);
-  const code = trimToUndefined(subject.code) ?? trimToUndefined(subject.status) ?? oauthCode;
+  const rawCode = subject.code;
+  const code = trimToUndefined(rawCode) ?? trimToUndefined(subject.status) ?? oauthCode;
   const metadata = [type ? `type=${type}` : undefined, code ? `code=${code}` : undefined]
     .filter((value): value is string => Boolean(value))
     .join(", ");
@@ -244,7 +241,7 @@ function resolveProviderErrorPayloadMetadata(
     code,
     type,
     rejection: message
-      ? { message, numericCode: typeof subject.code === "number" ? subject.code : undefined }
+      ? { message, numericCode: typeof rawCode === "number" ? rawCode : undefined }
       : undefined,
   };
 }
@@ -318,12 +315,14 @@ async function extractProviderErrorInfo(
         sourceTruncated: prefix?.truncated,
       })
     : rawBody;
-  const body = redactProviderErrorBody(safeBody);
+  const redactedBody = redactSensitiveText(safeBody);
+  const body = truncateErrorDetail(redactedBody, ERROR_BODY_METADATA_LIMIT);
+  const keepRejection = !prefix?.truncated && (response.status === 400 || response.status === 404);
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
     return {
       rejection:
-        metadata.rejection && (response.status === 400 || response.status === 404)
+        metadata.rejection && keepRejection
           ? { ...metadata.rejection, message: redactSensitiveText(metadata.rejection.message) }
           : undefined,
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
@@ -335,6 +334,7 @@ async function extractProviderErrorInfo(
     };
   } catch {
     return {
+      rejection: keepRejection ? { message: redactedBody } : undefined,
       detail: body,
       body,
       requestId,

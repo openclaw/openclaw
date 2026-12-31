@@ -173,9 +173,14 @@ describe("openrouter image generation provider", () => {
     { edit: true, payload: { proxy, error: { message: missing, type: "invalid_request_error" } } },
     { edit: false, payload: { detail: missing } },
     { edit: true, payload: { detail: missing, proxy } },
+    { edit: false, payload: missing },
+    { edit: true, payload: missing },
   ])("recovers a preview-only custom default (case %#, edit=$edit)", async ({ edit, payload }) => {
     postJsonRequestMock.mockResolvedValueOnce({
-      response: Response.json(payload, { status: 404 }),
+      response:
+        typeof payload === "string"
+          ? new Response(payload, { status: 404 })
+          : Response.json(payload, { status: 404 }),
       release: vi.fn(async () => {}),
     });
     respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
@@ -199,9 +204,15 @@ describe("openrouter image generation provider", () => {
     { proxy, detail: missing, code: "permission_denied" },
     { proxy, detail: "The model 'other' does not exist." },
     { proxy, detail: "Route not found", metadata: missing },
+    "Route not found",
+    "The model 'other' does not exist.",
+    `${missing} Access denied.`,
   ])("does not retry an unrelated rejection or denial (case %#)", async (payload) => {
     postJsonRequestMock.mockResolvedValueOnce({
-      response: Response.json(payload, { status: 404 }),
+      response:
+        typeof payload === "string"
+          ? new Response(payload, { status: 404 })
+          : Response.json(payload, { status: 404 }),
       release: vi.fn(async () => {}),
     });
     await expect(imageRuntime()({ cfg: customConfig() })).rejects.toThrow("404");

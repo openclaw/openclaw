@@ -206,6 +206,41 @@ it("preserves the request timeout that interrupts an error body", async () => {
   await expect(assertProviderOk(response, label)).rejects.toBe(timeout);
 });
 
+it("reads the provider code once when formatting a getter-backed payload", () => {
+  const code = vi
+    .fn()
+    .mockReturnValueOnce("404")
+    .mockImplementation(() => {
+      throw new Error("code read twice");
+    });
+  expect(
+    formatPayload({
+      message: "Missing model",
+      get code() {
+        return code();
+      },
+    }),
+  ).toBe("Missing model [code=404]");
+  expect(code).toHaveBeenCalledOnce();
+});
+
+it("keeps only complete redacted plain-text rejections", async () => {
+  const token = "synthetic-private-request-token";
+  const error = await createError(
+    new Response(`Rejected ${token}`, { status: 404 }),
+    "Image request failed",
+    { requestHeaders: { "X-Proxy-Auth": token } },
+  );
+  expect(readProviderHttpRejection(error)?.message).toBe("Rejected ***");
+  const message = "The model 'stable' does not exist.";
+  const clipped = await createError(
+    new Response(`${message} Access denied.`, { status: 404 }),
+    "Image request failed",
+    { maxBodyBytes: message.length },
+  );
+  expect(readProviderHttpRejection(clipped)).toBeUndefined();
+});
+
 it("keeps the decoded rejection redacted and out of serialized diagnostics", async () => {
   const credential = "synthetic-private-request-token";
   const response = Response.json(
