@@ -181,7 +181,7 @@ it.each([
         }),
     });
     await delivering.promise;
-    if (!active) {
+    if (!active && !native) {
       startNextTurn();
     }
     await new Promise<void>((resolve) => {
@@ -191,7 +191,11 @@ it.each([
       await persisted.promise;
     }
     releaseDelivery.resolve();
-    await Promise.all([stop, next]);
+    await stop;
+    if (native) {
+      startNextTurn();
+    }
+    await next;
     const entries = await readVisibleSessionTranscriptMessageEntries(target);
     expect(
       entries.map(({ message }) => String(Reflect.get(message, "idempotencyKey")).split(":")[0]),
