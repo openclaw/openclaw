@@ -30,3 +30,17 @@ export function formatDurationHuman(ms?: number | null, fallback = t("common.na"
   }
   return resolveSingleUnitDurationParts(ms).map(formatUnit).join(" ");
 }
+
+export function recoveryPeriod(ms: number) {
+  for (const [unit, scale] of [
+    ["day", 86400000],
+    ["hour", 3600000],
+    ["minute", 60000],
+    ["second", 1000],
+  ] as const) {
+    if (ms % scale === 0) {
+      return formatUnit({ value: ms / scale, unit, unitDisplay: "long" });
+    }
+  }
+  return formatUnit({ value: ms, unit: "millisecond", unitDisplay: "long" });
+}

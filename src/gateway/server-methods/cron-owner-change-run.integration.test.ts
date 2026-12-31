@@ -14,6 +14,7 @@ import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
+import type { CronStoredJob } from "../../cron/types.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -42,19 +43,16 @@ const command = { kind: "command", argv: ["true"] };
 const condition = { script: "await probe({}); return { fire: false };" };
 
 async function withOwners(
-  definition: object,
   run: (fixture: {
     nextOwner: string;
     endNextSignIn: () => void;
     probe: ReturnType<typeof vi.fn>;
     runCommand: ReturnType<typeof vi.fn>;
-    disableAndTransfer: () => Promise<void>;
-    update: (person: "first" | "next", patch: object) => Promise<unknown>;
-    runNow: (person: "first" | "next") => Promise<string | undefined>;
-    readJob: () => ReturnType<CronService["readJob"]>;
-    rewrite: (
-      edit: (job: Awaited<ReturnType<typeof loadCronJobsStore>>["jobs"][number]) => void,
-    ) => Promise<void>;
+    add: (definition: object) => Promise<string>;
+    update: (person: "first" | "next", id: string, patch: object) => Promise<unknown>;
+    runNow: (person: "first" | "next", id: string) => Promise<string | undefined>;
+    readJob: (id: string) => ReturnType<CronService["readJob"]>;
+    rewrite: (id: string, edit: (job: CronStoredJob) => void) => Promise<void>;
   }) => Promise<void>,
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
@@ -83,7 +81,7 @@ async function withOwners(
     bindLegacyPluginSdkResourceHost(resolveGatewayContext, resourceHost);
     const connect = (email: string) =>
       ({
-        connId: email,
+        connId: `${email}:${stateDir}`,
         connect: gatewayConnect(["operator.admin"]),
         authenticatedUserId: email,
         authenticatedUserProfile: gatewayProfile(ensureProfileForEmail(email).id),
@@ -161,40 +159,36 @@ async function withOwners(
     };
     const profiles = await prepareUserProfileCatalog();
     try {
-      const nextOwner = people.next.authenticatedUserProfile.profileId;
-      const { id } = await rpc<{ id: string }>("first", "cron.add", {
-        name: "Owner change",
-        agentId: "main",
-        enabled: true,
-        schedule: { kind: "every", everyMs: 3_600_000 },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        delivery: { mode: "none" },
-        ...definition,
-      });
-      const update = (person: "first" | "next", patch: object) =>
-        rpc(person, "cron.update", { id, patch });
       await run({
-        nextOwner,
+        nextOwner: people.next.authenticatedUserProfile.profileId,
         endNextSignIn: () => {
           trustedProxy.allowUsers = [emails.first];
         },
         probe,
         runCommand,
-        update,
-        disableAndTransfer: async () => {
-          await update("first", { enabled: false });
-          await update("first", { ownerProfileId: nextOwner });
-        },
-        runNow: async (person) => {
+        add: async (definition) =>
+          (
+            await rpc<{ id: string }>("first", "cron.add", {
+              name: "Owner change",
+              agentId: "main",
+              enabled: true,
+              schedule: { kind: "every", everyMs: 3_600_000 },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              delivery: { mode: "none" },
+              ...definition,
+            })
+          ).id,
+        update: (person, id, patch) => rpc(person, "cron.update", { id, patch }),
+        runNow: async (person, id) => {
           await expect(
             rpc(person, "cron.run", { id, mode: "force", waitTimeoutMs: 10_000 }),
           ).resolves.toMatchObject({ ok: true, enqueued: true });
           const state = (await cron.readJob(id))?.state;
           return state?.lastError ?? state?.lastRunStatus;
         },
-        readJob: () => cron.readJob(id),
-        rewrite: async (edit) => {
+        readJob: (id) => cron.readJob(id),
+        rewrite: async (id, edit) => {
           cron.stop();
           const store = await loadCronJobsStore(storePath);
           edit(
@@ -217,9 +211,15 @@ async function withOwners(
 }
 
 const ownerAdvice =
-  "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
+  "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on, or an administrator can take it over there.";
 const administratorAdvice =
-  "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed.";
+  "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on. They can take it over on the Automations page first.";
+
+const waitingFor = (owner: string) => (job: CronStoredJob) => {
+  job.enabled = false;
+  job.ownerProfileId = owner;
+  job.ownerTransferPending = true;
+};
 
 it.each([
   { name: "a script", definition: { payload: script }, advice: ownerAdvice },
@@ -229,23 +229,24 @@ it.each([
     advice: administratorAdvice,
   },
 ])("$name waits for the new owner before a manual run", async ({ definition, advice }) => {
-  await withOwners(definition, async (job) => {
-    await job.disableAndTransfer();
-    expect(await job.readJob()).toMatchObject({ ownerProfileId: job.nextOwner, enabled: false });
+  await withOwners(async ({ add, update, rewrite, runNow, readJob, nextOwner, probe }) => {
+    const id = await add(definition);
+    await rewrite(id, waitingFor(nextOwner));
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled: false });
 
     for (const person of ["first", "next"] as const) {
-      const outcome = await job.runNow(person);
-      expect(job.probe).not.toHaveBeenCalled();
+      const outcome = await runNow(person, id);
+      expect(probe).not.toHaveBeenCalled();
       expect(outcome).toBe(advice);
     }
 
-    await job.update("next", { enabled: true });
-    await job.runNow("first");
-    expect(job.probe.mock.calls).toEqual([[job.nextOwner]]);
+    await update("next", id, { enabled: true });
+    await runNow("first", id);
+    expect(probe.mock.calls).toEqual([[nextOwner]]);
 
-    await job.update("next", { enabled: false });
-    await job.runNow("next");
-    expect(job.probe).toHaveBeenCalledTimes(2);
+    await update("next", id, { enabled: false });
+    await runNow("next", id);
+    expect(probe).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -253,65 +254,183 @@ it.each([
   { name: "exit", schedule: { kind: "on-exit", command: "true" } },
   { name: "output", schedule: { kind: "stream", command: ["true"] } },
 ])("a script started by a command's $name asks for an administrator", async ({ schedule }) => {
-  await withOwners({ payload: script, schedule }, async (job) => {
-    await job.disableAndTransfer();
-    expect(await job.runNow("first")).toBe(administratorAdvice);
-    expect(job.probe).not.toHaveBeenCalled();
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script, schedule });
+    await rewrite(id, waitingFor(nextOwner));
+    expect(await runNow("first", id)).toBe(administratorAdvice);
+    expect(probe).not.toHaveBeenCalled();
   });
 });
 
 it("a removed new owner is named before asking anyone to accept", async () => {
-  await withOwners({ payload: script }, async (job) => {
-    await job.disableAndTransfer();
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script });
+    await rewrite(id, waitingFor(nextOwner));
     runOpenClawStateWriteTransaction(({ db }) => {
-      db.prepare("DELETE FROM user_profiles WHERE id = ?").run(job.nextOwner);
-      publishUserProfilesChange(db, job.nextOwner);
+      db.prepare("DELETE FROM user_profiles WHERE id = ?").run(nextOwner);
+      publishUserProfilesChange(db, nextOwner);
     });
-    expect(await job.runNow("first")).toBe(
+    expect(await runNow("first", id)).toBe(
       operatorRefusalText("automation-owner-removed", "run this automation"),
     );
-    expect(job.probe).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
   });
 });
 
 it("a new owner whose sign-in ended is named before asking them to accept", async () => {
-  await withOwners({ payload: script }, async (job) => {
-    await job.disableAndTransfer();
-    job.endNextSignIn();
-    expect(await job.runNow("first")).toBe(
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, endNextSignIn, probe }) => {
+    const id = await add({ payload: script });
+    await rewrite(id, waitingFor(nextOwner));
+    endNextSignIn();
+    expect(await runNow("first", id)).toBe(
       operatorRefusalText("requester-access-ended", "run this automation"),
     );
-    expect(job.probe).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
   });
 });
 
 it("an administrator can take a waiting command back and turn it on", async () => {
-  await withOwners({ payload: command, trigger: condition }, async (job) => {
-    const firstOwner = (await job.readJob())?.ownerProfileId;
-    await job.disableAndTransfer();
-    await job.update("first", { ownerProfileId: firstOwner });
-    await job.update("first", { enabled: true });
-    await job.runNow("first");
-    expect(job.probe.mock.calls).toEqual([[firstOwner]]);
+  await withOwners(async ({ add, update, rewrite, runNow, readJob, nextOwner, probe }) => {
+    const id = await add({ payload: command, trigger: condition });
+    const firstOwner = (await readJob(id))?.ownerProfileId;
+    await rewrite(id, waitingFor(nextOwner));
+    await update("first", id, { ownerProfileId: firstOwner });
+    await update("first", id, { enabled: true });
+    await runNow("first", id);
+    expect(probe.mock.calls).toEqual([[firstOwner]]);
   });
 });
 
 it("a script that is on keeps running after an earlier owner change", async () => {
-  await withOwners({ payload: script }, async (job) => {
-    await job.rewrite((saved) => {
-      saved.ownerProfileId = job.nextOwner;
-      saved.ownerTransferPending = true;
-      delete saved.accessSource;
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script });
+    await rewrite(id, (job) => {
+      job.ownerProfileId = nextOwner;
+      job.ownerTransferPending = true;
+      delete job.accessSource;
     });
-    expect(await job.runNow("next")).toBe("ok");
-    expect(job.probe).toHaveBeenCalledOnce();
+    expect(await runNow("next", id)).toBe("ok");
+    expect(probe).toHaveBeenCalledOnce();
   });
 });
 
 it("a plain command keeps its manual run after an owner change", async () => {
-  await withOwners({ payload: command }, async (job) => {
-    await job.disableAndTransfer();
-    expect(await job.runNow("first")).toBe("ok");
-    expect(job.runCommand).toHaveBeenCalledOnce();
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, runCommand }) => {
+    const id = await add({ payload: command });
+    await rewrite(id, waitingFor(nextOwner));
+    expect(await runNow("first", id)).toBe("ok");
+    expect(runCommand).toHaveBeenCalledOnce();
   });
 });
+
+const hostCommands = [
+  { name: "a command", definition: { payload: command } },
+  { name: "a command with a condition", definition: { payload: command, trigger: condition } },
+  {
+    name: "a watched command",
+    definition: { payload: script, schedule: { kind: "on-exit", command: "true" } },
+  },
+  {
+    name: "a stream",
+    definition: { payload: script, schedule: { kind: "stream", command: ["true"] } },
+  },
+];
+
+it.each(
+  hostCommands.flatMap((entry) => [
+    { ...entry, enabled: true },
+    { ...entry, enabled: false },
+  ]),
+)("an administrator takes over $name (on: $enabled) and turns it on", async (entry) => {
+  await withOwners(async ({ add, update, readJob, nextOwner }) => {
+    const id = await add(entry.definition);
+    if (!entry.enabled) {
+      await update("first", id, { enabled: false });
+    }
+    await update("next", id, { ownerProfileId: nextOwner });
+    const taken = await readJob(id);
+    expect(taken).toMatchObject({ ownerProfileId: nextOwner, enabled: false });
+    expect(taken?.ownerTransferPending).toBeUndefined();
+    await update("next", id, { enabled: true });
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled: true });
+  });
+});
+
+it.each([true, false])("a script taken over keeps its setting (on: %s)", async (enabled) => {
+  await withOwners(async ({ add, update, readJob, runNow, nextOwner, probe }) => {
+    const id = await add({ payload: script, enabled });
+    await update("next", id, { ownerProfileId: nextOwner });
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled });
+    await runNow("next", id);
+    expect(probe.mock.calls).toEqual([[nextOwner]]);
+  });
+});
+
+it.each([
+  { failure: operatorRefusalText("requester-access-ended", "run this automation"), kept: false },
+  {
+    failure: operatorRefusalText("automation-owner-unrecorded", "run this automation"),
+    kept: false,
+  },
+  {
+    failure:
+      "This automation has no owner. An administrator can take it over on the Automations page, then turn it on.",
+    kept: false,
+  },
+  { failure: "This automation did not run. Its conversation is unavailable.", kept: true },
+  { failure: "Another worker must take it over.", kept: true },
+  { failure: operatorRefusalText("channel-unverified", "run this automation"), kept: true },
+])("a takeover keeps the last failure only if it still applies: $failure", async (entry) => {
+  await withOwners(async ({ add, update, rewrite, readJob, nextOwner }) => {
+    const id = await add({ payload: script });
+    await rewrite(id, (job) => {
+      job.state.lastError = entry.failure;
+    });
+    await update("next", id, { ownerProfileId: nextOwner });
+    expect((await readJob(id))?.state.lastError).toBe(entry.kept ? entry.failure : undefined);
+  });
+});
+
+it.each([true, false])(
+  "nobody can hand an automation to someone else (on: %s)",
+  async (enabled) => {
+    await withOwners(async ({ add, update, readJob, nextOwner }) => {
+      const id = await add({ payload: script, enabled });
+      const before = await readJob(id);
+      await expect(update("first", id, { ownerProfileId: nextOwner })).rejects.toThrow(
+        "Automations can't be handed over any more. An administrator can take this one over on the Automations page.",
+      );
+      expect(await readJob(id)).toEqual(before);
+    });
+  },
+);
+
+it("a takeover keeps the lifetime of a one-time automation", async () => {
+  await withOwners(async ({ add, update, readJob, nextOwner }) => {
+    const id = await add({
+      payload: script,
+      schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+      lifetime: "lasting",
+    });
+    await update("next", id, { ownerProfileId: nextOwner });
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, lifetime: "lasting" });
+  });
+});
+
+it.each([false, true])(
+  "an administrator who changes the task becomes its owner (saved owner in the request: %s)",
+  async (sent) => {
+    await withOwners(async ({ add, update, readJob, runNow, nextOwner, probe }) => {
+      const id = await add({ payload: script });
+      const ownerProfileId = (await readJob(id))?.ownerProfileId;
+      expect(ownerProfileId).not.toBe(nextOwner);
+      await update("next", id, {
+        payload: { ...script, script: "await probe({}); const edited = {}; return edited;" },
+        ...(sent ? { ownerProfileId } : {}),
+      });
+      expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled: true });
+      expect(await runNow("next", id)).toBe("ok");
+      expect(probe.mock.calls).toEqual([[nextOwner]]);
+    });
+  },
+);

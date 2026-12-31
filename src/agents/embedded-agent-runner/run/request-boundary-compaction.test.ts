@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 import {
   createBoundaryAwareStreamFnForModel,
@@ -14,8 +15,16 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
+import { toDatabaseOptions } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { resolveSqliteTranscriptScope } from "../../../config/sessions/session-accessor.sqlite-scope.js";
+import {
+  capturePreparedTranscriptModelPromptProjection,
+  rewritePreparedTranscriptMessageAtAnchor,
+} from "../../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
@@ -28,12 +37,14 @@ import {
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { commitBackgroundResultToSession } from "../../../sessions/background-session-result.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { sessionChanges, type SessionRowChange } from "../../../sessions/session-row-changes.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   registerProviderPlugin,
@@ -55,8 +66,10 @@ import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
+import { persistIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
   clearPromptCacheKeepWarmState,
+  notePromptCacheKeepWarmChange,
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
@@ -3689,6 +3702,63 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
+  it.each(["saves", "removes"] as const)(
+    "%s the row of a held summary when a transcript write is still open",
+    async (action) => {
+      const f = await idleSession();
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.row = f.scope;
+      await persistIdleSummary(held);
+      const { generation } = held.source;
+      const entryId = await f.manager.appendMessageAsync({
+        role: "user",
+        content: "and silver?",
+        timestamp: 11,
+      });
+      const anchor = expectDefined(
+        await readActiveTranscriptEntryAnchorAsync({ ...f.scope, entryId: entryId! }),
+        "message anchor",
+      );
+      const changes: SessionRowChange[] = [];
+      const unsubscribe = sessionChanges.subscribeFacts((change) => {
+        changes.push(change);
+      });
+      try {
+        await capturePreparedTranscriptModelPromptProjection(
+          anchor,
+          "[media attached: notes.txt]\n\nand silver?",
+          () => {},
+        );
+      } finally {
+        unsubscribe();
+      }
+      await runOpenClawAgentWriteAdmission(
+        toDatabaseOptions(resolveSqliteTranscriptScope(anchor)),
+        async () => {
+          if (action === "removes") {
+            promptCacheKeepWarmState.held.discard(idleKey, held);
+          } else {
+            changes.forEach((change) => notePromptCacheKeepWarmChange(change, Date.now()));
+            expect(held.source.generation).not.toBe(generation);
+          }
+          await import("../../prompt-cache-idle-summary-store.js");
+          await nextTurn();
+          await nextTurn();
+        },
+        false,
+        undefined,
+        undefined,
+        undefined,
+        "transcript-only",
+      );
+      await vi.waitFor(() =>
+        expect(loadSessionEntry(f.scope)?.idleSummary?.source.generation).toBe(
+          action === "saves" ? held.source.generation : undefined,
+        ),
+      );
+    },
+  );
+
   it("asks a plugin once when it cancels the compaction that applies a held summary", async () => {
     const before = vi.fn().mockReturnValueOnce({ cancel: true });
     const f = await idleSession({
@@ -3739,6 +3809,22 @@ describe("idle summary held by keep-warm", () => {
     await f.submit("what is the codeword?");
     expect(checkpoint).toHaveBeenCalledOnce();
     expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+  });
+
+  it("leaves the notes that need the returning owner until after a cold return", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.notesDue = "return";
+    held.row = f.scope;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(heldFor(f.manager)).toBeUndefined();
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
     expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
   });
 

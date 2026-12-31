@@ -196,6 +196,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   assertCaptureCurrent?: () => void;
+  toolCallsAllowed?: () => boolean;
   admissionClosed?: AbortSignal;
   toolAuth?: McpLoopbackToolAuth;
 };
@@ -291,6 +292,7 @@ export function mintMcpLoopbackClientGrant(
     | "activeCaptureTrace"
     | "workspaceBindings"
     | "assertCaptureCurrent"
+    | "toolCallsAllowed"
     | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
@@ -397,6 +399,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
+  toolCallsAllowed?: () => boolean;
 }):
   | false
   | {
@@ -419,6 +422,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
+    toolCallsAllowed: params.toolCallsAllowed,
     admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,
@@ -492,6 +496,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
+    toolCallsAllowed: _toolCallsAllowed,
     admissionClosed: _admissionClosed,
     ...inactiveGrant
   } = grant;
@@ -521,6 +526,7 @@ export function transferMcpLoopbackClientGrant(params: {
     activeCaptureTrace: _activeCaptureTrace,
     workspaceBindings: _workspaceBindings,
     assertCaptureCurrent: _assertCaptureCurrent,
+    toolCallsAllowed: _toolCallsAllowed,
     admissionClosed: _admissionClosed,
     ...inactiveSource
   } = source;
@@ -566,6 +572,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       bundledTools?: readonly AnyAgentTool[];
       preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
+      toolCallsAllowed?: () => boolean;
       resolveWorkspace: (
         binding: string,
       ) =>
@@ -651,6 +658,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     skillEnv: grant.skillEnv,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
+    ...(grant.toolCallsAllowed ? { toolCallsAllowed: grant.toolCallsAllowed } : {}),
     resolveWorkspace: (binding) => {
       const workspace = grant.workspaceBindings?.get(binding);
       if (!workspace || !isCurrent()) {

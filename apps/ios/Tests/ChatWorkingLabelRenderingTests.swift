@@ -42,9 +42,6 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         try await checkSweeps(1, name: "Visible working label")
         XCTAssertTrue(model.hasBlockingRunActivity)
         XCTAssertNotNil(model.runWorkingLabel)
-        try await Task.sleep(for: .milliseconds(700))
-        self.attach(window, name: "Working label")
-
         try await send(
             #"""
             {"runId":"r","sessionKey":"main","state":"delta",
@@ -53,13 +50,27 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         XCTAssertTrue(model.hasBlockingRunActivity)
         XCTAssertNotNil(model.liveUsageRunID)
         XCTAssertNil(model.runWorkingLabel)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(self.sweepCount(in: window), 1, "The label keeps its 0.4 s as it moves below the answer")
         try await checkSweeps(0, name: "Working under the answer does not start a second animation")
         try await Task.sleep(for: .seconds(1))
         self.attach(window, name: "Working below the streaming answer")
 
+        let row = #"{"role":"assistant","content":"Ready","__openclaw":{"runId":"r"},"stopReason":"stop"}"#
+        try model.replaceMessages([JSONDecoder().decode(OpenClawChatMessage.self, from: Data(row.utf8))])
+        try await checkSweeps(0, name: "Saved reply, run still active")
+        try await Task.sleep(for: .milliseconds(400))
+        let list = try XCTUnwrap(self.list(in: host.view))
+        let running = list.contentSize.height
         try await send(#"{"runId":"r","sessionKey":"main","state":"aborted"}"#)
         XCTAssertFalse(model.hasBlockingRunActivity)
         try await checkSweeps(0, name: "Finished run")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(list.contentSize.height, running, accuracy: 0.5, "Working leaves without moving the reply")
+    }
+
+    private func list(in view: UIView) -> UICollectionView? {
+        view as? UICollectionView ?? view.subviews.lazy.compactMap { self.list(in: $0) }.first
     }
 
     func testLabelReplacedDuringItsFadeDoesNotComeBack() async throws {
@@ -99,13 +110,14 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         var layers = [view.layer]
         var views = [view]
         while let next = views.popLast() {
+            guard !next.isHidden else { continue }
             views.append(contentsOf: next.subviews)
             layers.append(next.layer)
         }
         var visited = Set<ObjectIdentifier>()
         var count = 0
         while let layer = layers.popLast() {
-            guard visited.insert(ObjectIdentifier(layer)).inserted else { continue }
+            guard !layer.isHidden, visited.insert(ObjectIdentifier(layer)).inserted else { continue }
             if layer.animation(forKey: "sweep") != nil { count += 1 }
             layers.append(contentsOf: layer.sublayers ?? [])
             if let mask = layer.mask { layers.append(mask) }

@@ -26,6 +26,7 @@ import {
   stdoutText,
   type TestRuntime,
 } from "./cli.test-support.js";
+import { MAX_TRAVERSAL_DEPTH } from "./oc-path/oc-path.js";
 
 const JSONC_INPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 
@@ -1177,6 +1178,41 @@ describe("openclaw path CLI", () => {
       }
       expect(readFileSync(join(options.cwd, filename), "utf-8")).toBe(before);
     });
+
+    async function findInNestedYaml(depth: number, mode: "json" | "human") {
+      const { filePath } = fileFixture("deep.yaml");
+      writeFileSync(filePath, "[".repeat(depth) + "1" + "]".repeat(depth));
+      const rt = createTestRuntime();
+      await pathFindCommand("oc://deep.yaml/**/missing", { file: filePath, [mode]: true }, rt);
+      return rt;
+    }
+
+    it("completes a recursive search at the depth limit", async () => {
+      const rt = await findInNestedYaml(MAX_TRAVERSAL_DEPTH, "json");
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ count: 0, matches: [] });
+    });
+
+    it.each(["json", "human"] as const)(
+      "reports recursive find depth errors in %s mode",
+      async (mode) => {
+        const rt = await findInNestedYaml(MAX_TRAVERSAL_DEPTH + 1, mode);
+        expect(rt.exitCode).toBe(2);
+        if (mode === "json") {
+          expect(JSON.parse(stdoutText(rt))).toMatchObject({
+            ok: false,
+            error: {
+              type: "cli_error",
+              code: "OC_PATH_DEPTH_EXCEEDED",
+              message: expect.any(String),
+            },
+          });
+        } else {
+          expect(stdoutText(rt)).toBe("");
+          expect(stderrText(rt)).toContain("OC_PATH_DEPTH_EXCEEDED");
+        }
+      },
+    );
 
     it("CLI-F03 file-slot wildcard rejected with clear error (no ENOENT)", async () => {
       const workspaceDir = tempDirs.make("oc-path-cli-");

@@ -218,8 +218,10 @@ describe("automations output contract", () => {
     const blocked: CronJob = {
       ...job,
       enabled: false,
+      lifetime: "temporary",
       schedule: { kind: "at", at: new Date(1000).toISOString() },
       state: {
+        retiredAtMs: 1100,
         oneShotEnded: true,
         review: {
           reviewedAtMs: 1000,
@@ -241,6 +243,8 @@ describe("automations output contract", () => {
     const compactList = projectCronListPage(cron, source, true);
     const details = cronJobReadView(blocked);
     expect(compactList.jobs[0]).toMatchObject({
+      lifetime: "temporary",
+      retiredAtMs: 1100,
       oneShotEnded: true,
       reauthorizationRequired: true,
       review: blocked.state.review,

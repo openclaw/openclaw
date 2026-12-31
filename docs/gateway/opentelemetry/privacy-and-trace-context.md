@@ -41,6 +41,8 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 `traceparent` does not affect authentication or permissions.
 
+When tracing is enabled, the OpenClaw Node.js host [opts in during connection](/gateway/protocol/handshake#client-capabilities) to receive the caller's `traceparent` on WebSocket invocations. It returns the parent on progress and result requests for that invocation only. OpenClaw omits the field when it would exceed the receiver's frame limit. Older hosts, nodes that do not opt in and direct Apple Watch HTTP notifications keep their original payloads.
+
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
 ## MCP tool calls
