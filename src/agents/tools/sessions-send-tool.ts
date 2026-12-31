@@ -124,7 +124,13 @@ async function executeSessionsSendWithDeadline(
     ),
   );
   const admitted = Promise.race([execution, admissionComplete.promise]).then(() => true);
-  while (!(await raceWithTimeout(() => admitted, SESSIONS_SEND_UNREAD_WAIT_MS, () => false))) {
+  while (
+    !(await raceWithTimeout(
+      () => admitted,
+      SESSIONS_SEND_UNREAD_WAIT_MS,
+      () => false,
+    ))
+  ) {
     if (unreadSteerKey !== undefined) {
       execution.catch(() => {});
       return receipt(unreadSteerKey, true);
