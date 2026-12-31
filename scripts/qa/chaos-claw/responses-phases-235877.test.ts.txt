@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { text as bodyText } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, type Page } from "playwright";
@@ -27,6 +27,11 @@ const blocks=(v:Variant)=>(v==="control"?[finalText]:[...notes,finalText]).map((
 const fp=(s:string)=>({length:s.length,sha:createHash("sha256").update(s,"utf8").digest("hex")});
 function need(x:unknown,why:string):asserts x {if(!x)throw new Error(why);}
 function token(x:unknown):string {need(typeof x==="string" && /^[A-Za-z0-9_-]{1,100}$/.test(x),"identifier unavailable");return x;}
+function wireId(x:unknown):string {
+  const m=typeof x==="string" && /^([1-9][0-9]{0,15}):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.exec(x);
+  need(m && m[0]===x && Number.isSafeInteger(Number(m[1])),"wire request id");return m[0];
+}
+type Decision="route-order"|"json"|"model-stream"|"role-parts"|"framing"|"authored-prompt-mismatch"|"carrier-shape"|"carrier-lookup-error"|"carrier-zero"|"carrier-multiple"|"accepted";
 function content(m:any):string|undefined {
   if(typeof m?.content==="string")return m.content;
   if(Array.isArray(m?.content) && m.content.every((b:any)=>b?.type==="text" && typeof b.text==="string"))
@@ -52,10 +57,11 @@ function response(v:Variant){
 }
 
 // Only identify an ordinary current user message. Unknown or auxiliary traffic gets no fixture answer.
-async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly unknown[]>){
-  if(body?.model!=="folios" || body.stream!==true || !Array.isArray(body.input) || body.previous_response_id)return false;
+async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly unknown[]>):Promise<Decision>{
+  if(body?.model!=="folios" || body.stream!==true)return "model-stream";
+  if(!Array.isArray(body.input) || body.previous_response_id)return "role-parts";
   const label=(x:unknown)=>typeof x==="string" && x.includes("conversationLabelSource");
-  if(label(body.instructions))return false;
+  if(label(body.instructions))return "role-parts";
   // relocateResponsesRuntimeFacts appends to the FIRST wire user, not necessarily the authored one.
   const relocated=(suffix:string)=>{
     if(!suffix.startsWith("Runtime: "))return false;
@@ -73,27 +79,27 @@ async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly 
   const head="OpenClaw runtime context:",foot="End OpenClaw runtime context.";
   for(const m of body.input){
     if(["system","developer"].includes(m?.role)){
-      if(users!==0 || label(m.content) || (Array.isArray(m.content) && m.content.some((b:any)=>label(b?.text))))return false;
+      if(users!==0 || label(m.content) || (Array.isArray(m.content) && m.content.some((b:any)=>label(b?.text))))return "role-parts";
       continue;
     }
-    if(m?.role!=="user" || (m.type!==undefined && m.type!=="message") || ++users>2)return false;
+    if(m?.role!=="user" || (m.type!==undefined && m.type!=="message") || ++users>2)return "role-parts";
     const parts:string[]=typeof m.content==="string"?[m.content]:Array.isArray(m.content) &&
       m.content.every((b:any)=>b?.type==="input_text" && typeof b.text==="string")?m.content.map((b:any)=>b.text):[];
     if(users===1 && m.type==="message" && Array.isArray(m.content) && parts.length>1 && relocated(parts.at(-1)!))parts.pop();
-    if(!parts.length || parts.some(label))return false;
+    if(!parts.length || parts.some(label))return "role-parts";
     const text=parts.join("\n");
     if(text.includes(head) || text.includes(foot)){
       if(carrier!==undefined || m.type!=="message" || !Array.isArray(m.content) ||
          !text.startsWith(head+"\n") || !text.endsWith("\n"+foot) ||
          text.indexOf(head)!==text.lastIndexOf(head) || text.indexOf(foot)!==text.lastIndexOf(foot) ||
-         variants.some(turn=>text.includes(prompt(turn))))return false;
+         variants.some(turn=>text.includes(prompt(turn))))return "carrier-shape";
       carrier=text;
     }else{
-      if(authored!==undefined || parts.length!==1)return false;
+      if(authored!==undefined || parts.length!==1)return "role-parts";
       authored=parts[0]!;
     }
   }
-  if(!authored)return false;
+  if(!authored)return "role-parts";
   let s=authored.replaceAll("\r\n","\n");
   const stamp=/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})? [A-Za-z0-9+:/_-]+\][ \t]+/u;
   const info=/^Conversation info: ⟦openclaw:ctx⟧\n\x60{3}json\n(\{[^\n]+\})\n\x60{3}\n\n/u;
@@ -101,21 +107,22 @@ async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly 
   for(let i=0;i<2;i++){
     const m=info.exec(s);
     if(!context && m){
-      let meta;try{meta=JSON.parse(m[1]!);}catch{return false;}
+      let meta;try{meta=JSON.parse(m[1]!);}catch{return "framing";}
       const fields=["chat_id","message_id","sender","timestamp","sender_time_zone","source_modality","requester_profile","requester_profile_hint","inbound_event_kind"];
-      if(!meta || !Object.keys(meta).length || !Object.keys(meta).every(k=>fields.includes(k)))return false;
+      if(!meta || !Object.keys(meta).length || !Object.keys(meta).every(k=>fields.includes(k)))return "framing";
       s=s.slice(m[0].length);context=true;
     }else if(!stamped && stamp.test(s)){s=s.replace(stamp,"");stamped=true;}else break;
   }
   // Only the complete stock two-line clock trailer. Any other surrounding text is ambiguous.
   s=s.replace(/\nCurrent time: (?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}(?:st|nd|rd|th), \d{4} - \d{1,2}:\d{2}(?: [AP]M)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \([A-Za-z0-9_+:/-]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u,"");
-  if(s!==prompt(v))return false;
-  if(carrier===undefined)return true;
+  if(s!==prompt(v))return "authored-prompt-mismatch";
+  if(carrier===undefined)return "accepted";
   // A JSON role or a matching header alone is not provenance. Reconstruct the complete
   // stock envelope from a typed, hidden entry in this clean session. The v4 projection
   // escapes/labels individual fragments; older projection uses the entry's original text.
-  const events=await readSession();
-  const matches=events.filter((e:any)=>{
+  try{
+    const events=await readSession();
+    const matches=events.filter((e:any)=>{
     if(e?.type!=="custom_message" || e.display!==false || typeof e.content!=="string")return false;
     const details=e.details;
     const context=e.customType==="openclaw.runtime-context" && details?.source==="openclaw-runtime-context" && details.runtimeContextCarrier===true;
@@ -126,7 +133,8 @@ async function matchesInput(body:any,v:Variant,readSession:()=>Promise<readonly 
        !details.fragments.every((f:any)=>["runtime-instruction","conversation-data","heartbeat-outcome"].includes(f?.kind) && typeof f.text==="string"))return false;
     return labelRuntimeContextText(projectRuntimeContextFragments(details.fragments))===carrier;
   });
-  return matches.length===1;
+    return matches.length===1?"accepted":matches.length===0?"carrier-zero":"carrier-multiple";
+  }catch{return "carrier-lookup-error";}
 }
 
 type Finger=ReturnType<typeof fp>;
@@ -202,19 +210,45 @@ it("preserves phased commentary and the complete final across a real chat reload
   need(finalText.length===4096,"final length");
   let readActiveSession:(()=>Promise<readonly unknown[]>)|undefined;
   const cases:any[]=[];let active:Variant|undefined,requests=0,unexpected=false,tick=0,stage="setup",finished=false;
+  type Flag="composerAttempt"|"composerSubmitted"|"wireRequest"|"wireIdValid"|"ackMatch"|"providerArrival"|"providerFinished"|"terminalSeen"|"terminalMatch"|"settled"|"storageRead"|"storageJoined"|"historyRequest"|"historyResponse"|"historyJoined"|"domBefore"|"domAfter";
+  const flags="composerAttempt composerSubmitted wireRequest wireIdValid ackMatch providerArrival providerFinished terminalSeen terminalMatch settled storageRead storageJoined historyRequest historyResponse historyJoined domBefore domAfter".split(" ");
+  const facts=()=>Object.fromEntries(flags.map(k=>[k,null])) as Record<Flag,boolean|null>;
+  const summaries=variants.map(variant=>({variant,state:"not-started",decision:null as Decision|null,facts:facts()}));
+  let observing:Variant|undefined,unassignedDecision:Decision|null=null,lastReport="",diagnosticsClosed=false;
+  const report=()=>{
+    if(diagnosticsClosed)return;
+    const json=JSON.stringify({summaries,unassignedDecision});if(json===lastReport)return;
+    need(Buffer.byteLength(json)<=2048,"diagnostic bound");
+    writeFileSync("/trial/diagnostic.next",json,{mode:0o600,flag:"wx"});
+    renameSync("/trial/diagnostic.next","/trial/diagnostic.json");lastReport=json;
+  };
+  report();
   let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,close:(()=>Promise<unknown>)|undefined;
   try{
     const provider=await listenChatProvider((req,res)=>{
       const v=active,n=++requests,current=cases.at(-1);
+      const summary=observing===undefined?undefined:summaries[variants.indexOf(observing)]!;
+      const first=!!summary && summary.facts.providerArrival===null;
+      if(summary){summary.facts.providerArrival=true;report();}
+      const decide=(reason:Decision)=>{
+        if(first && summary && summary.decision===null)summary.decision=reason;
+        else if(!summary && unassignedDecision===null)unassignedDecision=reason;
+        report();return reason;
+      };
       void (async()=>{
-        if(!v || current?.variant!==v || current.provider || n!==variants.indexOf(v)+1 ||
-          req.method!=="POST" || req.url!=="/v1/responses" || !readActiveSession || !(await matchesInput(JSON.parse(await bodyText(req)),v,readActiveSession))){
+        let decision:Decision="route-order";
+        if(v && current?.variant===v && !current.provider && n===variants.indexOf(v)+1 &&
+          req.method==="POST" && req.url==="/v1/responses" && readActiveSession){
+          let parsed:unknown;try{parsed=JSON.parse(await bodyText(req));}catch{decide("json");unexpected=true;res.end();return;}
+          decision=await matchesInput(parsed,v,readActiveSession);
+        }
+        if(decide(decision)!=="accepted" || !v){
           unexpected=true;res.writeHead(422);res.end();return;
         }
         const events=response(v),done=events.at(-1)!.response as {output:{id:string;phase:string;content:{text:string}[]}[]};
         current.provider={request:n,completed:events.filter(e=>e.type==="response.completed").length,
           blocks:done.output.map(i=>({id:i.id,phase:i.phase,...fp(i.content[0]!.text)})),finished:false};
-        res.once("finish",()=>{current.provider.finished=true;});
+        res.once("finish",()=>{current.provider.finished=true;if(first && summary){summary.facts.providerFinished=true;report();}});
         writeOpenAiResponsesSse(res,events);
       })().catch(()=>{unexpected=true;res.end();});
     });
@@ -232,6 +266,9 @@ it("preserves phased commentary and the complete final across a real chat reload
     const owner=await ctx.newPage();await pairFixture(owner,server.instance);
     const rpc=<T,>(method:string,params:Record<string,unknown>)=>evaluateControlUiContext(owner,(a,x)=>a.gateway.snapshot.client!.request<T>(x.method,x.params),{method,params});
     for(const v of variants){
+      observing=v;const summary=summaries[variants.indexOf(v)]!;
+      summary.state="started";report();
+      const observed=(k:Flag,value=true)=>{if(summary.facts[k]===null){summary.facts[k]=value;report();}};
       stage="clean-chat";const key="agent:main:phase-ledger-"+v,user=prompt(v);
       const created=await rpc<{key:string;sessionId:string}>("sessions.create",{key,agentId:"main",label:"Folio "+v});
       need(created.key===key,"key");const sid=token(created.sessionId);
@@ -248,26 +285,30 @@ it("preserves phased commentary and the complete final across a real chat reload
         ws.on("framesent",({payload})=>{try{
           frames.sent(payload);const f=JSON.parse(String(payload)),q=f.params;if(f.type!=="req")return;
           if(f.method==="chat.send"){
-            result.sends++;if(gen!==0 || q.sessionKey!==key || q.message!==user || result.sends!==1)broken=true;
-            pending.set(token(f.id),{method:f.method,source:token(q.idempotencyKey)});
+            observed("wireRequest");result.sends++;if(gen!==0 || q.sessionKey!==key || q.message!==user || result.sends!==1)broken=true;
+            let requestId:string;
+            try{requestId=wireId(f.id);}catch{observed("wireIdValid",false);throw new Error("wire request id");}
+            observed("wireIdValid");pending.set(requestId,{method:f.method,source:token(q.idempotencyKey)});
           }else if(gen===1 && (["chat.startup","chat.history"].includes(f.method) ||
             (f.method==="sessions.messages.subscribe" && q?.initialHistory))){
             if((q?.key && q.key!==key)||(q?.sessionKey && q.sessionKey!==key))return;
-            pending.set(token(f.id),{method:f.method});
+            observed("historyRequest");pending.set(wireId(f.id),{method:f.method});
           }
         }catch{broken=true;}});
         ws.on("framereceived",({payload})=>{try{
           const packet=frames.received(payload);if(!packet?.complete)return;
           const f=JSON.parse(packet.text),q=f.payload;
           if(f.type==="event" && f.event==="chat" && q?.sessionKey===key && ["error","aborted","final"].includes(q.state)){
+            observed("terminalSeen");observed("terminalMatch",gen===0 && q.runId===ack && !terminal && q.state==="final");
             if(gen!==0 || q.runId!==ack || terminal || q.state!=="final")broken=true;terminal=true;
           }
           const req=f.type==="res"?pending.get(f.id):undefined;if(!req)return;pending.delete(f.id);
           if(req.method==="chat.send"){
+            observed("ackMatch",!!(f.ok && q?.status==="started" && q.runId===req.source));
             need(f.ok && q?.status==="started" && q.runId===req.source,"ack");ack=token(q.runId);
-            result.send={request:token(f.id),source:ack};return;
+            result.send={request:wireId(f.id),source:ack};return;
           }
-          const h=req.method==="sessions.messages.subscribe"?(q?.initialHistory?.ok?q.initialHistory.payload:null):q;
+          observed("historyResponse");const h=req.method==="sessions.messages.subscribe"?(q?.initialHistory?.ok?q.initialHistory.payload:null):q;
           if(!f.ok || !h || h.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages) ||
              h.kind==="delta" || h.inFlightRun || h.turnBoundaryPending || h.windowReset || h.hasMore || h.olderCursor || h.offset>0 ||
              h.sessionInfo?.hasActiveRun===true || !h.messages.every((m:any)=>["user","assistant"].includes(m?.role)))return;
@@ -277,20 +318,20 @@ it("preserves phased commentary and the complete final across a real chat reload
           const summary=rows.map((m:any)=>({entry:token(m.__openclaw.id),saved:m.__openclaw.id===aid,segment:m.openclawStreamFallback?.source==="segment",
             item:m.openclawStreamFallback?.itemId===undefined?null:blocks(v).some(x=>x.id===m.openclawStreamFallback.itemId)?m.openclawStreamFallback.itemId:"other",
             replacement:typeof m.openclawStreamFallback?.replacementText==="string"?fp(m.openclawStreamFallback.replacementText):null,...fp(content(m)!)}));
-          const item={method:req.method,request:token(f.id),sid:h.sessionId,user:uid,at:++tick,rows:summary};
+          const item={method:req.method,request:wireId(f.id),sid:h.sessionId,user:uid,at:++tick,rows:summary};
           if(history && JSON.stringify(history.rows)!==JSON.stringify(summary))broken=true;
-          history??=item;historyCount++;
+          history??=item;historyCount++;observed("historyJoined");
         }catch{broken=true;}});
       });
       const url=controlUiSessionUrl(server.baseUrl,key);
       await page.goto(url);await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
       const controls=chatControls(page);await controls.composer.waitFor();
       need((await diskRead()).every((e:any)=>e.type!=="message"),"not clean");result.clean=true;
-      readActiveSession=diskRead;active=v;stage="send";await controls.composer.fill(user);await controls.send.click();
+      readActiveSession=diskRead;active=v;stage="send";await controls.composer.fill(user);observed("composerAttempt");await controls.send.click();observed("composerSubmitted");
       await until(async()=>ack && terminal && !broken && result.provider?.finished?true:undefined);
-      const settled=await rpc<{status:string}>("agent.wait",{runId:ack,timeoutMs:40000});need(settled.status==="ok","settlement");
+      const settled=await rpc<{status:string}>("agent.wait",{runId:ack,timeoutMs:40000});observed("settled",settled.status==="ok");need(settled.status==="ok","settlement");
       active=undefined;readActiveSession=undefined;stage="storage";
-      const rows=(await diskRead()).filter((e:any)=>e.type==="message") as any[];
+      const rows=(await diskRead()).filter((e:any)=>e.type==="message") as any[];observed("storageRead");
       need(rows.length===2 && rows[0].message.role==="user" && content(rows[0].message)===user &&
         rows[1].message.role==="assistant" && rows[1].message.__openclaw?.runId===ack,"one saved assistant");
       uid=token(rows[0].id);aid=token(rows[1].id);need(uid!==aid,"distinct rows");
@@ -300,16 +341,16 @@ it("preserves phased commentary and the complete final across a real chat reload
         need(b.type==="text" && s.v===1 && s.id===expected.id && s.phase===expected.phase && b.text===expected.text,"storage block identity");
         return {id:s.id,phase:s.phase,...fp(b.text)};
       })};
-      stage="before";result.before=await render(page,key,user,aid);result.before.at=++tick;
+      observed("storageJoined");stage="before";result.before=await render(page,key,user,aid);result.before.at=++tick;observed("domBefore");
       const conn=()=>evaluateControlUiContext(page,app=>app.gateway.snapshot.hello?.server.connId);
       const firstConn=token(await conn()),doc=randomUUID();await page.evaluate(tag=>{Object.defineProperty(window,"__folioDoc",{value:tag});},doc);
       stage="reload";epoch=1;result.reloadedAt=++tick;result.reloads++;await page.reload();
       await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
       result.fresh=firstConn!==token(await conn()) && await page.evaluate(()=>!("__folioDoc" in window));
       await until(async()=>history);result.history=history;stage="after";
-      try{result.after=await render(page,key,user,aid);result.after.at=++tick;}catch{result.after=null;}
+      try{result.after=await render(page,key,user,aid);result.after.at=++tick;observed("domAfter");}catch{result.after=null;}
       result.history=history;result.valid=historyCount>0 && sockets===2 && navigations===2 && !broken && !unexpected && result.fresh && terminal && result.sends===1;
-      need(result.valid,"continuity");closed=true;await page.close();
+      need(result.valid,"continuity");closed=true;await page.close();observing=undefined;
     }
     stage="observed";finished=true;
     for(const r of cases){
@@ -321,6 +362,7 @@ it("preserves phased commentary and the complete final across a real chat reload
           [true,x.phase==="commentary",x.phase==="commentary"?x.id:null,x.text.length,fp(x.text).sha,x.phase==="commentary"?fp(x.text):null])),"phase observation mismatch");
     }
   }finally{
+    diagnosticsClosed=true;
     try{const body=JSON.stringify({stage,finished,requests,unexpected,cases});need(Buffer.byteLength(body)<=8192,"case bound");
       writeFileSync("/trial/case.json",body,{flag:"wx",mode:0o600});}
     finally{try{await browser?.close();}finally{await close?.();}}

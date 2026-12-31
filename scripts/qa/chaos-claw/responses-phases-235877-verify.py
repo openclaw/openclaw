@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "responses-phases-235877"
-PARENT = "5f697d58e84cd51f9404982b767559fb34997d87"
+PARENT = "3b0bba0426c698305b7ee068877cbf45b0a087a8"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -197,6 +197,29 @@ TITLE="preserves phased commentary and the complete final across a real chat rel
 def fp(s):
     return dict(length=len(s),sha=hashlib.sha256(s.encode("utf-8")).hexdigest())
 
+def wire_id(s):
+    return (matches(r"[1-9][0-9]{0,15}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",s)
+            and int(s.partition(":")[0])<2**53)
+
+
+def case_diagnostics(data):
+    d=obj(data/"diagnostic.json",2048)
+    need(set(d)=={"summaries","unassignedDecision"} and d["unassignedDecision"] in (None,"route-order"),"diagnostic shape")
+    slots=d["summaries"];need(type(slots) is list and len(slots)==2,"two diagnostic slots")
+    flags=set("composerAttempt composerSubmitted wireRequest wireIdValid ackMatch providerArrival providerFinished terminalSeen terminalMatch settled storageRead storageJoined historyRequest historyResponse historyJoined domBefore domAfter".split())
+    reasons=set("route-order json model-stream role-parts framing authored-prompt-mismatch carrier-shape carrier-lookup-error carrier-zero carrier-multiple accepted".split())
+    for v,s in zip(("control","phased"),slots,strict=True):
+        need(type(s) is dict and set(s)=={"variant","state","decision","facts"} and s["variant"]==v and
+             s["state"] in ("not-started","started") and (s["decision"] is None or s["decision"] in reasons),"diagnostic slot")
+        x=s["facts"]
+        need(type(x) is dict and set(x)==flags and all(val is None or type(val) is bool for val in x.values()),"diagnostic facts")
+        need((s["state"]!="not-started" or (s["decision"] is None and all(val is None for val in x.values()))) and
+             (s["decision"] is None or x["providerArrival"] is True) and
+             (x["providerFinished"] is not True or s["decision"]=="accepted") and
+             (x["ackMatch"] is None or x["wireIdValid"] is True),"diagnostic consistency")
+    return d
+
+
 def trial(status):
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/PROFILE
     data=root/"trial";build=obj(root/"build-receipt.json",8192)
@@ -206,8 +229,10 @@ def trial(status):
     answer="".join("folio %03d amber." % i for i in range(256))
     need(len(answer)==4096,"expected length")
     result=dict(profile=PROFILE,suite=SUITE,title=TITLE,harness=build["harness"],parent=PARENT,run=build["run"],attempt=1,
-                product=PRODUCT,tree=TREE,final=fp(answer),outcome="inconclusive",cases=[],
-                buildReceiptSha256=digest(root/"build-receipt.json",8192),priorRun="52890551071",prepRun="52862523074")
+                product=PRODUCT,tree=TREE,final=fp(answer),outcome="inconclusive",cases=[],caseDiagnostics=[dict(variant=v,state="unknown") for v in ("control","phased")],
+                buildReceiptSha256=digest(root/"build-receipt.json",8192),priorRun="52890551071",prepRun="52862523074",
+                priorPhaseTrial=dict(run="52894887332",head=PARENT,attempt=1,jobs=["163755572797","163755743587"],
+                                     artifact="18300439475",sha256="46c79b3ee42ee36a5055017187111cc077fdac9d2eb3752fc31bc03beb8ed8dd"))
     boundary="selection"
     def eq(a,b):return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
     def ident(x):return matches(r"[A-Za-z0-9_-]{1,100}",x)
@@ -215,6 +240,11 @@ def trial(status):
     def fingerprint(t):return type(t) is dict and set(t)=={"length","sha"} and capped(t["length"],16384) and matches(r"[a-f0-9]{64}",t["sha"])
     try:
         need(read(data/"entry",8)==b"1\n","entry")
+        # Diagnostics may survive a timeout without a usable case or reporter. Never grade them.
+        try:
+            diags=case_diagnostics(data);result["caseDiagnostics"]=diags["summaries"];result["unassignedProvider"]=diags["unassignedDecision"]
+        except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):
+            diags=None
         report=obj(data/"vitest.json",1_000_000);suite,=report["testResults"];test,=suite["assertionResults"]
         need(report["numTotalTests"]==1 and report["numPendingTests"]==report["numTodoTests"]==0 and
              eq(test.get("retryCount",0),0) and suite["name"]=="/workspace/"+SUITE and test["ancestorTitles"]==[] and
@@ -224,6 +254,7 @@ def trial(status):
         failed=(status==1 and test["status"]==suite["status"]=="failed" and report["success"] is False and
                 report["numFailedTests"]==report["numFailedTestSuites"]==1 and report["numPassedTests"]==0)
         need(passed or failed,"one result");result["reportSha256"]=digest(data/"vitest.json",1_000_000)
+        boundary="case-diagnostics";need(diags is not None,"invalid case diagnostics")
         boundary="observation";d=obj(data/"case.json",8192)
         if d.get("stage") in ("setup","clean-chat","send","storage","before","reload","after","observed"):result["lastStage"]=d["stage"]
         need(d["finished"] is True and d["stage"]=="observed" and eq(d["requests"],2) and d["unexpected"] is False and
@@ -236,11 +267,11 @@ def trial(status):
             need(c["variant"]==v and eq([c["sends"],c["reloads"]],[1,1]) and all(c[k] is True for k in ("clean","fresh","valid")) and
                  eq(c["provider"],dict(request=i+1,completed=1,blocks=parts,finished=True)),"one response to send")
             disk=c["disk"];h=c["history"];send=c["send"]
-            need(set(send)=={"request","source"} and all(ident(x) for x in send.values()) and
+            need(set(send)=={"request","source"} and wire_id(send["request"]) and ident(send["source"]) and
                  set(disk)=={"at","user","assistant","blocks"} and eq(disk["blocks"],parts) and
                  ident(disk["assistant"]) and ident(disk["user"]) and disk["assistant"]!=disk["user"] and ident(c["sid"]) and
                  set(h)=={"method","request","sid","user","at","rows"} and h["sid"]==c["sid"] and h["user"]==disk["user"] and
-                 ident(h["request"]) and h["method"] in ("chat.history","chat.startup","sessions.messages.subscribe"),"record join")
+                 wire_id(h["request"]) and h["method"] in ("chat.history","chat.startup","sessions.messages.subscribe"),"record join")
             for x in [*send.values(),c["sid"],h["request"]]:need(x not in ids,"distinct turns");ids.add(x)
             stamps=[disk["at"],c["before"]["at"],c["reloadedAt"],h["at"]]+([c["after"]["at"]] if c["after"] is not None else [])
             need(all(number(n) for n in stamps) and previous<stamps[0] and all(x<y for x,y in zip(stamps,stamps[1:])),"order");previous=stamps[-1]
@@ -302,7 +333,12 @@ def trial(status):
     except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):pass
     result["boundary"]=boundary
     need(int(os.environ["DEADLINE"])*1000-time.time_ns()//1_000_000>60_000 and time.monotonic_ns()//1_000_000<int(os.environ["STOP_MS"]),"expired")
-    payload=(json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii");need(len(payload)<=8192,"receipt bound")
+    def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+    payload=encode()
+    if len(payload)>8192:
+        # Never publish a verdict stripped of its witnesses; keep only bounded diagnostic progress.
+        result.update(cases=[],outcome="inconclusive",boundary="receipt-bound");payload=encode()
+    need(len(payload)<=8192,"receipt bound")
     with (root/"receipt.json").open("xb") as f:f.write(payload)
     if result["outcome"]!="pass":raise SystemExit(21 if result["outcome"]=="inconclusive" else 20)
 
