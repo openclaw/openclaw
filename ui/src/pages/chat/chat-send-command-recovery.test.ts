@@ -552,6 +552,17 @@ describe("sending a recalled prompt over a reply draft", () => {
     expect(host).toMatchObject(draft);
   });
 
+  it("lists models without sending the paste and keeps it on the restored draft", async () => {
+    const host = await recallAndSend("/models", {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "started",
+      }),
+    });
+    expect(findChatSendPayload(host).message).toBe("/models");
+    expect(host).toMatchObject(draft);
+  });
+
   it("sends the paste with a recalled /model prompt forwarded to the Gateway", async () => {
     const host = await recallAndSend("/model openai/gpt-4o-mini Summarize these notes:", {
       "chat.send": (params: unknown) => ({
