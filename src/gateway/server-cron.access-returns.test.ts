@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -6,7 +6,9 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
 import {
   bindLegacyPluginSdkResourceHost,
@@ -20,11 +22,55 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { sandboxFixture } from "./cron-stream-sandbox.test-support.js";
+import { exitResult } from "./cron-stream-watchers.test-helpers.js";
 import { readOperatorRefusalCause } from "./operator-refusal.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { buildGatewayCronService } from "./server-cron.js";
 
 const observed = vi.hoisted(() => ({ checks: 0, alerts: [] as string[] }));
+const sandbox = vi.hoisted(() => ({
+  resolve:
+    vi.fn<
+      typeof import("../agents/sandbox/context.js").resolveSandboxContextForPersistentExecution
+    >(),
+  started: vi.fn<() => void>(),
+}));
+
+// mock-isolation: The fixture supplies sandbox identity without provisioning a real container.
+vi.mock("../agents/sandbox/context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/sandbox/context.js")>()),
+  resolveSandboxContextForPersistentExecution: sandbox.resolve,
+}));
+
+vi.mock("../agents/sandbox/persistent-exec.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../agents/sandbox/persistent-exec.js")>();
+  type Start = ReturnType<typeof original.createSandboxPersistentExecOwner>["start"];
+  const start: Start = async ({ assertCurrent, assertLaunch, releaseAuthority }) => {
+    assertCurrent();
+    assertLaunch?.();
+    sandbox.started();
+    const exited = Promise.withResolvers<Awaited<ReturnType<Awaited<ReturnType<Start>>["wait"]>>>();
+    return {
+      activity: { resultSettled: false, lastOutputAtMs: 0 },
+      runId: "sandbox-stream",
+      startedAtMs: 0,
+      stdin: undefined,
+      cancel: () => {
+        releaseAuthority();
+        exited.resolve(exitResult({ reason: "manual-cancel" }));
+      },
+      wait: () => exited.promise,
+      waitForExtinction: async () => {
+        await exited.promise;
+      },
+    };
+  };
+  return {
+    ...original,
+    createSandboxPersistentExecOwner: () => ({ recover: async () => {}, start }),
+  };
+});
 
 vi.mock("./cron-owner-admission.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./cron-owner-admission.js")>();
@@ -57,10 +103,12 @@ vi.mock("./server-cron-notifications.js", async (importOriginal) => {
 afterEach(() => {
   observed.checks = 0;
   observed.alerts.length = 0;
+  sandbox.resolve.mockReset();
+  sandbox.started.mockReset();
   clearRuntimeConfigSnapshot();
 });
 
-const kinds = ["command", "watched command", "stream"] as const;
+const kinds = ["command", "watched command", "stream", "sandbox stream"] as const;
 const causes = ["role-denies", "requester-access-ended", "agent-not-in-role"] as const;
 type Kind = (typeof kinds)[number];
 type Access = "allowed" | (typeof causes)[number];
@@ -86,6 +134,11 @@ function definition(kind: Kind, marker: string): Pick<CronJobCreate, "schedule" 
         schedule: { kind: "on-exit", command: `${touch}; sleep 30` },
         payload: agentTurn,
       };
+    case "sandbox stream":
+      return {
+        schedule: { kind: "stream", command: ["watch-source"] },
+        payload: { ...agentTurn, toolsAllow: ["*"] },
+      };
     case "stream":
       return {
         schedule: { kind: "stream", command: ["/bin/sh", "-c", `${touch}; sleep 30`] },
@@ -107,6 +160,7 @@ async function withAutomations(
     pass: (steps: number) => Promise<void>;
     until: (check: () => unknown) => Promise<void>;
   }) => Promise<void>,
+  sandboxed = false,
 ) {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
@@ -116,7 +170,10 @@ async function withAutomations(
       const allow = (access: Access) => {
         cfg = {
           agents: {
-            defaults: { model: "openai/gpt-4.1" },
+            defaults: {
+              model: "openai/gpt-4.1",
+              ...(sandboxed ? { sandbox: { mode: "all", backend: "docker" } } : {}),
+            },
             entries: { main: { workspace: state.workspaceDir } },
           },
           models: {
@@ -157,6 +214,22 @@ async function withAutomations(
         setRuntimeConfigSnapshot(cfg);
       };
       allow("allowed");
+      const target = makeCronStreamSandboxTarget({ agentWorkspaceDir: state.workspaceDir });
+      if (sandboxed) {
+        replaceSessionEntrySync(
+          { agentId: target.agentId, sessionKey: target.sessionKey },
+          {
+            sessionId: target.sessionId,
+            lifecycleRevision: target.lifecycleRevision,
+            updatedAt: 1,
+            createdActor: { type: "human", id: owner.id, source: "profile" },
+          },
+        );
+        sandbox.resolve.mockImplementation(async (_params, authority) =>
+          sandboxFixture(target, cfg, authority),
+        );
+        sandbox.started.mockImplementation(() => writeFileSync(state.path("ran"), "ran"));
+      }
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       context.resolveGatewayContext = () => context;
       const time = createGatewaySchedulerClock(Date.now());
@@ -200,7 +273,7 @@ async function withAutomations(
                 deleteAfterRun: false,
                 ...job,
               },
-              { saver: { profileId: owner.id } },
+              { saver: { profileId: owner.id }, ...(sandboxed ? { streamSandbox: target } : {}) },
             );
             if (job.schedule.kind === "every" || job.schedule.kind === "at") {
               timed.push(id);
@@ -262,9 +335,11 @@ it.each(kinds.flatMap((kind) => causes.map((cause) => ({ kind, cause }))))(
       allow("allowed");
       await until(() => expect(existsSync(marker)).toBe(true));
       await until(async () => expect(waitingCause(await read(id))).toBeUndefined());
-      expect((await read(id)).enabled).toBe(true);
+      const { enabled, state } = await read(id);
+      expect(enabled).toBe(true);
+      expect(state.lastRunStatus ?? state.lastStatus).not.toBe("error");
       expect(observed.alerts).toHaveLength(1);
-    });
+    }, kind === "sandbox stream");
   },
 );
 
@@ -281,7 +356,7 @@ it.each(kinds)(
       await pass(30);
       expect((await read(id)).enabled).toBe(false);
       expect(existsSync(marker)).toBe(false);
-    });
+    }, kind === "sandbox stream");
   },
 );
 
@@ -302,6 +377,34 @@ it.each(kinds)(
       expect(existsSync(marker)).toBe(false);
       const { state } = await read(id);
       expect(state.streamError ?? state.lastError).toBeTruthy();
+    }, kind === "sandbox stream");
+  },
+);
+
+it.each(causes)(
+  "a script stays on during %s and runs again afterwards",
+  { timeout: 90_000 },
+  async (cause) => {
+    await withAutomations(async ({ marker, allow, add, read, pass, until }) => {
+      allow(cause);
+      const id = await add({
+        schedule: { kind: "every", everyMs: STEP_MS },
+        payload: {
+          kind: "script",
+          script: `await write({ path: ${JSON.stringify(marker)}, content: "ran" }); return {};`,
+          toolsAllow: ["write"],
+        },
+      });
+      await pass(20);
+      expect(await read(id)).toMatchObject({
+        enabled: true,
+        state: { lastStatus: "error", lastError: expect.any(String) },
+      });
+      expect(existsSync(marker)).toBe(false);
+
+      allow("allowed");
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => expect((await read(id)).state.lastStatus).toBe("ok"));
     });
   },
 );
