@@ -618,6 +618,80 @@ it("certifies revocation refusal only before effects", async () => {
   expect(fixture.targets()).toEqual([]);
 });
 
+it("projects expiry independently of drift only for administrator inventory", async () => {
+  const states = [
+    {
+      email: "a-active-policy@example.test",
+      expiresAt: NOW + DAY_MS,
+      expired: false,
+      state: "managed",
+    },
+    { email: "b-expired-policy@example.test", expiresAt: NOW, expired: true, state: "expired" },
+    { email: "c-forever-policy@example.test", expiresAt: null, expired: false, state: "managed" },
+    {
+      email: "d-active-missing@example.test",
+      expiresAt: NOW + DAY_MS,
+      expired: false,
+      state: "missing_from_policy",
+    },
+    {
+      email: "e-expired-missing@example.test",
+      expiresAt: NOW,
+      expired: true,
+      state: "missing_from_policy",
+    },
+    {
+      email: "f-forever-missing@example.test",
+      expiresAt: null,
+      expired: false,
+      state: "missing_from_policy",
+    },
+  ];
+  const grants = states.map(({ email, expiresAt }) => visitorGrant(email, { expiresAt }));
+  const { fixture, call } = setup({ grants, emails: states.slice(0, 3).map(({ email }) => email) });
+  await fixture.service.initialize();
+  expect(await call("list")).toMatchObject([
+    true,
+    {
+      grants: states.map(({ email, expired, state }) => ({ email, expired, state })),
+    },
+  ]);
+  const pages = [];
+  let cursor: string | undefined;
+  do {
+    const result = await fixture.service.list(
+      fixture.authority.assertCurrent,
+      { limit: 2, ...(cursor ? { cursor } : {}) },
+      { includeExpiryStatus: true },
+    );
+    pages.push(...result.details.grants);
+    cursor = result.details.nextCursor ?? undefined;
+  } while (cursor);
+  expect(pages).toMatchObject(
+    states.map(({ email, expired, state }) => ({ email, expired, state })),
+  );
+  const legacy = await fixture.list();
+  expect(legacy.details.grants.every((grant) => !Object.hasOwn(grant, "expired"))).toBe(true);
+  expect(legacy.details.grants).toMatchObject(states.map(({ email, state }) => ({ email, state })));
+  expect(
+    await call("renew", {
+      grantId: grants[3]!.grantId,
+      selectedRecipient: { email: states[3]!.email },
+      days: 7,
+    }),
+  ).toMatchObject([true, { outcome: "renewed", grantId: grants[3]!.grantId }]);
+  expect(fixture.emails()).toContain(states[3]!.email);
+  expect(fixture.grants.get(states[4]!.email)).toEqual(grants[4]);
+  expect(
+    await call("revoke", {
+      grantId: grants[4]!.grantId,
+      selectedRecipient: { email: states[4]!.email },
+    }),
+  ).toMatchObject([true, { outcome: "revoked" }]);
+  expect(fixture.grants.has(states[4]!.email)).toBe(false);
+  expect(fixture.grants.get(states[2]!.email)).toEqual(grants[2]);
+});
+
 it("preserves the existing access description for visitor tools", async () => {
   const fixture = visitorFixture();
   expect((await fixture.invite({ github: "sample", days: 7 })).details.gatewayAccess).toContain(

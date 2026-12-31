@@ -45,6 +45,7 @@ const inventory = {
       githubAccountId: 42,
       invitedGithubLogin: "river",
       state: "managed",
+      expired: false,
       welcome: { state: "pending" },
       gatewayAccess: invitation.gatewayAccess,
       expiresAt: "2027-01-31T12:00:00Z",
@@ -59,6 +60,109 @@ const scenario = {
 };
 const viewport = { width: 1280, height: 900 };
 suite.define(() => {
+  it("uses server expiry independently of drift across pagination, refresh, and reconnect", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const rows = [
+        { account: 41, state: "managed", expired: false, expiresAt: "2099-01-01T00:00:00Z" },
+        { account: 42, state: "expired", expired: true, expiresAt: "2099-01-01T00:00:00Z" },
+        { account: 43, state: "managed", expired: false, expiresAt: null },
+        {
+          account: 44,
+          state: "missing_from_policy",
+          expired: false,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+        {
+          account: 45,
+          state: "missing_from_policy",
+          expired: true,
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+        { account: 46, state: "missing_from_policy", expired: false, expiresAt: null },
+      ].map(({ account, ...state }) =>
+        Object.assign({}, inventory.grants[0], state, {
+          githubAccountId: account,
+          grantId: "00000000-0000-4000-8000-" + String(account).padStart(12, "0"),
+        }),
+      );
+      const full = {
+        ...inventory,
+        counts: { ...inventory.counts, recorded: 6, missingFromPolicy: 3 },
+        grants: rows,
+      };
+      const first = {
+        ...full,
+        grants: rows.slice(0, 3),
+        nextCursor: "v1:" + "a".repeat(64) + ":3",
+        omitted: 3,
+      };
+      const gateway = await installNativePluginMockGateway(page, {
+        ...scenario,
+        operatorScopes: ["operator.admin"],
+        methodResponses: {
+          [list]: first,
+          [renew]: {
+            ...invitation,
+            grantId: rows[3]!.grantId,
+            githubAccountId: 44,
+            outcome: "renewed",
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
+      const surface = page.locator(".visitor-admin");
+      const row = (account: number) =>
+        surface.getByRole("article").filter({ hasText: "GitHub account " + account });
+      const check = async () => {
+        expect(await row(45).getByRole("button", { name: "Renew", exact: true }).isDisabled()).toBe(
+          true,
+        );
+        for (const data of rows) {
+          const item = row(data.githubAccountId);
+          expect(await item.getByRole("button", { name: "Renew", exact: true }).isDisabled()).toBe(
+            data.expired,
+          );
+          expect(await item.getByRole("button", { name: "Revoke", exact: true }).isEnabled()).toBe(
+            true,
+          );
+          if (data.expired) {
+            await item.getByText(/^Expired |Missing from policy · Expired /).waitFor();
+            await item
+              .getByText("Use Invite visitor to start a new invitation.", { exact: true })
+              .waitFor();
+          }
+          if (data.state === "missing_from_policy") {
+            await item.getByText(/^Missing from policy/).waitFor();
+          }
+        }
+      };
+      await surface.getByRole("button", { name: "Show more (3 remaining)", exact: true }).waitFor();
+      await gateway.setMethodResponse(list, { ...full, grants: rows.slice(3), omitted: 0 });
+      await surface.getByRole("button", { name: "Show more (3 remaining)", exact: true }).click();
+      await row(46).waitFor();
+      await check();
+      await gateway.setMethodResponse(list, full);
+      await surface.getByRole("button", { name: "Refresh", exact: true }).click();
+      await expect.poll(() => surface.getByRole("article").count()).toBe(6);
+      await expect
+        .poll(() => row(44).getByRole("button", { name: "Renew", exact: true }).isEnabled())
+        .toBe(true);
+      await check();
+      await reconnectMockGateway(page, gateway);
+      await expect
+        .poll(() => row(44).getByRole("button", { name: "Renew", exact: true }).isEnabled())
+        .toBe(true);
+      await check();
+      expect(await gateway.getRequests(renew)).toHaveLength(0);
+      expect(await gateway.getRequests(invite)).toHaveLength(0);
+      await row(44).getByRole("button", { name: "Renew", exact: true }).click();
+      await surface.getByRole("button", { name: "Confirm renewal", exact: true }).click();
+      await surface.getByText("Invitation renewed", { exact: true }).waitFor();
+      expect((await gateway.getRequests(renew)).map((request) => request.params)).toEqual([
+        { grantId: rows[3]!.grantId, selectedRecipient: { githubAccountId: 44 }, days: 14 },
+      ]);
+    });
+  });
   it("keeps visitor navigation and reads out of non-admin connections", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installNativePluginMockGateway(page, {

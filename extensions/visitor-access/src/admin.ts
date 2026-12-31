@@ -46,6 +46,7 @@ export function registerVisitorAdmin(
           if (operation === "list") {
             const { details } = await service.list(assertCurrent, params, {
               includeInvitationLogin: true,
+              includeExpiryStatus: true,
               includeSignInStatus: false,
             });
             respond(true, { ...details, ...readLimits() } satisfies VisitorInventory);

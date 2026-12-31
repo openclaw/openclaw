@@ -775,12 +775,17 @@ export class VisitorAccessService {
   list(
     assertCurrent: () => void,
     raw: unknown = {},
-    { includeInvitationLogin = false, includeSignInStatus = true } = {},
+    {
+      includeInvitationLogin = false,
+      includeExpiryStatus = false,
+      includeSignInStatus = true,
+    } = {},
   ) {
     return this.serialize(
       () =>
         listVisitors(raw, {
           includeInvitationLogin,
+          includeExpiryStatus,
           includeSignInStatus,
           store: this.store,
           policy: this.policy,

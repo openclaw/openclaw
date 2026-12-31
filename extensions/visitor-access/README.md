@@ -118,6 +118,8 @@ Check profile linkage, sign-in activity, welcome progress, policy membership,
 and shared account seats separately. Sign-in activity is **unknown** until this
 invitation has a recorded welcome session. A linked profile or pending welcome
 alone does not prove this invitation was used; no first-sign-in time is recorded.
+Expiry and missing-policy drift are shown together; drift never makes an expired
+invitation renewable.
 **Renew** extends the selected active lifetime from now. It cannot restart an
 expired invitation, even while its record remains before the hourly sweep.
 After expiry, use **Invite visitor** explicitly to start a new lifetime and

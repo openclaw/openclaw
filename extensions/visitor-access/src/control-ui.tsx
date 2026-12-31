@@ -403,7 +403,7 @@ function Visitors(props: {
                       <p>
                         {row.state === "missing_from_policy" ? "Missing from policy · " : ""}
                         {row.expiresAt
-                          ? (row.state === "expired" ? "Expired " : "Expiry: ") +
+                          ? (row.expired ? "Expired " : "Expiry: ") +
                             new Date(row.expiresAt).toLocaleString(props.host.locale)
                           : "No expiry"}
                       </p>
@@ -413,11 +413,14 @@ function Visitors(props: {
                         {row.welcome?.state ?? "not recorded"}
                       </p>
                       <p>{row.gatewayAccess}</p>
+                      <Show when={row.expired}>
+                        <p>Use Invite visitor to start a new invitation.</p>
+                      </Show>
                     </div>
                     <Show when={row.grantId} fallback={<p>Grant ID unavailable</p>}>
                       <div class="visitor-actions">
                         <button
-                          disabled={actionsDisabled() || row.state === "expired"}
+                          disabled={actionsDisabled() || row.expired}
                           onClick={() => open({ action: "renew", grant: row })}
                         >
                           Renew

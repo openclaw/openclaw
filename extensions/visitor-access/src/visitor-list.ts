@@ -11,7 +11,9 @@ import { listSchema } from "./visitor-input.js";
 
 const LIST_MAX_CHARS = 12_000;
 export type VisitorInventoryDetails = Omit<VisitorListDetails, "grants"> & {
-  grants: Array<VisitorListDetails["grants"][number] & { invitedGithubLogin?: string }>;
+  grants: Array<
+    VisitorListDetails["grants"][number] & { invitedGithubLogin?: string; expired?: boolean }
+  >;
 };
 
 export async function listVisitors(
@@ -23,6 +25,7 @@ export async function listVisitors(
     readLimits,
     assertCurrent,
     includeInvitationLogin,
+    includeExpiryStatus,
     includeSignInStatus,
   }: {
     store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">;
@@ -31,6 +34,7 @@ export async function listVisitors(
     readLimits: () => Pick<VisitorAccessConfig, "maxVisitors">;
     assertCurrent: () => void;
     includeInvitationLogin: boolean;
+    includeExpiryStatus: boolean;
     includeSignInStatus: boolean;
   },
 ): Promise<{ text: string; details: VisitorInventoryDetails }> {
@@ -131,6 +135,7 @@ export async function listVisitors(
         invitedAt: new Date(grant.createdAt).toISOString(),
         expiresAt: grant.expiresAt === null ? null : new Date(grant.expiresAt).toISOString(),
         state: missingFromPolicy ? "missing_from_policy" : expired ? "expired" : "managed",
+        ...(includeExpiryStatus ? { expired } : {}),
         ...(welcome ? { welcome } : {}),
         gatewayAccess,
       },
