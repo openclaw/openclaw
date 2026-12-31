@@ -60,7 +60,7 @@ import { gatewayClientUploadPolicyError } from "../upload-policy.js";
 import {
   INCOMPLETE_RECORDING_MESSAGE,
   initialAudioInspection,
-  isStagedChatPhoto,
+  hasChatPhotoReference,
   recordingAdmissionError,
 } from "./attachment-normalize.js";
 import {
@@ -279,7 +279,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    if (p.attachments?.some(isStagedChatPhoto)) {
+    if (p.attachments?.some(hasChatPhotoReference)) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, "Send a new chat's first photo inline.");
       return;
     }

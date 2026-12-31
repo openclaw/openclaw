@@ -200,6 +200,19 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
   );
   expect(claim.attachment.content).toBe(PNG);
   expect((await upload({}))[1]).toEqual({ uploadId, offset: image.length });
+  const mixed = await invoke(
+    request(f, "chat.send", {
+      agentId: manifest.agentId,
+      sessionKey: manifest.sessionKey,
+      idempotencyKey: manifest.idempotencyKey,
+      message: "Photo",
+      attachments: [{ ...attachment(), imageUploadId: uploadId, sha256: manifest.sha256 }],
+    }),
+  );
+  expect(mixed.mock.calls.at(-1)?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message: "Send the uploaded image as a single attachment without inline data.",
+  });
   const create = await invoke(
     request(f, "sessions.create", {
       agentId: "main",

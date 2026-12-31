@@ -77,14 +77,10 @@ function normalizeAttachmentContent(content: unknown): string | undefined {
   return undefined;
 }
 
-export function isStagedChatPhoto(
+export function hasChatPhotoReference(
   item: RpcAttachmentInput | undefined,
 ): item is RpcAttachmentInput & { imageUploadId: string } {
-  return (
-    typeof item?.imageUploadId === "string" &&
-    item.content === undefined &&
-    item.source === undefined
-  );
+  return typeof item?.imageUploadId === "string";
 }
 
 export function normalizeRpcAttachmentsToChatAttachments(
@@ -109,7 +105,7 @@ export function normalizeRpcAttachmentsToChatAttachments(
         const height = normalizeAttachmentNumber(a?.height);
 
         return {
-          ...(isStagedChatPhoto(a)
+          ...(hasChatPhotoReference(a)
             ? {
                 imageUploadId: a.imageUploadId,
                 sha256: typeof a.sha256 === "string" ? a.sha256 : undefined,
