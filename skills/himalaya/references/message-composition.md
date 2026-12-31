@@ -180,7 +180,6 @@ himalaya message forward 42 --to someone@example.com --send
 
 ```bash
 himalaya message send < message.txt
-cat message.txt | himalaya message send
 ```
 
 ## Tips

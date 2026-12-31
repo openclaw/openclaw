@@ -48,7 +48,18 @@ Prefer password managers/keyrings for credentials; do not paste secrets into cha
 himalaya folder list
 himalaya envelope list
 himalaya message read <id>
+```
+
+If `himalaya --version` reports 2.x:
+
+```bash
 himalaya envelope search from alice@example.com and subject invoice
+```
+
+For 3.x:
+
+```bash
+himalaya envelope search from:alice@example.com subject:invoice
 ```
 
 ## Write
