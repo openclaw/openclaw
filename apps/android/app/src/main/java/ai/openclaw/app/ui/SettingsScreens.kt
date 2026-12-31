@@ -93,6 +93,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.General -> GeneralSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Language -> LanguageSettingsScreen(onBack = onBack)
     SettingsRoute.Gateway -> GatewaySettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.GatewayConnection -> SavedGatewayConnectionScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.GatewayAccess -> GatewaySettingsScreen(viewModel = viewModel, onBack = onBack, openAccess = true)
     SettingsRoute.Security -> SecuritySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
