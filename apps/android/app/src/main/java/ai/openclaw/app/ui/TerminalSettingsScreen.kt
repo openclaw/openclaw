@@ -24,7 +24,6 @@ internal fun TerminalSettingsScreen(
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   ControlUiScreenFrame(
     title = nativeString("Terminal"),
-    icon = SettingsRoute.Terminal.icon,
     onBack = onBack,
     modifier = Modifier.imePadding(),
   ) {
