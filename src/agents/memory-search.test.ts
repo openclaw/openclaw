@@ -2151,6 +2151,104 @@ describe("memory search config", () => {
     expect(resolved?.remote?.headers).toBeUndefined();
   });
 
+  it("does not share saved Ollama model, width or credentials with canonical OpenAI-compatible selection", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "OpenAI-Compatible",
+          model: "OpenAI-Compatible/nomic-embed-text",
+          outputDimensionality: 4,
+          remote: {
+            baseUrl: "https://shared.example/v1",
+            apiKey: "shared-memory-key",
+            headers: { "X-Memory": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: { provider: "openai-compatible" },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "ollama",
+            baseUrl: "https://shared.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "openai-compatible");
+    expect(resolved?.provider).toBe("openai-compatible");
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+    expect(resolved?.model).toBe("");
+    expect(resolved?.outputDimensionality).toBeUndefined();
+  });
+
+  it("does not read inactive shared header SecretRefs when the agent overrides both embedding credentials", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          model: "bge-m3",
+          remote: {
+            baseUrl: "https://shared.example/v1",
+            apiKey: "shared-memory-key",
+            headers: {
+              "X-Shared": {
+                source: "env",
+                provider: "default",
+                id: "SHARED_EMBEDDING_HEADER",
+              },
+            },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: {
+                  apiKey: "agent-key",
+                  headers: { "X-Agent": "on" },
+                },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote).toMatchObject({
+      apiKey: "agent-key",
+      headers: { "X-Agent": "on" },
+    });
+  });
+
   it.each([
     { search: { experimental: { sessionMemory: true } }, enabledBy: "sessionMemory" },
     { search: { rememberAcrossConversations: true }, enabledBy: "conversation recall" },

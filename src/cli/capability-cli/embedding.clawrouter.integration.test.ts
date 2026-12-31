@@ -830,7 +830,7 @@ it("uses the explicit core provider id with a case-variant saved memory provider
   }
 });
 
-it("dispatches a case-variant explicit core provider id to its canonical saved route", async () => {
+it("keeps a mixed-case saved wire model when dispatching a case-variant explicit core provider id", async () => {
   const requests: Array<{
     url?: string;
     authorization?: string;
@@ -865,7 +865,7 @@ it("dispatches a case-variant explicit core provider id to its canonical saved r
           memory: {
             search: {
               provider: "openai-compatible",
-              model: "openai-compatible/bge-m3",
+              model: "OpenAI-Compatible/bge-m3",
               outputDimensionality: 4,
               remote: {
                 baseUrl,
@@ -902,7 +902,7 @@ it("dispatches a case-variant explicit core provider id to its canonical saved r
           expect.objectContaining({
             ok: true,
             provider: "openai-compatible",
-            model: "bge-m3",
+            model: "OpenAI-Compatible/bge-m3",
             outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
           }),
           2,
@@ -912,7 +912,7 @@ it("dispatches a case-variant explicit core provider id to its canonical saved r
             url: "/v1/embeddings",
             authorization: "Bearer synthetic-memory-key",
             memoryOwner: "main",
-            body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
+            body: { model: "OpenAI-Compatible/bge-m3", input: ["hello"], dimensions: 4 },
           },
         ]);
       },

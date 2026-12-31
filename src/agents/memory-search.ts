@@ -117,6 +117,22 @@ export function isSameMemorySearchProvider(left?: string, right?: string): boole
   return canonical(left) === canonical(right);
 }
 
+function isSameMemorySearchRoute(
+  left: string | undefined,
+  right: string | undefined,
+  cfg: OpenClawConfig,
+): boolean {
+  if (!isSameMemorySearchProvider(left, right)) {
+    return false;
+  }
+  const leftAdapter = resolveProviderOnlyEmbeddingAdapter(resolveMemorySearchProviderId(left), cfg);
+  const rightAdapter = resolveProviderOnlyEmbeddingAdapter(
+    resolveMemorySearchProviderId(right),
+    cfg,
+  );
+  return !leftAdapter || !rightAdapter || leftAdapter.id === rightAdapter.id;
+}
+
 function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawConfig) {
   if (normalizeProviderId(providerId) === "none") {
     return undefined;
@@ -138,6 +154,11 @@ function resolveProviderOnlyEmbeddingAdapter(
 
 function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): boolean {
   if (normalizeProviderId(left) === normalizeProviderId(right)) {
+    const leftAdapter = resolveProviderOnlyEmbeddingAdapter(left, cfg);
+    const rightAdapter = resolveProviderOnlyEmbeddingAdapter(right, cfg);
+    if (leftAdapter && rightAdapter && leftAdapter.id !== rightAdapter.id) {
+      return false;
+    }
     return sameConfiguredProviderIdentity(left, right, cfg);
   }
   const leftAdapter = getConfiguredMemoryEmbeddingProvider(left, cfg);
@@ -333,7 +354,7 @@ export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agent
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
-  const providerDefaults = isSameMemorySearchProvider(provider, defaults?.provider)
+  const providerDefaults = isSameMemorySearchRoute(provider, defaults?.provider, cfg)
     ? defaults
     : undefined;
   return {
@@ -376,13 +397,20 @@ function produceMemorySearchConfig(
   const selection = resolveMemorySearchEmbeddingSelection(cfg, agentId);
   const provider = selection.provider;
   const resolveConfiguredAdapter = (providerId: string) => {
+    const trimmedProviderId = providerId.trim();
+    const exact = options?.resolvedProviderAdapters?.find(
+      (entry) => entry.providerId.trim() === trimmedProviderId,
+    );
+    if (exact) {
+      return exact.adapter;
+    }
     const resolved = options?.resolvedProviderAdapters?.find((entry) =>
       sameConfiguredProviderIdentity(providerId, entry.providerId, cfg),
     );
     return resolved ? resolved.adapter : getConfiguredMemoryEmbeddingProvider(providerId, cfg);
   };
   const primaryAdapter = resolveConfiguredAdapter(provider);
-  const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
+  const sameProvider = isSameMemorySearchRoute(provider, defaults?.provider, cfg);
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
@@ -411,7 +439,10 @@ function produceMemorySearchConfig(
         "Invalid memory.search.remote.baseUrl: the saved Memory endpoint is not a valid URL.",
       );
     }
-    if (candidateInheritedRemote) {
+    const inheritsSharedCredential =
+      (overrideRemote?.apiKey === undefined && candidateInheritedRemote?.apiKey !== undefined) ||
+      (overrideRemote?.headers === undefined && candidateInheritedRemote?.headers !== undefined);
+    if (candidateInheritedRemote && inheritsSharedCredential) {
       const defaultProviderId = resolveMemorySearchProviderId(defaults?.provider);
       const defaultAdapter = resolveConfiguredAdapter(defaultProviderId);
       const defaultAdapterId =
@@ -439,6 +470,12 @@ function produceMemorySearchConfig(
               apiKey: undefined,
               headers: undefined,
             };
+    } else if (candidateInheritedRemote) {
+      inheritedRemote = {
+        ...candidateInheritedRemote,
+        apiKey: undefined,
+        headers: undefined,
+      };
     }
   }
   const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";

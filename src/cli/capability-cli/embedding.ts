@@ -44,6 +44,11 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           agent,
         });
         const flagProvider = normalizeOptionalString(opts.provider);
+        const { resolveCliEmbeddingProviderId } =
+          await import("../../plugins/embedding-provider-runtime.js");
+        const requestedFlagProvider = flagProvider
+          ? resolveCliEmbeddingProviderId(flagProvider, cfg)
+          : undefined;
         if (
           flagProvider &&
           modelRef &&
@@ -57,16 +62,20 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         const memorySearch = modelRef ? undefined : await import("../../agents/memory-search.js");
         const memory = memorySearch
           ? flagProvider
-            ? memorySearch.resolveMemorySearchConfigForProvider(cfg, agentId, flagProvider)
+            ? memorySearch.resolveMemorySearchConfigForProvider(
+                cfg,
+                agentId,
+                requestedFlagProvider ?? flagProvider,
+              )
             : memorySearch.resolveMemorySearchConfig(cfg, agentId)
           : undefined;
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
-        const { resolveCliEmbeddingProviderId } =
-          await import("../../plugins/embedding-provider-runtime.js");
-        const requestedProvider = resolveCliEmbeddingProviderId(
-          flagProvider ?? configuredMemory?.provider ?? explicitProvider ?? "auto",
-          cfg,
-        );
+        const requestedProvider =
+          requestedFlagProvider ??
+          resolveCliEmbeddingProviderId(
+            configuredMemory?.provider ?? explicitProvider ?? "auto",
+            cfg,
+          );
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
