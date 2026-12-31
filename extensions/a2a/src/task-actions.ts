@@ -65,6 +65,10 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     throw new Error("A2A read requires the readId of a sent task as messageId");
   }
   const assertAuthority = captureChannelReadAuthority();
+  const agentRun =
+    assertAuthority !== undefined &&
+    ctx.gatewayClientScopes === undefined &&
+    ctx.conversationReadOrigin !== "direct-operator";
   const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
   const timeoutMs =
     clampPositiveTimerTimeoutMs(readPositiveIntegerParam(ctx.params, "timeoutMs")) ??
@@ -79,7 +83,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     );
     assertAuthority?.();
     ctx.assertDirectAdapterHandoff?.();
-    if (!assertAuthority || receipt?.peerScope !== peer.scope || !isTaskOwner(receipt.owner, ctx)) {
+    if (!agentRun || receipt?.peerScope !== peer.scope || !isTaskOwner(receipt.owner, ctx)) {
       throw new Error(
         "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when a message to the peer gets no complete answer. Ask an operator to check the task; do not resend it.",
       );

@@ -738,11 +738,15 @@ describe("A2A task reads", () => {
         params: { messageId: readId, agentId: "main", conversationReadOrigin: "direct-operator" },
       }),
     ).rejects.toThrow("requires the readId");
-    for (const messageId of ["task-1", readId]) {
-      const operator = { sessionId: undefined, conversationReadOrigin: "direct-operator" as const };
-      await expect(f.read("task-1", { ...operator, params: { messageId } })).rejects.toThrow(
-        "requires the readId",
-      );
+    for (const caller of [
+      { conversationReadOrigin: "direct-operator" as const },
+      { gatewayClientScopes: [] },
+      { gatewayClientScopes: ["operator.write"] },
+    ]) {
+      for (const messageId of ["task-1", readId]) {
+        const copied = { ...caller, params: { messageId } };
+        await expect(f.read("task-1", copied)).rejects.toThrow("requires the readId");
+      }
     }
     vi.mocked(fetchRuntime.captureChannelReadAuthority).mockReturnValue(undefined);
     await expect(f.read()).rejects.toThrow("requires the readId");
