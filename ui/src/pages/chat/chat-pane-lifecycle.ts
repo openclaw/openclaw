@@ -390,7 +390,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     pageState.getWorkContext = () => this.workContext;
     pageState.isRouteSessionPending = () => this.routeResolutionPending;
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
-    pageState.chatIsMaintenanceScroll = () => this.transcript.isMaintenanceScroll;
     pageState.chatIsTranscriptFiltered = () =>
       Boolean(getTranscriptState(this.presentationId).search.snapshot.query.trim());
     pageState.chatScrollElement = () => this.transcript.scrollElement;

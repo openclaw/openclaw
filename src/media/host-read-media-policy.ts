@@ -6,6 +6,7 @@ import {
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import { confirmCadMime, isCadDocumentMime, isCadFileName } from "./cad-media.js";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
@@ -236,6 +237,15 @@ export function assertHostReadMediaAllowed(params: {
     !params.sniffedContentType &&
     params.buffer &&
     confirmPatchMime(params.filePath, params.buffer) === PATCH_MIME
+  ) {
+    return;
+  }
+  const normalizedSniffedMime = normalizeMimeType(params.sniffedContentType);
+  if (
+    (isCadDocumentMime(normalizedMime) || isCadFileName(params.filePath)) &&
+    (!normalizedSniffedMime || isCadDocumentMime(normalizedSniffedMime)) &&
+    params.buffer &&
+    confirmCadMime(params.filePath, params.buffer) !== undefined
   ) {
     return;
   }

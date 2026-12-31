@@ -67,6 +67,12 @@ To run work at a set time, create an [automation](/automation/cron-jobs) instead
 - `enable` / `disable`: turn on or off the proactive jobs that setup or Doctor
   created from heartbeat settings.
 
+`enable` and `disable` exit with code 1 and print a JSON error if the Gateway
+rejects the change or doesn't confirm the requested state. If confirmation is
+missing, some automations may already have changed. Run
+`openclaw automations list --all --json` against the same Gateway and check
+the affected automations' `enabled` values before retrying.
+
 These commands do not affect other automations or recreate deleted jobs. If no
 such job remains, use `openclaw automations`, or run Doctor to finish a pending
 migration.

@@ -276,6 +276,9 @@ suite.define(() => {
     const olderMessages = Array.from({ length: 40 }, (_, index) =>
       historyMessage(index + 1, "older retained message"),
     );
+    const sessionInfoB = sessionRow("agent:main:session-b", "Session B", 3, {
+      sessionId: "retained-history-session",
+    });
     const recentHistory = historyCase(
       "agent:main:session-b",
       recentMessages,
@@ -284,6 +287,8 @@ suite.define(() => {
         hasMore: true,
         nextOffset: 100,
         olderCursor: "older-session-b",
+        sessionInfo: sessionInfoB,
+        stateRevision: { sessionInfo: "session-b-v1" },
         thinkingLevel: null,
         totalMessages: 140,
       },
@@ -314,9 +319,7 @@ suite.define(() => {
           ...shortSessions.map(({ key, label, updatedAt, sessionId }) =>
             sessionRow(key, label, updatedAt, { sessionId }),
           ),
-          sessionRow("agent:main:session-b", "Session B", 3, {
-            sessionId: "retained-history-session",
-          }),
+          sessionInfoB,
         ]),
       },
       sessionKey: "agent:main:session-a",
@@ -366,7 +369,9 @@ suite.define(() => {
       await link.click();
       await page.getByText(text).waitFor(wait);
     }
-    const historyRequestsBeforeReturn = (await gateway.getRequests("chat.history")).length;
+    const returnedSession = { sessionKey: "agent:main:session-b" };
+    const historyRequestsBeforeReturn = (await gateway.getRequests("chat.history", returnedSession))
+      .length;
     await page.evaluate(() => {
       const samples: FrameSample[] = [];
       (globalThis as FrameWindow).chatSessionReturnSamples = samples;
@@ -412,6 +417,12 @@ suite.define(() => {
     for (const sample of returnedSamples) {
       expect(sample).toMatchObject({ minOpacity: 1, hiddenNotice: false, loading: false });
     }
-    await expectRequestCountStable(gateway, "chat.history", historyRequestsBeforeReturn);
+    await expectRequestCountStable(
+      gateway,
+      "chat.history",
+      historyRequestsBeforeReturn,
+      undefined,
+      returnedSession,
+    );
   });
 });

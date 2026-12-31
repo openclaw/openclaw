@@ -554,6 +554,28 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(result.headers["content-disposition"]).toContain(`filename="${expectedName}"`);
   });
 
+  it("prepares a managed MP4 and an inline video under the webchat limit", async () => {
+    const root = path.join(stateDir, "media");
+    const file = path.join(root, "clip.mp4");
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    bytes.write("000000186674797069736f6d0000020069736f6d6d703431", "hex");
+    await writeSource(file, bytes);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: [
+        { url: pathToFileURL(file).href, mimeType: "video/mp4", trustedLocal: true },
+        {
+          url: `data:video/mp4;base64,${bytes.toString("base64")}`,
+          mimeType: "video/mp4",
+          trustedLocal: false,
+        },
+      ],
+    });
+    expect(blocks.map((block) => block.type)).toEqual(["video", "video"]);
+  });
+
   it("caps managed video data URLs by media kind", async () => {
     const oversized = Buffer.alloc(maxBytesForKind("video") + 1).toString("base64");
     await expect(createImages([`data:video/mp4;base64,${oversized}`])).rejects.toThrow(
@@ -1038,6 +1060,60 @@ describe("createManagedOutgoingImageBlocks", () => {
       mimeType: "application/pdf",
       sizeBytes: 16,
     });
+  });
+
+  it("creates managed document attachments for buffer-verified CAD and KiCad files and rejects spoofed GLB", async () => {
+    const glbJson = Buffer.from('{"asset":{"version":"2.0"}} ');
+    const glbBytes = Buffer.alloc(20 + glbJson.length);
+    glbBytes.writeUInt32LE(0x46546c67, 0);
+    glbBytes.writeUInt32LE(2, 4);
+    glbBytes.writeUInt32LE(glbBytes.length, 8);
+    glbBytes.writeUInt32LE(glbJson.length, 12);
+    glbBytes.writeUInt32LE(0x4e4f534a, 16);
+    glbJson.copy(glbBytes, 20);
+
+    const pcbBytes = Buffer.from("(kicad_pcb (version 20240108))\n");
+    const glbPath = path.join(stateDir, "sample-board.glb");
+    const pcbPath = path.join(stateDir, "sample-board.kicad_pcb");
+    const fakeGlbPath = path.join(stateDir, "spoofed.glb");
+    await fs.writeFile(glbPath, glbBytes);
+    await fs.writeFile(pcbPath, pcbBytes);
+    await fs.writeFile(fakeGlbPath, Buffer.from("not a valid glb container"));
+
+    const blocks = await createImages([glbPath, pcbPath], {
+      localRoots: [stateDir],
+      allowLocalNonImage: true,
+      messageId: "msg-cad-1",
+    });
+
+    expect(blocks).toEqual([
+      {
+        type: "attachment",
+        attachment: expect.objectContaining({
+          kind: "document",
+          label: "sample-board.glb",
+          mimeType: "model/gltf-binary",
+          sizeBytes: glbBytes.length,
+        }),
+      },
+      {
+        type: "attachment",
+        attachment: expect.objectContaining({
+          kind: "document",
+          label: "sample-board.kicad_pcb",
+          mimeType: "application/x-kicad-pcb",
+          sizeBytes: pcbBytes.length,
+        }),
+      },
+    ]);
+
+    await expect(
+      createImages([fakeGlbPath], {
+        localRoots: [stateDir],
+        allowLocalNonImage: true,
+        messageId: "msg-cad-2",
+      }),
+    ).rejects.toThrow(/unsupported|could not be prepared/i);
   });
 });
 

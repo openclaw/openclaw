@@ -240,6 +240,9 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val bootId: String? = null,
+  val recoveryScope: String? = null,
+  val appliedConfigHash: String? = null,
 )
 
 internal data class GatewaySessionRouting(
@@ -2169,6 +2172,9 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            bootId = server?.get("bootId").asJsonStringOrNull(),
+            recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
+            appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
           ),
       )
     }

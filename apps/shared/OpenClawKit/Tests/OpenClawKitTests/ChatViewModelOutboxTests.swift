@@ -572,6 +572,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.supportsInputCustody
     }
 
+    func supportsLocalOutboxCapture() async -> Bool {
+        await self.state.supportsInputCustody
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         await self.state.routeLeaseGate?.wait()
         if let routeUnavailableReason {
@@ -1355,7 +1359,16 @@ struct ChatViewModelBusySendTests {
             preview: nil)]
         #expect(vm.canSend)
         #expect(vm.canChooseSendMode)
+        let route = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.routeLeaseGate = route
+        }
         let send = try #require(vm.send(queueMode: mode))
+        await route.waitUntilStarted()
+        let saved = await store.loadCommands()
+        await route.release()
+        #expect(saved.first?.attachments.first?.data == Data([1, 2, 3]))
         await send.value
         #expect(vm.input.isEmpty)
         #expect(vm.attachments.isEmpty)
@@ -3486,27 +3499,40 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys == [command.id])
     }
 
-    @Test(arguments: [true, false])
-    func `socket loss replays the original outbox command once`(replayLosesSocket: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func `socket loss replays the original outbox command once`(
+        startsOnline: Bool,
+        replayLosesSocket: Bool) async throws
+    {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let transport = OutboxTestTransport(healthy: false)
+        let transport = OutboxTestTransport(healthy: startsOnline)
         let vm = await makeOutboxViewModel(transport: transport, outbox: store)
         await MainActor.run { vm.load() }
         await vm.bootstrapTask?.value
         try await waitForOutboxState { vm.hasRestoredOutboxMessages }
-        try await sendWhileOffline(vm, text: "interrupted at the socket")
-        let command = try #require(await store.loadCommands().first)
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.supportsInputCustody = true
             $0.socketLossesRemaining = replayLosesSocket ? 2 : 1
             $0.sendGate = gate
         }
-        await transport.goOnline()
+        await MainActor.run {
+            vm.input = "interrupted at the socket"
+            vm.send()
+        }
+        if !startsOnline {
+            try await waitForOutboxState { !vm.isSubmittingDraft }
+            #expect(await store.loadCommands().map(\.status) == [.queued])
+            await transport.goOnline()
+        }
         await gate.waitUntilStarted()
-        let firstFlush = try #require(await vm.outboxFlushTask)
+        let inFlight = await store.loadCommands()
+        let flush = await vm.outboxFlushTask
         await gate.release()
+        let command = try #require(inFlight.first)
+        #expect(command.status == .sending)
+        let firstFlush = try #require(flush)
         await firstFlush.value
         #expect(await store.loadCommands().map(\.status) == [.queued])
         #expect(await transport.state.socketLossKeys == [command.id])
