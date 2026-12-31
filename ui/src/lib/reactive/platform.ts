@@ -77,9 +77,9 @@ export function createMediaQuerySource(query: string) {
   };
 }
 
-export function createMediaQuery(query: string, fallback = false) {
+export function createMediaQuery(query: string, initial: boolean | "current" = false) {
   const source = createMediaQuerySource(query);
-  const [matches, setMatches] = createSignal(fallback);
+  const [matches, setMatches] = createSignal(initial === "current" ? source.read() : initial);
   onSettled(() => {
     const stop = source.subscribe(setMatches);
     setMatches(source.read());

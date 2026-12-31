@@ -56,6 +56,20 @@ it("shares exact media queries while preserving fallback and independent lifetim
   expect(subscribe).toHaveBeenCalledTimes(2);
 });
 
+it("can read the shared query immediately and catch a change before settlement", () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
+  const query = "(prefers-reduced-motion: reduce)";
+  const deferred = owned(() => createMediaQuery(query));
+  const immediate = owned(() => createMediaQuery(query, "current"));
+  expect([deferred.value(), immediate.value()]).toEqual([false, true]);
+  media.matches = false;
+  flush();
+  expect([deferred.value(), immediate.value()]).toEqual([false, false]);
+  expect(matchMedia).toHaveBeenCalledOnce();
+});
+
 it("shares synchronous visibility events with reactive readers and independent registrations", () => {
   let state: DocumentVisibilityState = "hidden";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);

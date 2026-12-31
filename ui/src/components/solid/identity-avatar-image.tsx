@@ -5,8 +5,7 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 
 export function createClawAvatarSource() {
-  const query = "(prefers-reduced-motion: reduce)";
-  const reducedMotion = createMediaQuery(query, window.matchMedia(query).matches);
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)", "current");
   return () => inferControlUiPublicAssetPath(reducedMotion() ? "favicon-still.svg" : "favicon.svg");
 }
 
