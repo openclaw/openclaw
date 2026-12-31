@@ -93,6 +93,7 @@ import {
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
 import { runWithAgentHarnessThinkLevelClamp } from "./think-level-clamp-scope.js";
+import { agentHarnessBuildsOpenClawTools } from "./tool-surface.js";
 import {
   hasAgentHarnessThinkingLevel,
   isAgentHarnessV3,
@@ -206,6 +207,7 @@ export async function runAgentHarnessSettledTurnFinalization(
           : params.abortSignal,
       },
       builtIn,
+      harness.id,
     );
     const { withPreparedEmbeddedRunToolAuthority } = await import("./tool-authority.runtime.js");
     const result = await runAgentHarnessOperation(harness, params, () =>
@@ -849,6 +851,7 @@ function withoutPluginHarnessPrivateState(
   params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     __openclawSourceReplyDeliveryRuntime?: unknown;
   },
+  harnessId?: string,
 ) {
   const {
     admittedRunContext: _admittedRunContext,
@@ -874,14 +877,23 @@ function withoutPluginHarnessPrivateState(
     allowThinkLevelClamp: _allowThinkLevelClamp,
     typedInChatWindow: _typedInChatWindow,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
+    toolAuthProfileStore,
     ...pluginParams
   } = params;
+  if (
+    toolAuthProfileStore !== undefined &&
+    harnessId &&
+    agentHarnessBuildsOpenClawTools(harnessId)
+  ) {
+    return { ...pluginParams, toolAuthProfileStore };
+  }
   return pluginParams;
 }
 
 function prepareHarnessFinalizationParams(
   params: NativeAwareEmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
   builtIn: boolean,
+  harnessId?: string,
 ): import("./types.js").AgentHarnessSettledTurnFinalizationAttemptParams<
   import("./types.js").AgentHarnessAttemptParamsV3
 > {
@@ -892,7 +904,7 @@ function prepareHarnessFinalizationParams(
   } = params;
   const { onSettledTurn: _onSettledTurn, ...finalizationParams } = builtIn
     ? withoutCapabilities
-    : withoutPluginHarnessPrivateState(withoutCapabilities);
+    : withoutPluginHarnessPrivateState(withoutCapabilities, harnessId);
   if (builtIn) {
     return finalizationParams;
   }
@@ -936,7 +948,7 @@ async function withoutInternalHarnessAuthority(
   }
   const { createAgentHarnessHostCapabilities } = await import("./host-capability.js");
   resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
-  const pluginParams = withoutPluginHarnessPrivateState(params);
+  const pluginParams = withoutPluginHarnessPrivateState(params, harness.id);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
     ...audio,
