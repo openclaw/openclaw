@@ -588,6 +588,7 @@ function resolveSpeechProviderConfiguration(
     return undefined;
   }
   const chosenProvider = resolveChosenTtsProvider(config, selection?.prefs, registry);
+  const persona = resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {});
   const savedKeyEligibleProviders =
     selection?.savedKeyEligibleProviders ??
     resolveTtsSavedKeyEligibleProviders(config, chosenProvider, undefined, registry);
@@ -597,7 +598,10 @@ function resolveSpeechProviderConfiguration(
       cfg: effectiveCfg,
       agentDir: selection?.agentDir,
       selectedExplicitly: chosenProvider === resolvedProvider.id,
-      savedKeyEligible: savedKeyEligibleProviders.has(resolvedProvider.id),
+      savedKeyEligible:
+        savedKeyEligibleProviders.has(resolvedProvider.id) &&
+        (persona?.fallbackPolicy !== "fail" ||
+          resolvePersonaProviderConfig(persona, resolvedProvider) !== undefined),
       providerConfig: resolveLazyProviderConfig(
         config,
         resolvedProvider.id,

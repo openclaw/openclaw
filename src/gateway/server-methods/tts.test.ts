@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import type { OpenClawConfig } from "../../config/types.js";
 import type { SpeechProviderPlugin } from "../../plugins/types.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import type { SpeechProviderConfiguredContext } from "../../tts/provider-types.js";
@@ -130,22 +131,36 @@ describe("ttsHandlers", () => {
 
   it.each(
     ["tts.status", "tts.providers"].flatMap((method) =>
-      [false, true].map((configuredFallback) => ({ method, configuredFallback })),
+      (
+        [
+          [false, undefined, false, true],
+          [true, undefined, false, true],
+          [true, "missing", false, false],
+          [true, "present", false, true],
+          [true, "missing", true, true],
+        ] as const
+      ).map(([configuredFallback, binding, directKey, ready]) => ({
+        method,
+        configuredFallback,
+        binding,
+        directKey,
+        ready,
+      })),
     ),
   )(
-    "$method reports configuredFallback=$configuredFallback with one availability probe",
-    async ({ method, configuredFallback }) => {
+    "$method reports configuredFallback=$configuredFallback binding=$binding directKey=$directKey with one availability probe",
+    async ({ method, configuredFallback, binding, directKey, ready }) => {
       const providers = [
         makeProvider("openai", "OpenAI", false, 1),
         {
           ...makeProvider("elevenlabs", "ElevenLabs", false, 2),
           isConfigured: vi.fn(
-            ({ savedKeyEligible }: SpeechProviderConfiguredContext) =>
-              !configuredFallback || savedKeyEligible === true,
+            ({ savedKeyEligible, providerConfig }: SpeechProviderConfiguredContext) =>
+              !configuredFallback || Boolean(providerConfig.apiKey) || savedKeyEligible === true,
           ),
         },
       ];
-      const cfg = configuredFallback
+      const cfg: OpenClawConfig = configuredFallback
         ? {
             agents: {
               defaults: {
@@ -156,6 +171,17 @@ describe("ttsHandlers", () => {
             },
           }
         : {};
+      if (binding) {
+        cfg.tts = {
+          providers: { elevenlabs: directKey ? { apiKey: "configured-key" } : {} },
+          personas: {
+            narrator: {
+              fallbackPolicy: "fail",
+              providers: { openai: {}, ...(binding === "present" ? { elevenlabs: {} } : {}) },
+            },
+          },
+        };
+      }
       mocks.getRuntimeConfig.mockReturnValue(cfg);
       mocks.getSpeechProvider.mockImplementation((id) =>
         providers.find((entry) => entry.id === id),
@@ -164,6 +190,7 @@ describe("ttsHandlers", () => {
       mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
         ...settings(""),
         config: resolveTtsConfig(cfg),
+        prefs: binding ? { tts: { persona: "narrator" } } : {},
       });
       mocks.isTtsProviderConfiguredAsync.mockImplementation(isTtsProviderConfiguredAsync);
       const active = configuredFallback ? "openai" : "elevenlabs";
@@ -174,10 +201,13 @@ describe("ttsHandlers", () => {
               active,
               providers: [
                 providerView("openai", "OpenAI", false),
-                providerView("elevenlabs", "ElevenLabs", true),
+                providerView("elevenlabs", "ElevenLabs", ready),
               ],
             }
-          : { provider: active, fallbackProviders: configuredFallback ? ["elevenlabs"] : [] },
+          : {
+              provider: active,
+              fallbackProviders: configuredFallback && ready ? ["elevenlabs"] : [],
+            },
       );
       for (const provider of providers) {
         expect(provider.isConfigured).toHaveBeenCalledTimes(1);
