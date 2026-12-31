@@ -717,50 +717,54 @@ syncBuiltinESMExports();
     expect(text).not.toMatch(/password|token=|synthetic-secret/u);
   });
 
-  it("verifies latest despite missing or stale core and plugin beta tags", async () => {
-    const latest = "2026.9.3";
-    const fixture = workflowFixture({}, true, undefined, {
-      version: latest,
-      distTag: "latest",
-      corePackages: ["@openclaw/gateway-client"],
-      tags: {
-        openclaw: { latest, beta: "2026.9.1" },
-        "@openclaw/gateway-client": { latest, beta: "2026.9.1" },
-        "@openclaw/demo": { latest, beta: "2026.9.3-beta.1" },
-        "@openclaw/other": { latest },
-      },
-    });
-
-    const lines = await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
-    expect(lines).toContain(`openclaw npm OK: ${latest} (latest)`);
-    expect(lines).toContain("plugin npm OK: 2");
-  });
-
-  it.each(["openclaw", "@openclaw/gateway-client", "@openclaw/demo"])(
-    "still rejects stale latest for %s",
-    async (name) => {
-      const latest = "2026.9.7";
+  describe.each([
+    { distTag: "latest", release: "2026.9.3" },
+    { distTag: "extended-stable", release: "2026.8.36" },
+  ])("$distTag publication", ({ distTag, release }) => {
+    it("accepts missing or stale core and plugin beta tags", async () => {
+      const published = { latest: "2026.9.3", [distTag]: release };
       const fixture = workflowFixture({}, true, undefined, {
-        version: latest,
-        distTag: "latest",
+        version: release,
+        distTag,
         corePackages: ["@openclaw/gateway-client"],
         tags: {
-          openclaw: { latest },
-          "@openclaw/gateway-client": { latest },
-          "@openclaw/demo": { latest },
-          [name]: { latest: "2026.9.3" },
+          openclaw: { ...published, beta: "2026.9.1" },
+          "@openclaw/gateway-client": { ...published, beta: "2026.9.1" },
+          "@openclaw/demo": { ...published, beta: "2026.9.3-beta.1" },
+          "@openclaw/other": published,
         },
       });
-      await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
-        `${name}: npm dist-tag latest points to 2026.9.3`,
-      );
-      expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
-    },
-  );
+
+      const lines = await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
+      expect(lines).toContain(`openclaw npm OK: ${release} (${distTag})`);
+      expect(lines).toContain("plugin npm OK: 2");
+    });
+
+    it.each(["openclaw", "@openclaw/gateway-client", "@openclaw/demo"])(
+      "still rejects stale publication selector for %s",
+      async (name) => {
+        const fixture = workflowFixture({}, true, undefined, {
+          version: release,
+          distTag,
+          corePackages: ["@openclaw/gateway-client"],
+          tags: {
+            openclaw: { [distTag]: release },
+            "@openclaw/gateway-client": { [distTag]: release },
+            "@openclaw/demo": { [distTag]: release },
+            [name]: { [distTag]: "2026.8.33" },
+          },
+        });
+        await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
+          `${name}: npm dist-tag ${distTag} points to 2026.8.33`,
+        );
+        expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
+      },
+    );
+  });
 
   it.each([
     { version: "2026.9.3", distTag: "beta", dependsOnAi: true },
-    { version: "2026.8.33", distTag: "extended-stable", dependsOnAi: false },
+    { version: "2026.8.33", distTag: "beta", dependsOnAi: false },
   ])(
     "verifies core beta floors with superseded or absent $distTag selectors",
     async ({ version: releaseVersion, distTag, dependsOnAi }) => {
@@ -883,19 +887,17 @@ syncBuiltinESMExports();`,
     { coreStale: true, pluginStale: true },
   ])("retains publication facts when beta floors fail: %j", async ({ coreStale, pluginStale }) => {
     vi.stubEnv("GITHUB_RUN_ID", "");
-    const latest = "2026.9.3";
+    const beta = "2026.9.3-beta.1";
+    const current = { beta, latest: "2026.9.2" };
+    const stale = { beta, latest: "2026.9.3" };
     const fixture = workflowFixture({}, true, undefined, {
-      version: latest,
-      distTag: "extended-stable",
+      version: beta,
+      distTag: "beta",
       npm12: true,
       tags: {
-        openclaw: { "extended-stable": latest, latest, beta: coreStale ? "2026.9.1" : latest },
-        "@openclaw/a-plugin": {
-          "extended-stable": latest,
-          latest,
-          beta: pluginStale ? "2026.9.3-beta.1" : latest,
-        },
-        "@openclaw/z-healthy": { "extended-stable": latest, latest, beta: latest },
+        openclaw: coreStale ? stale : current,
+        "@openclaw/a-plugin": pluginStale ? stale : current,
+        "@openclaw/z-healthy": current,
       },
     });
 

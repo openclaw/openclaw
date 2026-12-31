@@ -1791,7 +1791,7 @@ export async function verifyBetaRelease(
     const openclawNpm = await verifyNpmPackage("openclaw", args.version, args.distTag);
     diagnostic.observeNpmPublication({ stage: "coreNpm" });
     const corePackages = collectPublishableCorePackages(rootDir);
-    const checkBetaFloor = args.distTag !== "latest";
+    const checkBetaFloor = args.distTag !== "latest" && args.distTag !== "extended-stable";
     for (const name of ["openclaw", ...corePackages.map((pkg) => pkg.name)]) {
       if (!checkBetaFloor) {
         if (name !== "openclaw") {
