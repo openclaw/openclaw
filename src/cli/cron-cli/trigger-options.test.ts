@@ -524,11 +524,10 @@ describe("cron scratch", () => {
     const scope = new AsyncWorkScope();
     const stdin = new Readable({
       read() {
-        this.push("partial note");
         scope.beginClose();
-        this.push(null);
       },
     });
+    stdin.push("partial note");
     using _ = vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as typeof process.stdin);
 
     await scope.run(() => runScratch(["--file", "-"]));
