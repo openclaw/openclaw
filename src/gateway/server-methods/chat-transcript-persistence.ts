@@ -96,7 +96,11 @@ function mergeAssistantDisplayContent(
   const remainingDisplayContent = [...preparedDisplayContent];
   const content: AssistantDisplayContentBlock[] = [];
   for (const block of modelContent) {
-    if (block.type !== "text" || typeof block.text !== "string" || retainedCommentary.has(block)) {
+    if (
+      !isAssistantTextContentBlockType(block.type) ||
+      typeof block.text !== "string" ||
+      retainedCommentary.has(block)
+    ) {
       content.push(block);
       continue;
     }
@@ -105,7 +109,7 @@ function mergeAssistantDisplayContent(
       isPreserved
         ? candidate === block
         : !preservedDeliveryCaptions.has(candidate) &&
-          candidate.type === "text" &&
+          isAssistantTextContentBlockType(candidate.type) &&
           candidate.text === block.text,
     );
     if (matchingTextIndex < 0) {
@@ -114,7 +118,7 @@ function mergeAssistantDisplayContent(
     }
     const nextTextOffset = remainingDisplayContent
       .slice(matchingTextIndex + 1)
-      .findIndex((candidate) => candidate.type === "text");
+      .findIndex((candidate) => isAssistantTextContentBlockType(candidate.type));
     const segmentEnd =
       nextTextOffset < 0 ? remainingDisplayContent.length : matchingTextIndex + nextTextOffset + 1;
     content.push(...remainingDisplayContent.splice(0, segmentEnd));
@@ -434,7 +438,7 @@ export function buildAssistantDisplayRewrite(params: {
     prepared.content.some(
       (block) =>
         typeof block.type === "string" &&
-        block.type !== "text" &&
+        !isAssistantTextContentBlockType(block.type) &&
         block.type !== "thinking" &&
         block.type !== "toolCall",
     );
@@ -472,7 +476,7 @@ export function buildAssistantDisplayRewrite(params: {
     let inPreviousCommentary = false;
     let restored = false;
     original = previousDisplay.flatMap((block) => {
-      if (block.type === "text") {
+      if (isAssistantTextContentBlockType(block.type)) {
         if (previousCommentary.has(block)) {
           inPreviousCommentary = true;
           previousCommentaryOwned.add(block);
@@ -497,7 +501,7 @@ export function buildAssistantDisplayRewrite(params: {
     );
     let inPreviousCommentary = false;
     for (const block of previousDisplay) {
-      if (block.type === "text") {
+      if (isAssistantTextContentBlockType(block.type)) {
         inPreviousCommentary = previousCommentary.has(block);
         if (inPreviousCommentary) {
           previousCommentaryOwned.add(block);
@@ -586,7 +590,11 @@ export function buildAssistantDisplayRewrite(params: {
       continue;
     }
     let parsedMedia: ReturnType<typeof splitMediaFromOutput> | undefined;
-    if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
+    if (
+      isAssistantTextContentBlockType(block.type) &&
+      typeof block.text === "string" &&
+      params.mediaBySource
+    ) {
       const mediaBySource = params.mediaBySource;
       const split = splitAssistantMediaText(block.text, (source) =>
         mediaBySource.get(normalizeMediaReferenceForComparison(source)),
@@ -602,7 +610,7 @@ export function buildAssistantDisplayRewrite(params: {
       );
       const matchingText = prepared.content.filter(
         (candidate) =>
-          candidate.type === "text" &&
+          isAssistantTextContentBlockType(candidate.type) &&
           typeof candidate.text === "string" &&
           candidate.openclawStatusNotice !== true &&
           !excludedCaptionBlocks.has(candidate) &&
@@ -644,13 +652,13 @@ export function buildAssistantDisplayRewrite(params: {
       }
     }
     if (
-      block.type !== "text" ||
+      !isAssistantTextContentBlockType(block.type) ||
       typeof block.text !== "string" ||
       (!retainOriginalText &&
         !prepared.content.some(
           (candidate) =>
             !excludedCaptionBlocks.has(candidate) &&
-            candidate.type === "text" &&
+            isAssistantTextContentBlockType(candidate.type) &&
             candidate.text === block.text,
         ))
     ) {
@@ -672,14 +680,14 @@ export function buildAssistantDisplayRewrite(params: {
     }
   }
   const captionDecorationExcluded = new Set<unknown>([
-    ...commentaryBlocks,
+    ...commentaryOwnedBlocks,
     ...excludedCaptionBlocks,
   ]);
   prependCaptionPrefix(content, captions.prefix, captionDecorationExcluded);
   appendCaptionUsage(content, captions.usage, captionDecorationExcluded);
   for (const block of prepared.content) {
     if (
-      block.type === "text" &&
+      isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
       (!seenText.has(block.text) || preservedDeliveryCaptionBlocks.has(block)) &&
       !consumedDisplay.has(block)
@@ -791,7 +799,9 @@ function extractAssistantTranscriptText(message: Record<string, unknown>): strin
   const text = content
     .map((value) => {
       const block = asOptionalObjectRecord(value);
-      return block?.type === "text" && typeof block.text === "string" ? block.text.trim() : "";
+      return isAssistantTextContentBlockType(block?.type) && typeof block?.text === "string"
+        ? block.text.trim()
+        : "";
     })
     .filter(Boolean)
     .join("\n")

@@ -1,4 +1,7 @@
-import { parseAssistantTextSignature } from "../../shared/chat-message-content.js";
+import {
+  isAssistantTextContentBlockType,
+  parseAssistantTextSignature,
+} from "../../shared/chat-message-content.js";
 import {
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
@@ -36,7 +39,7 @@ export function findAssistantCaptionBlocks(params: {
   let usage = "";
   const blocks = params.content.filter((block) => {
     if (
-      block.type !== "text" ||
+      !isAssistantTextContentBlockType(block.type) ||
       typeof block.text !== "string" ||
       block.openclawStatusNotice === true ||
       params.excludedBlocks?.has(block)
@@ -102,7 +105,7 @@ export function prependCaptionPrefix(
   }
   const index = content.findIndex(
     (block) =>
-      block.type === "text" &&
+      isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
       block.text.trim().length > 0 &&
       block.openclawStatusNotice !== true &&
@@ -135,7 +138,7 @@ export function appendCaptionUsage(
   const trimmedUsageBody = usageBody.trim();
   const index = content.findLastIndex(
     (block) =>
-      block.type === "text" &&
+      isAssistantTextContentBlockType(block.type) &&
       typeof block.text === "string" &&
       block.text.trim().length > 0 &&
       block.openclawStatusNotice !== true &&

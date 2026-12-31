@@ -1646,6 +1646,75 @@ describe("assistant display rewrite with hook-edited captions", () => {
       ],
       checkReplay: true,
     },
+    {
+      name: "M20a: saved output_text caption survives canonical rewrite and restores responsePrefix",
+      message: cliAssistant([{ type: "output_text", text: "Caption." }]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [{ type: "output_text", text: "[Agent] Caption." }, managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M20b: saved output_text caption survives canonical rewrite when responsePrefix is omitted",
+      message: cliAssistant([{ type: "output_text", text: "Caption." }]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [{ type: "output_text", text: "Caption." }, managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M20c: saved output_text inline MEDIA block splits media and preserves hook footer, prefix, and usage line",
+      message: cliAssistant([
+        { type: "output_text", text: `Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE` },
+      ]),
+      displayContent: [text("[Agent] Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      responseUsageLine: "Usage: 12 in / 3 out",
+      expectedDisplay: [
+        { type: "output_text", text: "[Agent] Caption.\n" },
+        managedImage,
+        { type: "output_text", text: "FOOTER LINE\nUsage: 12 in / 3 out" },
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M20d: saved phased output_text commentary and final caption survive rewrite and replay",
+      message: cliAssistant([
+        {
+          type: "output_text",
+          text: "Checking files...",
+          textSignature: JSON.stringify({ v: 1, id: "c1", phase: "commentary" }),
+        },
+        {
+          type: "output_text",
+          text: `Caption.\n\nMEDIA:${localMediaPath}`,
+          textSignature: JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        },
+      ]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [
+        {
+          type: "output_text",
+          text: "Checking files...",
+          textSignature: JSON.stringify({ v: 1, id: "c1", phase: "commentary" }),
+        },
+        {
+          type: "output_text",
+          text: "[Agent] Caption.\n",
+          textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
+        },
+        managedImage,
+      ],
+      checkReplay: true,
+    },
   ];
 
   it.each(cases)("$name", (testCase) => {
