@@ -194,6 +194,16 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
     }
 
+    func supportsDurableTextSend() async -> Bool {
+        guard let outboxGatewayID,
+              let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID),
+              await gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route) == true,
+              await gateway.supportsServerCapability(.chatSendRoutingContract, ifCurrentRoute: route) == true,
+              await gateway.supportsServerCapability(.sessionSettingsCAS, ifCurrentRoute: route) == true
+        else { return false }
+        return true
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         guard let outboxGatewayID,
               let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)

@@ -767,6 +767,14 @@ extension OpenClawChatViewModel {
             // original run completed while the menu was open.
             return await .finished(self.enqueueOutboxDraft(draft))
         }
+        if outbox != nil, draft.attachments.isEmpty, draft.mentionPicks.isEmpty,
+           !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsDurableTextSend()
+        {
+            guard isCurrentSession(draft.session), self.composerModelAvailabilityMessage == nil else {
+                return .finished(false)
+            }
+            return await .finished(self.enqueueOutboxDraft(draft))
+        }
         return .live
     }
 
