@@ -19,7 +19,6 @@ import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 type Binding = {
-  upstreamUrl?: string;
   expiredSession?: string;
   calls: Map<string, { controller: AbortController; dispatched: boolean }>;
   streams: Set<{ session: string; controller: AbortController }>;
@@ -423,11 +422,6 @@ async function forward(
       allowsMcpRedirects(config.url, headers)
         ? 10
         : 0,
-    onFinalUrl: initializing
-      ? (url) => {
-          binding.upstreamUrl = url;
-        }
-      : undefined,
     preserveHostHeader: true,
     beforeRequest: () => {
       admission.throwIfAborted();
@@ -437,7 +431,7 @@ async function forward(
       }
     },
   });
-  const response = await send(initializing ? config.url : (binding.upstreamUrl ?? config.url), {
+  const response = await send(config.url, {
     method: req.method,
     body,
     headers,

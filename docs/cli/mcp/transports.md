@@ -244,9 +244,10 @@ authenticated local connection even when outbound proxies are configured. Older
 custom app-servers keep their previous connection behavior.
 
 For same-origin startup or event-stream redirects, use HTTPS unless the server
-URL uses `localhost` or an IP address. OpenClaw never retries redirected or
-rejected tool calls automatically. Each JSON-RPC request can contain up to
-10 MiB, including any encoded attachments.
+URL uses `localhost` or an IP address. Redirects apply only to that request. If
+the server redirects tool calls, configure the final MCP URL directly. OpenClaw
+never retries redirected or rejected tool calls automatically. Each JSON-RPC
+request can contain up to 10 MiB, including any encoded attachments.
 
 Signing out or replacing the grant stops delivery on the old connection. If a
 separate process changes the grant, an idle stream can stay open until the next
