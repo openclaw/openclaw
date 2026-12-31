@@ -192,11 +192,11 @@ it("remembers a withdrawal made in the page file after the file is restored", as
   expect(index).not.toContain("Harbour plan");
 });
 
-it("skips unavailable dependencies and recovers restored evidence and pages before another search", async () => {
+it("skips a chain with changed evidence and recovers it before another search", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
   const saved = await claim(f, "The harbour opens in May.");
-  const project = await f.service.save_page(
+  await f.service.save_page(
     {
       requestId: randomUUID(),
       type: "project",
@@ -223,19 +223,47 @@ it("skips unavailable dependencies and recovers restored evidence and pages befo
   expect(restored).toContain(FULL);
   expect(restored).toContain("The harbour opens in May.");
   expect(restored).toContain("Ferry service (1 new claims)");
+});
 
-  const page = path.join(f.root, "private", (await f.current(project.id)).path);
-  const contents = await readFile(page);
-  await rm(page);
+it.each(["original", "different"])(
+  "recovers a missing project and its claim under the %s filename before another search",
+  async (filename) => {
+    const f = await memoryFixture(tempDirs);
+    await f.save("Healthy page");
+    const project = await f.service.save_page(
+      { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+      f.tool,
+    );
+    await claim(f, "The ferry leaves at nine.", "Ferry service");
+    const page = path.join(f.root, "private", (await f.current(project.id)).path);
+    const contents = await readFile(page);
+    await rm(page);
+    await search(f);
+    const missing = await newChat(f);
+    expect(missing).toContain("Healthy page");
+    expect(missing).not.toContain("Ferry service");
+    expect(missing).not.toContain("The ferry leaves at nine.");
+    await writeFile(
+      filename === "original" ? page : path.join(path.dirname(page), "moved.md"),
+      contents,
+    );
+    const restored = await openChat(f);
+    expect(restored).toContain("Ferry service (1 new claims)");
+  },
+);
+
+it("keeps the short index when a different note reuses a deleted note's path", async () => {
+  const f = await memoryFixture(tempDirs);
+  const old = await f.current((await f.save("Old note")).id);
+  await writeFile(
+    path.join(f.root, "private", old.path),
+    record({ id: randomUUID(), type: "note", title: "Replacement note" }),
+  );
   await search(f);
-  const missing = await openChat(f);
-  expect(missing).toContain(RECENT);
-  expect(missing).toContain("Healthy page");
-  expect(missing).not.toContain("Ferry service");
-  expect(missing).not.toContain("The ferry leaves at nine.");
-  await writeFile(page, contents);
-  const recovered = await openChat(f);
-  expect(recovered).toContain("Ferry service (1 new claims)");
+  const index = await newChat(f);
+  expect(index).toContain("Replacement note");
+  expect(index).not.toContain("Old note");
+  expect(index).toContain(RECENT);
 });
 
 it("does not read a very large import again once a search covered it", async () => {

@@ -39,7 +39,7 @@ class RecentRecords {
   private readonly unproven = new Set<LoadedRecord>();
   private readonly stored = new Map<
     string,
-    { path: string; raw: string | null; record?: LoadedRecord } | undefined
+    { path: string; raw: string; record?: LoadedRecord } | undefined
   >();
   private readonly present = new Map<string, LoadedRecord | undefined>();
   private readonly sizes = new Map<string, number>();
@@ -110,7 +110,7 @@ class RecentRecords {
     }
     return true;
   }
-  private isUnchanged(file: string, raw: string | null): boolean {
+  private isUnchanged(file: string, raw: string): boolean {
     try {
       return this.files.read(file) === raw;
     } catch {
@@ -123,17 +123,12 @@ class RecentRecords {
         this.db,
         getNodeSqliteKysely<StorageTables>(this.db)
           .selectFrom("observations")
-          .select("path")
-          .select((eb) =>
-            eb.case().when("hash", "=", "").then(null).else(eb.ref("raw")).end().as("raw"),
-          )
+          .select(["path", "raw"])
           .where("scope", "=", scopeKey(this.scope))
-          .where("id", "=", id),
+          .where("id", "=", id)
+          .where("hash", "!=", ""),
       );
-      this.stored.set(
-        id,
-        row?.raw == null ? row : { ...row, record: this.parse(row.path, row.raw) },
-      );
+      this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
     }
     return this.stored.get(id);
   }

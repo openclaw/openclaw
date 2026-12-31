@@ -86,10 +86,11 @@ vault holds. No setting controls it.
   when its latest saves cannot show that the shorter index is complete, when a
   recent record names no type, with `writesEnabled: false`, and while an
   interrupted edit waits.
-- If the last search left out a recent record, Knowledge normally checks the
-  whole vault again. It can keep the shorter index if it confirms that a
-  dependency is still unavailable. Restore the missing page or its evidence
-  and the record can reappear on the next refresh without another search.
+- If the last search left out a recent record, Knowledge can keep the shorter
+  index when a dependency still has broken evidence. If a required page was
+  missing, Knowledge checks the whole vault because the page may have returned
+  under a different filename. Restoring the page or its evidence can bring the
+  record back on the next refresh without another search.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session
