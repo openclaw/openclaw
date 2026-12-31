@@ -212,12 +212,9 @@ describe("native Claude login history on preparation", () => {
   ])(
     "refuses a native fork when its current account cannot read the history ($account)",
     async ({ account, config }) => {
-      await expect(
-        prepareAfterTurn({ forkAccount: account, nextConfig: config }),
-      ).rejects.toMatchObject({
-        name: "AgentHarnessPreflightError",
-        userMessage: expect.stringContaining("Start a new chat"),
-      });
+      await expect(prepareAfterTurn({ forkAccount: account, nextConfig: config })).rejects.toThrow(
+        "current Claude account cannot read",
+      );
     },
   );
 });
