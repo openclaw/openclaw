@@ -1,12 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { cancelLayout, scheduleLayout } from "../../lib/layout-frame.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { findPrimaryButton } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatView } from "./chat-view.test-helpers.ts";
 import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
+
+beforeAll(() => import("./components/chat-failed-reply.tsx"));
 
 useTranscriptDom(resetChatViewState);
 

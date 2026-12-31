@@ -156,6 +156,9 @@ function prefixIgnorePattern(line: string, prefix: string): string {
   const anchored = pattern.startsWith("/");
   const normalized = anchored ? pattern.slice(1) : pattern;
   const matchPattern = normalized.replace(/ +$/, "");
+  if (!matchPattern) {
+    return "";
+  }
   const depthGlob = prefix && !anchored && !matchPattern.slice(0, -1).includes("/") ? "**/" : "";
   const literalPrefix = prefix.replace(/[\\*?[\]#!]/g, "\\$&");
   return (negated ? "!" : "") + (prefix ? `${literalPrefix}${depthGlob}${normalized}` : pattern);

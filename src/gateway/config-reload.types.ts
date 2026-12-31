@@ -79,12 +79,14 @@ export type GatewayConfigReloaderOptions = {
   onRuntimeConfigCommitted?: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void;
   onConfigRevisionApplied?: (hash: string) => void;
   hasOutstandingGatewayRestart?: () => boolean;
+  canRetireDeferredRestart?: () => boolean;
   onConfigAccepted?: (
     nextConfig: OpenClawConfig,
     ownership: GatewayConfigReloadTransactionOwnership,
     sourceConfig: OpenClawConfig,
     acceptance: {
       runtimeApplied: boolean;
+      revertsDeferredRestart?: boolean;
       publishSource?: () => Promise<void>;
     },
   ) => void | Promise<void>;

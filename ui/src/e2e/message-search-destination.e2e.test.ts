@@ -309,6 +309,26 @@ suite.define(() => {
         await pane.locator('[data-entry-id="field-note-1"].chat-bubble--reply-target').waitFor();
         await expect.poll(() => new URL(page.url()).searchParams.get("message")).toBeNull();
       }
+      const highlighted = await page.evaluateHandle(() => {
+        const ids = new Set<string>();
+        const marker = "chat-bubble--reply-target";
+        new MutationObserver((records) => {
+          for (const { target: node, oldValue } of records) {
+            if (
+              node instanceof HTMLElement &&
+              node.classList.contains(marker) &&
+              !oldValue?.split(/\s+/u).includes(marker)
+            ) {
+              ids.add(node.dataset.entryId ?? "");
+            }
+          }
+        }).observe(document.body, {
+          subtree: true,
+          attributeFilter: ["class"],
+          attributeOldValue: true,
+        });
+        return ids;
+      });
       const failedAttempts = await gw.deferNext("chat.history", match);
       expect(failedAttempts).toBeGreaterThan(0);
 
@@ -319,7 +339,9 @@ suite.define(() => {
       expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
       const selectedEntry = `[data-entry-id="${expected["__openclaw"].id}"]`;
       await pane
-        .locator(`${selectedEntry}.chat-bubble--reply-target`)
+        .locator(
+          source === "replacement" ? selectedEntry : `${selectedEntry}.chat-bubble--reply-target`,
+        )
         .getByText(expected.content, { exact: true })
         .waitFor({ timeout: 5_000 });
       const revealed = pane.locator(selectedEntry);
@@ -338,6 +360,9 @@ suite.define(() => {
           return [url.searchParams.get("message"), url.searchParams.get("transcript"), url.hash];
         })
         .toEqual([null, null, ""]);
+      expect(await highlighted.evaluate((ids) => [...ids])).toEqual(
+        source === "replacement" ? [] : [expected["__openclaw"].id],
+      );
     },
   );
   it("preserves the opener and locates the chosen message in a real new tab", async () => {

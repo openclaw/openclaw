@@ -21,6 +21,7 @@ import type { SessionAdmissionTransition } from "../config/sessions/session-admi
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
@@ -506,6 +507,7 @@ export type SessionControllerSourceCustody = {
 
 export type SessionControllerInput = {
   readonly [inputCancellation]: AbortController;
+  readonly diagnosticTrace?: DiagnosticTraceContext;
   readonly abortSignal: AbortSignal;
   readonly instance: Readonly<{ id: string }>;
   sequence: number;
@@ -560,6 +562,7 @@ export type SessionControllerInput = {
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    allowPendingUserInputAnswer?: false;
     waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -776,6 +779,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;

@@ -842,6 +842,11 @@ describe("cron ownership access matrix", () => {
     );
     expect(String(scratch.respond.mock.calls[0]?.[2]?.message)).toContain("operator access");
     expect(legacy.context.cron.writeScratch).not.toHaveBeenCalled();
+    await updateAs("scoped", { id: legacy.id, patch: { lifetime: "lasting" } }, legacy.context);
+    expect(await legacy.stored()).toMatchObject({
+      lifetime: "lasting",
+      scheduledToolPolicy: trusted,
+    });
     const remove = await invokeCron(
       "cron.remove",
       { id: legacy.id },

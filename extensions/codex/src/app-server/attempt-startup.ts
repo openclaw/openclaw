@@ -56,6 +56,7 @@ import {
   releaseCodexSandboxExecServerEnvironment,
   type CodexSandboxExecEnvironment,
 } from "./sandbox-exec-server.js";
+import { resolveScheduledCodexAppGrant } from "./scheduled-app-grant.js";
 import type { CodexBindingAuthority, CodexAppServerBindingStore } from "./session-binding.js";
 import {
   createIsolatedCodexAppServerClient,
@@ -194,7 +195,7 @@ export async function startCodexAttemptThread(params: {
           pluginConfig: params.pluginConfig,
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
           hostedAppsSupported: !isCodexResponsesOAuth(params.clientOptions.preparedAuth),
-          scheduledRuntimeAuthority: params.buildAttemptParams().scheduledRuntimeAuthority,
+          scheduledRuntimeAuthority: resolveScheduledCodexAppGrant(params.buildAttemptParams()),
         });
         const { resolvedPluginPolicy } = pluginStartupPolicy;
         const mcpElicitationDelegationRequired =
@@ -344,7 +345,7 @@ export async function startCodexAttemptThread(params: {
             const createPluginThreadConfig = prepareCodexPluginThreadConfigStartupProvider({
               startupPolicy: pluginStartupPolicy,
               appCacheKey: pluginAppCacheKey,
-              scheduledRuntimeAuthority: attemptParams.scheduledRuntimeAuthority,
+              scheduledRuntimeAuthority: resolveScheduledCodexAppGrant(attemptParams),
             });
             let startupSandboxEnvironment: CodexSandboxExecEnvironment | undefined;
             let startupSandboxEnvironmentAcquired = false;
@@ -494,7 +495,7 @@ export async function startCodexAttemptThread(params: {
                   signal,
                   client: activeStartupClient,
                   configCwd: startupExecutionCwd,
-                  scheduledRuntimeAuthority: attemptParams.scheduledRuntimeAuthority,
+                  scheduledRuntimeAuthority: resolveScheduledCodexAppGrant(attemptParams),
                 }),
               }) satisfies Parameters<typeof startOrResumeThread>[0];
             try {

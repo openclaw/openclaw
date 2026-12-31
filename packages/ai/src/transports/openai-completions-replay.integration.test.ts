@@ -135,6 +135,7 @@ describe.each(["managed", "direct"] as const)("%s", (mode) => {
   it.each([
     { field: "reasoning", required: true, expected: "reasoning_content" },
     { field: "reasoning_text", required: true, expected: "reasoning_content" },
+    { field: "reasoning_details", required: true, expected: "reasoning_content" },
     { field: "reasoning", expected: "reasoning" },
     { field: "reasoning_text", expected: "reasoning_text" },
     { field: "reasoning_content", expected: "reasoning_content" },
@@ -152,7 +153,21 @@ describe.each(["managed", "direct"] as const)("%s", (mode) => {
           const chunks =
             requests.length === 1
               ? [
-                  makeCompletionsChunk({ [field]: "Check the forecast." }),
+                  makeCompletionsChunk(
+                    field === "reasoning_details"
+                      ? {
+                          reasoning_details: [
+                            { type: "reasoning.text", text: "Check the forecast.", index: 0 },
+                            {
+                              type: "reasoning.encrypted",
+                              id: "call_weather",
+                              data: "synthetic",
+                              index: 1,
+                            },
+                          ],
+                        }
+                      : { [field]: "Check the forecast." },
+                  ),
                   makeCompletionsChunk(
                     makeCompletionsToolDelta("call_weather", "weather", "{}"),
                     "tool_calls",
@@ -192,6 +207,11 @@ describe.each(["managed", "direct"] as const)("%s", (mode) => {
             thinkingSignature:
               provider === "opencode-go" && mode === "direct" ? "reasoning_content" : field,
           });
+          if (field === "reasoning_details") {
+            expect(first.content).toContainEqual(
+              expect.objectContaining({ type: "toolCall", thoughtSignature: expect.any(String) }),
+            );
+          }
           context.messages.push(
             first,
             makeTextToolResult("call_weather", "weather", "sunny", false, 2),

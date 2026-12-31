@@ -22,9 +22,11 @@ import {
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
+import { runWithDashboardTurnTrace } from "../../infra/diagnostic-trace-propagation.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -100,6 +102,21 @@ const steeredRepliesLoader = createLazyImportLoader(
 );
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
+  const { sourceRef } = params.admission;
+  const { resolveGatewayContext } = params.context;
+  return runWithDashboardTurnTrace(
+    (runId) => {
+      const operation = sourceRef.input.claim?.operation;
+      return (
+        (operation && getOperationBackendRunIds(operation)?.has(runId)) ||
+        getRpcSourceForGateway(runId, resolveGatewayContext) === sourceRef
+      );
+    },
+    () => dispatchChatInScope(params),
+  );
+}
+
+function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   const {
     diagnostics,
     admissionStartedAt,
@@ -230,6 +247,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       userTurnTranscriptRecorder: userTurnRecorder,
     },
     cfg.messages?.queue,
+    params.injection.settleGoalRefusal,
   );
   let acceptedMessageInjection = false;
   const dispatchDisposition = {
@@ -264,12 +282,16 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
   let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
-  admission.sourceRef.input.chatAwaitsResult = () => {
-    waitingEntry =
-      getSessionRowProjection(context)?.readCapabilityEntry({ agentId, storePath, key: sessionKey })
-        ?.entry ?? waitingEntry;
-    return isChatSendSessionAwaitingResult(session, waitingEntry);
-  };
+  admission.sourceRef.input.chatAwaitsResult = () =>
+    runWithoutSessionActorStorage(() => {
+      waitingEntry =
+        getSessionRowProjection(context)?.readCapabilityEntry({
+          agentId,
+          storePath,
+          key: sessionKey,
+        })?.entry ?? waitingEntry;
+      return isChatSendSessionAwaitingResult(session, waitingEntry);
+    });
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
@@ -735,6 +757,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             agentRunStarted,
             isInternalTextSlashCommandTurn,
             collaborativeSteeringRefused: dispatchResult.collaborativeSteeringRefused,
+            collaborativeSteeringRefusalNotice:
+              injectionDisposition.runState.collaborativeSteeringRefusalNotice,
           });
           if (
             !userTurnRecorder.hasPersisted() &&

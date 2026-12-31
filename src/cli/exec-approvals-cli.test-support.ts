@@ -90,7 +90,10 @@ vi.mock("./local-state-owner.js", () => ({
 
 vi.mock("./nodes-cli/rpc.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./nodes-cli/rpc.js")>()),
-  resolveCliNodeId: vi.fn(async () => "node-1"),
+  resolveCliNode: vi.fn(async (_opts, query) => ({
+    nodeId: "node-1",
+    platform: query === "windows" ? "win32" : "darwin",
+  })),
 }));
 
 vi.mock("../runtime.js", () => ({

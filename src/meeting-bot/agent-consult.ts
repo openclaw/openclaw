@@ -3,6 +3,7 @@ import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
+import { CommandLane } from "../process/lanes.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { consultRealtimeVoiceAgent } from "../talk/agent-consult-runtime.js";
 import {
@@ -44,7 +45,7 @@ export function createMeetingRealtimeEngineBindings(params: {
   const surface: MeetingAgentConsultSurface = {
     id: params.platform.id,
     provider: params.platform.id,
-    lane: params.platform.id,
+    lane: CommandLane.Talk,
     ...params.platform.agentConsult,
   };
   return {

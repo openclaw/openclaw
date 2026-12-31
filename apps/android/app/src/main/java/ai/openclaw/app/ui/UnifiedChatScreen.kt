@@ -23,7 +23,7 @@ internal fun UnifiedChatShellScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit,
-  allowDesktopHandoffPresentation: Boolean,
+  chatUnobscured: Boolean,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
@@ -52,7 +52,7 @@ internal fun UnifiedChatShellScreen(
       onOpenDashboard = onOpenDashboard,
       onOpenGatewaySettings = onOpenGatewaySettings,
       onOpenProvidersModels = onOpenProvidersModels,
-      allowDesktopHandoffPresentation = allowDesktopHandoffPresentation,
+      chatUnobscured = chatUnobscured,
       tabletopPanes = tabletopPanes,
       features = features,
     )

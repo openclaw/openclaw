@@ -9,6 +9,9 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
+On phones, **Home** and **Ask OpenClaw** stay closed when you load or reload a
+page. If you open either panel, it stays open through a brief reconnect.
+
 On iPad, **Home**, **Ask OpenClaw**, and plugin conversations open over the
 current page, even in landscape or Split View. Tap **X** to return to your draft
 and any open files. If you saved a split chat layout, only the active chat appears.

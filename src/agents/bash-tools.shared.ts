@@ -22,6 +22,7 @@ export type BashSandboxConfig = {
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
+  settleWorkspace?: () => Promise<void>;
   placement?: true;
   placementNodeId?: string;
 };
@@ -45,6 +46,7 @@ export function createBashSandboxConfig(
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),
+    settleWorkspace: sandbox.workspaceSync?.settle,
     ...(sandbox.placement ? { placement: true as const } : {}),
     ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
   };

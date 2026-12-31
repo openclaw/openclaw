@@ -144,7 +144,7 @@ it.each(["once", "scheduled"] as const)(
       };
       const context = buildScheduledExecutionContext(job, {
         trigger: "cron",
-        occurrence: { runId, executionRevision: "rev-1" },
+        occurrence: { runId },
         agentId: "research",
         runSessionKey,
         agentMainSessionKey: "agent:research:main",

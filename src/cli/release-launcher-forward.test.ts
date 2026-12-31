@@ -7,12 +7,20 @@ import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
-const metadata = vi.hoisted(() => ({ unsafePath: "", foreignOwner: false, writable: false }));
+const metadata = vi.hoisted(() => ({
+  unsafePath: "",
+  refusedPath: "",
+  foreignOwner: false,
+  writable: false,
+}));
 vi.mock("node:fs", async (original) => {
   const native = await original<typeof NodeFs>();
   return {
     ...native,
     lstatSync: (entry: NodeFs.PathLike) => {
+      if (metadata.refusedPath && entry === metadata.refusedPath) {
+        throw Object.assign(new Error("refused"), { code: "UNKNOWN", errno: -4094, path: entry });
+      }
       const stat = native.lstatSync(entry);
       stat.uid = metadata.foreignOwner && entry === metadata.unsafePath ? 2001 : 0;
       stat.mode &= ~0o022;
@@ -71,3 +79,47 @@ it.skipIf(process.platform === "win32").each([
     process.argv.splice(0, process.argv.length, ...argv);
   }
 });
+
+it.each([
+  { target: "releases/r1/openclaw", note: true },
+  { target: "package", note: false },
+])(
+  "runs the installed package when Windows refuses the link to $target",
+  async ({ target, note }) => {
+    const base = dirs.make("release-forward-refused-");
+    const [prefix, root] = [path.join(base, "git-install"), path.join(base, "package")];
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    const entry = path.join(prefix, "openclaw", "dist", "entry.js");
+    await fs.mkdir(prefix, { recursive: true });
+    await fs.mkdir(root);
+    await fs.writeFile(path.join(root, ".openclaw-launcher"), launcher);
+    await fs.symlink(
+      target === "package" ? root : path.join(prefix, target),
+      path.dirname(path.dirname(entry)),
+      "junction",
+    );
+    await fs.writeFile(
+      launcher,
+      `throw Object.assign(new Error("not found"), { code: "ERR_MODULE_NOT_FOUND", url: ${JSON.stringify(pathToFileURL(entry).href + "?release-launcher")} });`,
+    );
+    metadata.refusedPath = entry;
+    vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", undefined);
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+    const argv = [...process.argv];
+    try {
+      expect(await forwardToReleaseLauncher(pathToFileURL(root + path.sep))).toBe(false);
+      expect(process.argv).toEqual(argv);
+      expect(warning).toHaveBeenCalledTimes(note ? 1 : 0);
+      if (note) {
+        expect(warning).toHaveBeenCalledWith(
+          expect.stringContaining(`runs the installed package in ${root}`),
+        );
+      }
+    } finally {
+      metadata.refusedPath = "";
+      platform.mockRestore();
+      process.argv.splice(0, process.argv.length, ...argv);
+    }
+  },
+);
