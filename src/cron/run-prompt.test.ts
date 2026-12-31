@@ -69,22 +69,24 @@ it("supplies the retained result as data without changing job instructions", () 
   expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
 });
 
+const check = { kind: "agentTurn", message: "Check." } as const;
+const once = { kind: "at", at: "2026-12-24T00:00:00Z" } as const;
 it.each([
-  { payload: { kind: "agentTurn", message: "Check.", toolsAllow: ["read"] } },
-  { payload: { kind: "agentTurn", message: "Check." }, deleteAfterRun: true },
-  {
-    payload: { kind: "agentTurn", message: "Check." },
-    schedule: { kind: "at", at: "2026-12-24T00:00:00Z" },
-  },
-] as const)("offers to turn off only a job that can: %o", (job) => {
+  { payload: { ...check, toolsAllow: ["read"] } },
+  { payload: check, deleteAfterRun: true },
+  { payload: check, schedule: once },
+  { payload: check, schedule: once, lifetime: "temporary" as const },
+])("offers removal only for unmarked jobs that cannot stop: %o", (job) => {
   const { commandBody } = buildCronCommandBody({
-    job: { id: "check", name: "Check", ...structuredClone(job) } as never,
+    job: { id: "check", name: "Check", ...job },
     message: "Check.",
     baseSessionKey: "cron:check",
     timeLine: "",
   });
   expect(commandBody).not.toContain('"stop":true');
-  expect(commandBody).toContain("remove it if your available tools allow");
+  expect(commandBody.includes("remove it if your available tools allow")).toBe(
+    !("lifetime" in job),
+  );
 });
 
 it("points a shortened scratch at the scratch_get action instead of an unaddressed reread", () => {

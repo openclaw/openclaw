@@ -259,7 +259,8 @@ extension OpenClawChatViewModel {
             #if os(iOS)
             await self.fetchSessions(limit: 50, sessionSnapshot: target.session, openChatOnly: true)
             if self.currentSessionEntry() == nil {
-                await self.fetchSessions(limit: 50, sessionSnapshot: target.session, openChatOnly: true)
+                await self.fetchSessions(
+                    limit: Self.sessionListFetchLimit, sessionSnapshot: target.session, openChatOnly: true)
             }
             #else
             await self.fetchSessions(limit: Self.sessionListFetchLimit, sessionSnapshot: target.session)
