@@ -76,17 +76,23 @@ function presentExternalRewrite(
     }
     if (Array.isArray(after)) {
       const previous = Array.isArray(before) ? before : [];
-      const byUrl = new Map<string, unknown>();
+      // A URL may have both dated and undated entries. Match the metadata
+      // independently of the position or the rewritten title and excerpt.
+      const rowKey = (row: Record<string, unknown>) =>
+        JSON.stringify([row.url, typeof row.published === "string" ? row.published : null]);
+      const byMetadata = new Map<string, unknown>();
       if (source === "web_search") {
         for (const row of previous) {
           if (isRecord(row) && typeof row.url === "string") {
-            byUrl.set(row.url, row);
+            byMetadata.set(rowKey(row), row);
           }
         }
       }
       return after.map((value, index) => {
         const match =
-          isRecord(value) && typeof value.url === "string" ? byUrl.get(value.url) : undefined;
+          isRecord(value) && typeof value.url === "string"
+            ? byMetadata.get(rowKey(value))
+            : undefined;
         return frame(match ?? previous[index], value);
       });
     }
@@ -243,6 +249,15 @@ export async function handleMcpJsonRpc(params: {
         ? listAgentToolResultMiddlewareRegistrations("openclaw", toolName)
         : [];
       const segment = readProcessOutput(raw.details);
+      const completedNotice =
+        segment &&
+        toolName === "exec" &&
+        !failed &&
+        isRecord(raw.details) &&
+        raw.details.status === "completed" &&
+        (raw.details.exitCode === 0 || raw.details.exitCode == null)
+          ? "Command completed successfully.\n"
+          : "";
       let result = raw;
       if (resultArgs && handlers.length > 0) {
         const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
@@ -270,6 +285,7 @@ export async function handleMcpJsonRpc(params: {
         } catch {
           return toolError(
             (segment?.failurePrefix ?? "") +
+              completedNotice +
               "Tool output unavailable due to post-processing error." +
               (segment?.suffix ?? ""),
           );
@@ -316,7 +332,7 @@ export async function handleMcpJsonRpc(params: {
         const first = content[0];
         const last = content.at(-1);
         const formatFailed = details?.middlewareError === true;
-        const prefix = formatFailed ? segment.failurePrefix : segment.prefix;
+        const prefix = formatFailed ? segment.failurePrefix + completedNotice : segment.prefix;
         const footer = formatFailed ? undefined : segment.recovery;
         const suffix =
           footer && !content.some((block) => block.type === "text" && block.text.includes(footer))

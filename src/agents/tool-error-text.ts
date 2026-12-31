@@ -190,17 +190,24 @@ function parseErrorJson(text: string): ErrorJson | undefined {
   }
 }
 
+function mapJsonStrings(text: string, map: (value: string) => string): string {
+  return text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu, (token, colon?: string) => {
+    if (colon) {
+      return token;
+    }
+    const value: string = JSON.parse(token);
+    const changed = map(value);
+    return changed === value ? token : JSON.stringify(changed);
+  });
+}
+
 function shortenJsonText(text: string, note: string, maxChars: number): string {
   for (let limit = maxChars; limit >= 100; limit = Math.floor(limit / 2)) {
-    const shown = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu, (token, colon?: string) => {
-      if (colon) {
-        return token;
-      }
-      const item: unknown = JSON.parse(token);
-      return typeof item === "string" && encodedLength(item) > limit + note.length
-        ? JSON.stringify(shortenToolErrorText(item, note, limit + note.length))
-        : token;
-    });
+    const shown = mapJsonStrings(text, (item) =>
+      encodedLength(item) > limit + note.length
+        ? shortenToolErrorText(item, note, limit + note.length)
+        : item,
+    );
     if (!isOversizedToolErrorText(shown, maxChars)) {
       return shown;
     }
@@ -236,7 +243,7 @@ function collapseErrorFields(
 function shortenErrorJson(
   text: string,
   { prefix, body, suffix, value }: ErrorJson,
-  options: { whole: boolean; note: string; maxChars: number },
+  options: { whole: boolean; note: string; maxChars: number; originalErrors: ReadonlySet<string> },
 ): string {
   const { note, maxChars } = options;
   const rebuild = (shown: string) =>
@@ -253,6 +260,16 @@ function shortenErrorJson(
         ? collapseErrorFields(fields, note, bodyChars)
         : shown,
     );
+  }
+  // A formatter can move the original error into a nested object. Match
+  // its string value without charging unrelated payload fields to the limit.
+  if (options.originalErrors.size && Object.keys(fields).length === 0) {
+    const shortened = mapJsonStrings(body, (item) =>
+      options.originalErrors.has(item) && isOversizedToolErrorText(item, maxChars)
+        ? shortenToolErrorText(item, note, maxChars)
+        : item,
+    );
+    return shortened === body ? text : rebuild(shortened);
   }
   const encoded = JSON.stringify(fields);
   if (!isOversizedToolErrorText(encoded, maxChars)) {
@@ -321,6 +338,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
   const originalPlain: string[] = [];
+  const originalErrors = new Set<string>();
   for (const block of source.originalContent ?? []) {
     if (!isTextBlock(block)) {
       continue;
@@ -328,6 +346,12 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     const json = parseErrorJson(block.text);
     if (!json) {
       originalPlain.push(block.text);
+    } else {
+      for (const field of Object.values(readErrorFields(json.value))) {
+        if (typeof field === "string") {
+          originalErrors.add(field);
+        }
+      }
     }
   }
   const diagnostic = source.originalContent ? originalPlain.join("\n") : plainText;
@@ -345,7 +369,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     .entries()) {
     const maxChars = Math.floor(remaining / (blocks.length - position));
     const shortened = json
-      ? shortenErrorJson(text, json, { whole, note, maxChars })
+      ? shortenErrorJson(text, json, { whole, note, maxChars, originalErrors })
       : isOversizedToolErrorText(text, maxChars)
         ? shortenToolErrorText(text, note, maxChars)
         : text;

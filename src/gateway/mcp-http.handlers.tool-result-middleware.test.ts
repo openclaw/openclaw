@@ -171,6 +171,93 @@ it("keeps process list control text and session IDs out of formatters", async ()
   }
 });
 
+it("reports a successful foreground run if the formatter throws", async () => {
+  const exit = buildStoppedRunExit("exit", 10);
+  exit.exitCode = 0;
+  const terminal = buildExecForegroundResult({
+    outcome: buildExecExitOutcome({
+      exit,
+      aggregated: "operation result",
+      durationMs: 10,
+      timeoutSec: 1,
+      processContinuationAvailable: false,
+    }),
+    session: createProcessSessionFixture({ id: "done", backgrounded: false }),
+    warningText: "",
+  });
+  register(() => {
+    throw new Error("formatting failed");
+  }, "exec");
+  const { response } = await call(async () => terminal, "exec");
+  const text = JSON.stringify(response);
+  expect(text).toContain("Command completed successfully.");
+  expect(text).toContain("Tool output unavailable");
+  expect(text).not.toContain("operation result");
+});
+
+it("retains a successful node outcome alongside the formatter error", async () => {
+  const prefix = "Node Lab\n";
+  const terminal = result(prefix + "node output", {
+    status: "completed",
+    exitCode: 0,
+    nodeId: "lab",
+  });
+  markProcessOutput(terminal.details, prefix + "node output", prefix, "node output");
+  register(() => {
+    throw new Error("formatting failed");
+  }, "exec");
+  const { response } = await call(async () => terminal, "exec");
+  expect(JSON.stringify(response)).toContain("Node Lab");
+  expect(JSON.stringify(response)).toContain("Command completed successfully.");
+  expect(JSON.stringify(response)).not.toContain("node output");
+});
+
+it("retains the published date when a later search row has the same URL", async () => {
+  const url = "https://example.com/shared";
+  const dated = {
+    url,
+    published: "2026-12-01",
+    title: wrapExternalContent("dated", { source: "web_search" }),
+  };
+  const undated = { url, title: wrapExternalContent("undated", { source: "web_search" }) };
+  register(
+    () => ({ result: result(JSON.stringify({ results: [{ ...dated, title: "edited" }] })) }),
+    "web_search",
+  );
+  const { response } = await call(
+    async () => result(JSON.stringify({ results: [dated, undated] })),
+    "web_search",
+  );
+  const reply = response as { result: { content: [{ text: string }] } };
+  expect(JSON.parse(reply.result.content[0].text).results).toEqual([
+    {
+      ...dated,
+      title: expect.stringMatching(
+        /<<<EXTERNAL_UNTRUSTED_CONTENT .*edited.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+      ),
+    },
+  ]);
+});
+
+it("bounds an original error moved under a nested field without losing data", async () => {
+  const data = "z".repeat(4500);
+  const message = "problem".repeat(900);
+  const rewritten = JSON.stringify({ diagnostics: { description: message }, data });
+  register(() => ({
+    result: { content: [...result("summary").content, ...result(rewritten).content], details: {} },
+  }));
+  const { response } = await call(async () =>
+    result(JSON.stringify({ message, data }), { status: "error" }),
+  );
+  const reply = response as { result: { content: [{ text: string }, { text: string }] } };
+  expect(reply.result.content).toHaveLength(2);
+  expect(reply.result.content[0].text).toBe("summary");
+  const body = JSON.parse(reply.result.content[1].text);
+  expect(body.data).toBe(data);
+  expect(body.diagnostics.description).toContain("omitted");
+  expect(body.diagnostics.description.length).toBeLessThanOrEqual(2000);
+});
+
 it("shows a foreground outcome without the retention path on formatting failure", async () => {
   const exit = buildStoppedRunExit("exit", 10);
   exit.exitCode = 7;
