@@ -76,6 +76,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import java.util.Base64
 import java.util.Locale
@@ -511,6 +512,12 @@ class ChatController internal constructor(
 
     data class FastMode(
       val mode: ChatFastMode?,
+    ) : SessionSettingsChange
+
+    data class Tools(
+      val overrides: JsonObject?,
+      val expectedSessionId: String,
+      val expectedOverrides: JsonObject?,
     ) : SessionSettingsChange
   }
 
@@ -2867,6 +2874,57 @@ class ChatController internal constructor(
     return runSessionSettingsMutation(enqueueSessionSettingsMutation(settingsKey), change)
   }
 
+  /** Applies one choice to what the chat has now; a concurrent change elsewhere is refused, not overwritten. */
+  fun updateSessionToolOverrides(
+    sessionKey: String,
+    update: (JsonObject?) -> JsonObject?,
+  ) {
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      if (!canSetSessionPermissionMode()) {
+        updateLocalizedErrorText(nativeText("Update the Gateway to change this chat’s tools."))
+        return@launch
+      }
+      val (settingsKey, change) =
+        synchronized(gatewayScopeApplyLock) {
+          val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
+          val entry = _sessions.value.firstOrNull { it.key == key.sessionKey }
+          val sessionId = entry?.sessionId?.takeIf { it.isNotBlank() } ?: return@launch
+          key to SessionSettingsChange.Tools(update(entry.toolOverrides), sessionId, entry.toolOverrides)
+        }
+      runSessionSettingsMutation(enqueueSessionSettingsMutation(settingsKey), change)
+    }
+  }
+
+  /** People already in this chat. Naming someone else would invite them, which belongs to sharing. */
+  internal suspend fun loadMentionCandidates(
+    sessionKey: String,
+    query: String,
+  ): List<ChatMentionCandidate> {
+    val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
+    val lease = captureRequestLease(key.gatewayScope)?.takeIf { it.supportsMethod("users.mentionable") } ?: return emptyList()
+    val params =
+      buildJsonObject {
+        put("sessionKey", JsonPrimitive(key.sessionKey))
+        key.ownerAgentId?.let { put("agentId", JsonPrimitive(it)) }
+        if (query.isNotEmpty()) put("query", JsonPrimitive(query))
+      }
+    val result =
+      runCatchingCancellable { json.parseToJsonElement(lease.request("users.mentionable", params.toString())).asObjectOrNull() }.getOrNull()
+    return result
+      ?.get("users")
+      .asArrayOrNull()
+      .orEmpty()
+      .mapNotNull { it.asObjectOrNull() }
+      .filter { "inviteAccessOptions" !in it && it["invitePending"].asBooleanOrNull() != true }
+      .mapNotNull { person -> ChatMentionCandidate(person.nonBlankString("profileId") ?: return@mapNotNull null, person.nonBlankString("displayName") ?: return@mapNotNull null) }
+  }
+
+  internal suspend fun loadSessionConnectors(sessionKey: String): ChatConnectorCatalog {
+    val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
+    val lease = captureRequestLease(key.gatewayScope) ?: return ChatConnectorCatalog.Failed
+    return readChatConnectors(key.sessionKey, key.ownerAgentId) { method, params -> lease.request(method, params) }
+  }
+
   fun setSessionModel(
     sessionKey: String,
     modelRef: String?,
@@ -2970,6 +3028,12 @@ class ChatController internal constructor(
             is SessionSettingsChange.FastMode -> {
               put("fastMode", change.mode?.toWireJson() ?: JsonNull)
             }
+
+            is SessionSettingsChange.Tools -> {
+              put("toolOverrides", change.overrides ?: JsonNull)
+              put("expectedSessionId", JsonPrimitive(change.expectedSessionId))
+              put("expectedToolOverrides", change.expectedOverrides ?: JsonNull)
+            }
           }
         }
       val response =
@@ -3015,6 +3079,7 @@ class ChatController internal constructor(
               is SessionSettingsChange.Thinking -> nativeText("Could not update thinking level.")
               is SessionSettingsChange.Permission -> nativeText("Could not update permissions.")
               is SessionSettingsChange.FastMode -> nativeText("Could not update fast mode.")
+              is SessionSettingsChange.Tools -> nativeText("Could not update this chat’s tools.")
             },
         )
       }
@@ -3662,6 +3727,7 @@ class ChatController internal constructor(
     attachments: List<OutgoingAttachment>,
     expectedOwner: ChatComposerOwner? = null,
     idempotencyKey: String? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
   ): Boolean {
     val sendCacheScope = currentCacheScope()
@@ -3730,6 +3796,7 @@ class ChatController internal constructor(
         canAdmit = canAdmit,
         ownerAgentId = capturedOwner.agentId,
         idempotencyKey = idempotencyKey,
+        mentions = mentions.afterTrim(message),
       ) ?: return false
     if (!ownsCapturedUi()) {
       // Restore the draft only when the still-queued row is atomically removed. A reconnect
@@ -4145,9 +4212,11 @@ class ChatController internal constructor(
     thinking: String,
     idempotencyKey: String,
     attachments: List<OutgoingAttachment>,
+    mentions: List<ChatHumanMention>,
   ): String =
     sessionRequestParams(sessionKey, ownerAgentId) {
       put("message", JsonPrimitive(text))
+      if (mentions.isNotEmpty()) put("mentions", json.encodeToJsonElement(mentions))
       put("thinking", JsonPrimitive(thinking))
       // No timeoutMs override: it becomes the server-side run expiry, and agent
       // turns can legitimately run for many minutes. Omitting it applies the
@@ -6265,6 +6334,7 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean,
     ownerAgentId: String,
     idempotencyKey: String?,
+    mentions: List<ChatHumanMention>,
   ): ChatOutboxItem? {
     if (outboxScope == null) {
       if (canPublishUi()) updateLocalizedErrorText(nativeText("Gateway health not OK; cannot send"))
@@ -6301,6 +6371,7 @@ class ChatController internal constructor(
               gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null,
               ownerAgentId = ownerAgentId,
               idempotencyKey = idempotencyKey,
+              mentions = mentions,
             ).also { queued ->
               if (queued is ChatOutboxEnqueueResult.Queued && rename != null) {
                 synchronized(gatewayScopeApplyLock) {
@@ -7040,7 +7111,7 @@ class ChatController internal constructor(
       // Reconnect rechecks the visible model; other queued owners keep their captured level.
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
-      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
+      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments, item.mentions)
       val response =
         when {
           renameLease == null -> requestGatewayBound(gatewayId, "chat.send", params)
@@ -9179,6 +9250,8 @@ class ChatController internal constructor(
       permissionMode = ChatPermissionMode.fromWireValue(obj["permissionMode"].asStringOrNull()),
       hasPermissionModeMetadata = "permissionMode" in obj,
       permissionModePending = obj["permissionModePending"].asBooleanOrNull(),
+      toolOverrides = obj["toolOverrides"].asObjectOrNull(),
+      hasToolOverridesMetadata = "toolOverrides" in obj,
       fastMode = ChatFastMode.fromWireValue(obj["fastMode"].asStringOrNull()),
       effectiveFastMode = ChatFastMode.fromWireValue(obj["effectiveFastMode"].asStringOrNull()),
       hasFastModeMetadata = "fastMode" in obj,
@@ -9304,6 +9377,13 @@ class ChatController internal constructor(
             permissionMode = if (resolvedEntry?.hasPermissionModeMetadata == true) resolvedEntry.permissionMode else change.mode,
             hasPermissionModeMetadata = true,
             permissionModePending = resolvedEntry?.permissionModePending ?: base.permissionModePending,
+          )
+        }
+
+        is SessionSettingsChange.Tools -> {
+          applied.copy(
+            toolOverrides = if (resolvedEntry?.hasToolOverridesMetadata == true) resolvedEntry.toolOverrides else change.overrides,
+            hasToolOverridesMetadata = true,
           )
         }
 
@@ -9980,6 +10060,7 @@ private fun parseToolActivityContent(
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
+        connectorSignIn = if (resultBlock) parseChatConnectorSignIn(obj["details"]) else null,
       ),
   )
 }
@@ -10252,6 +10333,7 @@ internal fun parseChatCommands(root: JsonObject?): List<ChatCommandEntry> {
       category = obj.nonBlankString("category"),
       textAliases = aliases,
       acceptsArgs = obj["acceptsArgs"].asBooleanOrNull() ?: false,
+      isSkill = obj["source"].asStringOrNull() == "skill",
     )
   }
 }
@@ -10537,6 +10619,9 @@ private fun mergeChatSessionSettings(
       },
     permissionModePending =
       if (authoritativeSessionSettings) settings.permissionModePending else settings.permissionModePending ?: existing.permissionModePending,
+    toolOverrides = if (authoritativeSessionSettings || settings.hasToolOverridesMetadata) settings.toolOverrides else existing.toolOverrides,
+    hasToolOverridesMetadata =
+      if (authoritativeSessionSettings) settings.hasToolOverridesMetadata else existing.hasToolOverridesMetadata || settings.hasToolOverridesMetadata,
     fastMode =
       if (authoritativeSessionSettings || settings.hasFastModeMetadata) settings.fastMode else existing.fastMode,
     effectiveFastMode =
@@ -10815,6 +10900,7 @@ private fun ChatSessionEntry.carriesSessionSettings(): Boolean =
     thinkingDefault != null ||
     hasPermissionModeMetadata ||
     permissionModePending != null ||
+    hasToolOverridesMetadata ||
     hasFastModeMetadata ||
     hasEffectiveFastModeMetadata
 
@@ -10831,6 +10917,7 @@ private fun sameSessionSettings(
     previous.thinkingDefault == next.thinkingDefault &&
     previous.permissionMode == next.permissionMode &&
     (previous.permissionModePending == true) == (next.permissionModePending == true) &&
+    previous.toolOverrides == next.toolOverrides &&
     previous.fastMode == next.fastMode &&
     previous.effectiveFastMode == next.effectiveFastMode
 

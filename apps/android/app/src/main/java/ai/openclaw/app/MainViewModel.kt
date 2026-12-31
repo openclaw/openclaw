@@ -3,9 +3,11 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -49,7 +51,12 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.chat.AttachmentPreparation
+import ai.openclaw.app.ui.chat.AttachmentTooLargeException
 import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
+import ai.openclaw.app.ui.chat.ChatAttachmentSource
+import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
+import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -94,6 +101,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -1920,6 +1928,32 @@ class MainViewModel internal constructor(
     permissionMode: ChatPermissionMode?,
   ): Unit = ensureRuntime().chat.setSessionPermissionMode(sessionKey = sessionKey, permissionMode = permissionMode)
 
+  internal suspend fun chatMentionCandidates(
+    sessionKey: String,
+    query: String,
+  ): List<ChatMentionCandidate> = ensureRuntime().chat.loadMentionCandidates(sessionKey, query)
+
+  internal fun setChatToolOverrides(
+    sessionKey: String,
+    update: (JsonObject?) -> JsonObject?,
+  ): Unit = ensureRuntime().chat.updateSessionToolOverrides(sessionKey, update)
+
+  private val chatConnectorsState = MutableStateFlow<ChatConnectorCatalog>(ChatConnectorCatalog.Loading)
+  internal val chatConnectors: StateFlow<ChatConnectorCatalog> = chatConnectorsState.asStateFlow()
+  private var chatConnectorsJob: Job? = null
+
+  internal fun clearChatConnectors() {
+    chatConnectorsJob?.cancel()
+    chatConnectorsState.value = ChatConnectorCatalog.Loading
+  }
+
+  /** Reads connectors alone, so a failure here never holds files, drafts or sending. */
+  internal fun refreshChatConnectors(sessionKey: String) {
+    chatConnectorsJob?.cancel()
+    chatConnectorsState.value = ChatConnectorCatalog.Loading
+    chatConnectorsJob = viewModelScope.launch { chatConnectorsState.value = ensureRuntime().chat.loadSessionConnectors(sessionKey) }
+  }
+
   fun toggleModelFavorite(ref: String): Unit = prefs.toggleModelFavorite(ref)
 
   fun toggleChatMessageSpeech(
@@ -2064,44 +2098,101 @@ class MainViewModel internal constructor(
     owner: ChatComposerOwner,
     mediaAuthorizationId: String,
     mainSessionKey: String,
-    uris: List<Uri>,
-    maxAttempts: Int = uris.size,
-    load: suspend (Uri) -> PendingAttachment,
+    sources: List<ChatAttachmentSource>,
+    maxAttempts: Int = sources.size,
   ): Job? {
-    val importId =
-      chatComposerState.beginMediaImport(owner, mediaAuthorizationId, mainSessionKey) ?: return null
-    return viewModelScope.launch(Dispatchers.IO) {
+    val importId = chatComposerState.beginMediaImport(owner, mediaAuthorizationId, mainSessionKey)
+    if (importId == null) {
+      sources.forEach { it.release() }
+      return null
+    }
+    return prepareChatAttachments(importId, sources, maxAttempts)
+  }
+
+  /** For files that arrive without a picker lease, such as a share already bound to this composer. */
+  internal fun importChatComposerAttachments(
+    owner: ChatComposerOwner,
+    sources: List<ChatAttachmentSource>,
+  ): Job = prepareChatAttachments(chatComposerState.beginImport(owner), sources, sources.size)
+
+  internal fun retryChatComposerAttachment(id: String): Job? {
+    val source = chatComposerState.retryPreparation(id) ?: return null
+    return viewModelScope.launch(attachmentPreparation) { prepareChatAttachment(id, source) }
+  }
+
+  // Two readers keep one slow provider from holding the rest without buffering every file at once.
+  private val attachmentPreparation = Dispatchers.IO.limitedParallelism(2)
+
+  private fun prepareChatAttachments(
+    importId: Long,
+    sources: List<ChatAttachmentSource>,
+    maxAttempts: Int,
+  ): Job =
+    viewModelScope.launch(Dispatchers.IO) {
       try {
         var unsupportedCount = 0
         var unreadableMetadataCount = 0
-        val loaded = mutableListOf<PendingAttachment>()
-        for (index in 0 until minOf(uris.size, maxAttempts)) {
-          if (loaded.size == CHAT_COMPOSER_MAX_ATTACHMENTS) break
+        val items = mutableListOf<Pair<PendingAttachment, ChatAttachmentSource>>()
+        for (source in sources.take(maxAttempts)) {
+          if (items.size == CHAT_COMPOSER_MAX_ATTACHMENTS) break
           ensureActive()
-          try {
-            loaded += load(uris[index])
-          } catch (err: CancellationException) {
-            throw err
-          } catch (_: AttachmentMetadataReadException) {
-            unreadableMetadataCount += 1
-          } catch (_: UnsupportedSharedAttachmentException) {
-            unsupportedCount += 1
-          } catch (_: Exception) {
-            continue
-          }
+          val label =
+            try {
+              source.describe()
+            } catch (_: AttachmentMetadataReadException) {
+              unreadableMetadataCount += 1
+              continue
+            } catch (_: UnsupportedSharedAttachmentException) {
+              unsupportedCount += 1
+              continue
+            } catch (err: CancellationException) {
+              throw err
+            } catch (_: Exception) {
+              // Reading it decides; a provider that cannot name a file may still open it.
+              null
+            }
+          items +=
+            PendingAttachment(
+              id = UUID.randomUUID().toString(),
+              fileName = label?.fileName.orEmpty(),
+              mimeType = label?.mimeType ?: "application/octet-stream",
+              base64 = "",
+              preparation = AttachmentPreparation.Preparing,
+              declaredBytes = label?.bytes,
+              previewUri = label?.previewUri,
+            ) to source
         }
         ensureActive()
-        chatComposerState.completeMediaImport(
-          importId = importId,
-          candidates = loaded,
-          failedCount = uris.size - loaded.size,
-          unsupportedCount = unsupportedCount,
-          unreadableMetadataCount = unreadableMetadataCount,
-        )
+        (sources - items.mapTo(mutableSetOf()) { it.second }).forEach { it.release() }
+        val staged = chatComposerState.stageImport(importId, items, sources.size - items.size, unsupportedCount, unreadableMetadataCount).toSet()
+        for ((item, source) in items) {
+          if (item.id in staged) launch(attachmentPreparation) { prepareChatAttachment(item.id, source) }
+        }
       } catch (err: CancellationException) {
         chatComposerState.cancelMediaImport(importId)
         throw err
       }
+    }
+
+  private suspend fun prepareChatAttachment(
+    id: String,
+    source: ChatAttachmentSource,
+  ) {
+    try {
+      chatComposerState.completePreparation(id, source.read())
+    } catch (err: CancellationException) {
+      throw err
+    } catch (_: AttachmentMetadataReadException) {
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnreadableMetadata)
+    } catch (_: UnsupportedSharedAttachmentException) {
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnsupportedType)
+    } catch (_: AttachmentTooLargeException) {
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment)
+    } catch (_: SecurityException) {
+      // The sender's access ended, so another attempt would be refused as well.
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment)
+    } catch (_: Exception) {
+      chatComposerState.failPreparation(id)
     }
   }
 
@@ -2177,6 +2268,25 @@ class MainViewModel internal constructor(
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
     val request = start.request ?: return start.result
+    dispatchChatComposerSend(request, thinking)
+    return ChatComposerSendStartResult.Started
+  }
+
+  internal fun sendChatVoiceNote(
+    owner: ChatComposerOwner,
+    mediaAuthorizationId: String,
+    recording: PendingAttachment,
+    thinking: String,
+  ): Boolean {
+    val request = chatComposerState.beginVoiceNoteSend(owner, mediaAuthorizationId, recording) ?: return false
+    dispatchChatComposerSend(request, thinking)
+    return true
+  }
+
+  private fun dispatchChatComposerSend(
+    request: ChatComposerSendRequest,
+    thinking: String,
+  ) {
     val outgoing = request.attachments.map(PendingAttachment::toOutgoingAttachment)
     viewModelScope.launch {
       var accepted: Boolean? = null
@@ -2188,6 +2298,7 @@ class MainViewModel internal constructor(
               message = request.message,
               thinking = thinking,
               attachments = outgoing,
+              mentions = request.mentions,
               idempotencyKey = request.commandId,
             )
           }.getOrDefault(false)
@@ -2195,7 +2306,6 @@ class MainViewModel internal constructor(
         chatComposerState.completeSend(request, accepted)
       }
     }
-    return ChatComposerSendStartResult.Started
   }
 
   internal fun acknowledgeChatComposerSendAdmission(

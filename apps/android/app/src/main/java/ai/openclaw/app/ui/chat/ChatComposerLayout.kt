@@ -2,8 +2,10 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
@@ -17,9 +19,9 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
-import ai.openclaw.app.ui.FoldAwareDropdownMenu
-import ai.openclaw.app.ui.FoldAwareMenuItem
+import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPanel
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -42,7 +44,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -50,18 +51,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -73,7 +76,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -83,8 +85,6 @@ import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -92,7 +92,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -114,11 +113,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -126,20 +123,20 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -154,7 +151,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -191,7 +190,7 @@ internal enum class ComposerFocus { PreserveSelection, End }
 private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
 
 @Composable
-private fun chatDraftStyle(): TextStyle = ClawTheme.type.body.copy(fontSize = 16.sp, lineHeight = 22.sp)
+private fun chatDraftStyle(): TextStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal)
 
 @Composable
 internal fun minimumChatLineHeight(style: TextStyle): Int {
@@ -209,12 +208,13 @@ internal fun minimumChatInputHeight(): Dp {
   return with(LocalDensity.current) {
     // Match each separately rounded editor/action padding and the text's full pixel line.
     (
-      maxOf(ClawTheme.spacing.touchTarget.roundToPx(), lineHeight + 8.dp.roundToPx() + 4.dp.roundToPx()) +
-        ClawTheme.spacing.touchTarget.roundToPx() + 4.dp.roundToPx() * 2
+      maxOf(ClawTheme.spacing.touchTarget.roundToPx(), lineHeight + 12.dp.roundToPx() * 2) +
+        ClawTheme.spacing.touchTarget.roundToPx() + 2.dp.roundToPx() + 4.dp.roundToPx()
     ).toDp()
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
@@ -234,14 +234,10 @@ internal fun ChatComposer(
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
-  thinkingLevel: String,
-  thinkingOptions: List<ChatThinkingLevelOption>,
-  thinkingSupported: Boolean,
-  thinkingLevelEnabled: Boolean,
-  fastMode: Boolean,
-  fastModeEnabled: Boolean,
-  selectedModelLabel: String,
+  model: ChatComposerModel?,
   modelPickerEnabled: Boolean,
+  permissionLabel: String,
+  permissionsEnabled: Boolean,
   offlineNotice: ChatOfflineNoticeKind,
   offlineStatus: String,
   activeRunCount: Int,
@@ -251,21 +247,29 @@ internal fun ChatComposer(
   modelUnavailableMessage: NativeText?,
   onDismissShareImportNotice: () -> Unit,
   commands: List<ChatCommandEntry>,
-  onOpenEffortPicker: () -> Unit,
+  people: List<ChatMentionCandidate>,
+  onMention: (ChatMentionCandidate) -> Unit,
   onOpenModelPicker: () -> Unit,
+  onOpenPermissions: () -> Unit,
   onOpenAttachments: () -> Unit,
   onRemoveAttachment: (String) -> Unit,
+  onRetryAttachment: (String) -> Unit,
+  shareReview: @Composable () -> Unit,
   voiceNoteState: VoiceNoteRecorderState,
   voiceNoteElapsedMs: Long,
   voiceNoteLevel: Float,
   recordVoiceNoteEnabled: Boolean,
   onStartVoiceNote: () -> Unit,
   onCancelVoiceNote: () -> Unit,
-  onFinishVoiceNote: () -> Unit,
+  onSendVoiceNote: () -> Unit,
   dictationState: ChatDictationState,
   dictationPartialTranscript: String,
+  dictationLevel: Float,
+  dictationSending: Boolean,
   dictationEnabled: Boolean,
   onToggleDictation: () -> Unit,
+  onCancelDictation: () -> Unit,
+  onSendDictation: () -> Unit,
   talkActive: Boolean,
   onToggleTalk: () -> Unit,
   talkStarting: Boolean,
@@ -292,14 +296,14 @@ internal fun ChatComposer(
       voiceNoteState = voiceNoteState,
       talkActive = talkActive,
       hasContent = hasContent,
-      shareStaging = shareStaging,
+      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
       sendInFlight = sendInFlight,
       dictationActive = dictationActive,
       modelUnavailable = modelUnavailableMessage != null,
     )
 
   val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
-  val auxiliaryContent: @Composable (Dp) -> Unit = { availableHeight ->
+  val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()
     if (shareImportNotice != null) {
       ComposerWarning(shareImportNotice) {
@@ -315,20 +319,21 @@ internal fun ChatComposer(
         }
       }
     }
-    if (attachments.isNotEmpty()) {
-      AttachmentStrip(attachments = attachments, onRemoveAttachment = onRemoveAttachment)
-    }
-
-    if (shouldShowSlashCommandMenu(value)) {
-      SlashCommandPanel(
-        commands = slashCommands,
-        onSelect = { command ->
-          onValueChange(slashCommandCompletion(command))
-          onFocusEnd()
-        },
-        modifier = Modifier.heightIn(max = minOf(240.dp, availableHeight)),
-      )
-    }
+    // Short panes keep their height for the text being written; files stay reachable in Details.
+    if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
+    ChatComposerSuggestions(
+      suggestions =
+        slashCommands.map { command ->
+          ChatComposerSuggestion(slashCommandText(command), R.drawable.ic_symbol_code, slashCommandText(command), command.description.ifBlank { command.category.orEmpty() })
+        } + people.map { ChatComposerSuggestion(it.profileId, R.drawable.ic_symbol_person, "@${it.name}") },
+      paneWidth = paneWidth,
+      availableHeight = availableHeight,
+      onSelect = { suggestion ->
+        slashCommands.firstOrNull { slashCommandText(it) == suggestion.key }?.let { onValueChange(slashCommandCompletion(it)) }
+        people.firstOrNull { it.profileId == suggestion.key }?.let(onMention)
+        onFocusEnd()
+      },
+    )
 
     VoiceNoteRecorderError(voiceNoteState)
     ChatDictationError(dictationState)
@@ -354,48 +359,69 @@ internal fun ChatComposer(
     }
   }
 
-  val inputContent: @Composable RowScope.() -> Unit = {
+  val inputContent: @Composable RowScope.(Dp) -> Unit = { paneWidth ->
     val inputEnabled = ownerReady && !detailsExpanded
     val onOpenDetails: (() -> Unit)? = if (compactHeight) ({ onDetailsExpandedChange(true) }) else null
     val hardwareEnterHandler = remember { PhysicalChatSendKeyHandler() }
     val focusManager = LocalFocusManager.current
+    val softwareKeyboard = LocalSoftwareKeyboardController.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val imeVisible = WindowInsets.isImeVisible
     var editorFocused by remember { mutableStateOf(false) }
+    var keyboardShown by remember { mutableStateOf(false) }
+    var coveredBySheet by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
       if (editorFocused) focusManager.clearFocus()
     }
+    LaunchedEffect(imeVisible, windowFocused) {
+      // A sheet takes window focus before it hides the keyboard, so writing resumes when it closes.
+      if (!windowFocused || !editorFocused) return@LaunchedEffect
+      if (imeVisible) {
+        keyboardShown = true
+      } else if (keyboardShown) {
+        keyboardShown = false
+        if (coveredBySheet) {
+          softwareKeyboard?.show()
+        } else if (value.isEmpty() && attachments.isEmpty()) {
+          focusManager.clearFocus()
+        }
+      }
+      coveredBySheet = false
+    }
+    LaunchedEffect(windowFocused) { if (!windowFocused && editorFocused) coveredBySheet = true }
     var voiceOptionsExpanded by remember { mutableStateOf(false) }
     val draftStyle = chatDraftStyle()
 
-    Surface(
+    val expanded =
+      editorFocused || value.isNotEmpty() || attachments.isNotEmpty() || dictationActive || shareStaging || sendInFlight ||
+        (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
+    ComposerSurface(
+      radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
       modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
-      shape = RoundedCornerShape(20.dp),
-      color = ClawTheme.colors.surfaceRaised,
-      contentColor = ClawTheme.colors.text,
-      border = BorderStroke(1.dp, ClawTheme.colors.borderStrong),
-      shadowElevation = 1.dp,
     ) {
-      Column {
-        Box(
-          modifier = Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 14.dp, vertical = 4.dp),
-        ) {
+      ChatComposerFrame(
+        expanded = expanded,
+        attachments = { if (attachments.isNotEmpty() && !dictationActive && !compactHeight && !detailsExpanded) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment) },
+        editor = {
           ChatTextFieldValueAdapter(
-            value = value,
-            onValueChange = onValueChange,
+            // The words appear where they will land; the draft itself changes only when they are kept.
+            value = if (dictationActive) appendChatDictationTranscript(value, dictationPartialTranscript) else value,
+            onValueChange = { if (!dictationActive) onValueChange(it) },
             keyHandler = hardwareEnterHandler,
           ) { textFieldValue, updateTextFieldValue ->
             val focusRequester = remember { FocusRequester() }
-            val keyboard = LocalSoftwareKeyboardController.current
             LaunchedEffect(focusRequest, inputEnabled) {
               if (focusRequest == null || !inputEnabled) return@LaunchedEffect
               if (focusRequest == ComposerFocus.End) {
                 updateTextFieldValue(textFieldValue.copy(selection = TextRange(value.length), composition = null))
               }
               if (focusRequester.requestFocus()) {
-                keyboard?.show()
+                softwareKeyboard?.show()
                 onFocusHandled()
               }
             }
             val scroll = rememberScrollState()
+            val textInset = with(LocalDensity.current) { 12.dp.toPx() }
             var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
             val selection = textFieldValue.selection
             // Keep the moved endpoint through unrelated recomposition and manual reading.
@@ -404,7 +430,7 @@ internal fun ChatComposer(
               val offset = if (selection.start != selectionFollow.first.start) selection.start else selection.end
               selectionFollow = selection to offset
             }
-            val caret = textLayout?.takeIf { it.layoutInput.text.text == textFieldValue.text }?.getCursorRect(selectionFollow.second)
+            val caret = textLayout?.takeIf { it.layoutInput.text.text == textFieldValue.text }?.getCursorRect(selectionFollow.second)?.translate(0f, textInset)
             val viewportHeight = scroll.viewportSize
             val sixLines = rememberTextMeasurer().measure("H\nH\nH\nH\nH\nH", style = draftStyle).size.height
             // Keep the native field bounded for paging; only its decoration contents scroll.
@@ -415,216 +441,265 @@ internal fun ChatComposer(
               val cursor = caret
               if (inputEnabled && cursor != null && viewportHeight > 0) {
                 val top = scroll.value
+                val margin = minOf(textInset, (viewportHeight - cursor.height) / 2).coerceAtLeast(0f)
                 val target =
                   when {
-                    cursor.bottom > top + viewportHeight -> ceil(cursor.bottom - viewportHeight).toInt()
-                    cursor.top < top -> kotlin.math.floor(cursor.top).toInt()
+                    cursor.bottom + margin > top + viewportHeight -> ceil(cursor.bottom + margin - viewportHeight).toInt()
+                    cursor.top - margin < top -> kotlin.math.floor(cursor.top - margin).toInt()
                     else -> top
                   }
                 if (target != top) scroll.scrollTo(target)
               }
             }
-            Box(
-              Modifier
-                .fillMaxWidth()
-                .heightIn(min = ClawTheme.spacing.touchTarget, max = with(LocalDensity.current) { sixLines.toDp() } + 12.dp)
-                .padding(vertical = 6.dp),
-              contentAlignment = Alignment.TopStart,
-            ) {
-              BasicTextField(
-                value = textFieldValue,
-                enabled = inputEnabled,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                // A pending IME callback must not edit the draft behind Details.
-                onValueChange = { if (inputEnabled) updateTextFieldValue(it) },
-                textStyle = draftStyle.copy(color = ClawTheme.colors.text),
-                cursorBrush = SolidColor(ClawTheme.colors.primary),
-                minLines = 1,
-                maxLines = Int.MAX_VALUE,
-                onTextLayout = { textLayout = it },
-                modifier =
-                  Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester)
-                    .semantics(mergeDescendants = true) {}
-                    .onFocusChanged { editorFocused = it.isFocused }
-                    .onPreInterceptKeyBeforeSoftKeyboard { event ->
-                      inputEnabled &&
-                        hardwareEnterHandler.handle(
-                          event = event,
-                          sendEnabled = sendEnabled,
-                          textEmpty = textFieldValue.text.isEmpty(),
-                          compositionActive = textFieldValue.composition != null,
-                          onSend = onSend,
-                        )
-                    },
-                decorationBox = { innerTextField ->
-                  Box(modifier = Modifier.fillMaxWidth().verticalScroll(scroll, enabled = inputEnabled), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) {
-                      // BasicTextField's line limit does not constrain its decoration.
-                      Text(
-                        text = agentName?.let { nativeString("Message \$agentName", it) } ?: nativeString("Message"),
-                        style = draftStyle,
-                        color = ClawTheme.colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            val density = LocalDensity.current
+            val paneHeight =
+              with(density) {
+                LocalWindowInfo.current.containerSize.height
+                  .toDp()
+              }
+            val sixLineHeight = with(density) { sixLines.toDp() } + 24.dp
+            val editorLimit =
+              minOf(
+                sixLineHeight,
+                maxOf(72.dp, paneHeight * 0.26f),
+                when {
+                  density.fontScale < 1.6f -> Dp.Infinity
+                  attachments.isEmpty() -> 120.dp
+                  else -> sixLineHeight / 3 + 16.dp
+                },
+              )
+            BasicTextField(
+              value = textFieldValue,
+              enabled = inputEnabled,
+              readOnly = dictationActive,
+              keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+              // A pending IME callback must not edit the draft behind Details.
+              onValueChange = { if (inputEnabled) updateTextFieldValue(it) },
+              textStyle = draftStyle.copy(color = ClawTheme.colors.text),
+              cursorBrush = SolidColor(ClawTheme.colors.primary),
+              minLines = 1,
+              maxLines = Int.MAX_VALUE,
+              onTextLayout = { textLayout = it },
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = ClawTheme.spacing.touchTarget, max = editorLimit)
+                  .focusRequester(focusRequester)
+                  .semantics(mergeDescendants = true) {}
+                  .onFocusChanged { editorFocused = it.isFocused }
+                  .onPreInterceptKeyBeforeSoftKeyboard { event ->
+                    inputEnabled &&
+                      hardwareEnterHandler.handle(
+                        event = event,
+                        sendEnabled = sendEnabled,
+                        textEmpty = textFieldValue.text.isEmpty(),
+                        compositionActive = textFieldValue.composition != null,
+                        onSend = onSend,
                       )
-                    }
-                    innerTextField()
+                  },
+              decorationBox = { innerTextField ->
+                Box(modifier = Modifier.fillMaxWidth().verticalScroll(scroll, enabled = inputEnabled).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+                  if (textFieldValue.text.isEmpty()) {
+                    // BasicTextField's line limit does not constrain its decoration.
+                    Text(
+                      text = agentName?.let { nativeString("Message \$agentName", it) } ?: nativeString("Message"),
+                      style = draftStyle,
+                      color = ClawTheme.colors.textMuted,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  innerTextField()
+                }
+              },
+            )
+          }
+        },
+        capture =
+          if (!dictationActive) {
+            null
+          } else {
+            {
+              ChatDictationRow(
+                state = dictationState,
+                level = dictationLevel,
+                sending = dictationSending,
+                sendEnabled =
+                  inputEnabled && (hasContent || dictationPartialTranscript.isNotBlank()) &&
+                    chatComposerSendEnabled(
+                      voiceNoteState = voiceNoteState,
+                      talkActive = talkActive,
+                      hasContent = true,
+                      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
+                      sendInFlight = sendInFlight,
+                      modelUnavailable = modelUnavailableMessage != null,
+                    ),
+                onCancel = onCancelDictation,
+                onFinish = onToggleDictation,
+                onSend = onSendDictation,
+              )
+            }
+          },
+        activity = {
+          ChatComposerActivity(
+            preparingAttachments = shareStaging,
+            queuingMessage = sendInFlight,
+            modifier = Modifier.padding(horizontal = 14.dp),
+          )
+        },
+        start = {
+          if (onOpenDetails != null) {
+            ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_more_vert), nativeString("Details"), onOpenDetails)
+          }
+          Box {
+            ClawPlainIconButton(
+              ImageVector.vectorResource(R.drawable.ic_symbol_add),
+              nativeString("Add"),
+              onOpenAttachments,
+              modifier = if (attachments.size > 1) Modifier.offset((-3).dp, 2.dp) else Modifier,
+              enabled = inputEnabled,
+            )
+            if (attachments.size > 1) ChatAttachmentTotal(attachments.size)
+          }
+          if (expanded) {
+            ClawPlainIconButton(
+              ImageVector.vectorResource(R.drawable.ic_symbol_verified_user),
+              nativeString("Chat permissions: \$mode", permissionLabel),
+              onOpenPermissions,
+              enabled = ownerReady && permissionsEnabled,
+              iconSize = 20.dp,
+            )
+          }
+        },
+        middle = {
+          if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
+            TextButton(onClick = onOpenDetails, contentPadding = PaddingValues(horizontal = 4.dp)) {
+              Text(
+                text = nativeString("Gateway offline"),
+                style = ClawTheme.type.caption,
+                color = ClawTheme.colors.warning,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+            ChatReconnectPill(true, onRetryConnection, onOpenDetails)
+          } else if (model != null) {
+            ChatComposerModelLabel(
+              model = model,
+              paneWidth = paneWidth,
+              enabled = ownerReady && modelPickerEnabled,
+              onClick = onOpenModelPicker,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        },
+        end = {
+          if (talkActive) {
+            EndTalkButton(onClick = { if (ownerReady) onToggleTalk() })
+          } else {
+            Box {
+              ChatComposerMicButton(
+                dictationState = dictationState,
+                dictationEnabled = ownerReady && dictationEnabled,
+                voiceNoteEnabled = ownerReady && recordVoiceNoteEnabled,
+                onToggleDictation = onToggleDictation,
+                onStartVoiceNote = onStartVoiceNote,
+                onOpenVoiceOptions = if (ownerReady && (dictationEnabled || recordVoiceNoteEnabled)) ({ voiceOptionsExpanded = true }) else null,
+              )
+              if (voiceOptionsExpanded) {
+                ChatVoiceOptionsSheet(
+                  onDictate = onToggleDictation.takeIf { ownerReady && dictationEnabled },
+                  onRecordVoiceNote = onStartVoiceNote.takeIf { ownerReady && recordVoiceNoteEnabled },
+                  onStartTalk = onToggleTalk.takeIf { inputEnabled && !talkStarting },
+                  onDismiss = { voiceOptionsExpanded = false },
+                )
+              }
+            }
+          }
+          when (resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)) {
+            ChatComposerPrimaryAction.Send -> {
+              ClawActionButton(
+                icon = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_upward),
+                contentDescription = nativeString("Send message"),
+                enabled = inputEnabled && sendEnabled,
+                onClick = {
+                  lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                  onSend()
+                },
+              )
+            }
+
+            ChatComposerPrimaryAction.Stop -> {
+              ClawActionButton(
+                icon = ImageVector.vectorResource(R.drawable.ic_symbol_stop),
+                contentDescription = nativeString("Stop response"),
+                neutral = true,
+                onClick = {
+                  if (replacementActionReady()) {
+                    lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
+                    onAbort()
                   }
                 },
               )
             }
+
+            ChatComposerPrimaryAction.Talk -> {
+              ClawActionButton(
+                icon = ImageVector.vectorResource(R.drawable.ic_symbol_graphic_eq),
+                contentDescription = nativeString("Start voice conversation"),
+                enabled = inputEnabled && !dictationState.isActive && !talkStarting,
+                loading = talkStarting,
+                onClick = { if (ownerReady && replacementActionReady()) onToggleTalk() },
+              )
+            }
+
+            ChatComposerPrimaryAction.None -> {}
           }
-        }
-        ChatComposerActivity(
-          dictationState = dictationState,
-          partialTranscript = dictationPartialTranscript,
-          preparingAttachments = shareStaging,
-          queuingMessage = sendInFlight,
-          modifier = Modifier.padding(horizontal = 14.dp),
-        )
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-          val toolbarInset = if (maxWidth >= 360.dp) 4.dp else 0.dp
-          val showEffort = thinkingSupported || fastModeEnabled || fastMode
-          val primaryAction = resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)
-          Row(Modifier.fillMaxWidth().padding(horizontal = toolbarInset), verticalAlignment = Alignment.CenterVertically) {
-            if (onOpenDetails != null) {
-              IconButton(onClick = onOpenDetails, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {
-                Icon(Icons.Default.MoreVert, contentDescription = nativeString("Details"))
-              }
-            }
-            IconButton(onClick = onOpenAttachments, enabled = inputEnabled, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {
-              Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
-            }
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-              if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
-                TextButton(
-                  onClick = onOpenDetails,
-                  contentPadding = PaddingValues(horizontal = 4.dp),
-                ) {
-                  Text(
-                    text = nativeString("Gateway offline"),
-                    style = ClawTheme.type.caption,
-                    color = ClawTheme.colors.warning,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-              } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
-                ChatReconnectPill(true, onRetryConnection, onOpenDetails)
-              } else {
-                ChatComposerModelPicker(
-                  label = selectedModelLabel,
-                  enabled = ownerReady && modelPickerEnabled,
-                  onClick = onOpenModelPicker,
-                  modifier = Modifier.weight(1f, fill = false).widthIn(max = 160.dp),
-                )
-                if (showEffort) {
-                  ChatThinkingLevelPicker(
-                    options = thinkingOptions,
-                    selectedId = thinkingLevel,
-                    thinkingSupported = thinkingSupported,
-                    thinkingLevelEnabled = thinkingLevelEnabled,
-                    fastMode = fastMode,
-                    fastModeEnabled = fastModeEnabled,
-                    onOpen = onOpenEffortPicker,
-                  )
-                }
-              }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              if (talkActive) {
-                LiveTalkButton(active = true, onClick = { if (ownerReady) onToggleTalk() })
-              } else {
-                Box {
-                  ChatComposerMicButton(
-                    dictationState = dictationState,
-                    dictationEnabled = ownerReady && dictationEnabled,
-                    voiceNoteEnabled = ownerReady && recordVoiceNoteEnabled,
-                    onToggleDictation = onToggleDictation,
-                    onStartVoiceNote = onStartVoiceNote,
-                    onOpenVoiceOptions = if (ownerReady && (dictationEnabled || recordVoiceNoteEnabled)) ({ voiceOptionsExpanded = true }) else null,
-                  )
-                  FoldAwareDropdownMenu(
-                    expanded = voiceOptionsExpanded,
-                    onDismissRequest = { voiceOptionsExpanded = false },
-                    items =
-                      buildList {
-                        if (ownerReady && dictationEnabled) add(FoldAwareMenuItem("dictation", nativeString("Dictation"), onToggleDictation, Icons.Default.Mic))
-                        if (ownerReady && recordVoiceNoteEnabled) add(FoldAwareMenuItem("voice-note", voiceNoteRecordLabel(), onStartVoiceNote, Icons.Default.Mic))
-                      },
-                  )
-                }
-              }
-              when (primaryAction) {
-                ChatComposerPrimaryAction.Send -> {
-                  SendButton(enabled = inputEnabled && sendEnabled, onClick = {
-                    lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
-                    onSend()
-                  })
-                }
-
-                ChatComposerPrimaryAction.Stop -> {
-                  StopButton(onClick = {
-                    if (replacementActionReady()) {
-                      lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
-                      onAbort()
-                    }
-                  })
-                }
-
-                ChatComposerPrimaryAction.Talk -> {
-                  LiveTalkButton(
-                    active = false,
-                    starting = talkStarting,
-                    enabled = inputEnabled && !dictationState.isActive && !talkStarting,
-                    onClick = { if (ownerReady && replacementActionReady()) onToggleTalk() },
-                  )
-                }
-
-                ChatComposerPrimaryAction.None -> {}
-              }
-            }
-          }
-        }
-      }
+        },
+      )
     }
   }
 
-  BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val paneWidth = maxWidth
+    val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
-      modifier = if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier,
+      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier),
       verticalArrangement = Arrangement.spacedBy(if (attachedProgress && !compactHeight && !detailsExpanded) (-18).dp else 4.dp),
     ) {
       if (!compactHeight && !detailsExpanded) {
-        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        BoxWithConstraints(Modifier.weight(1f, fill = false).padding(horizontal = gutter)) {
           val auxiliaryHeight = maxHeight
           Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            auxiliaryContent(auxiliaryHeight)
+            auxiliaryContent(paneWidth, auxiliaryHeight)
           }
         }
       }
+      if (!compactHeight && !detailsExpanded) shareReview()
       Row(
-        modifier = Modifier.fillMaxWidth().heightIn(max = inputHeightLimit),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (voiceNoteState is VoiceNoteRecorderState.Recording || voiceNoteState is VoiceNoteRecorderState.Preparing) {
-          VoiceNoteControls(
-            preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
-            elapsedMs = voiceNoteElapsedMs,
-            level = voiceNoteLevel,
-            onCancel = onCancelVoiceNote,
-            onDone = onFinishVoiceNote,
-            modifier = Modifier.weight(1f),
-          )
+          ComposerSurface(ClawTheme.radii.editor, Modifier.weight(1f)) {
+            Box(Modifier.padding(start = 4.dp, top = 2.dp, end = 4.dp, bottom = 4.dp)) {
+              ChatVoiceNoteRow(
+                elapsedMs = voiceNoteElapsedMs,
+                level = voiceNoteLevel,
+                preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
+                onCancel = onCancelVoiceNote,
+                onSend = onSendVoiceNote,
+              )
+            }
+          }
         } else {
-          key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent() }
+          key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent(paneWidth) }
         }
       }
     }
@@ -651,10 +726,96 @@ internal fun ChatComposer(
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               conversationHeader { onDetailsExpandedChange(false) }
-              auxiliaryContent(auxiliaryHeight)
+              auxiliaryContent(paneWidth, auxiliaryHeight)
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ComposerSurface(
+  radius: Dp,
+  modifier: Modifier,
+  content: @Composable () -> Unit,
+) {
+  val shape = RoundedCornerShape(radius)
+  Surface(
+    modifier = modifier.dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
+    shape = shape,
+    color = ClawTheme.colors.surface,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.hairline),
+    content = content,
+  )
+}
+
+/** One set of children for both shapes: moving the editor instead of remounting it keeps its text composition and cursor. */
+@Composable
+private fun ChatComposerFrame(
+  expanded: Boolean,
+  attachments: @Composable () -> Unit,
+  editor: @Composable () -> Unit,
+  capture: (@Composable () -> Unit)?,
+  activity: @Composable () -> Unit,
+  start: @Composable RowScope.() -> Unit,
+  middle: @Composable () -> Unit,
+  end: @Composable RowScope.() -> Unit,
+) {
+  Layout(
+    content = {
+      Box { attachments() }
+      Box { editor() }
+      Box { activity() }
+      Row { if (capture == null) start() }
+      Box(contentAlignment = Alignment.CenterEnd) {
+        if (capture != null) {
+          capture()
+        } else if (expanded) {
+          middle()
+        }
+      }
+      Row { if (capture == null) end() }
+    },
+  ) { measurables, constraints ->
+    val attachmentsItem = measurables.first()
+    val (editorItem, activityItem, startItem, middleItem, endItem) = measurables.drop(1)
+    val width = constraints.maxWidth
+    val edge = 4.dp.roundToPx()
+    val loose = Constraints(maxWidth = width)
+    val startPart = startItem.measure(loose)
+    val endPart = endItem.measure(loose)
+    val controls = if (capture == null) maxOf(startPart.height, endPart.height) else 52.dp.roundToPx()
+    val between = (width - edge * 2 - startPart.width - endPart.width).coerceAtLeast(0)
+    if (expanded) {
+      val top = 2.dp.roundToPx()
+      val side = edge + 14.dp.roundToPx()
+      val attachmentsPart = attachmentsItem.measure(Constraints.fixedWidth(width - edge * 2))
+      val activityPart = activityItem.measure(loose)
+      val room =
+        if (constraints.hasBoundedHeight) (constraints.maxHeight - top - edge - controls - attachmentsPart.height - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
+      val editorPart = editorItem.measure(Constraints.fixedWidth(width - side * 2).copy(maxHeight = room))
+      val middlePart = middleItem.measure(Constraints(minWidth = between, maxWidth = between, maxHeight = controls))
+      val text = top + attachmentsPart.height
+      val row = text + editorPart.height + activityPart.height
+      layout(width, row + controls + edge) {
+        attachmentsPart.placeRelative(edge, top)
+        editorPart.placeRelative(side, text)
+        activityPart.placeRelative(0, text + editorPart.height)
+        startPart.placeRelative(edge, row + (controls - startPart.height) / 2)
+        middlePart.placeRelative(edge + startPart.width, row + (controls - middlePart.height) / 2)
+        endPart.placeRelative(width - edge - endPart.width, row + (controls - endPart.height) / 2)
+      }
+    } else {
+      val room = if (constraints.hasBoundedHeight) (constraints.maxHeight - edge * 2).coerceAtLeast(0) else Constraints.Infinity
+      val editorPart = editorItem.measure(Constraints.fixedWidth(between).copy(maxHeight = room))
+      val row = maxOf(controls, editorPart.height)
+      layout(width, row + edge * 2) {
+        editorPart.placeRelative(edge + startPart.width, edge + (row - editorPart.height) / 2)
+        startPart.placeRelative(edge, edge + (row - startPart.height) / 2)
+        endPart.placeRelative(width - edge - endPart.width, edge + (row - endPart.height) / 2)
       }
     }
   }
@@ -733,95 +894,10 @@ internal fun resolveChatEffortPosition(
   return ChatEffortPosition(optionIndex = selectedIndex, fraction = fraction)
 }
 
-internal fun chatEffortNeedleAngle(position: ChatEffortPosition): Float? = position.fraction?.let { 180f + it * 120f }
-
 internal fun chatEffortVisualFraction(
   fraction: Float,
   layoutDirection: LayoutDirection,
 ): Float = if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction
-
-@Composable
-private fun ChatThinkingLevelPicker(
-  options: List<ChatThinkingLevelOption>,
-  selectedId: String,
-  thinkingSupported: Boolean,
-  thinkingLevelEnabled: Boolean,
-  fastMode: Boolean,
-  fastModeEnabled: Boolean,
-  onOpen: () -> Unit,
-) {
-  val enabled = (thinkingSupported && thinkingLevelEnabled) || fastModeEnabled
-  val languageTag = currentAppLanguage().languageTag
-  val position = resolveChatEffortPosition(selectedId, options)
-  val description = nativeString("Thinking")
-  val dialColor = if (enabled) ClawTheme.colors.textMuted else ClawTheme.colors.textSubtle
-  val needleColor = if (enabled) ClawTheme.colors.text else ClawTheme.colors.textSubtle
-  val fastZoneColor = ClawTheme.colors.danger.copy(alpha = if (enabled) 1f else 0.5f)
-  val boltColor = ClawTheme.colors.danger
-  Surface(
-    onClick = onOpen,
-    enabled = enabled,
-    modifier =
-      Modifier.size(ClawTheme.spacing.touchTarget).semantics {
-        contentDescription = description
-        stateDescription = chatThinkingChipStateDescription(fastMode, selectedId, options, languageTag)
-      },
-    shape = CircleShape,
-    color = Color.Transparent,
-  ) {
-    Box(contentAlignment = Alignment.Center) {
-      Box(modifier = Modifier.size(28.dp).testTag("chat-thinking-gauge")) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-          val radius = size.width * 0.43f
-          val hub = Offset(center.x, size.height * 0.72f)
-          val bounds = Offset(hub.x - radius, hub.y - radius)
-          val dialSize = Size(radius * 2, radius * 2)
-          val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Butt)
-          for (start in listOf(180f, 225f, 270f)) {
-            drawArc(dialColor, start, 39f, false, bounds, dialSize, style = stroke)
-          }
-          // The red Fast zone remains part of the dial; the bolt separately marks Fast as active.
-          drawArc(fastZoneColor, 315f, 45f, false, bounds, dialSize, style = stroke)
-          chatEffortNeedleAngle(position)?.let { angle ->
-            rotate(angle, pivot = hub) {
-              drawLine(
-                color = needleColor,
-                start = hub,
-                end = Offset(hub.x + radius * 0.83f, hub.y),
-                strokeWidth = 2.dp.toPx(),
-                cap = StrokeCap.Round,
-              )
-            }
-            drawCircle(color = needleColor, radius = 1.5.dp.toPx(), center = hub)
-          }
-        }
-        if (fastMode) {
-          Canvas(
-            modifier =
-              Modifier
-                .align(AbsoluteAlignment.TopLeft)
-                .absoluteOffset(x = 16.75.dp, y = 13.dp)
-                .size(7.dp)
-                .testTag("chat-fast-mode-badge"),
-          ) {
-            // Use the wedge width: the stock Bolt vector is mostly transparent at this scale.
-            val bolt =
-              Path().apply {
-                moveTo(size.width * 0.58f, 0f)
-                lineTo(size.width * 0.2f, size.height * 0.56f)
-                lineTo(size.width * 0.47f, size.height * 0.56f)
-                lineTo(size.width * 0.34f, size.height)
-                lineTo(size.width * 0.86f, size.height * 0.38f)
-                lineTo(size.width * 0.57f, size.height * 0.38f)
-                close()
-              }
-            drawPath(bolt, color = boltColor)
-          }
-        }
-      }
-    }
-  }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -991,9 +1067,7 @@ private fun ChatEffortSliderTrack(
 }
 
 @Composable
-internal fun ChatEffortPopover(
-  opening: ChatModelPickerSession,
-  composerAnchor: LayoutCoordinates?,
+internal fun ChatEffortControls(
   admit: () -> Boolean,
   modelRef: String?,
   selectionGeneration: Long,
@@ -1006,54 +1080,45 @@ internal fun ChatEffortPopover(
   onPreviewChange: (String?) -> Unit,
   onSelect: (String) -> Unit,
   onFastModeChange: (Boolean) -> Unit,
-  onDismiss: () -> Unit,
 ) {
   val thinkingOptions = if (thinkingSupported) options else emptyList()
-  ChatComposerPopover(opening.geometry, nativeString("Effort"), composerAnchor, admit, onDismiss) { admitAction ->
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState())
-          .padding(bottom = 8.dp),
-    ) {
-      if (thinkingOptions.isNotEmpty()) {
-        // Geometry belongs to the native opening. Only the gesture subtree may
-        // restart when the model/selection changes; detaching the sheet revokes it.
-        key(modelRef, selectionGeneration) {
-          ChatEffortSliderControl(
-            options = thinkingOptions,
-            selectedId = selectedId,
-            enabled = thinkingLevelEnabled,
-            onPreviewChange = { if (it == null || admitAction()) onPreviewChange(it) },
-            onSelect = { if (admitAction()) onSelect(it) },
-          )
-        }
-      }
-      if (thinkingOptions.isNotEmpty()) {
-        HorizontalDivider(color = ClawTheme.colors.border, modifier = Modifier.padding(top = 14.dp))
-      }
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Icon(Icons.Default.Bolt, contentDescription = null, tint = ClawTheme.colors.primary, modifier = Modifier.size(20.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Text(nativeString("Fast mode"), style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium))
-          Text(
-            nativeString("Faster responses, higher usage of limits."),
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.textMuted,
-          )
-        }
-        Switch(
-          checked = fastMode,
-          onCheckedChange = { if (admitAction()) onFastModeChange(it) },
-          enabled = fastModeEnabled,
-          modifier = Modifier.semantics { contentDescription = nativeString("Fast mode") },
+  Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+    if (thinkingOptions.isNotEmpty()) {
+      // Geometry belongs to the native opening. Only the gesture subtree may
+      // restart when the model/selection changes; detaching the sheet revokes it.
+      key(modelRef, selectionGeneration) {
+        ChatEffortSliderControl(
+          options = thinkingOptions,
+          selectedId = selectedId,
+          enabled = thinkingLevelEnabled,
+          onPreviewChange = { if (it == null || admit()) onPreviewChange(it) },
+          onSelect = { if (admit()) onSelect(it) },
         )
       }
+    }
+    if (thinkingOptions.isNotEmpty()) {
+      HorizontalDivider(color = ClawTheme.colors.border, modifier = Modifier.padding(top = 14.dp))
+    }
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Icon(Icons.Default.Bolt, contentDescription = null, tint = ClawTheme.colors.primary, modifier = Modifier.size(20.dp))
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(nativeString("Fast mode"), style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium))
+        Text(
+          nativeString("Faster responses, higher usage of limits."),
+          style = ClawTheme.type.caption,
+          color = ClawTheme.colors.textMuted,
+        )
+      }
+      Switch(
+        checked = fastMode,
+        onCheckedChange = { if (admit()) onFastModeChange(it) },
+        enabled = fastModeEnabled,
+        modifier = Modifier.semantics { contentDescription = nativeString("Fast mode") },
+      )
     }
   }
 }
@@ -1066,6 +1131,8 @@ internal fun ChatModelPickerContent(
   selectedModelRef: String?,
   defaultModelRef: String?,
   modelSelectionLocked: Boolean,
+  selectionEnabled: Boolean,
+  effortControls: (@Composable () -> Unit)?,
   admit: () -> Boolean,
   onSelect: (String?) -> Unit,
   onOpenProviders: (String) -> Unit,
@@ -1078,6 +1145,8 @@ internal fun ChatModelPickerContent(
   val search = remember(models) { ChatModelSearch(models) }
   val matchingModels = remember(search, query) { search.search(query) }
   LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+    effortControls?.let { controls -> item(key = "effort") { controls() } }
+    if (!modelSelectionLocked && !selectionEnabled) return@LazyColumn
     item {
       if (modelSelectionLocked) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1249,69 +1318,6 @@ private fun ChatModelPickerRow(
           imageVector = if (pinned) Icons.Default.Star else Icons.Default.StarBorder,
           contentDescription = if (pinned) nativeString("Unpin model") else nativeString("Pin model"),
           tint = if (pinned) ClawTheme.colors.primary else ClawTheme.colors.textMuted,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun SlashCommandPanel(
-  commands: List<ChatCommandEntry>,
-  onSelect: (ChatCommandEntry) -> Unit,
-  modifier: Modifier,
-) {
-  ClawPanel(modifier = modifier, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-      if (commands.isEmpty()) {
-        Text(
-          text = nativeString("No commands found"),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-          modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-        )
-      } else {
-        commands.forEachIndexed { index, command ->
-          SlashCommandRow(command = command, onClick = { onSelect(command) })
-          if (index != commands.lastIndex) {
-            HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun SlashCommandRow(
-  command: ChatCommandEntry,
-  onClick: () -> Unit,
-) {
-  Surface(onClick = onClick, color = Color.Transparent, contentColor = ClawTheme.colors.text) {
-    Row(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .heightIn(min = 48.dp)
-          .padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Text(
-        text = slashCommandText(command),
-        style = ClawTheme.type.label,
-        color = ClawTheme.colors.text,
-        modifier = Modifier.width(82.dp),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(
-          text = command.description.ifBlank { command.category ?: nativeString("Command") },
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
         )
       }
     }
@@ -1512,117 +1518,45 @@ internal fun ChatPermissionPicker(
   }
 }
 
-internal fun chatThinkingChipStateDescription(
-  fastMode: Boolean,
-  thinkingLevel: String,
-  thinkingOptions: List<ChatThinkingLevelOption>,
+internal fun chatSelectedEffortLabel(
+  level: String,
+  options: List<ChatThinkingLevelOption>,
   languageTag: String? = null,
 ): String {
-  val normalizedLevel = thinkingLevel.trim().ifEmpty { "off" }
-  val selectedOption =
-    thinkingOptions.firstOrNull { it.id.trim().equals(normalizedLevel, ignoreCase = true) }
-      ?: ChatThinkingLevelOption(id = normalizedLevel, label = normalizedLevel)
-  val selectedLabel = chatThinkingOptionLabel(selectedOption, languageTag)
-  val fastModeState =
-    if (fastMode) {
-      nativeString("On")
-    } else {
-      nativeString("Off")
-    }
-  return nativeString(
-    "\$selectedLabel, \$fastModeLabel: \$fastModeState",
-    selectedLabel,
-    nativeString("Fast mode"),
-    fastModeState,
-  )
+  val id = level.trim().ifEmpty { "off" }
+  val option = options.firstOrNull { it.id.trim().equals(id, ignoreCase = true) } ?: ChatThinkingLevelOption(id = id, label = id)
+  return chatThinkingOptionLabel(option, languageTag)
 }
 
 @Composable
-private fun ChatComposerModelPicker(
-  label: String,
-  enabled: Boolean,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val description = nativeString("Model")
-  Surface(
-    onClick = onClick,
-    enabled = enabled,
-    modifier =
-      modifier.heightIn(min = ClawTheme.spacing.touchTarget).semantics {
-        contentDescription = description
-        role = Role.Button
-      },
-    shape = RoundedCornerShape(ClawTheme.radii.pill),
-    color = Color.Transparent,
-    contentColor = if (enabled) ClawTheme.colors.textMuted else ClawTheme.colors.textSubtle,
-  ) {
-    BoxWithConstraints(contentAlignment = Alignment.Center) {
-      val showChevron = maxWidth >= 72.dp
-      Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = label,
-          style = ClawTheme.type.caption.copy(fontSize = ClawTheme.type.body.fontSize),
-          // Android supports middle ellipsis only on one line; keep both ends of the model name visible.
-          maxLines = 1,
-          overflow = TextOverflow.MiddleEllipsis,
-          modifier = Modifier.weight(1f, fill = false),
-        )
-        if (showChevron) Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(12.dp), tint = ClawTheme.colors.textSubtle)
-      }
-    }
-  }
-}
-
-@Composable
-private fun LiveTalkButton(
-  active: Boolean,
-  enabled: Boolean = true,
-  starting: Boolean = false,
-  onClick: () -> Unit,
-) {
-  val buttonDescription = if (active) nativeString("End Talk") else nativeString("Start Talk")
+private fun EndTalkButton(onClick: () -> Unit) {
+  val description = nativeString("End Talk")
   ChatRoundButton(
     onClick = onClick,
-    enabled = enabled,
-    modifier = Modifier.semantics { contentDescription = buttonDescription },
-    contentColor = if (active) ClawTheme.colors.accent else ClawTheme.colors.primaryText,
-    background = if (active) Color.Transparent else ClawTheme.colors.primary,
+    modifier = Modifier.semantics { contentDescription = description },
+    contentColor = ClawTheme.colors.accent,
+    background = Color.Transparent,
   ) {
-    if (starting) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) else LiveTalkWaveform(active = active, modifier = Modifier.size(20.dp))
-  }
-}
-
-@Composable
-private fun StopButton(onClick: () -> Unit) {
-  ChatRoundButton(onClick, contentColor = ClawTheme.colors.danger, background = ClawTheme.colors.dangerSoft) {
-    Icon(imageVector = Icons.Default.Stop, contentDescription = nativeString("Stop"), modifier = Modifier.size(20.dp))
+    LiveTalkWaveform(Modifier.size(20.dp))
   }
 }
 
 @Composable
 private fun LiveTalkWaveform(
-  active: Boolean,
   modifier: Modifier = Modifier,
 ) {
   val color = LocalContentColor.current
-  val phase =
-    if (active) {
-      val value by rememberInfiniteTransition().animateFloat(
-        initialValue = 0f,
-        targetValue = (Math.PI * 2).toFloat(),
-        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 720, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-      )
-      value
-    } else {
-      0f
-    }
+  val phase by rememberInfiniteTransition().animateFloat(
+    initialValue = 0f,
+    targetValue = (Math.PI * 2).toFloat(),
+    animationSpec = infiniteRepeatable(animation = tween(durationMillis = 720, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+  )
 
   Canvas(modifier = modifier) {
     val strokeWidth = 1.5.dp.toPx()
     repeat(5) { index ->
       val envelope = 1f - abs(index - 2) * 0.28f
-      val pulse = if (active) 0.7f + 0.3f * ((sin(phase + index * 0.9f) + 1f) / 2f) else 1f
+      val pulse = 0.7f + 0.3f * ((sin(phase + index * 0.9f) + 1f) / 2f)
       val halfHeight = (size.height - strokeWidth * 2f) * envelope * pulse / 2f
       val x = size.width * (index + 0.5f) / 5f
       drawLine(
@@ -1633,97 +1567,6 @@ private fun LiveTalkWaveform(
         cap = StrokeCap.Round,
       )
     }
-  }
-}
-
-@Composable
-private fun AttachmentStrip(
-  attachments: List<PendingAttachment>,
-  onRemoveAttachment: (String) -> Unit,
-) {
-  BoxWithConstraints(Modifier.fillMaxWidth()) {
-    // Capture the composer width before horizontal scrolling makes the row unbounded.
-    val chipMaxWidth = maxWidth
-    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      attachments.forEach { attachment ->
-        if (attachment.mimeType.startsWith("image/")) {
-          Column(modifier = Modifier.width(minOf(160.dp, chipMaxWidth)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ChatBase64Image(base64 = attachment.base64, mimeType = attachment.mimeType, source = Base64ImageSource.Composer)
-            AttachmentChip(attachment = attachment, maxWidth = minOf(160.dp, chipMaxWidth), onRemove = { onRemoveAttachment(attachment.id) })
-          }
-        } else {
-          AttachmentChip(attachment = attachment, maxWidth = chipMaxWidth, onRemove = { onRemoveAttachment(attachment.id) })
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun AttachmentChip(
-  attachment: PendingAttachment,
-  maxWidth: Dp,
-  onRemove: () -> Unit,
-) {
-  val videoThumbnail =
-    remember(attachment.videoThumbnailBase64) {
-      attachment.videoThumbnailBase64?.let(::decodeBase64Bitmap)
-    }
-  Surface(
-    modifier = Modifier.widthIn(max = maxWidth),
-    shape = RoundedCornerShape(ClawTheme.radii.pill),
-    color = ClawTheme.colors.surfaceRaised,
-    contentColor = ClawTheme.colors.text,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Row(
-      modifier = Modifier.padding(start = 9.dp, top = 5.dp, end = 5.dp, bottom = 5.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      if (attachment.mimeType.startsWith("audio/")) {
-        Icon(imageVector = Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.textMuted)
-      } else if (attachment.mimeType.startsWith("video/")) {
-        if (videoThumbnail != null) {
-          Image(
-            bitmap = videoThumbnail.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(5.dp)),
-          )
-        } else {
-          Icon(imageVector = Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.textMuted)
-        }
-      }
-      Text(
-        text =
-          attachment.durationMs?.let { duration -> nativeString("Voice note · \${formatVoiceNoteDuration(duration)}", formatVoiceNoteDuration(duration)) }
-            ?: attachment.fileName,
-        modifier = Modifier.weight(1f, fill = false),
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      ChatRoundButton(onRemove, contentColor = ClawTheme.colors.text, background = ClawTheme.colors.canvas) {
-        Icon(imageVector = Icons.Default.Close, contentDescription = nativeString("Remove attachment"), modifier = Modifier.size(13.dp))
-      }
-    }
-  }
-}
-
-@Composable
-private fun SendButton(
-  enabled: Boolean,
-  onClick: () -> Unit,
-) {
-  ChatRoundButton(
-    onClick,
-    enabled = enabled,
-    contentColor = if (enabled) ClawTheme.colors.primaryText else ClawTheme.colors.textSubtle,
-    background = if (enabled) ClawTheme.colors.primary else ClawTheme.colors.surfacePressed,
-  ) {
-    Icon(imageVector = Icons.Default.ArrowUpward, contentDescription = nativeString("Send"), modifier = Modifier.size(20.dp))
   }
 }
 
