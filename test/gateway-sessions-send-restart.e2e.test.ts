@@ -286,7 +286,6 @@ it
         };
         await vi.waitUntil(async () => (await shown()).notices.length > 0, { timeout: 60_000 });
         const result = await shown();
-        console.error("GAP", JSON.stringify(result));
         expect(result.deliveries).toBe(0);
         expect(result.row).toMatchObject([{ state: "cancelled" }]);
         expect(result.notices).toHaveLength(1);

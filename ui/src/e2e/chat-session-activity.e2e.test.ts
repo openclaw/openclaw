@@ -200,6 +200,7 @@ suite.define(() => {
           messages: [],
           inputReceipts: [first, receipt("send-docs:resend", state)],
         });
+        await gateway.setMethodResponse("sessions.get", { messages: [], inputReceipts: [first] });
         await gateway.deferNext("chat.send");
         await again.click();
         const sent = await gateway.waitForRequest("chat.send");
