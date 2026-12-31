@@ -31,18 +31,16 @@ struct CommandStretchTests {
             if case let .completedWork(work) = row { return work }
             return nil
         }
-        let items: [ChatToolActivityItem]
+        var items = groups.flatMap { transcript.toolItems(in: $0.messages, live: []) }
         if finished {
-            let group = try #require(groups.first)
-            #expect(groups.count == 1)
-            #expect(transcript.rows.count == 3)
+            #expect(groups.count == (shape == .resumed ? 4 : 1))
+            #expect(transcript.rows.count == groups.count * 2 + 1)
             #expect(transcript.rows.last?.workMessage?.rawText == "The sample config is missing.")
-            items = transcript.toolItems(in: group.messages, live: [])
         } else {
-            // The working indicator is the only operation row. Its one-tap inspector owns the whole stretch.
-            #expect(transcript.rows.count == 1)
+            #expect(groups.count == (shape == .resumed ? 3 : 0))
+            #expect(transcript.rows.count == groups.count * 2 + 1)
             #expect(transcript.rows.first?.startsTurn == true)
-            items = transcript.toolItems(for: run, live: model.toolActivities)
+            items += transcript.toolItems(for: run, live: model.toolActivities)
             #expect(items.last?.isPending == true)
         }
         let ids: [String]
