@@ -1,5 +1,7 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -83,17 +85,18 @@ internal class ChatSessionMessageSubscription(
         call(previous, UNSUBSCRIBE)
       }
       if (target == null) return@withLock true
-      val subscribed = call(target, SUBSCRIBE)
+      val failure = call(target, SUBSCRIBE)
       synchronized(stateLock) {
-        if (subscribed && connection == epoch) current = target
-        subscribed || connection != epoch
+        if (failure == null && connection == epoch) current = target
+        val reachedGateway = failure is GatewayRequestRejected || failure is GatewayRequestOutcomeUnknown
+        connection != epoch || !reachedGateway
       }
     }
 
   private suspend fun call(
     target: Target,
     method: String,
-  ): Boolean {
+  ): Throwable? {
     val params =
       buildJsonObject {
         put("key", JsonPrimitive(target.sessionKey))
@@ -102,11 +105,11 @@ internal class ChatSessionMessageSubscription(
       }
     return try {
       request(target.gatewayId, method, params.toString())
-      true
+      null
     } catch (err: CancellationException) {
       throw err
-    } catch (_: Throwable) {
-      false
+    } catch (err: Throwable) {
+      err
     }
   }
 

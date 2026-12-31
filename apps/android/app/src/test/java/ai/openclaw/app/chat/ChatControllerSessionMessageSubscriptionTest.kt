@@ -1,5 +1,7 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
@@ -90,7 +92,7 @@ class ChatControllerSessionMessageSubscriptionTest {
       val (controller, requests) =
         backgroundScope.chatControllerTestSetup {
           respond("chat.history") { page("first") }
-          respond("sessions.messages.subscribe") { if (rejections-- > 0) error("busy") else "{}" }
+          respond("sessions.messages.subscribe") { if (rejections-- > 0) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "busy")) else "{}" }
         }
       controller.load(first)
       advanceTimeBy(60_000)
