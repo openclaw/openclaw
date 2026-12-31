@@ -190,17 +190,63 @@ function parseErrorJson(text: string): ErrorJson | undefined {
   }
 }
 
-function shortenJsonText(text: string, note: string, maxChars: number): string {
-  for (let limit = maxChars; limit >= 100; limit = Math.floor(limit / 2)) {
-    const shown = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu, (token, colon?: string) => {
+function mapJsonStrings(text: string, map: (value: string, key: string) => string): string {
+  let key = "";
+  let start = 0;
+  return text.replace(
+    /"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu,
+    (token, colon: string | undefined, offset: number) => {
       if (colon) {
+        key = JSON.parse(token.slice(0, -colon.length));
+        start = offset + token.length;
         return token;
       }
-      const item: unknown = JSON.parse(token);
-      return typeof item === "string" && encodedLength(item) > limit + note.length
-        ? JSON.stringify(shortenToolErrorText(item, note, limit + note.length))
-        : token;
-    });
+      const value: string = JSON.parse(token);
+      const changed = map(value, key && !text.slice(start, offset).trim() ? key : "");
+      key = "";
+      return changed === value ? token : JSON.stringify(changed);
+    },
+  );
+}
+
+function mapRootFields(body: string, map: (key: string, raw: string) => string): string {
+  if (body.trimStart().startsWith("[")) {
+    return map("", body);
+  }
+  let depth = 0;
+  let key = "";
+  let start = -1;
+  let previous = 0;
+  let result = "";
+  for (const m of body.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]/gsu)) {
+    const token = m[0];
+    if (depth === 1 && (token === "," || token === "}") && start >= 0) {
+      result += body.slice(previous, start) + map(key, body.slice(start, m.index));
+      previous = m.index;
+      start = -1;
+    }
+    if (token === "{" || token === "[") {
+      depth++;
+    } else if (token === "}" || token === "]") {
+      depth--;
+    } else if (depth === 1 && start === -1) {
+      if (token.startsWith('"')) {
+        key = JSON.parse(token);
+      } else if (token === ":") {
+        start = m.index + 1;
+      }
+    }
+  }
+  return result + body.slice(previous);
+}
+
+function shortenJsonText(text: string, note: string, maxChars: number): string {
+  for (let limit = maxChars; limit >= 100; limit = Math.floor(limit / 2)) {
+    const shown = mapJsonStrings(text, (item) =>
+      encodedLength(item) > limit + note.length
+        ? shortenToolErrorText(item, note, limit + note.length)
+        : item,
+    );
     if (!isOversizedToolErrorText(shown, maxChars)) {
       return shown;
     }
@@ -209,10 +255,12 @@ function shortenJsonText(text: string, note: string, maxChars: number): string {
 }
 
 function readErrorFields(value: object): Record<string, unknown> {
-  const { error, message } = isRecord(value) ? value : {};
+  const { error, message, diagnostic, reason } = isRecord(value) ? value : {};
   return {
     ...(error === undefined ? {} : { error }),
     ...(message === undefined ? {} : { message }),
+    ...(diagnostic === undefined ? {} : { diagnostic }),
+    ...(reason === undefined ? {} : { reason }),
   };
 }
 
@@ -231,10 +279,156 @@ function collapseErrorFields(
   return JSON.stringify(Object.fromEntries(reasons));
 }
 
+function isDiagnosticKey(key: string): boolean {
+  return /^(?:description|diagnostic|hint|message|reason|error)$/u.test(key);
+}
+
+function compactRecordErrors(
+  raw: string,
+  note: string,
+  maxChars: number,
+  rootStrings: number,
+): string | undefined {
+  let count = 0;
+  const skeleton = mapJsonStrings(raw, (value, key) => {
+    if (!isDiagnosticKey(key)) {
+      return value;
+    }
+    count++;
+    return "";
+  });
+  if (count <= rootStrings) {
+    return undefined;
+  }
+  const overhead = encodedLength(skeleton);
+  const share = Math.floor((maxChars - (overhead < maxChars ? overhead : count * 5 + 2)) / count);
+  return mapJsonStrings(raw, (value, key) => {
+    if (!isDiagnosticKey(key) || encodedLength(JSON.stringify(value)) - 4 <= share) {
+      return value;
+    }
+    const short = shortenToolErrorText(value, note, Math.floor(share / 2));
+    if (encodedLength(JSON.stringify(short)) - 4 <= share) {
+      return short;
+    }
+    return share >= 9 ? "[omitted]" : "";
+  });
+}
+
+function isMovedDiagnostic(item: string, originals: ReadonlySet<string>): boolean {
+  if (originals.has(item)) {
+    return true;
+  }
+  if (item.length > 64) {
+    for (const original of originals) {
+      if (
+        original.length >= 64 &&
+        item.startsWith(original.slice(0, 32)) &&
+        item.endsWith(original.slice(-32))
+      ) {
+        return true;
+      }
+      if (
+        original.length >= 64 &&
+        (item.length > original.length
+          ? item.includes(original)
+          : item.length * 2 > original.length && original.includes(item))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+type DiagnosticGroups = { values: ReadonlySet<string>; remaining: number };
+
+function groupDiagnosticArrays(raw: string, moved?: DiagnosticGroups): string {
+  type Span = { start: number; end: number; count: number; replacement?: string };
+  type Group = { start: number; items: Span[]; pure: boolean };
+  const spans: Span[] = [];
+  const stack: (Group | undefined)[] = [];
+  let key = "";
+  for (const token of raw.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\]]|[^\s,:[\]{}"]+/gsu)) {
+    const text = token[0];
+    const group = stack.at(-1);
+    if (text === "{") {
+      if (group) {
+        group.pure = false;
+      }
+      stack.push(undefined);
+    } else if (text === "[") {
+      const diagnostic =
+        moved || /^(?:errors?|issues?|messages?|diagnostics?|reasons?)$/u.test(key);
+      stack.push(diagnostic ? { start: token.index, items: [], pure: true } : undefined);
+    } else if (text === "}" || text === "]") {
+      stack.pop();
+      const parent = stack.at(-1);
+      const count = group?.items.reduce((sum, item) => sum + item.count, 0) ?? 0;
+      if (parent && moved && group?.pure && count) {
+        const span = { start: group.start, end: token.index + 1, count };
+        parent.items.push(span);
+        spans.push(span);
+        continue;
+      }
+      if (parent) {
+        parent.pure = false;
+      }
+      if (group && count && (moved || count > 1)) {
+        const notice = JSON.stringify("[" + count + " diagnostics omitted]");
+        const cost = encodedLength(notice) + 1;
+        const keep = !moved || moved.remaining >= cost;
+        let leading = group.start + 1;
+        for (const [i, span] of group.items.entries()) {
+          if (i === 0 && keep) {
+            span.replacement = notice;
+            if (moved) {
+              moved.remaining -= cost;
+            }
+            continue;
+          }
+          const previousComma = raw.lastIndexOf(",", span.start - 1);
+          if (previousComma >= leading) {
+            span.start = previousComma;
+          } else {
+            const nextComma = raw.indexOf(",", span.end);
+            if (nextComma >= 0 && nextComma < token.index) {
+              span.end = nextComma + 1;
+              leading = span.end;
+            }
+          }
+          span.replacement = "";
+        }
+      }
+    } else if (text.startsWith('"')) {
+      const value: string = JSON.parse(text);
+      if (group && (!moved || moved.values.has(value))) {
+        const span = { start: token.index, end: token.index + text.length, count: 1 };
+        group.items.push(span);
+        spans.push(span);
+      } else if (group) {
+        group.pure = false;
+      }
+      key = value;
+    } else if (group) {
+      group.pure = false;
+    }
+  }
+  let previous = 0;
+  let result = "";
+  for (const span of spans) {
+    if (span.replacement === undefined) {
+      continue;
+    }
+    result += raw.slice(previous, span.start) + span.replacement;
+    previous = span.end;
+  }
+  return result + raw.slice(previous);
+}
+
 function shortenErrorJson(
   text: string,
   { prefix, body, suffix, value }: ErrorJson,
-  options: { whole: boolean; note: string; maxChars: number },
+  options: { whole: boolean; note: string; maxChars: number; originalErrors: ReadonlySet<string> },
 ): string {
   const { note, maxChars } = options;
   const rebuild = (shown: string) =>
@@ -252,15 +446,74 @@ function shortenErrorJson(
         : shown,
     );
   }
-  const encoded = JSON.stringify(fields);
-  if (!isOversizedToolErrorText(encoded, maxChars)) {
+  const tokens: string[] = [];
+  const moved: string[] = [];
+  mapRootFields(body, (key, raw) => {
+    if (Object.hasOwn(fields, key)) {
+      tokens.push(JSON.stringify(key) + ":" + raw);
+    } else if (options.originalErrors.size) {
+      mapJsonStrings(raw, (item) => {
+        if (isMovedDiagnostic(item, options.originalErrors)) {
+          moved.push(item);
+        }
+        return item;
+      });
+    }
+    return raw;
+  });
+  const encoded = "{" + tokens.join(",") + "}";
+  const movedSize = encodedLength(JSON.stringify(moved));
+  const fieldSize = encodedLength(encoded);
+  if (fieldSize + movedSize <= maxChars) {
     return text;
   }
-  let shown = shortenJsonText(encoded, note, maxChars);
-  if (isOversizedToolErrorText(shown, maxChars)) {
-    shown = collapseErrorFields(fields, note, maxChars);
+  const fieldLimit = moved.length
+    ? Math.max(Math.floor(maxChars / 2), maxChars - movedSize)
+    : maxChars;
+  let shown = encoded;
+  if (isOversizedToolErrorText(shown, fieldLimit)) {
+    const grouped = mapRootFields(encoded, (_, raw) =>
+      raw.trimStart().startsWith("{") ? groupDiagnosticArrays(raw) : raw,
+    );
+    const rootStrings = Object.values(fields).filter((field) => typeof field === "string").length;
+    const records = compactRecordErrors(grouped, note, fieldLimit, rootStrings);
+    shown = records ?? shortenJsonText(grouped, note, fieldLimit);
+    if (!records && isOversizedToolErrorText(shown, fieldLimit)) {
+      shown = collapseErrorFields(fields, note, fieldLimit);
+    }
   }
-  return rebuild(JSON.stringify({ ...value, ...JSON.parse(shown) }));
+  const shortened = new Map<string, string>();
+  mapRootFields(shown, (key, raw) => {
+    shortened.set(key, raw);
+    return raw;
+  });
+  const movedValues = new Set(moved);
+  const notices: DiagnosticGroups = {
+    values: movedValues,
+    remaining: maxChars - Math.min(fieldLimit, encodedLength(shown)) - 2,
+  };
+  const share = Math.floor(notices.remaining / Math.max(1, moved.length)) - 5;
+  const restore = mapRootFields(body, (key, raw) => {
+    if (Object.hasOwn(fields, key)) {
+      return shortened.get(key) ?? raw;
+    }
+    if (!moved.length) {
+      return raw;
+    }
+    const grouped = share < 9 ? groupDiagnosticArrays(raw, notices) : raw;
+    return mapJsonStrings(grouped, (item) => {
+      const fits = (s: string) => encodedLength(JSON.stringify(s)) <= share + 4;
+      if (!movedValues.has(item) || fits(item)) {
+        return item;
+      }
+      const replacement = shortenToolErrorText(item, note, share);
+      if (fits(replacement)) {
+        return replacement;
+      }
+      return fits("[omitted]") ? "[omitted]" : "";
+    });
+  });
+  return rebuild(restore);
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };
@@ -289,7 +542,7 @@ function readErrorDetails(result: DeliverableToolResult, toolName: string) {
 
 export function presentToolErrorResult<T extends DeliverableToolResult>(
   raw: T,
-  source: ToolErrorSource,
+  source: ToolErrorSource & { originalContent?: unknown[] },
   bounded: T = raw,
 ): T {
   const limit = MAX_TOOL_ERROR_TEXT_CHARS - (source.reservedChars ?? 0);
@@ -318,10 +571,47 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     }
   }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
-  if (plainText && details.status !== "error" && details.error !== plainText) {
+  const originalPlain: string[] = [];
+  const originalErrors = new Set<string>();
+  for (const block of source.originalContent ?? []) {
+    if (!isTextBlock(block)) {
+      continue;
+    }
+    const json = parseErrorJson(block.text);
+    if (!json) {
+      originalPlain.push(block.text);
+      originalErrors.add(block.text);
+    } else {
+      for (const field of Object.values(readErrorFields(json.value))) {
+        if (typeof field === "string") {
+          originalErrors.add(field);
+        }
+      }
+    }
+  }
+  const diagnostic = source.originalContent ? originalPlain.join("\n") : plainText;
+  if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
     return bounded;
   }
-  const whole = typeof details.mcpServer === "string";
+  const whole =
+    typeof details.mcpServer === "string" ||
+    (originalPlain.length > 0 &&
+      !blocks.some(({ json }) => {
+        if (!json) {
+          return false;
+        }
+        if (Object.keys(readErrorFields(json.value)).length > 0) {
+          return true;
+        }
+        let moved = false;
+        mapJsonStrings(json.body, (item) => {
+          if (isMovedDiagnostic(item, originalErrors)) {
+            moved = true;
+          }
+          return item;
+        });
+        return moved;
+      }));
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks
@@ -329,7 +619,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     .entries()) {
     const maxChars = Math.floor(remaining / (blocks.length - position));
     const shortened = json
-      ? shortenErrorJson(text, json, { whole, note, maxChars })
+      ? shortenErrorJson(text, json, { whole, note, maxChars, originalErrors })
       : isOversizedToolErrorText(text, maxChars)
         ? shortenToolErrorText(text, note, maxChars)
         : text;
@@ -349,7 +639,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   });
   const presented = joinText(content);
   const boundedText = joinText(bounded.content);
-  const countsWhole = whole || Boolean(plainText);
+  const countsWhole = whole || blocks.every((block) => !block.json);
   if (presented === fullText && !countsWhole) {
     return bounded;
   }

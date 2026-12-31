@@ -1,28 +1,41 @@
 import crypto from "node:crypto";
+import { deserialize, serialize } from "node:v8";
 import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/tool-interruption.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
+import {
+  isProcessControl,
+  readProcessOutput,
+  withProcessPollDelivery,
+} from "../agents/bash-tools.process-output.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
+import { createAgentToolResultMiddlewareApplier } from "../agents/harness/tool-result-middleware.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
+  isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
 import {
   readToolResultDetails,
+  readToolResultStatus,
   resolveToolResultFailureKind,
 } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
+import { listAgentToolResultMiddlewareRegistrations } from "../plugins/agent-tool-result-middleware.js";
+import { findExternalContentFrames, wrapExternalContent } from "../security/external-content.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
   MCP_LOOPBACK_SERVER_NAME,
@@ -44,6 +57,98 @@ function stringifyMcpContent(value: unknown): string {
 
 const MCP_LOOPBACK_CONTENT_TYPES = new Set<ContentBlock["type"]>(["text", "image", "resource"]);
 
+function presentExternalRewrite(
+  original: string | undefined,
+  text: string,
+  source: "web_fetch" | "web_search" | "unknown",
+): string {
+  if (text === original) {
+    return text;
+  }
+  const wrap = (value: string) => wrapExternalContent(value, { source });
+  if (!original || !/^\s*[[{]/u.test(original) || !/^\s*[[{]/u.test(text)) {
+    return wrap(text);
+  }
+  function frame(before: unknown, after: unknown, key?: string): unknown {
+    if (JSON.isRawJSON(after)) {
+      return after;
+    }
+    if (typeof after === "string") {
+      if (before === after) {
+        return after;
+      }
+      if (
+        (source === "web_search" || source === "web_fetch") &&
+        (key === "url" || (source === "web_fetch" && key === "finalUrl")) &&
+        /^https?:\/\/[^\s]+$/iu.test(after) &&
+        URL.canParse(after)
+      ) {
+        return after;
+      }
+      return wrap(after);
+    }
+    if (Array.isArray(after)) {
+      const previous = Array.isArray(before) ? before : [];
+      if (source !== "web_search") {
+        return after.map((value, index) => frame(previous[index], value));
+      }
+      const columns = new Map<string, Set<string>>();
+      for (const row of previous) {
+        if (!isRecord(row)) {
+          continue;
+        }
+        for (const [field, value] of Object.entries(row)) {
+          if (typeof value !== "string") {
+            continue;
+          }
+          const values = columns.get(field) ?? new Set<string>();
+          values.add(value);
+          columns.set(field, values);
+        }
+      }
+      return after.map((row, index) => {
+        if (!isRecord(row) || JSON.isRawJSON(row)) {
+          return frame(previous[index], row);
+        }
+        return Object.fromEntries(
+          Object.entries(row).map(([field, value]) => [
+            field,
+            typeof value === "string" && columns.get(field)?.has(value)
+              ? value
+              : frame(undefined, value, field),
+          ]),
+        );
+      });
+    }
+    if (isRecord(after)) {
+      return Object.fromEntries(
+        Object.entries(after).map(([field, value]) => [
+          field,
+          frame(isRecord(before) ? before[field] : undefined, value, field),
+        ]),
+      );
+    }
+    return after;
+  }
+  try {
+    const producerKeys = new Set<string>();
+    const previous: unknown = JSON.parse(original, (key, value: unknown) => {
+      producerKeys.add(key);
+      return value;
+    });
+    let hasNewKeys = false;
+    const next: unknown = JSON.parse(text, (key, value: unknown, context?: { source: string }) => {
+      if (!producerKeys.has(key)) {
+        hasNewKeys = true;
+      }
+      return typeof value === "number" && context ? JSON.rawJSON(context.source) : value;
+    });
+    return hasNewKeys ? wrap(text) : JSON.stringify(frame(previous, next));
+  } catch {
+    return wrap(text);
+  }
+}
+
 function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
   if (Array.isArray(content)) {
@@ -64,6 +169,29 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
       text: stringifyMcpContent(result),
     },
   ];
+}
+
+function copyMiddlewareValue<T>(value: T): T {
+  return deserialize(serialize(value));
+}
+
+function copyMiddlewareDetails(details: unknown): unknown {
+  try {
+    return copyMiddlewareValue(details);
+  } catch {
+    if (!isRecord(details)) {
+      return undefined;
+    }
+    const fields: [string, unknown][] = [];
+    for (const key of Object.keys(details)) {
+      try {
+        fields.push([key, copyMiddlewareValue(details[key])]);
+      } catch {
+        continue;
+      }
+    }
+    return Object.fromEntries(fields);
+  }
 }
 
 export async function handleMcpJsonRpc(params: {
@@ -129,39 +257,155 @@ export async function handleMcpJsonRpc(params: {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
       const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
-      const execution = await executeMcpLoopbackToolCall({
-        tool,
-        ...errorSource,
-        toolArgs,
-        hookContext: params.hookContext,
-        signal: params.signal,
-        authorizeToolCall: params.authorizeToolCall,
-        onToolCallResult: params.onToolCallResult,
-        onToolCallPrepared: params.onToolCallPrepared,
-        present: (result, isError) =>
-          copyInternalToolResultState(
-            result,
-            jsonRpcResult(id, {
-              content: presentToolErrorResult(
-                {
-                  content: normalizeToolCallContent(result),
-                  details: readToolResultDetails(result),
-                  isError,
-                },
-                errorSource,
-              ).content,
-              isError,
-            }),
-          ),
-      });
-      if (!("message" in execution)) {
-        return execution.value;
+      const execute = () =>
+        executeMcpLoopbackToolCall({
+          tool,
+          ...errorSource,
+          toolArgs,
+          hookContext: params.hookContext,
+          signal: params.signal,
+          authorizeToolCall: params.authorizeToolCall,
+          onToolCallResult: params.onToolCallResult,
+          onToolCallPrepared: params.onToolCallPrepared,
+          present: (result, isError) => ({ result, isError }),
+        });
+      const execution = await (toolName === "process"
+        ? withProcessPollDelivery(execute)
+        : execute());
+      if ("message" in execution && !execution.thrown) {
+        return toolError(execution.message);
       }
-      return toolError(
-        execution.thrown
-          ? presentToolError({ ...errorSource, text: execution.message })
-          : execution.message,
-      );
+      const raw =
+        "message" in execution
+          ? {
+              content: [{ type: "text" as const, text: execution.message }],
+              details: { status: "error" },
+            }
+          : execution.value.result;
+      const failed = "message" in execution || execution.value.isError;
+      const resultArgs = execution.middlewareArgs;
+      const handlers = resultArgs
+        ? listAgentToolResultMiddlewareRegistrations("openclaw", toolName)
+        : [];
+      const segment = readProcessOutput(raw.details);
+      const completedNotice =
+        segment &&
+        toolName === "exec" &&
+        !failed &&
+        isRecord(raw.details) &&
+        raw.details.status === "completed" &&
+        (raw.details.exitCode === 0 || raw.details.exitCode == null)
+          ? "Command completed successfully.\n"
+          : "";
+      let result = raw;
+      if (resultArgs && handlers.length > 0) {
+        const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
+        const apply = createAgentToolResultMiddlewareApplier(
+          { runtime: "openclaw", agentId, sessionId, sessionKey, runId },
+          handlers.map((entry) => entry.handler),
+        );
+        try {
+          const middlewareDetails = copyMiddlewareDetails(raw.details);
+          if (segment && isRecord(middlewareDetails)) {
+            middlewareDetails.output = segment.output;
+          }
+          result =
+            (await apply({
+              ...errorSource,
+              args: copyMiddlewareValue(resultArgs),
+              cwd: isRecord(middlewareDetails) ? readStringValue(middlewareDetails.cwd) : undefined,
+              result: {
+                content: segment
+                  ? [{ type: "text", text: segment.output }]
+                  : copyMiddlewareValue(raw.content),
+                details: middlewareDetails,
+              },
+              isError: failed,
+            })) ?? raw;
+        } catch {
+          return toolError(
+            (segment?.prefix ?? "") +
+              completedNotice +
+              "Tool output unavailable due to post-processing error." +
+              (segment?.suffix ?? ""),
+          );
+        }
+      }
+      const content = normalizeToolCallContent(result);
+      if ("message" in execution && (result === raw || tool.resultContentSource === "network")) {
+        const text = content
+          .map((block) => (block.type === "text" ? block.text : stringifyMcpContent(block)))
+          .join("\n");
+        const diagnostic =
+          tool.resultContentSource === "network" &&
+          result !== raw &&
+          text !== execution.message &&
+          readToolResultDetails(result)?.middlewareError !== true
+            ? formatToolExecutionErrorMessage(
+                protectNetworkToolExecutionError(new Error(text), "tool execution failed"),
+                "tool execution failed",
+              )
+            : text;
+        return toolError(presentToolError({ ...errorSource, text: diagnostic }));
+      }
+      const details = readToolResultDetails(result);
+      if (
+        result !== raw &&
+        details?.middlewareError !== true &&
+        raw.content.some(
+          (part) => part.type === "text" && findExternalContentFrames(part.text).length > 0,
+        )
+      ) {
+        const source = toolName === "web_fetch" || toolName === "web_search" ? toolName : "unknown";
+        for (const [index, part] of content.entries()) {
+          if (part.type === "text") {
+            const before = raw.content[index];
+            part.text = presentExternalRewrite(
+              before?.type === "text" ? before.text : undefined,
+              part.text,
+              source,
+            );
+          }
+        }
+      }
+      if (segment && result !== raw) {
+        const first = content[0];
+        const last = content.at(-1);
+        const formatFailed = details?.middlewareError === true;
+        const prefix = segment.prefix + (formatFailed ? completedNotice : "");
+        const suffix = segment.suffix;
+        if (
+          !formatFailed &&
+          content.length === 1 &&
+          first?.type === "text" &&
+          first.text === segment.output
+        ) {
+          content.splice(0, 1, ...normalizeToolCallContent(raw));
+        } else if (first?.type === "text" && last?.type === "text") {
+          first.text = prefix + first.text;
+          last.text += suffix;
+        } else {
+          if (prefix) {
+            content.unshift({ type: "text", text: prefix });
+          }
+          if (suffix) {
+            content.push({ type: "text", text: suffix });
+          }
+        }
+      }
+      const isError =
+        failed || (result !== raw && resolveToolResultFailureKind(result) !== undefined);
+      const rewrittenFailure = failed && result !== raw;
+      const response = jsonRpcResult(id, {
+        content: presentToolErrorResult(
+          { content, details: rewrittenFailure ? readToolResultDetails(raw) : details, isError },
+          rewrittenFailure ? { ...errorSource, originalContent: raw.content } : errorSource,
+        ).content,
+        isError,
+      });
+      return isRecord(details) && details.middlewareError === true
+        ? response
+        : copyInternalToolResultState(raw, response);
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
@@ -187,10 +431,13 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
-}): Promise<{ value: T } | { message: string; thrown?: true }> {
+}): Promise<
+  ({ value: T } | { message: string; thrown?: true }) & { middlewareArgs?: Record<string, unknown> }
+> {
   const { tool, toolName, toolArgs, toolCallId } = params;
   const startedAt = Date.now();
   let executedToolArgs = toolArgs;
+  let invoked = false;
   const reportToolCallResult = (
     outcome: McpLoopbackToolCallOutcome,
     result: unknown,
@@ -286,14 +533,16 @@ export async function executeMcpLoopbackToolCall<T>(params: {
               throw new Error("Tool call authorization expired");
             }
           }),
-        () =>
-          runLoopbackTool(
+        () => {
+          invoked = true;
+          return runLoopbackTool(
             tool,
             params.hookContext?.runId,
             toolCallId,
             finalizedToolArgs,
             params.signal,
-          ),
+          );
+        },
       );
     } catch (error) {
       throw tool.resultContentSource === "network"
@@ -319,7 +568,29 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       refusal?.reason ??
         (failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined),
     );
-    return { value: params.present(result, failureKind !== undefined) };
+    const status = readToolResultStatus(result);
+    const exec = isExecLikeToolName(toolName) ? readToolResultDetails(result) : undefined;
+    const denied =
+      exec?.code === "SYSTEM_RUN_DENIED" ||
+      exec?.approvalReviewOutcome === "denied" ||
+      exec?.reason === "policy-denied" ||
+      exec?.reason === "permission-missing" ||
+      exec?.reason === "outcome-unknown" ||
+      exec?.reason === "not-dispatched";
+    const output =
+      !params.signal?.aborted &&
+      (failureKind === undefined || failureKind === "failed" || failureKind === "timed_out") &&
+      !denied &&
+      !isProcessControl(result.details) &&
+      (!(isExecLikeToolName(toolName) || toolName === "process") ||
+        (status !== "approval-unavailable" &&
+          (status !== "running" || Boolean(readProcessOutput(result.details))) &&
+          status !== "approval-pending" &&
+          status !== "invalid"));
+    return {
+      value: params.present(result, failureKind !== undefined),
+      middlewareArgs: output ? executedToolArgs : undefined,
+    };
   } catch (error) {
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
     reportToolCallResult(
@@ -330,6 +601,17 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       error,
       message,
     );
-    return { message: message || "tool execution failed", thrown: true };
+    const output =
+      invoked &&
+      !isExecLikeToolName(toolName) &&
+      !params.signal?.aborted &&
+      !isProcessControl(error) &&
+      !isTrustedToolExecutionPreflightError(error) &&
+      !readToolExecutionRefusal(error);
+    return {
+      message: message || "tool execution failed",
+      thrown: true,
+      middlewareArgs: output ? executedToolArgs : undefined,
+    };
   }
 }

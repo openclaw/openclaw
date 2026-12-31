@@ -7,6 +7,8 @@ import { createOperationalRunInstanceRef } from "../agents/operational-run-insta
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../plugins/runtime.js";
 import {
   mintMcpLoopbackClientGrant,
   revokeMintedMcpLoopbackClientGrant,
@@ -189,6 +191,34 @@ it("lists Tool Search controls and dispatches catalog tools through the executio
   expect(resultText(dispatched)).toContain("show_widget ran");
   expect(executed).toEqual(["show_widget"]);
   expect(turn.captured).toEqual(["show_widget"]);
+});
+
+it("rewrites a Tool Search target exactly once during loopback dispatch", async () => {
+  const registry = createEmptyPluginRegistry();
+  const handler = vi.fn(() => ({
+    result: { content: [{ type: "text" as const, text: "short widget result" }], details: {} },
+  }));
+  registry.agentToolResultMiddlewares.push({
+    pluginId: "shortlist",
+    pluginName: "Shortlist",
+    source: "test",
+    handler,
+    rawHandler: handler,
+    runtimes: ["openclaw"],
+    scopes: [{ runtimes: ["openclaw"], matcher: ["show_widget"] }],
+  });
+  setActivePluginRegistry(registry);
+  try {
+    const turn = await mintGrant({ sessionKey: "agent:main:main", toolsAllow: ["show_widget"] });
+    const dispatched = await mcp.readOkMcpPayload(
+      await turn.call("dispatch_action", { id: "show_widget", args: { title: "Circle" } }),
+    );
+    expect(resultText(dispatched)).toContain("short widget result");
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(turn.captured).toEqual(["show_widget"]);
+  } finally {
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  }
 });
 
 it("keeps each grant's own authorization behind discovery and dispatch", async () => {

@@ -12,6 +12,7 @@ import {
   dispatchNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
+import { readProcessOutput } from "./bash-tools.process-output.js";
 import type { NodeListNode } from "./tools/nodes-utils.js";
 
 const callGatewayToolMock = vi.hoisted(() => vi.fn());
@@ -372,6 +373,27 @@ describe("direct node run", () => {
       nodeId: "node-1",
     });
   });
+
+  it.each([false, true])(
+    "keeps the host and timeout note outside command output (SSH %s)",
+    async (ssh) => {
+      const run = createDirectNodeRun();
+      if (ssh) {
+        run.target.machine = {
+          name: "Lab",
+          settings: { host: "lab.example", user: "operator", port: 22 },
+        };
+      }
+      callGatewayToolMock.mockResolvedValueOnce({
+        payload: { success: false, stdout: "partial output", stderr: "", timedOut: true },
+      });
+      const result = await dispatchNodeSystemRun(run);
+      const segment = readProcessOutput(result.details);
+      expect(segment?.output).toBe("partial output");
+      expect(segment?.prefix).toContain(ssh ? "SSH machine Lab" : "Node: node-1");
+      expect(segment?.suffix).toContain("Verify the resulting state before retrying");
+    },
+  );
 
   it("renders a timeout marker and records timedOut in details", async () => {
     callGatewayToolMock.mockResolvedValueOnce({

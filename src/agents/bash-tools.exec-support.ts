@@ -14,6 +14,7 @@ import {
 import type { ExecToolApprovalReview, ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { ExecProcessHandle } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import { markProcessOutput } from "./bash-tools.process-output.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import { textResult } from "./tools/tool-results.js";
@@ -119,7 +120,15 @@ export function buildExecForegroundResult(params: {
         : "";
     const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}${renderExecDurationNote(outcome)}`;
     const message = `${retentionCapNote}${warningText}${params.outcome.message}${linuxOomGuidance}`;
-    return textResult(outputText, { ...details, status: "failed", message });
+    const failed = { ...details, status: "failed" as const, message };
+    markProcessOutput(
+      failed,
+      outputText,
+      retentionCapNote + warningText,
+      params.outcome.aggregated,
+      warningText,
+    );
+    return textResult(outputText, failed);
   }
   // Settlement owns foreground trim eligibility; Code Mode value calls keep the full value.
   const trimPlan =
@@ -127,14 +136,17 @@ export function buildExecForegroundResult(params: {
       ? params.session?.foregroundTrimPlan
       : undefined;
   const exitSuffix =
-    outcome.exitCode !== 0 && params.session?.aggregated !== undefined
-      ? `\n\n(Command exited with code ${outcome.exitCode})`
-      : "";
+    outcome.exitCode !== 0 ? `\n\n(Command exited with code ${outcome.exitCode})` : "";
   const renderedOutput =
     trimPlan && spillPath
-      ? `${renderExecOutputTrim(trimPlan, { path: spillPath })}${exitSuffix}`
+      ? `${renderExecOutputTrim(trimPlan, { path: spillPath })}${params.session?.aggregated !== undefined ? exitSuffix : ""}`
       : renderExecOutputText(params.outcome.aggregated);
   const outputText = `${retentionCapNote}${warningText}${renderedOutput}${renderExecDurationNote(outcome)}`;
+  const output =
+    exitSuffix && renderedOutput.endsWith(exitSuffix)
+      ? renderedOutput.slice(0, -exitSuffix.length)
+      : renderedOutput;
+  markProcessOutput(details, outputText, retentionCapNote + warningText, output, warningText);
   return textResult(outputText, details);
 }
 
