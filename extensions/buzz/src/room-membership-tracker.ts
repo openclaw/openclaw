@@ -6,6 +6,8 @@ import { isNewerBuzzRevision } from "./event-order.js";
 import { BUZZ_INBOUND_MESSAGE_KINDS, isBuzzInboundMessageKind } from "./message-event.js";
 import {
   BuzzRelayRateLimitError,
+  BuzzRelaySubscriptionError,
+  BuzzRelayTimeoutError,
   buzzRelayCloseError,
   openBuzzRelaySubscription,
   queryBuzzRelaySnapshot,
@@ -158,7 +160,10 @@ export async function createBuzzRoomMembershipTracker(params: {
     memberships.set(membership.roomId, membership);
     params.onMembershipsChanged?.(effectiveMemberships());
   };
-  const queryMembership = ({ channelId, signal }: Room): Promise<BuzzRoomMembership | undefined> =>
+  const queryMembership = (
+    { channelId, signal }: Room,
+    roomLocal = false,
+  ): Promise<BuzzRoomMembership | undefined> =>
     withMembershipQueryLock(async () => {
       signal.throwIfAborted();
       return (
@@ -166,7 +171,8 @@ export async function createBuzzRoomMembershipTracker(params: {
           relay: params.relay,
           relayPublicKey: params.relayPublicKey,
           channelIds: [channelId],
-          onTimeout: params.onFatalError,
+          roomLocal,
+          onTimeout: roomLocal ? undefined : params.onFatalError,
           signal,
         })
       ).get(channelId);
@@ -224,7 +230,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
       let refreshed: BuzzRoomMembership | undefined;
       try {
-        refreshed = await queryMembership(room);
+        refreshed = await queryMembership(room, Boolean(restoring));
         signal.throwIfAborted();
       } catch (error) {
         if (signal.aborted) {
@@ -474,9 +480,13 @@ export async function createBuzzRoomMembershipTracker(params: {
           }
           return;
         }
-        const error = new Error(`Timed out loading Buzz room membership changes for ${channelId}`);
+        const error = new BuzzRelayTimeoutError(
+          `Timed out loading Buzz room membership changes for ${channelId}`,
+        );
         finish(error);
-        reportSystemEventError(error);
+        if (!room.restoring) {
+          reportSystemEventError(error);
+        }
       }, MEMBERSHIP_READY_TIMEOUT_MS);
       params.signal.addEventListener("abort", onAbort, { once: true });
       const filters: Filter[] = [
@@ -536,7 +546,11 @@ export async function createBuzzRoomMembershipTracker(params: {
                 reason !== "relay connection closed by us" &&
                 !signal.aborted
               ) {
-                reportSystemEventError(error);
+                if (room.restoring) {
+                  stopRestoration(channelId, error);
+                } else {
+                  reportSystemEventError(error);
+                }
               }
             },
           },
@@ -619,7 +633,9 @@ export async function createBuzzRoomMembershipTracker(params: {
                       abortMessage: "Buzz room history query aborted",
                       failureMessage: "Buzz room history query failed",
                       closeReason: HISTORY_PAGE_COMPLETE_REASON,
-                      onTimeout: params.onFatalError,
+                      onTimeout: room.restoring ? undefined : params.onFatalError,
+                      closeRelayOnTimeout: !room.restoring,
+                      closeSubscriptionOnTimeout: Boolean(room.restoring),
                       closeMessage: (reason) =>
                         `Buzz room history query closed for ${channelId}: ${reason}`,
                       onEvent: (event) => {
@@ -770,6 +786,8 @@ export async function createBuzzRoomMembershipTracker(params: {
             }
             if (error instanceof BuzzRelayRateLimitError) {
               params.onHistoryError?.(error);
+            } else if (room.restoring && error instanceof BuzzRelaySubscriptionError) {
+              stopRestoration(channelId, error);
             } else {
               reportSystemEventError(error);
             }
@@ -789,15 +807,16 @@ export async function createBuzzRoomMembershipTracker(params: {
     params.onMembershipsChanged?.(effectiveMemberships());
   };
 
-  const stopRestoration = (channelId: string, limit?: BuzzRelayRateLimitError) => {
+  const stopRestoration = (channelId: string, cause?: Error) => {
     const room = rooms.get(channelId);
-    if (!room && !limit) {
+    if (!room && !cause) {
       return;
     }
     const error = new Error(
-      limit
+      cause instanceof BuzzRelayRateLimitError
         ? `Rate limit persisted while restoring Buzz room ${channelId}`
-        : `Could not confirm a current Buzz roster for room ${channelId}`,
+        : (cause?.message ?? `Could not confirm a current Buzz roster for room ${channelId}`),
+      { cause },
     );
     if (room?.restoring) {
       retireRoom(room, error);
@@ -842,7 +861,7 @@ export async function createBuzzRoomMembershipTracker(params: {
       let refreshed: BuzzRoomMembership | undefined;
       let limit: BuzzRelayRateLimitError | undefined;
       try {
-        refreshed = await queryMembership(room);
+        refreshed = await queryMembership(room, true);
       } catch (error) {
         if (!(error instanceof BuzzRelayRateLimitError)) {
           throw error;
@@ -927,27 +946,41 @@ export async function createBuzzRoomMembershipTracker(params: {
     const state: Restoration = { generation: 1, promise: Promise.resolve() };
     restorations.set(room, state);
     state.promise = restoreRoom(room, state)
-      .catch((error: unknown) => reportSystemEventError(error, room.signal))
+      .catch((error: unknown) => {
+        if (room.signal.aborted) {
+          return;
+        }
+        if (error instanceof BuzzRelaySubscriptionError) {
+          stopRestoration(room.channelId, error);
+        } else {
+          reportSystemEventError(error, room.signal);
+        }
+      })
       .finally(() => restorations.delete(room));
   };
   const metadataRefreshes = new Map<string, Promise<void>>();
   const refreshRoomMetadata = async (channelId: string, room?: Room) => {
     for (let attempt = 0; rooms.get(channelId) === room; attempt++) {
       let limit: BuzzRelayRateLimitError | undefined;
+      let timedOut = false;
       try {
         await params.onRoomMetadataChanged?.(channelId, room?.signal);
       } catch (error) {
         if (error instanceof BuzzRelayRateLimitError) {
           limit = error;
+        } else if (error instanceof BuzzRelayTimeoutError) {
+          timedOut = true;
         } else if (!room?.signal.aborted) {
           reportDirectoryError(error);
         }
       }
-      if (params.signal.aborted || rooms.get(channelId) !== room || (room && !limit)) {
+      if (params.signal.aborted || rooms.get(channelId) !== room || (room && !limit && !timedOut)) {
         return;
       }
       if (room && attempt >= MEMBERSHIP_REFRESH_DELAYS_MS.length) {
-        reportDirectoryError(limit);
+        if (limit) {
+          reportDirectoryError(limit);
+        }
         return;
       }
       if (!(await waitForRetry(channelId, attempt, limit))) {

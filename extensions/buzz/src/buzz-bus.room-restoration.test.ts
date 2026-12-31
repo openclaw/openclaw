@@ -163,51 +163,63 @@ function hasSender(bus: Awaited<ReturnType<typeof startBus>>) {
     .some((member) => member.id === fixture.senderPublicKey);
 }
 
-it("delivers a running reply when another Buzz room is archived", async () => {
-  const healthy = randomUUID();
-  const archived = fixture.roomId;
-  publishBotRole(healthy, "bot", skipped.createdAt);
-  const running = createDeferred();
-  const stopped = createDeferred();
-  const delivered = createDeferred();
-  const bus = await startBus({
-    channelIds: [healthy, archived],
-    onMessage: async (message, activeBus, signal) => {
-      messages.push(message.text);
-      if (messages.length === 2) {
-        running.resolve();
-      }
-      if (message.channelId === archived) {
-        signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+it.each(["rate limit", "timeout"] as const)(
+  "delivers a running reply after a single archive edit encounters a metadata %s",
+  async (failure) => {
+    const healthy = randomUUID();
+    const archived = fixture.roomId;
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const running = createDeferred();
+    const stopped = createDeferred();
+    const delivered = createDeferred();
+    const bus = await startBus({
+      channelIds: [healthy, archived],
+      onMessage: async (message, activeBus, signal) => {
+        messages.push(message.text);
+        if (messages.length === 2) {
+          running.resolve();
+        }
+        if (message.channelId === archived) {
+          signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+          await stopped.promise;
+          return;
+        }
         await stopped.promise;
-        return;
-      }
-      await stopped.promise;
-      signal.throwIfAborted();
-      await activeBus.sendText({ channelId: message.channelId, text: `reply: ${message.text}` });
-      delivered.resolve();
-    },
-    onMessageError: delivered.reject,
-  });
-  const [original] = roomSubscriptionIds(healthy);
-  const [retired] = roomSubscriptionIds(archived);
-  expect(fixture.hasSubscription(retired!)).toBe(true);
-  fixture.sendMessage("in progress", undefined, healthy);
-  fixture.sendMessage("also running");
-  await running.promise;
-  const metadata = fixture.pauseNextRoomMetadata();
-  publishArchive(archived);
-  await metadata.started;
-  metadata.close("rate-limited: retry after 100ms");
-  await delivered.promise;
-  expect(fixture.received.filter((event) => event.kind === 9)).toMatchObject([
-    { content: "reply: in progress", tags: expect.arrayContaining([["h", healthy]]) },
-  ]);
-  expect(bus.directory.activeRoomIds()).toEqual([healthy]);
-  expect(fixture.hasSubscription(original!)).toBe(true);
-  expect(fixture.hasSubscription(retired!)).toBe(false);
-  expect(fatal).toEqual([]);
-});
+        signal.throwIfAborted();
+        await activeBus.sendText({ channelId: message.channelId, text: `reply: ${message.text}` });
+        delivered.resolve();
+      },
+      onMessageError: delivered.reject,
+    });
+    const [original] = roomSubscriptionIds(healthy);
+    const [retired] = roomSubscriptionIds(archived);
+    expect(fixture.hasSubscription(retired!)).toBe(true);
+    fixture.sendMessage("in progress", undefined, healthy);
+    fixture.sendMessage("also running");
+    await running.promise;
+    if (failure === "timeout") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    }
+    const metadata = fixture.pauseNextRoomMetadata();
+    publishArchive(archived);
+    await metadata.started;
+    if (failure === "timeout") {
+      await vi.advanceTimersByTimeAsync(10_100);
+      vi.useRealTimers();
+    } else {
+      metadata.close("rate-limited: retry after 100ms");
+    }
+    await vi.waitFor(() => expect(bus.directory.activeRoomIds()).toEqual([healthy]));
+    await delivered.promise;
+    expect(fixture.received.filter((event) => event.kind === 9)).toMatchObject([
+      { content: "reply: in progress", tags: expect.arrayContaining([["h", healthy]]) },
+    ]);
+    expect(bus.directory.activeRoomIds()).toEqual([healthy]);
+    expect(fixture.hasSubscription(original!)).toBe(true);
+    expect(fixture.hasSubscription(retired!)).toBe(false);
+    expect(fatal).toEqual([]);
+  },
+);
 
 it.each(["cancelled", "committed"] as const)(
   "recovers once after a %s admission and tolerates a late Bot grant",
@@ -986,33 +998,57 @@ it.each(["live downgrade", "shutdown during reconciliation", "archive before EOS
   },
 );
 
-it.each(["closed", "missing EOSE"] as const)(
-  "fails the account when restored room history is %s",
+it.each(["closed", "missing EOSE", "roster timeout"] as const)(
+  "isolates a restored room with %s from an in-flight reply in another room",
   async (failure) => {
-    const bus = await startBus();
-    if (failure !== "closed") {
-      await bus.sendText({ channelId: fixture.roomId, text: "restoration startup barrier" });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    }
-    const history = fixture.pauseNextRoomHistory();
-    publishBotRole(skipped.roomId, "bot", skipped.createdAt + 1);
-    notifyBotMembership(skipped.roomId, 44100, skipped.createdAt + 1);
-    await history.started;
-    if (failure === "closed") {
-      history.close("fixture room history failed");
-      await vi.waitFor(() => expect(fatal).toHaveLength(1), { timeout: 11000 });
-      expect(fatal[0]?.message).toContain("closed");
-    } else {
+    const healthy = randomUUID();
+    publishBotRole(healthy, "bot", skipped.createdAt);
+    const unavailable = vi.fn();
+    const running = createDeferred();
+    const resume = createDeferred();
+    const delivered = createDeferred();
+    const bus = await startBus({
+      channelIds: [healthy, fixture.roomId],
+      onRoomUnavailable: unavailable,
+      onMessage: async (message, activeBus, signal) => {
+        running.resolve();
+        await resume.promise;
+        signal.throwIfAborted();
+        await activeBus.sendText({ channelId: message.channelId, text: "healthy reply" });
+        delivered.resolve();
+      },
+      onMessageError: delivered.reject,
+    });
+    const [original] = roomSubscriptionIds(healthy);
+    publishArchive(fixture.roomId);
+    await bus.refreshDirectory();
+    fixture.sendMessage("in progress", undefined, healthy);
+    await running.promise;
+    try {
+      if (failure !== "closed") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      }
+      const paused =
+        failure === "roster timeout"
+          ? fixture.pauseNextMembershipQuery()
+          : fixture.pauseNextRoomHistory();
+      await restoreDirectoryRoom(bus, fixture.roomId);
+      await paused.started;
+      if (failure === "closed") {
+        paused.close("fixture room history failed");
+      } else {
+        await vi.advanceTimersByTimeAsync(10_000);
+        vi.useRealTimers();
+      }
+      await vi.waitFor(() => expect(unavailable).toHaveBeenCalledOnce());
       expect(fatal).toEqual([]);
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(fatal).toHaveLength(1);
-      expect(fatal[0]?.message).toBe(
-        `Timed out loading Buzz room membership changes for ${skipped.roomId}`,
-      );
+      expect(fixture.hasSubscription(original!)).toBe(true);
+      expect(bus.directory.isMember(fixture.roomId, fixture.botPublicKey)).toBe(false);
+    } finally {
+      resume.resolve();
     }
-    await expect(
-      bus.sendText({ channelId: fixture.roomId, text: "failed generation reply" }),
-    ).rejects.toThrow(fatal[0]);
+    await delivered.promise;
+    expect(fixture.authenticatedSessions()).toBe(1);
   },
   15000,
 );

@@ -370,8 +370,9 @@ describe("Buzz bus lifecycle", () => {
         expect(onMessage).toHaveBeenCalledWith(
           expect.objectContaining({ id: dropped.id }),
           expect.anything(),
-          expect.anything(),
-          expect.anything(),
+          expect.any(AbortSignal),
+          expect.any(Function),
+          expect.any(Function),
         );
         expect(turnSignal?.aborted).toBe(false);
         expect(onFatalError).not.toHaveBeenCalled();

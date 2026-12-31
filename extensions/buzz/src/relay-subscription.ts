@@ -7,7 +7,10 @@ const snapshotQueries = new WeakMap<Relay, ReturnType<typeof createPermitPool>>(
 
 type BuzzRelaySubscriptionParams = Omit<Parameters<Relay["prepareSubscription"]>[1], "abort">;
 
-export class BuzzRelayRateLimitError extends Error {
+export class BuzzRelaySubscriptionError extends Error {}
+export class BuzzRelayTimeoutError extends BuzzRelaySubscriptionError {}
+
+export class BuzzRelayRateLimitError extends BuzzRelaySubscriptionError {
   readonly retryAfterMs: number;
 
   constructor(message: string, reason: string) {
@@ -24,7 +27,7 @@ export class BuzzRelayRateLimitError extends Error {
 export function buzzRelayCloseError(message: string, reason: string): Error {
   return /^rate-limited:/i.test(reason.trim())
     ? new BuzzRelayRateLimitError(message, reason)
-    : new Error(message);
+    : new BuzzRelaySubscriptionError(message);
 }
 
 type BuzzRelaySnapshotParams<TResult> = {
@@ -117,7 +120,7 @@ async function queryBuzzRelaySnapshotNow<TResult>(
       completed.resolve();
       return;
     }
-    const error = new Error(params.timeoutMessage);
+    const error = new BuzzRelayTimeoutError(params.timeoutMessage);
     completed.reject(error);
     if (params.closeSubscriptionOnTimeout && !subscription.closed) {
       subscription.close(params.closeReason);
