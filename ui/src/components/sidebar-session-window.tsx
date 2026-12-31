@@ -133,6 +133,11 @@ export function createSidebarSessionWindow(
     if (!scroller) {
       return;
     }
+    const top = scroller.scrollTop - margin;
+    const anchor = restored && anchorAt(top);
+    if (anchor) {
+      scroll.captureAnchor({ key: anchor.row.key, offset: top - anchor.top });
+    }
     const items = windowAt(scroller.scrollTop);
     setView((previous) =>
       previous?.height === totalHeight &&
@@ -151,6 +156,7 @@ export function createSidebarSessionWindow(
   const rebuild = () => {
     const scroller = scroll.element();
     const anchor = scroller && anchorAt(scroller.scrollTop - margin);
+    const previous = positions;
     let top = 0;
     positions = current.map((input, index) => {
       const known = measured.get(input.row.key);
@@ -162,11 +168,33 @@ export function createSidebarSessionWindow(
     totalHeight = top;
     const next = anchor && positions.find((item) => item.row.key === anchor.row.key);
     const settle = scroll.pointerHold()?.settle;
-    const shift = anchor && next && next.top - anchor.top;
     if (settle) {
       settle();
-    } else if (scroller && shift) {
-      scroller.scrollTop += shift;
+    } else if (scroller && anchor && next) {
+      let shift = next.top - anchor.top;
+      if (shift && next.index < anchor.index) {
+        const bottom = scroller.scrollTop - margin + viewportHeight;
+        const visible = new Map<string, WindowItem>();
+        for (let index = anchor.index + 1; index < previous.length; index++) {
+          const item = previous[index]!;
+          if (item.top >= bottom) {
+            break;
+          }
+          visible.set(item.row.key, item);
+        }
+        let nearest = previous.length;
+        for (let index = anchor.index; index < positions.length; index++) {
+          const item = positions[index]!;
+          const before = visible.get(item.row.key);
+          if (before && before.index < nearest) {
+            nearest = before.index;
+            shift = item.top - before.top;
+          }
+        }
+      }
+      if (shift) {
+        scroller.scrollTop += shift;
+      }
     }
     publish();
   };
@@ -259,20 +287,7 @@ export function createSidebarSessionWindow(
       }
     },
   );
-  onSettled(() =>
-    scroll.subscribeScroll(() => {
-      const scroller = scroll.element();
-      if (!scroller) {
-        return;
-      }
-      publish();
-      const top = scroller.scrollTop - margin;
-      const anchor = anchorAt(top);
-      if (anchor) {
-        scroll.captureAnchor({ key: anchor.row.key, offset: top - anchor.top });
-      }
-    }),
-  );
+  onSettled(() => scroll.subscribeScroll(publish));
   onSettled(() =>
     scroll.registerWindow(() => {
       const source = inputs();

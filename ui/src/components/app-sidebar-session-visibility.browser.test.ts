@@ -380,6 +380,71 @@ it("keeps nested chats and the scroll position still while a chat below them is 
   await pressThroughActivity();
 });
 
+it.each([
+  { promoted: [25], stationary: 26, shift: 0 },
+  { promoted: [25, 40], stationary: 26, shift: 1 },
+  { promoted: [25, 26], stationary: 27, shift: 0 },
+  { promoted: [25, 27], stationary: 26, shift: 1 },
+  { promoted: [25, 40, 26], stationary: 27, shift: 1 },
+])(
+  "keeps neighboring chats in view across promotion and remount ($promoted)",
+  async ({ promoted, stationary, shift }) => {
+    const harness = createSessionsHarness("main", []);
+    const { sidebar } = await mountSidebar(
+      createGateway(createTestGatewayClient(async () => ({}))),
+      harness.sessions,
+    );
+    sidebar.setSessionSortMode("updated");
+    const scroller = sizeSidebar(sidebar, 240);
+    const publish = (order: number[] = []) =>
+      harness.publishList(
+        runState((index) => {
+          const rank = order.indexOf(index);
+          return {
+            hasActiveRun: false,
+            status: "done",
+            lastActivityAt: rank < 0 ? 1000 - index : 5000 - rank,
+          };
+        }),
+      );
+    const row = (index: number) =>
+      sidebar.querySelector<HTMLElement>(`[data-session-key="agent:main:run-${index}"]`);
+    publish();
+    await settleRoster(sidebar);
+    await revealPages(sidebar);
+    const top = scroller.getBoundingClientRect().top;
+    const first = row(0)!.getBoundingClientRect();
+    scroller.scrollTop = first.top - top + first.height * 25 + 8;
+    await waitForSolid(() => expect(row(25)!.getBoundingClientRect().top).toBeCloseTo(top - 8, 0));
+    const before = row(stationary)!.getBoundingClientRect().top;
+    const offset = scroller.scrollTop + shift * first.height;
+    publish(promoted);
+    await settleRoster(sidebar);
+    await waitForSolid(() => {
+      expect(row(25)).toBeNull();
+      expect(scroller.scrollTop).toBeCloseTo(offset, 0);
+      expect(row(stationary)?.getBoundingClientRect().top).toBeCloseTo(before, 0);
+    });
+    sidebar.navigationView = "automations";
+    await settleRoster(sidebar);
+    sidebar.navigationView = "sessions";
+    await settleRoster(sidebar);
+    await waitForSolid(() => {
+      expect(scroller.scrollTop).toBeCloseTo(offset, 0);
+      expect(row(stationary)?.getBoundingClientRect().top).toBeCloseTo(before, 0);
+    });
+    scroller.scrollTop = 0;
+    await waitForSolid(() => {
+      const order = [...promoted, 0];
+      for (const [rank, index] of promoted.entries()) {
+        expect(row(index)!.getBoundingClientRect().top).toBeLessThan(
+          row(order[rank + 1]!)!.getBoundingClientRect().top,
+        );
+      }
+    });
+  },
+);
+
 it("keeps a pressed chat still when another group above it changes order", async () => {
   const publication = (active: Partial<Record<number, number>>, preview?: string) => {
     const state = runState(
