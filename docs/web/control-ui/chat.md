@@ -392,11 +392,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Open Side chat with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. Use `/btw` or `/side` for questions and files. Failed file sends keep your draft. Send voice recordings in the main chat.
+Open Side chat with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-Side chat copies the agent's current context, through the last completed reply if it is busy, as background for your question. Messages that a compaction or reset dropped [usually stay](/reference/session-management-compaction/schema#forks) in the original chat, which keeps its draft and never sees the side exchange. Select **Show context** to read the copy.
+Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your draft in main chat. Edit rejected text in Side chat if it opened.
 
-Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
+**Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
+
+Sent side chats stay in the sidebar. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 
