@@ -51,6 +51,7 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.SetupMethodPage
 import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
@@ -339,7 +340,7 @@ class MainViewModel internal constructor(
   internal val requestedSettingsRoute: StateFlow<SettingsRoute?> get() = requestedSettingsRouteState
 
   internal class GatewayAdditionRequest(
-    val chooseImage: Boolean = false,
+    val start: SetupMethodPage = SetupMethodPage.Methods,
   ) {
     val proxySaveFailure = MutableStateFlow<GatewayProxySaveResult?>(null)
   }
@@ -347,8 +348,8 @@ class MainViewModel internal constructor(
   private val gatewayAdditionRequestState = MutableStateFlow<GatewayAdditionRequest?>(null)
   internal val gatewayAdditionRequest: StateFlow<GatewayAdditionRequest?> = gatewayAdditionRequestState
 
-  internal fun openGatewayAddition(chooseImage: Boolean = false) {
-    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(chooseImage))
+  internal fun openGatewayAddition(start: SetupMethodPage = SetupMethodPage.Methods) {
+    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start))
   }
 
   internal fun dismissGatewayAddition(request: GatewayAdditionRequest) {
