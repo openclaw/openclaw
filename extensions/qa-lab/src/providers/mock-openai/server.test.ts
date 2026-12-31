@@ -3096,9 +3096,7 @@ describe("qa mock openai server", () => {
         expect((await readDebug(server)).toolOutputCallId).toBe(completed.call_id);
         expect(await openAiReply(server, [completed], rotated)).toBe(resumedAnswer);
         expectNoTool(await respondOpenAi(server, [{ ...completed, output }], rotated));
-        expect(findToolCall(await respondOpenAi(server, [owned], rotated), "wait")).toEqual(
-          resumedWait,
-        );
+        expectNoTool(await respondOpenAi(server, [owned], rotated));
       }
       const directReplay = {
         ...options("rotated-direct"),
@@ -3215,7 +3213,10 @@ describe("qa mock openai server", () => {
         const closed = await respondOpenAi(server, [stale], target);
         expectNoTool(closed);
         expect(outputText(closed)).toBe("");
-        expect(findToolCall(await respondOpenAi(server, [step], target), "wait")).toEqual(wait);
+        expectNoTool(await respondOpenAi(server, [step], target));
+        if (polled) {
+          expectNoTool(await respondOpenAi(server, [pending], target));
+        }
         expect(await openAiReply(server, [late], direct)).not.toBe(marker);
       }
     },
@@ -3375,6 +3376,7 @@ describe("qa mock openai server", () => {
     const ledger = findToolCall(await send(prompt), "exec");
     const original = pending(ledger, "ledger");
     const first = findToolCall(await send(original), "wait");
+    expect(findToolCall(await send(original), "wait")).toEqual(first);
     const finished = toolResult(
       callIdOf(first, "wait"),
       JSON.stringify({ status: "completed", value: "# Personal task ledger" }),
@@ -3383,7 +3385,7 @@ describe("qa mock openai server", () => {
     expect(callIdOf(note, "exec")).not.toBe(callIdOf(ledger, "exec"));
     const current = pending(note, "note");
     const second = findToolCall(await send(current), "wait");
-    expect(findToolCall(await send(original), "wait")).toEqual(first);
+    expectNoTool(await send(original));
     expectNoTool(await send(pending(ledger, "note")));
     expectNoTool(await send(pending(first, "ledger")));
     expect(findToolCall(await send(current), "wait")).toEqual(second);
@@ -3559,7 +3561,7 @@ describe("qa mock openai server", () => {
         );
         expectNoTool(late);
         expect(outputText(late)).toBe("");
-        expect(findToolCall(await respondOpenAi(server, [pending], session), "wait")).toEqual(wait);
+        expectNoTool(await respondOpenAi(server, [pending], session));
       }
     },
   );

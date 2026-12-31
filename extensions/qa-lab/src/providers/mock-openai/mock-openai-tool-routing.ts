@@ -441,6 +441,9 @@ export function replayCodeModeWait(
   if (findToolCallByCallId(input, prior.plannedToolCallId)) {
     return { events: buildAssistantEvents(""), echoedWaitCallId: prior.plannedToolCallId };
   }
+  if (task.waits.some((wait) => wait.root === prior.root && wait.completed)) {
+    return { events: buildAssistantEvents("") };
+  }
   const stream = new MockResponseStream(`resp_${prior.plannedToolCallId}`);
   stream.tool({
     type: "function_call",
