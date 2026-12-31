@@ -774,6 +774,7 @@ describe("handleSendChat immediate local commands", () => {
       const forkChatSession = vi.fn(async () => result);
       const host = makeChatHost({
         chatMessage: "/fork Release plan",
+        chatReplyTarget: { messageId: "plan", text: "Release dates" },
         chatRunId: "active-source-run",
         chatAttachments: [attachment],
         forkChatSession,
@@ -782,6 +783,7 @@ describe("handleSendChat immediate local commands", () => {
       await handleSendChat(host);
       expect(forkChatSession).toHaveBeenCalledExactlyOnceWith("Release plan");
       expect(host.chatMessage).toBe(result === "completed" ? "" : "/fork Release plan");
+      expect(host.chatReplyTarget?.messageId).toBe("plan");
       expect(host.chatAttachments).toHaveLength(1);
       expect(host.chatAttachments[0]).toMatchObject(attachment);
       expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(attachmentDataUrl);
@@ -916,7 +918,7 @@ describe("handleSendChat immediate local commands", () => {
   );
 
   it.each(
-    ["/new", "/new Describe this file"].flatMap((command) =>
+    ["/new", "/new Describe this file", "/new /help"].flatMap((command) =>
       [true, false].map((created) => ({ command, created })),
     ),
   )(
@@ -924,7 +926,7 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, created }) => {
       const attachment = createStagedAttachment("new-session-att");
       let attachmentsAtCreation: ChatAttachment[] | undefined;
-      const replyTarget = { messageId: "quoted-before-new", text: "Keep this quote" };
+      const replyTarget = { messageId: "quoted", sourceMessageId: "old", text: "Keep this quote" };
       const host = createImmediateCommandHost(command, attachment, {
         chatReplyTarget: replyTarget,
       });
@@ -944,7 +946,12 @@ describe("handleSendChat immediate local commands", () => {
         if (command === "/new") {
           expect([text, sentFiles]).toStrictEqual([undefined, undefined]);
         } else {
-          expect(text).toBe("Describe this file");
+          expect(text).toBe(
+            command === "/new /help"
+              ? "/help"
+              : "> **User:** Keep this quote\n\nDescribe this file",
+          );
+          expect(host.chatReplyTarget).toBeNull();
           expect(sentFiles).toHaveLength(1);
           expect(sentFiles?.[0]).toMatchObject(attachment);
           expect(getChatAttachmentDataUrl(sentFiles![0]!)).toBe(attachmentDataUrl);
