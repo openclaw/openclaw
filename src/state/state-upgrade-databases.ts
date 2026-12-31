@@ -32,10 +32,12 @@ import {
 } from "../infra/sqlite-error-diagnostics.js";
 import { SqliteSnapshotOperationCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { withPreparedSqliteSnapshot } from "../infra/sqlite-readonly-location-cleanup.js";
+import { hasSqliteSnapshotCapacityCode } from "../infra/sqlite-snapshot-capacity-error.js";
 import {
-  getArtifactPreservingSqliteRead,
   prepareSqliteReadOnlyLocation,
+  resolveArtifactPreservingSqliteImage,
 } from "../infra/sqlite-snapshot-source.js";
+import { sqliteSnapshotStagingError } from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
@@ -200,20 +202,32 @@ export async function discoverDatabases(
             : undefined,
       }));
     };
+    const inspectImage = (location: string, cleanupRoot?: string) => {
+      try {
+        return inspect(location);
+      } catch (error) {
+        if (cleanupRoot && error instanceof Error && hasSqliteSnapshotCapacityCode(error)) {
+          throw sqliteSnapshotStagingError(cleanupRoot, error);
+        }
+        throw error;
+      }
+    };
     let image;
     try {
       const retained =
         kind === "agent" && isTemporaryStateRead()
-          ? getArtifactPreservingSqliteRead(pathname)
+          ? resolveArtifactPreservingSqliteImage(pathname)
           : undefined;
       if (retained) {
-        image = inspect(retained.canonicalPath);
+        image = inspectImage(retained.identity.canonicalPath, retained.cleanupRoot);
       } else if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
         if (isTemporaryStateRead()) {
-          image = await withPreparedSqliteSnapshot(prepared, inspect);
+          image = await withPreparedSqliteSnapshot(prepared, (location) =>
+            inspectImage(location, prepared.cleanupRoot),
+          );
         } else {
           try {
             image = inspect(prepared.location);

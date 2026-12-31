@@ -508,15 +508,35 @@ it("refuses preview when a custom store cannot stabilize", async () => {
   expectUnchanged();
 });
 
+function createFreshPreviewStore() {
+  const root = fs.realpathSync(dirs.make("state-preview-inventory-"));
+  const { state, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  stores.forEach((db) => db.close());
+  const before = fs.readFileSync(state.file);
+  const files = fs.readdirSync(path.dirname(state.file)).toSorted();
+  return {
+    discover: () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+    expectUnchanged: () => {
+      expect(fs.readFileSync(state.file)).toEqual(before);
+      expect(fs.readdirSync(path.dirname(state.file)).toSorted()).toEqual(files);
+    },
+  };
+}
+
 it.each([
-  ["open", 14],
-  ["read", 10],
-  ["open", 13],
-  ["read", 13],
+  ["owner", "open", 14],
+  ["owner", "read", 10],
+  ["owner", "open", 13],
+  ["owner", "read", 13],
+  ["retained", "open", 13],
+  ["retained", "read", 13],
+  ["fresh", "open", 13],
+  ["fresh", "read", 13],
 ] as const)(
-  "stops preview on private image %s error %i without losing the custom store",
-  async (phase, errcode) => {
-    const { discover, expectUnchanged } = createCustomPreviewStore();
+  "stops preview on %s image %s error %i without changing the source",
+  async (target, phase, errcode) => {
+    const { discover, expectUnchanged } =
+      target === "fresh" ? createFreshPreviewStore() : createCustomPreviewStore();
     const open = nodeSqlite.openNodeSqliteDatabase;
     const error = Object.assign(new Error("private storage unavailable"), {
       code: "ERR_SQLITE_ERROR",
@@ -529,6 +549,9 @@ it.each([
           return open(location, options, identity);
         }
         locations.push(location);
+        if (target === "retained" && locations.length === 1) {
+          return open(location, options, identity);
+        }
         if (phase === "open") {
           throw error;
         }
@@ -556,7 +579,8 @@ it.each([
     } else {
       await expect(result).rejects.toBe(error);
     }
-    expect(locations).toHaveLength(1);
+    expect(locations).toHaveLength(target === "retained" ? 2 : 1);
+    expect(new Set(locations).size).toBe(1);
     expect(fs.existsSync(locations[0]!)).toBe(false);
     expectUnchanged();
   },

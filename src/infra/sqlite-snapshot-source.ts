@@ -135,6 +135,12 @@ function retainArtifactSnapshot(
 export function getArtifactPreservingSqliteRead(
   pathname: string,
 ): DatabasePathIdentity | undefined {
+  return resolveArtifactPreservingSqliteImage(pathname)?.identity;
+}
+
+export function resolveArtifactPreservingSqliteImage(
+  pathname: string,
+): { identity: DatabasePathIdentity; cleanupRoot?: string } | undefined {
   const scope = artifactPreservingReads.getStore();
   if (!scope) {
     return undefined;
@@ -142,9 +148,14 @@ export function getArtifactPreservingSqliteRead(
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
   const snapshot = findArtifactSnapshot(scope, sourceIdentity);
   if (!snapshot) {
-    return isUpdateRehearsalPrivateDatabase(pathname, process.env) ? sourceIdentity : undefined;
+    return isUpdateRehearsalPrivateDatabase(pathname, process.env)
+      ? { identity: sourceIdentity }
+      : undefined;
   }
-  return readDatabasePathIdentitySync(snapshot.location);
+  return {
+    identity: readDatabasePathIdentitySync(snapshot.location),
+    cleanupRoot: snapshot.cleanupRoot ?? path.dirname(snapshot.location),
+  };
 }
 
 export async function prepareArtifactPreservingSqliteRead(
