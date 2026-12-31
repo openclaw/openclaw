@@ -144,8 +144,6 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
   const showAnalytics = () => overview().hasOverviewData && !isEmpty();
   const keepAnalytics = () =>
     showAnalytics() || (retainedCharts() && Boolean(retainedChartSnapshot()));
-  const hideCreators = () =>
-    (keepAnalytics() && !showAnalytics()) || Boolean(props.data.creatorModelScope?.retained);
   const controls = createUsageControls(props, {
     loading,
     phone,
@@ -286,21 +284,16 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
           )}
         </Show>
         <Show when={keepAnalytics() || props.data.creatorModelScope}>
-          <div
-            hidden={hideCreators()}
-            inert={hideCreators()}
-            style={{ display: hideCreators() ? "none" : "contents" }}
-          >
-            <UsageCreators
-              groups={activeAggregates().byCreator ?? []}
-              models={activeAggregates().byModel}
-              modelScope={props.data.creatorModelScope}
-              onModelChange={props.callbacks.display.onCreatorModelChange}
-              selectedKey={props.filters.creatorKey}
-              mode={props.display.chartMode}
-              onSelect={(creatorKey) => props.callbacks.filters.onScopeChange({ creatorKey })}
-            />
-          </div>
+          <UsageCreators
+            groups={activeAggregates().byCreator ?? []}
+            models={activeAggregates().byModel}
+            modelScope={props.data.creatorModelScope}
+            hideRanking={!showAnalytics() && !props.data.creatorModelScope}
+            onModelChange={props.callbacks.display.onCreatorModelChange}
+            selectedKey={props.filters.creatorKey}
+            mode={props.display.chartMode}
+            onSelect={(creatorKey) => props.callbacks.filters.onScopeChange({ creatorKey })}
+          />
         </Show>
         <Show when={keepAnalytics()}>
           <div

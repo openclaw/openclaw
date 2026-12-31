@@ -22,6 +22,7 @@ type UsageCreatorRow = SessionUsageCreator & { totals?: UsageCreatorGroup["total
 
 type UsageCreatorsProps = {
   groups: readonly UsageCreatorGroup[];
+  hideRanking?: boolean;
   models: SessionsUsageAggregates["byModel"];
   modelScope: UsageProps["data"]["creatorModelScope"];
   onModelChange: (model: CreatorModel | undefined) => void;
@@ -361,6 +362,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
     { box: "border-box" },
   );
   const refreshing = () =>
+    props.modelScope?.retained ||
     props.modelScope?.refreshing ||
     Boolean(props.modelScope?.loading && !props.modelScope.rows && rankingHeight());
   function RefreshingRanking() {
@@ -411,7 +413,11 @@ export function UsageCreators(props: UsageCreatorsProps) {
         }
       >
         <Show when={showTable()}>
-          <div style={{ display: refreshing() ? "grid" : "contents" }}>
+          <div
+            hidden={props.hideRanking}
+            inert={props.hideRanking}
+            style={{ display: props.hideRanking ? "none" : refreshing() ? "grid" : "contents" }}
+          >
             <Show when={refreshing()}>
               <RefreshingRanking />
             </Show>

@@ -646,6 +646,33 @@ it("clears old rows and lets the active scope settle once across picker, creator
   expect(usageCalls(request)).toHaveLength(beforeClear);
 });
 
+it("clears a comparison while a new session search is pending", async () => {
+  const held = Promise.withResolvers<ReturnType<typeof report>>();
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    return params?.query ? held.promise : report(params);
+  });
+  await pick(page.element, "shared, first");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+  const picker = page.querySelector<HTMLButtonElement>(selector)!;
+  const { filters } = page.read().callbacks;
+  const query = "model:shared";
+  filters.onQueryDraftChange(query);
+  filters.onApplyQuery();
+  await page.updateComplete;
+  expect(page.usageLoading).toBe(true);
+  expect(page.querySelector(selector)).toBe(picker);
+  expect(picker.closest("[hidden], [inert]")).toBeNull();
+  expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
+  await pick(page.element, "All models and providers");
+  expect(page.usageLoading).toBe(true);
+  expect(page.read().data.creatorModelScope).toBeNull();
+  held.resolve(report({ query }));
+  await settleUsagePage(page);
+});
+
 it("resumes a canceled comparison when clearing a search restores the previous report", async () => {
   const pending = Promise.withResolvers<ReturnType<typeof report>>();
   let comparisons = 0;
