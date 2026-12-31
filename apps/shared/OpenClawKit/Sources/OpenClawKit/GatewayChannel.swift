@@ -603,7 +603,7 @@ public actor GatewayChannelActor {
         do {
             try await self.ping(task, generation: generation)
         } catch {
-            guard self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
+            guard !Task.isCancelled, self.isConnected(connectionGeneration: generation),
                   self.inboundFrameCount == before, self.networkPathProbeGeneration != generation,
                   self.shouldReconnect, !self.reconnectPausedForAuthFailure
             else { return }
@@ -1625,6 +1625,7 @@ extension GatewayChannelActor {
         timeoutMs: Double?,
         ifCurrentConnectionGeneration expectedGeneration: UInt64? = nil,
         reportSocketLoss: Bool = false,
+        checkingChatRoute: Bool = false,
         responseFormat: ResponseFormat) async throws -> Data
     {
         if expectedGeneration == nil {
@@ -1647,7 +1648,7 @@ extension GatewayChannelActor {
             timeoutMs: timeoutMs,
             task: task,
             connectionGeneration: generation,
-            reportSocketLoss: reportSocketLoss,
+            recovery: (reportSocketLoss, checkingChatRoute),
             responseFormat: responseFormat)
     }
 
@@ -1665,9 +1666,10 @@ extension GatewayChannelActor {
         timeoutMs: Double?,
         task: WebSocketTaskBox,
         connectionGeneration: UInt64,
-        reportSocketLoss: Bool,
+        recovery: (reportSocketLoss: Bool, checkingChatRoute: Bool),
         responseFormat: ResponseFormat) async throws -> Data
     {
+        let (reportSocketLoss, checkingChatRoute) = recovery
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
         let cancellationGate = Mutex(false)
@@ -1692,7 +1694,7 @@ extension GatewayChannelActor {
                                 nanoseconds: UInt64(effectiveTimeout * 1_000_000))
                             else { return }
                             let error = Self.failure(5, "gateway request timed out after \(Int(effectiveTimeout))ms")
-                            await self.finishRequest(id: payload.id, result: .failure(error))
+                            await self.finishRequest(id: payload.id, result: .failure(error), timedOut: true)
                         }
                     }
                     self.pending[payload.id] = request
@@ -1704,7 +1706,9 @@ extension GatewayChannelActor {
                         }
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
-                            if method == "chat.send", params?["attachments"] == nil {
+                            if (method == "chat.send" && params?["attachments"] == nil) ||
+                                (method == "agents.list" && checkingChatRoute)
+                            {
                                 self.pending[payload.id]?.chatProbe = Task { [weak self, id = payload.id] in
                                     await self?.checkSilentSend(id: id, generation: connectionGeneration)
                                 }
@@ -1868,10 +1872,10 @@ extension GatewayChannelActor {
         }
     }
 
-    private func finishRequest(id: String, result: Result<RequestResponse, Error>) {
+    private func finishRequest(id: String, result: Result<RequestResponse, Error>, timedOut: Bool = false) {
         guard let request = self.pending.removeValue(forKey: id) else { return }
         request.timeoutTask?.cancel()
-        request.chatProbe?.cancel()
+        if !timedOut { request.chatProbe?.cancel() }
         request.transportLifetime.finish()
         request.continuation.resume(with: result)
     }
