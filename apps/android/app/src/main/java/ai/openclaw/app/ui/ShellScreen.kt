@@ -266,7 +266,7 @@ fun ShellScreen(
                       // Settings detail would also start the Home summary refreshes.
                       page.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
 
-                      page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openSettingsRouteFromHome(page.route)
+                      page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openNestedSettingsRoute(page.route)
 
                       else -> nav.openSettingsRoute(page.route)
                     }
