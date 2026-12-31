@@ -59,6 +59,7 @@ import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
+import * as packageRoot from "../infra/openclaw-root.js";
 import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
 import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
 import { discoverOpenClawPlugins } from "../plugins/discovery.js";
@@ -601,6 +602,36 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
   },
 );
 
+function runFromRelease(prefix: string) {
+  vi.spyOn(packageRoot, "resolveOpenClawPackageRoot").mockResolvedValue(
+    path.join(prefix, "releases", "current", "openclaw"),
+  );
+}
+
+it.each(["inactive", "running"])(
+  "removes a workspace inside the %s update installation without reporting a failure",
+  async (installation) => {
+    const state = await makeState();
+    const release = state.statePath("git-install");
+    const workspace = path.join(release, "project");
+    await state.writeText("git-install/project/notes.txt", "selected");
+    await state.writeConfig({ agents: { defaults: { workspace } } });
+    if (installation === "running") {
+      runFromRelease(release);
+    }
+    const runtime = quietRuntime();
+    await uninstallCommand(runtime, {
+      state: true,
+      workspace: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    expect(runtime.error).not.toHaveBeenCalled();
+    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(release)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "finishes an enclosing workspace after removing the update installation",
   async () => {
@@ -609,6 +640,7 @@ it.skipIf(process.platform === "win32")(
     const configPath = path.join(stateDir, "openclaw.json");
     const release = path.join(stateDir, "git-install");
     await fs.mkdir(release, { recursive: true });
+    runFromRelease(release);
     await fs.writeFile(configPath, JSON.stringify({ agents: { defaults: { workspace } } }));
     await fs.writeFile(path.join(workspace, "notes.txt"), "selected");
     await withEnvAsync(
@@ -634,6 +666,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     await fs.mkdir(inaccessible, { recursive: true });
     await writeWorkspacePair(state, inaccessible, workspace);
     await state.writeText("git-install/installed", "release");
+    runFromRelease(state.statePath("git-install"));
     const runtime = quietRuntime();
     await fs.chmod(parent, 0);
     try {
@@ -655,35 +688,45 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
-it("keeps the updated CLI available until external workspace cleanup finishes", async () => {
-  const { state, workspace } = await makeSelectedWorkspace();
-  await state.writeConfig({ agents: { defaults: { workspace } } });
-  const modulePath = await state.writeText(
-    "git-install/releases/current/openclaw/dist/workspace-filesystem.mjs",
-    "export {};",
-  );
-  const legacy = await import("../agents/workspace-legacy-state.js");
-  const cleanup = legacy.removeLegacyWorkspaceStateForReset;
-  const worker = vi
-    .spyOn(legacy, "removeLegacyWorkspaceStateForReset")
-    .mockImplementation(async (...args) => {
-      await fs.access(modulePath);
-      return cleanup(...args);
+it.each(["inactive", "running"])(
+  "defers only the running CLI during external workspace cleanup (%s)",
+  async (installation) => {
+    const { state, workspace } = await makeSelectedWorkspace();
+    await state.writeConfig({ agents: { defaults: { workspace } } });
+    const modulePath = await state.writeText(
+      "git-install/releases/current/openclaw/dist/workspace-filesystem.mjs",
+      "export {};",
+    );
+    if (installation === "running") {
+      runFromRelease(state.statePath("git-install"));
+    }
+    const legacy = await import("../agents/workspace-legacy-state.js");
+    const cleanup = legacy.removeLegacyWorkspaceStateForReset;
+    const worker = vi
+      .spyOn(legacy, "removeLegacyWorkspaceStateForReset")
+      .mockImplementation(async (...args) => {
+        if (installation === "running") {
+          await fs.access(modulePath);
+        } else {
+          await expect(fs.stat(modulePath)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        return cleanup(...args);
+      });
+
+    await uninstallCommand(quietRuntime(), {
+      service: true,
+      state: true,
+      workspace: true,
+      yes: true,
+      nonInteractive: true,
     });
 
-  await uninstallCommand(quietRuntime(), {
-    service: true,
-    state: true,
-    workspace: true,
-    yes: true,
-    nonInteractive: true,
-  });
-
-  expect(worker).toHaveBeenCalledOnce();
-  for (const removed of [workspace, state.statePath("git-install")]) {
-    await expect(fs.stat(removed)).rejects.toMatchObject({ code: "ENOENT" });
-  }
-});
+    expect(worker).toHaveBeenCalledOnce();
+    for (const removed of [workspace, state.statePath("git-install")]) {
+      await expect(fs.stat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
 
 it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
   "keeps the install-cli.sh launcher and private Node installation through full %s",

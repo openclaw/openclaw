@@ -31,8 +31,9 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import { resolveGitReleasePrefix } from "../infra/git-release-paths.js";
+import { resolveGitReleasePrefixForRoot } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
 import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
@@ -1140,12 +1141,14 @@ export async function removeStateAndLinkedPaths(
       );
     }
     const workspaceCleanup = opts?.workspaceCleanup;
-    const release = workspaceCleanup
-      ? await resolveLinkedCleanupEntry(
-          resolveGitReleasePrefix({ OPENCLAW_STATE_DIR: stateDir }),
-          lockPaths,
-        )
-      : undefined;
+    const packageRoot = workspaceCleanup
+      ? await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })
+      : null;
+    const prefix = packageRoot && resolveGitReleasePrefixForRoot(packageRoot);
+    const release =
+      prefix && path.dirname(prefix) === stateDir
+        ? await resolveLinkedCleanupEntry(prefix, lockPaths)
+        : undefined;
     const deferred =
       release?.stat?.isDirectory() && release.parent === stateDir ? release : undefined;
     const releaseWorkspaces =
@@ -1153,7 +1156,8 @@ export async function removeStateAndLinkedPaths(
         ? await planReleaseWorkspaces(
             workspaceCleanup.dirs,
             stateDir,
-            [...lockPaths, deferred.entry],
+            lockPaths,
+            deferred.entry,
             cleanup.env,
           )
         : undefined;
@@ -1211,17 +1215,12 @@ export async function removeStateAndLinkedPaths(
     await removeSelectedStateEntries(selected, cleanup, runtime, false, lock.assertCurrent);
     if (deferred && workspaceCleanup && releaseWorkspaces) {
       removalAdmission.assertCurrent();
-      workspaceCleanup.complete(
-        await lock.run(() =>
-          removeWorkspaceEntries(
-            workspaceCleanup.dirs,
-            runtime,
-            {
-              env: cleanup.env,
-              releaseWorkspaces,
-            },
-            lock,
-          ),
+      const failures = await lock.run(() =>
+        removeWorkspaceEntries(
+          workspaceCleanup.dirs,
+          runtime,
+          { env: cleanup.env, releaseWorkspaces },
+          lock,
         ),
       );
       await assertSelectedCleanupEntryCurrent(deferred);
@@ -1230,6 +1229,10 @@ export async function removeStateAndLinkedPaths(
         preserveEntries,
         env: cleanup.env,
       });
+      workspaceCleanup.complete([
+        ...failures,
+        ...(await existingPaths(releaseWorkspaces.deferredEntries)),
+      ]);
       if (!result.ok) {
         throw new Error("Failed to remove the update installation after workspace cleanup.");
       }
@@ -1273,7 +1276,8 @@ export async function removeStateAndLinkedPaths(
 async function planReleaseWorkspaces(
   dirs: readonly string[],
   stateDir: string,
-  protectedPaths: readonly string[],
+  lockPaths: readonly string[],
+  releaseDir: string,
   env?: NodeJS.ProcessEnv,
 ) {
   const targets = await Promise.allSettled(
@@ -1284,7 +1288,7 @@ async function planReleaseWorkspaces(
       }
       const containsState =
         target.stat?.isDirectory() && isCleanupEntryInside(target.entry, stateDir);
-      for (const protectedPath of protectedPaths) {
+      for (const protectedPath of lockPaths) {
         if (containsState && isCleanupEntryInside(stateDir, protectedPath)) {
           continue;
         }
@@ -1293,9 +1297,7 @@ async function planReleaseWorkspaces(
           (isCleanupEntryInside(target.entry, protectedPath) ||
             isCleanupEntryInside(protectedPath, target.entry))
         ) {
-          throw new Error(
-            "Cannot remove a workspace that overlaps the running CLI or its state lock.",
-          );
+          throw new Error("Cannot remove a workspace that overlaps the active state lock.");
         }
       }
       const ancestors = containsState
@@ -1304,6 +1306,7 @@ async function planReleaseWorkspaces(
       return { target, ancestors, preserve: containsState ? [stateDir] : [] };
     }),
   );
+  const deferredEntries: string[] = [];
   let ancestors: CleanupDirectoryIdentity[] = [];
   async function checkWorkspace(index: number) {
     const planned = targets[index]!;
@@ -1314,6 +1317,10 @@ async function planReleaseWorkspaces(
     const current = await captureCleanupPath(target.requested);
     if (current.stat) {
       assertSameCleanupEntry(target, current);
+      if (isCleanupEntryInside(releaseDir, target.entry)) {
+        deferredEntries.push(target.entry);
+        return { entry: target.entry, preserve: [releaseDir], missing: false };
+      }
       if (chain.length > ancestors.length) {
         ancestors = chain;
       }
@@ -1322,6 +1329,7 @@ async function planReleaseWorkspaces(
   }
   return {
     checkWorkspace,
+    deferredEntries,
     finish: (paths: readonly string[], entries: readonly string[]) =>
       removeEmptyStateAncestors(ancestors, paths, entries),
   };
