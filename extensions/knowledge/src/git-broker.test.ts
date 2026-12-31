@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import type { Worker } from "node:worker_threads";
 import { runExec, runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { StorageClient } from "./storage-client.js";
@@ -104,22 +105,54 @@ it("keeps the saved record and commits it later when a brokered command fails", 
   expect(git("rev-list", "--count", "HEAD")).toBe("2");
 });
 
-it("closing the store cancels a running brokered command", async () => {
+function heldCommand() {
   const started = Promise.withResolvers<void>();
-  command.mockImplementation(async (_argv, options) => {
-    started.resolve();
+  const aborted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onTestFinished(() => release.resolve());
+  command.mockImplementationOnce(async (_argv, options) => {
     const signal = typeof options === "object" ? options.signal : undefined;
-    await new Promise<void>((resolve) => {
-      signal?.addEventListener("abort", () => resolve(), { once: true });
-    });
+    signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+    started.resolve();
+    await release.promise;
     return { ...outcome(null), termination: "signal" };
   });
+  return { started: started.promise, aborted: aborted.promise, release: release.resolve };
+}
+
+it("closing the store cancels a running brokered command and waits for it", async () => {
+  const held = heldCommand();
   const { client, save } = await fixture();
-  const saving = save("Closing");
-  const settled = expect(saving).rejects.toThrow("Knowledge storage stopped");
-  await started.promise;
+  const settled = expect(save("Closing")).rejects.toThrow("Knowledge storage stopped");
+  await held.started;
 
-  await client.close();
-
+  let closed = false;
+  const closing = client.close().then(() => {
+    closed = true;
+  });
+  await held.aborted;
   await settled;
+  expect(closed).toBe(false);
+
+  held.release();
+  await closing;
+});
+
+it("a replacement worker waits for the lost worker's running command", async () => {
+  const held = heldCommand();
+  const { client, save, git } = await fixture();
+  const lost = expect(save("Lost")).rejects.toThrow("Knowledge storage worker exited");
+  await held.started;
+  // SAFETY: the client keeps its live Worker in this private field.
+  await (Reflect.get(client, "worker") as Worker).terminate();
+  await lost;
+
+  command.mockImplementation(runLikeBroker);
+  const replacement = save("Replacement");
+  await held.aborted;
+  expect(command).toHaveBeenCalledTimes(1);
+
+  held.release();
+  expect((await replacement).git?.state).toBe("committed");
+  expect(git("rev-list", "--count", "HEAD")).toBe("2");
 });

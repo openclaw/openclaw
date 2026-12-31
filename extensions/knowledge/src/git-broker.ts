@@ -40,18 +40,21 @@ async function runGitInBroker(
   }
 }
 
-export function serveGit({ port, signal }: GitChannel): () => Promise<void> {
+export function serveGit(
+  { port, signal }: GitChannel,
+  previousStopped: Promise<void> = Promise.resolve(),
+): () => Promise<void> {
   const replied = new Int32Array(signal);
   const stopped = new AbortController();
-  let running: Promise<void> = Promise.resolve();
+  let running = previousStopped;
   port.on("message", ({ id, command }: GitRequest) => {
-    running = runInDetachedAsyncContext(() => runGitInBroker(command, stopped.signal)).then(
-      (result) => {
-        port.postMessage({ id, result } satisfies GitReply);
-        Atomics.add(replied, 0, 1);
-        Atomics.notify(replied, 0);
-      },
-    );
+    running = runInDetachedAsyncContext(async () => {
+      await previousStopped;
+      const result = await runGitInBroker(command, stopped.signal);
+      port.postMessage({ id, result } satisfies GitReply);
+      Atomics.add(replied, 0, 1);
+      Atomics.notify(replied, 0);
+    });
   });
   port.unref();
   return async () => {

@@ -154,7 +154,7 @@ export class StorageClient {
     }
     if (message.type === "git") {
       if (this.worker === worker) {
-        this.stopGit = serveGit(message);
+        this.stopGit = serveGit(message, this.stopGit?.());
       }
       return;
     }
