@@ -138,14 +138,21 @@ async function withCurrentOrigin(
   });
 }
 
-it.each([false, true])(
-  "saves the resolved last report independently of later changes (clear=%s)",
-  async (clear) =>
+it.each(["session", "clear", "default"] as const)(
+  "saves the resolved last report independently of later changes (%s)",
+  async (selection) =>
     withCurrentOrigin(
       {
         channelCount: 2,
         sessionTarget: "isolated",
-        source: { ...sourceRoute, threadId: 42, ...(clear ? { accountId: "original" } : {}) },
+        source:
+          selection === "default"
+            ? { channel: "discord", to: "other-chat", accountId: "other-account", threadId: 73 }
+            : {
+                ...sourceRoute,
+                threadId: 42,
+                ...(selection === "clear" ? { accountId: "original" } : {}),
+              },
         delivery: { mode: "announce", channel: "last", failureDestination: { channel: "last" } },
       },
       async ({ cfg, job }) => {
@@ -160,7 +167,7 @@ it.each([false, true])(
             after: 1,
             cooldownMs: 0,
           },
-          ...(clear
+          ...(selection !== "session"
             ? { delivery: { ...sourceRoute, accountId: "primary-account", threadId: 42 } }
             : {}),
         };
@@ -191,7 +198,8 @@ it.each([false, true])(
             delivery: {
               failureDestination: {
                 mode: "announce" as const,
-                ...(clear ? { accountId: null, threadId: null } : {}),
+                ...(selection === "clear" ? { accountId: null, threadId: null } : {}),
+                ...(selection === "default" ? { channel: "last" as const } : {}),
               },
             },
           };
@@ -205,8 +213,10 @@ it.each([false, true])(
           const expected = {
             mode: "announce",
             ...sourceRoute,
-            accountId: clear ? "original" : "default",
-            threadId: clear ? undefined : 42,
+            accountId: { session: "default", clear: "original", default: "primary-account" }[
+              selection
+            ],
+            threadId: selection === "clear" ? undefined : 42,
           };
           expect(preview.delivery?.failureDestination).toStrictEqual(expected);
           expect(saved.delivery?.failureDestination).toStrictEqual(expected);

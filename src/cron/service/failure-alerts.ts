@@ -471,6 +471,20 @@ export function prepareDeclaredFailureAlert(
   next: CronStoredJob,
 ) {
   const { delivery, failureAlert: original } = next;
+  const prior = previous.delivery?.failureDestination;
+  const declared = delivery?.failureDestination;
+  if (
+    delivery &&
+    declared?.mode === "announce" &&
+    Object.keys(declared).length === 1 &&
+    prior?.mode === "announce" &&
+    prior.channel &&
+    prior.to &&
+    prior.accountId &&
+    ambiguousFailureReportDefaults(state, next)
+  ) {
+    return { delivery: { ...delivery, failureDestination: structuredClone(prior) } };
+  }
   if (!original) {
     return undefined;
   }
@@ -481,7 +495,6 @@ export function prepareDeclaredFailureAlert(
   const candidate = { ...next, failureAlert: { ...original } };
   retargetFailureDelivery(state, previous, candidate, { delivery });
   const { failureAlert } = candidate;
-  const prior = previous.delivery?.failureDestination;
   const unpinned = !hasJobFailureDestination({ ...next, failureAlert }, "announce");
   const mainEvent = next.sessionTarget === "main" && next.payload.kind !== "agentTurn";
   if (!delivery || (mainEvent && delivery.mode !== "webhook")) {
@@ -502,22 +515,24 @@ export function prepareDeclaredFailureAlert(
     : { failureAlert };
 }
 
-export function resolveFailureReportSnapshotPlan(
+function nestedFailureMode(
   state: Parameters<typeof resolveFailureAlertRoute>[0],
-  previous: CronStoredJob,
+  job: CronStoredJob,
+) {
+  return resolveFailureAlertRoute(
+    state,
+    { ...asAnnouncement(job), failureAlert: {} },
+    undefined,
+    false,
+  )?.mode;
+}
+
+function ambiguousFailureReportDefaults(
+  state: Parameters<typeof resolveFailureAlertRoute>[0],
   next: CronStoredJob,
-  requested: CronJobPatch,
 ) {
   const destination = next.delivery?.failureDestination;
-  if (requested.delivery?.failureDestination?.mode !== "announce" || !destination) {
-    return undefined;
-  }
-  if (resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook") {
-    return undefined;
-  }
-  const nestedRoute = (job: CronStoredJob) =>
-    resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false);
-  if (nestedRoute(previous)?.mode !== "webhook") {
+  if (!destination || destination.to || (destination.channel && destination.channel !== "last")) {
     return undefined;
   }
   if (
@@ -535,17 +550,35 @@ export function resolveFailureReportSnapshotPlan(
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
   const inherited = resolveCronFailureAlertDefaults(defaults);
-  const unroutableWebhook =
-    inherited?.mode === "webhook" &&
-    ![inherited.to, destination.to].some((to) => normalizeHttpWebhookUrl(to));
   if (
-    nestedRoute(next)?.mode !== "webhook" &&
-    !(
-      unroutableWebhook &&
-      !destination.to &&
-      (!destination.channel || destination.channel === "last")
-    )
+    nestedFailureMode(state, next) === "webhook" ||
+    (inherited?.mode === "webhook" &&
+      !normalizeHttpWebhookUrl(inherited.to) &&
+      !Object.hasOwn(destination, "to"))
   ) {
+    return defaults;
+  }
+  return undefined;
+}
+
+export function resolveFailureReportSnapshotPlan(
+  state: Parameters<typeof resolveFailureAlertRoute>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  requested: CronJobPatch,
+) {
+  const destination = next.delivery?.failureDestination;
+  if (requested.delivery?.failureDestination?.mode !== "announce" || !destination) {
+    return undefined;
+  }
+  if (
+    resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook" ||
+    nestedFailureMode(state, previous) !== "webhook"
+  ) {
+    return undefined;
+  }
+  const defaults = ambiguousFailureReportDefaults(state, next);
+  if (!defaults) {
     return undefined;
   }
   const report = resolveCronDeliveryPlan(next, defaults);
@@ -556,8 +589,6 @@ export function resolveFailureReportSnapshotPlan(
   }
   return {
     ...report,
-    channel: destination.channel ?? report.channel,
-    to: destination.to ?? report.to,
     accountId: Object.hasOwn(destination, "accountId") ? destination.accountId : report.accountId,
     threadId: Object.hasOwn(destination, "threadId") ? destination.threadId : report.threadId,
   };
@@ -647,12 +678,9 @@ export function retargetFailureDelivery(
       patch = { ...patch, failureAlert };
     }
   }
-  const nestedMode = (job: CronStoredJob) =>
-    resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
-      ?.mode;
   if ((nested || "agentId" in requested || "sessionKey" in requested) && destination) {
-    const before = nestedMode(previous);
-    const after = destination.mode ?? nestedMode(next);
+    const before = nestedFailureMode(state, previous);
+    const after = destination.mode ?? nestedFailureMode(state, next);
     if (before !== after) {
       if (
         (!nested || !("to" in nested)) &&
@@ -675,7 +703,8 @@ export function retargetFailureDelivery(
     if (
       before === "webhook" &&
       nested?.mode === "announce" &&
-      resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "announce"
+      (nested.to === null ||
+        resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "announce")
     ) {
       const defaults = resolveCronDeliveryDefaultsScope(
         state.deps.cronConfig,

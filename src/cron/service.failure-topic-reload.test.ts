@@ -746,11 +746,26 @@ const cases: TopicCase[] = [
     expected: { ...primary, accountId: "default" },
   },
   {
-    name: "discard unusable webhook selectors beneath a mode-only job alert",
+    name: "discard unusable webhook selectors beneath an already-announcing job alert",
     initial: { delivery: nestedWebhook, failureAlert: { mode: "announce" } },
     config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: { ...primary, accountId: "default" },
+    followUp: { mode: "announce", patch: move },
+    destination: { mode: "announce", channel: undefined, threadId: undefined },
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "leave a cleared recipient dynamic when removing the only webhook URL with reports muted",
+    initial: {
+      agentId: "main",
+      sessionKey: "agent:main:telegram:direct:123",
+      delivery: { ...nestedWebhook, mode: "none" },
+    },
+    config: { failureAlert: { mode: "webhook", channel: "slack" } },
+    patch: { delivery: { failureDestination: { mode: "announce", to: null } } },
+    followUp: { mode: "none", patch: { delivery: { ...move.delivery, mode: "announce" } } },
+    destination: { mode: "announce", to: undefined, channel: undefined },
+    expected: { to: b, threadId: 77 },
   },
   {
     name: "keep an explicit chat replacement after discarding an unroutable webhook channel",
@@ -967,13 +982,14 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
 });
 
 it.each([
-  [undefined, false],
-  [{ channel: "last" }, false],
-  [{ mode: "announce" }, false],
-  [{ mode: "webhook", to: notify }, true],
+  [undefined, "update"],
+  [{ channel: "last" }, "update"],
+  [{ mode: "announce" }, "update"],
+  [{ mode: "announce", to: undefined }, "clear"],
+  [{ mode: "webhook", to: notify }, "redeclare"],
 ] as const)(
   "keeps the stored webhook for %j until explicitly selecting and saving the report chat",
-  async (failureDestination, redeclare) => {
+  async (failureDestination, edit) => {
     const { storePath } = await makeStorePath();
     const report = { channel: "telegram", to: a, threadId: 1, accountId: "report-account" };
     const cronConfig: CronConfig = {
@@ -1031,23 +1047,31 @@ it.each([
         failureDestination,
       );
       await run({ mode: "webhook", to: notify });
-      const patch = { delivery: { failureDestination: { mode: "announce" as const } } };
+      const patch = {
+        delivery: {
+          failureDestination: {
+            mode: "announce" as const,
+            ...(edit === "clear" ? { to: null } : {}),
+          },
+        },
+      };
       const preview = await assertValidCronUpdatePatch({
         cfg,
         defaultAgentId: "main",
         currentJob: expectDefined(await cron.readJob(legacy.id), "current job"),
         patch,
       });
-      const saved = redeclare
-        ? await cron.add(
-            cronTestInput({
-              agentId: "main",
-              declarationKey: "saved-failure-route",
-              schedule: legacy.schedule,
-              delivery: { mode: "announce", failureDestination: { mode: "announce" } },
-            }),
-          )
-        : await cron.update(legacy.id, patch);
+      const saved =
+        edit === "redeclare"
+          ? await cron.add(
+              cronTestInput({
+                agentId: "main",
+                declarationKey: "saved-failure-route",
+                schedule: legacy.schedule,
+                delivery: { mode: "announce", failureDestination: { mode: "announce" } },
+              }),
+            )
+          : await cron.update(legacy.id, patch);
       expect(saved.id).toBe(legacy.id);
       expect(preview.delivery?.failureDestination).toStrictEqual({ mode: "announce", ...report });
       expect(saved.delivery?.failureDestination).toStrictEqual(

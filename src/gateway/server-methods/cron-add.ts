@@ -182,6 +182,8 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
+  const validatePreparedDelivery =
+    jobCreate.declarationKey && jobCreate.delivery?.failureDestination?.mode === "announce";
   let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
@@ -210,15 +212,17 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       cfg,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
-    await assertValidCronCreateDelivery(
-      cfg,
-      {
-        ...jobCreate,
-        createdActor: creatorOptions.createdActor,
-        sourceConversation: creatorOptions.sourceConversation,
-      },
-      context.cron.getDefaultAgentId(),
-    );
+    if (!validatePreparedDelivery) {
+      await assertValidCronCreateDelivery(
+        cfg,
+        {
+          ...jobCreate,
+          createdActor: creatorOptions.createdActor,
+          sourceConversation: creatorOptions.sourceConversation,
+        },
+        context.cron.getDefaultAgentId(),
+      );
+    }
   } catch (err) {
     creatorOptions?.release?.();
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
@@ -340,10 +344,13 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                     );
                   }
                 },
-          validateJob: (job) => {
+          validateJob: (job, configuredChannels) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
             }
+            return validatePreparedDelivery
+              ? assertValidCronCreateDelivery(cfg, job, defaultAgentId, configuredChannels)
+              : undefined;
           },
           onPlanRejected: () => {
             beforeMutation = !streamExecApproval;

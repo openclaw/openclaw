@@ -24,6 +24,7 @@ import {
   clearCronJobActive,
   markCronJobActive,
 } from "../../cron/active-jobs.js";
+import { resolveCronReportDestination } from "../../cron/delivery-preview.js";
 import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
@@ -2142,6 +2143,88 @@ describe("cron method validation", () => {
     expectCronSuccess(respond);
   });
 
+  async function storedCronGateway() {
+    const cfg = getRuntimeConfig();
+    const { storePath } = await makeStorePath();
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      storePath,
+      cronEnabled: false,
+      cronConfig: cfg.cron,
+      resolveReportDestination: (job, plan) =>
+        resolveCronReportDestination({ cfg, job, plan, defaultAgentId: "main" }),
+      defaultAgentId: "main",
+      log: cronLogger,
+      listConfiguredChannels: () => ["telegram", "slack"],
+      enqueueSystemEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(),
+    });
+    const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
+    const invoke = async (method: "cron.add" | "cron.update", params: Record<string, unknown>) => {
+      const respond = vi.fn();
+      await expectDefined(
+        cronHandlers[method],
+        "cron handler",
+      )({
+        req: { type: "req", id: "last-route", method, params },
+        params,
+        respond,
+        context,
+        client: null,
+        isWebchatConnect: () => false,
+      });
+      return respond;
+    };
+
+    return { cron, storePath, invoke };
+  }
+
+  it("validates the saved declaration after replacing its only failure webhook URL", async () => {
+    setRuntimeConfig({
+      ...telegramSlackConfig(),
+      cron: { failureAlert: { mode: "webhook", channel: "discord" } },
+    });
+    const { cron, storePath, invoke } = await storedCronGateway();
+    const report = { mode: "announce", channel: "telegram", to: "123", threadId: 33 } as const;
+    const declare = (failureDestination: CronDelivery["failureDestination"]) =>
+      invoke(
+        "cron.add",
+        agentTurnCronParams({
+          agentId: "main",
+          enabled: false,
+          declarationKey: "failure-route",
+          delivery: { ...report, failureDestination },
+        }),
+      );
+    try {
+      expectResponseError(await declare(nestedAnnouncement), {
+        code: "INVALID_REQUEST",
+        messageIncludes: "delivery.failureDestination.channel must be one of",
+      });
+      expect((await loadCronStore(storePath)).jobs).toHaveLength(0);
+      expectCronReply(
+        await declare({ mode: "webhook", to: "https://example.test/alerts" }),
+        expect.objectContaining({ created: true }),
+      );
+      const original = expectDefined((await loadCronStore(storePath)).jobs[0], "original job");
+      for (const updated of [true, false]) {
+        expectCronReply(
+          await declare(nestedAnnouncement),
+          expect.objectContaining({ created: false, updated }),
+        );
+        const { jobs } = await loadCronStore(storePath);
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0]?.id).toBe(original.id);
+        expect(jobs[0]?.delivery?.failureDestination).toStrictEqual({
+          ...report,
+          accountId: "default",
+        });
+      }
+    } finally {
+      cron.stop();
+    }
+  });
+
   it.each([
     [undefined, undefined],
     [undefined, nestedAnnouncement],
@@ -2151,36 +2234,7 @@ describe("cron method validation", () => {
     "persists last-channel reports only with session %s and nested route %j",
     async (sessionKey, failureDestination) => {
       setRuntimeConfig(telegramSlackConfig());
-      const { storePath } = await makeStorePath();
-      const cron = new CronService({
-        scheduler: createTestGatewayScheduler(),
-        storePath,
-        cronEnabled: false,
-        defaultAgentId: "main",
-        log: cronLogger,
-        listConfiguredChannels: () => ["telegram", "slack"],
-        enqueueSystemEvent: vi.fn(),
-        runIsolatedAgentJob: vi.fn(),
-      });
-      const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
-      const invoke = async (
-        method: "cron.add" | "cron.update",
-        params: Record<string, unknown>,
-      ) => {
-        const respond = vi.fn();
-        await expectDefined(
-          cronHandlers[method],
-          "cron handler",
-        )({
-          req: { type: "req", id: "last-route", method, params },
-          params,
-          respond,
-          context,
-          client: null,
-          isWebchatConnect: () => false,
-        });
-        return respond;
-      };
+      const { cron, storePath, invoke } = await storedCronGateway();
       const delivery = {
         mode: "announce" as const,
         to: "123",

@@ -31,6 +31,7 @@ function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
 
 async function assertConfiguredAnnounceChannel(params: {
   cfg: OpenClawConfig;
+  configuredChannels?: readonly string[];
   channel?: string;
   field: "delivery.channel" | "delivery.failureDestination.channel" | "failureAlert.channel";
 }) {
@@ -41,7 +42,9 @@ async function assertConfiguredAnnounceChannel(params: {
   if (!normalizedChannel && params.field === "delivery.channel") {
     return;
   }
-  const configuredChannels = (await listConfiguredMessageChannels(params.cfg)).toSorted();
+  const configuredChannels = (
+    params.configuredChannels ?? (await listConfiguredMessageChannels(params.cfg))
+  ).toSorted();
   if (!normalizedChannel) {
     if (configuredChannels.length <= 1) {
       return;
@@ -115,6 +118,7 @@ function assertCompatibleAnnounceTarget(params: {
 
 type CronDeliveryValidation = {
   cfg: OpenClawConfig;
+  configuredChannels?: readonly string[];
   delivery?: CronDelivery;
   failureAlert?: CronFailureAlert | false;
   owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
@@ -158,6 +162,7 @@ export async function assertValidCronAnnounceDelivery(
     });
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
+      configuredChannels: params.configuredChannels,
       channel: resolveAnnounceValidationChannel(params.delivery),
       field: "delivery.channel",
     });
@@ -204,6 +209,7 @@ export async function assertValidCronAnnounceDelivery(
     }
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
+      configuredChannels: params.configuredChannels,
       channel,
       field: "delivery.failureDestination.channel",
     });
@@ -236,6 +242,7 @@ export async function assertValidCronFailureAlert(
   });
   await assertConfiguredAnnounceChannel({
     cfg: params.cfg,
+    configuredChannels: params.configuredChannels,
     channel: failureAlert.channel,
     field: "failureAlert.channel",
   });
@@ -245,9 +252,11 @@ export async function assertValidCronCreateDelivery(
   cfg: OpenClawConfig,
   job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation">>,
   defaultAgentId?: string,
+  configuredChannels?: readonly string[],
 ) {
   const validation = {
     cfg,
+    configuredChannels,
     delivery: job.delivery,
     failureAlert: job.failureAlert,
     owner: job,
