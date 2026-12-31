@@ -5,9 +5,10 @@ import {
   readGeneratedSqliteFingerprint,
 } from "../state/postgres-schema.generated/sqlite-catalogs.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { resolveSqliteRowidAlias } from "./sqlite-index-access.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import type { SqliteSchemaCatalog, SqliteSchemaSource } from "./sqlite-schema-catalog-types.js";
-import { quoteSqliteIdentifier, resolveSqliteRowidAlias } from "./sqlite-schema-sql.js";
+import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 type TableListRow = {

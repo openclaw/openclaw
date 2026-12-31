@@ -16,6 +16,7 @@ import { readProcessMemory } from "./host-memory.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
+import { resolveSqliteRowidAlias, sqliteIndexHintSql } from "./sqlite-index-access.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import { captureSqliteMaintenanceIntegrity } from "./sqlite-maintenance-integrity.js";
@@ -27,11 +28,7 @@ import {
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyCopyInProcess,
 } from "./sqlite-readonly-location.js";
-import {
-  quoteSqliteIdentifier,
-  resolveSqliteRowidAlias,
-  sqliteIndexHintSql,
-} from "./sqlite-schema-sql.js";
+import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 import { copyFileExclusive } from "./sqlite-snapshot-exclusive-copy.js";
 import {
   assertExpectedContent,
