@@ -47,6 +47,28 @@ describe("resolveSessionBoundaryPromptCacheKey", () => {
     );
   });
 
+  it("separates interleaved conversation-affine requests without exposing session IDs", () => {
+    const route = { ...scope, api: "openai-completions" };
+    const key = (sessionId: string, promptCacheKey?: string) =>
+      resolveSessionBoundaryPromptCacheKey({
+        ...route,
+        sessionId,
+        promptCacheKey,
+        promptCacheKeyScope: "session",
+      });
+    const first = key("private-session-a");
+    expect(first).toMatch(/^openclaw-[0-9a-f]{32}$/);
+    expect(key("private-session-b")).not.toBe(first);
+    expect(key("private-session-a")).toBe(first);
+    expect(key("private-session-b", "explicit")).toBe("explicit");
+    expect(resolveSessionBoundaryPromptCacheKey({ ...route, sessionId: "private-session-a" })).toBe(
+      resolveSessionBoundaryPromptCacheKey(route),
+    );
+    expect(key("wire-a")).not.toBe(
+      resolveSessionBoundaryPromptCacheKey({ ...route, wireModelId: "wire-a" }),
+    );
+  });
+
   it("sends no derived key to non-OpenAI APIs", () => {
     expect(
       resolveSessionBoundaryPromptCacheKey({ ...scope, api: "anthropic-messages" }),

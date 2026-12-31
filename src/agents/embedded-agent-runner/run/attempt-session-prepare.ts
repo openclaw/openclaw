@@ -653,6 +653,8 @@ export async function prepareEmbeddedAttemptSessionManager(
     ? undefined
     : resolveSessionBoundaryPromptCacheKey({
         api: attempt.model.api,
+        sessionId: attempt.sessionId,
+        promptCacheKeyScope: attempt.model.promptCacheKeyScope,
         agentId: input.sessionAgentId,
         provider: attempt.provider,
         modelId: attempt.modelId,
