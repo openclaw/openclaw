@@ -128,7 +128,7 @@ if [[ "$1" == trial ]]; then
   cd "$root/app"
   [[ ! -e "$suite" && ! -L "$suite" ]]
   mkdir -m 700 "$root/trial"
-  printf '%s  %s\n' 26f2eb2ad6af4f94920cdbc8c8875bda5f2c0b0b6914647aa4ea00747f087c56 "$assets/queue-105-ui.test.ts.txt" | sha256sum -c --status
+  printf '%s  %s\n' 40de3623442e7d55ed0924153b787fa1f22f0e78d1fe595961a45f12d88c28c8 "$assets/queue-105-ui.test.ts.txt" | sha256sum -c --status
   install -m 0444 "$assets/queue-105-ui.test.ts.txt" "$suite"
   cmp -s "$assets/queue-105-ui.test.ts.txt" "$suite"
   # Register just this private Gateway suite in the stock isolated Chromium project.

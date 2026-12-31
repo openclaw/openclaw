@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "8678cef487d558f0605a716a0d7f908cfac5d097"
+PARENT = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
 PULL_FAILED_HEAD = "00b69c7e2dfa05466b4094343930d78979d29782"
 AUTH_FAILED_HEAD = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
@@ -197,6 +197,53 @@ UUID = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 def identical(a,b):
     return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
 
+def exit_diagnostics(data, result):
+    # Independent of reporter and grading evidence; never promote an outcome here.
+    stages=("entry provider-listening gateway-started browser-connected sender-paired session-created served-ui-verified "
+            "observers-ready amber-submitted amber-control blue-accepted public-admission-read admission-verified "
+            "amber-released second-provider-count blue-provider-control held-history-read held-storage-read held-frame "
+            "blue-released settled storage-joined final-reads pass").split()
+    def tri(v): return v if type(v) is bool else None
+    def count(v,cap): return v if type(v) is int and 0<=v<=cap else None
+    def token(v): return matches(r"[a-zA-Z0-9_.:-]{1,128}",v)
+    snapshot=obj(data/"diagnostic.json",4096)
+    d=snapshot["snapshot"];need(isinstance(d,dict),"missing snapshot")
+    stage=d.get("stage")
+    need(stage in stages,"unknown diagnostic stage")
+    flags=("blueFollowup blueRequestMatch blueSubmittedMatch blueAcceptedMatch blueSessionMatch historySessionMatch "
+           "pendingReceipt queuedUserRow admissionAmberHeld amberFinished secondProviderArrived bluePromptMatch providerError "
+           "senderReplaced viewerReplaced senderClosed viewerClosed senderDecodeError viewerDecodeError viewerNavigated "
+           "writerSame readerSame amberReleased blueReleased").split()
+    out={k:tri(d.get(k)) for k in flags}
+    out["stage"]=stage
+    wait=d.get("providerWait");out["providerWait"]=wait if wait in ("not-started","pending","ok","timeout","error") else None
+    for k in ("heldHistory","heldStorage"):
+        status=d.get(k);out[k]=status if status in ("not-started","pending","ok","error") else None
+    for k,cap in (("providerRequests",3),("admissionProviderCount",3),("admissionTerminalCount",9)):
+        out[k]=count(d.get(k),cap)
+    doc=d.get("doc") if isinstance(d.get("doc"),dict) else {}
+    out["document"]={k:tri(doc.get(k)) for k in ("visible","everHidden","pageHidden","panePresent","paneMissing")}
+    out["document"].update({k:count(doc.get(k),1_000_000) for k in ("frames","maxGapMs")})
+    result["diagnostics"]=out
+    q=snapshot.get("proof")
+    if not isinstance(q,dict): return
+    a,b,row=q["amber"],q["second"],q["admission"]
+    blue=q["blue"]
+    need(q["key"]==KEY and all(matches(UUID,q[k]) for k in ("sid","writer","reader","blue")) and
+         q["writer"]!=q["reader"] and matches(UUID,a["source"]) and b["source"]==blue and
+         a["source"]==a["submitted"] and b["source"]==b["submitted"] and identical([a["prompt"],b["prompt"]],[0,1]) and
+         token(a["requestId"]) and token(b["requestId"]) and len({a["source"],blue,a["requestId"],b["requestId"]})==4 and
+         all(number(i) for i in (a["at"],b["at"],row["at"])) and a["at"]<b["at"]<row["at"],"unverified send diagnostics")
+    need(row["source"]==row["rowSource"]==blue and row["state"]=="pending" and row["rowState"]=="queued" and
+         row["queued"] is row["rowQueued"] is row["promptMatch"] is True and token(row["row"]) and
+         all(out[k] is True for k in ("historySessionMatch","pendingReceipt","queuedUserRow","admissionAmberHeld")) and
+         out["admissionProviderCount"]==1 and out["admissionTerminalCount"]==0,"unverified admission diagnostics")
+    result["verifiedAdmission"]=dict(key=KEY,sessionId=q["sid"],reader=q["reader"],writer=q["writer"],
+        amber={"requestId":a["requestId"],"source":a["source"]},blue={"requestId":b["requestId"],"source":blue},
+        receipt={"source":row["source"],"state":"pending","queued":True},
+        pendingUser={"id":row["row"],"source":row["rowSource"],"state":"queued","queued":True,"promptMatch":True},
+        amberHeld=True,providerCount=1,terminalCount=0)
+
 def trial(status):
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/PROFILE
     data=root/"trial"
@@ -207,6 +254,13 @@ def trial(status):
                 signedParent=PARENT,prerequisiteRun=build["prerequisiteRun"],prerequisiteZipSha256=build["prerequisiteZipSha256"],
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),outputHashes=build["outputsSha256"],
                 suite=SUITE,title=TITLE,outcome="inconclusive",reason="incomplete-observation")
+    result.update(priorUiRun="52866515432",priorUiHead=PARENT,priorUiArtifact="18288843353",
+                  priorUiZipSha256="7f78fe55c959335bdb341729920570dcba395639bdf60cd9ba2f0cab39c9a489",diagnostics=None)
+    try:
+        exit_diagnostics(data,result)
+    except (OSError,ValueError,KeyError,TypeError,IndexError,RecursionError):
+        pass
+    diagnostic_admission=result.pop("verifiedAdmission",None)
     check="selection-or-case-evidence"
     try:
         need(read(data/"entry",8)==b"1\n","exclusive entry")
@@ -214,6 +268,8 @@ def trial(status):
         suite,=report["testResults"]; case,=suite["assertionResults"]
         need(suite["name"]=="/workspace/"+SUITE and case["title"]==case["fullName"]==TITLE and case["ancestorTitles"]==[] and
              case.get("retryCount",0)==0 and report["numTotalTests"]==1 and report["numPendingTests"]==report["numTodoTests"]==0,"selection")
+        if diagnostic_admission is not None and case["status"] in ("passed","failed"):
+            result["verifiedAdmission"]=diagnostic_admission
         d=obj(data/"case.json",8192)
         check="admission-or-send-evidence"
         result["reportSha256"]=digest(data/"vitest.json",1_000_000)
@@ -229,6 +285,10 @@ def trial(status):
              ad["source"]==ad["rowSource"]==blue and ad["queued"] is ad["rowQueued"] is True and
              ad["state"]=="pending" and ad["rowState"]=="queued" and ad["prompt"]=="Read the blue card." and
              a["at"]<b["at"]<ad["at"],"public admission")
+        result.setdefault("verifiedAdmission", dict(key=KEY,sessionId=d["sid"],reader=d["reader"],writer=d["writer"],
+            amber={"requestId":a["requestId"],"source":a["source"]},blue={"requestId":b["requestId"],"source":blue},
+            receipt={"source":ad["source"],"state":"pending","queued":True},
+            pendingUser={"id":ad["row"],"source":ad["rowSource"],"state":"queued","queued":True,"promptMatch":True}))
         def select(obj, keys):
             return {k:obj[k] for k in keys.split()}
         def n(x):
@@ -276,6 +336,7 @@ def trial(status):
                 out.append(select(f,"at key source state body"))
             return out
         ad=select(ad,"source state queued row rowSource rowState rowQueued prompt at")
+        ad.pop("prompt");ad["promptMatch"]=True
         a,b=[select(x,"source requestId submitted prompt at") for x in (a,b)]
         need(number(ad["at"]),"invalid admission clock")
         phase=d.get("phase")
@@ -410,6 +471,10 @@ def trial(status):
                           finals=[select(f,"source key state body at") for f in finals],held=held,rendered=s,continuity=c,committed=row,caseSha256=digest(data/"case.json",8192))
     except (OSError,ValueError,KeyError,TypeError,IndexError,RecursionError):
         result.update(outcome="inconclusive",reason=check)
+    if result["outcome"]!="inconclusive":
+        result.pop("verifiedAdmission",None)  # Already present with the original verdict witnesses.
+    elif result["reason"]=="observation-continuity" and d.get("outcome")=="inconclusive" and not d.get("failure"):
+        result["reason"]="incomplete-trial-observation"
     need(int(os.environ["DEADLINE"])*1000-time.time_ns()//1_000_000>60_000 and
          time.monotonic_ns()//1_000_000<int(os.environ["STOP_MS"]),"expired")
     out=(json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")

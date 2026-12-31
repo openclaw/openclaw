@@ -43,49 +43,85 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
   let continuity: (() => Promise<Record<string,unknown>>) | undefined;
   const e: Record<string, unknown> = {};
   const terminals: Array<{ at: number; source: string; key: string; state: string; body: string }> = [];
-  const provider = await listenChatProvider((req, res) => {
-    void (async () => {
-      const data = rec(JSON.parse(await bodyText(req)));
-      const last = Array.isArray(data?.input) && data.input.filter(x => x.role === "user").at(-1);
-      const n = calls.length;
-      calls.push(last && JSON.stringify(last.content).includes(prompts[n] ?? "not-a-turn") ? n : -1);
-      need(n < 2 && req.method === "POST" && req.url === "/v1/responses", "provider-control");
-      res.once("finish", () => { finishes[n] = ++tick; });
-      await releases[n]!.promise;
-      writeOpenAiResponsesText(res, { text: answers[n]!, messageId: "msg-" + n, responseId: "resp-" + n });
-    })().catch(() => { badWire = true; res.destroy(); });
-  });
-  const server = await startChatGatewayServer(() => createChatGatewayInstance({
-    name: "queue-105-ui", provider: "fixture", model: "cards", identity: "Cards",
-    apiKey: "synthetic-unused-key", baseUrl: "http://127.0.0.1:" + provider.port + "/v1",
-    models: [{ id: "cards", name: "Cards" }], defaults: { utilityModel: "", models: {
-      "fixture/cards": { agentRuntime: { id: "openclaw" }, params: { transport: "sse", openaiWsWarmup: false } },
-    } }, entrypoint: ["dist/index.js"],
-    config: { tools: { profile: "minimal" }, update: { checkOnStart: false },
-      models: { mode: "replace", catalogRefresh: { enabled: false }, providers: { fixture: {
-        api: "openai-responses", apiKey: "synthetic-unused-key", baseUrl: "http://127.0.0.1:" + provider.port + "/v1",
-        request: { allowPrivateNetwork: true }, models: [{ id: "cards", name: "Cards" }],
-      } } } },
-  }), provider.cleanup);
+  type Bit = boolean|null;
+  type ReadStatus = "not-started"|"pending"|"ok"|"error";
+  const diag = {
+    stage:"entry", blueFollowup:null as Bit, blueRequestMatch:null as Bit, blueSubmittedMatch:null as Bit,
+    blueAcceptedMatch:null as Bit, blueSessionMatch:null as Bit, historySessionMatch:null as Bit,
+    pendingReceipt:null as Bit, queuedUserRow:null as Bit, admissionProviderCount:null as number|null,
+    admissionTerminalCount:null as number|null, admissionAmberHeld:null as Bit,
+    providerRequests:null as number|null, bluePromptMatch:null as Bit, providerError:null as Bit,
+    providerWait:"not-started", heldHistory:"not-started" as ReadStatus, heldStorage:"not-started" as ReadStatus,
+    senderReplaced:null as Bit, viewerReplaced:null as Bit, senderClosed:null as Bit, viewerClosed:null as Bit,
+    senderDecodeError:null as Bit, viewerDecodeError:null as Bit, viewerNavigated:null as Bit,
+  };
+  let blueWireId:string|undefined;
+  let readSender:(()=>Promise<boolean|null>)|undefined, readViewer:(()=>Promise<boolean|null>)|undefined;
+  let readDocument:(()=>Promise<Record<string,unknown>>)|undefined;
+  async function bounded<T>(get:(()=>Promise<T>)|undefined):Promise<T|null>{
+    if(!get)return null;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{return await Promise.race([get(),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),500);})]);}
+    catch{return null;} finally {if(timer)clearTimeout(timer);}
+  }
   let browser: Awaited<ReturnType<typeof chromium.connect>> | undefined;
+  let closeServer:(()=>Promise<unknown>)|undefined;
   try {
+    const provider = await listenChatProvider((req, res) => {
+      if(diag.providerRequests!==null)diag.providerRequests=Math.min(3,diag.providerRequests+1);
+      void (async () => {
+        const data = rec(JSON.parse(await bodyText(req)));
+        const last = Array.isArray(data?.input) && data.input.filter(x => x.role === "user").at(-1);
+        const n = calls.length;
+        calls.push(last && JSON.stringify(last.content).includes(prompts[n] ?? "not-a-turn") ? n : -1);
+        if(n===1)diag.bluePromptMatch=calls[n]===1;
+        need(n < 2 && req.method === "POST" && req.url === "/v1/responses", "provider-control");
+        res.once("finish", () => { finishes[n] = ++tick; });
+        await releases[n]!.promise;
+        writeOpenAiResponsesText(res, { text: answers[n]!, messageId: "msg-" + n, responseId: "resp-" + n });
+      })().catch(() => { diag.providerError=true; badWire = true; res.destroy(); });
+    });
+    diag.providerRequests=0;diag.providerError=false;diag.stage="provider-listening";
+    const server = await startChatGatewayServer(() => createChatGatewayInstance({
+      name: "queue-105-ui", provider: "fixture", model: "cards", identity: "Cards",
+      apiKey: "synthetic-unused-key", baseUrl: "http://127.0.0.1:" + provider.port + "/v1",
+      models: [{ id: "cards", name: "Cards" }], defaults: { utilityModel: "", models: {
+        "fixture/cards": { agentRuntime: { id: "openclaw" }, params: { transport: "sse", openaiWsWarmup: false } },
+      } }, entrypoint: ["dist/index.js"],
+      config: { tools: { profile: "minimal" }, update: { checkOnStart: false },
+        models: { mode: "replace", catalogRefresh: { enabled: false }, providers: { fixture: {
+          api: "openai-responses", apiKey: "synthetic-unused-key", baseUrl: "http://127.0.0.1:" + provider.port + "/v1",
+          request: { allowPrivateNetwork: true }, models: [{ id: "cards", name: "Cards" }],
+        } } } },
+    }), provider.cleanup);
+    closeServer=server.close;diag.stage="gateway-started";
     const cfg = inject("controlUiE2eChromium");
     need(cfg?.available && cfg.wsEndpoint && cfg.executablePath === chromium.executablePath(), "qualified-browser");
     browser = await chromium.connect(cfg.wsEndpoint);
+    diag.stage="browser-connected";
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 960 } });
     const sender = await ctx.newPage(), viewer = await ctx.newPage();
     const watch = (p: Page, recipient: boolean) => {
       const accepted: Array<{ requestId: string; source: string; submitted: string; prompt: number; at: number }> = [];
       const pending = new Map<string, {source: string; prompt: number}>();
+      const replacement=recipient?"viewerReplaced":"senderReplaced", closed=recipient?"viewerClosed":"senderClosed";
+      const decodeError=recipient?"viewerDecodeError":"senderDecodeError";
+      const decode=<T,>(f:()=>T)=>{try{return f();}catch(err){diag[decodeError]=true;throw err;}};
       let sockets = 0;
       p.on("websocket", ws => {
         const frames = new ControlUiWebSocketFrames();
-        if (++sockets > 1 && observed) badWire = true;
-        ws.on("close", () => { frames.dispose(); if (observed) badWire = true; });
+        diag[replacement]??=false;diag[closed]??=false;diag[decodeError]??=false;
+        if (++sockets > 1) {diag[replacement]=true;if(observed)badWire=true;}
+        ws.on("close", () => { frames.dispose(); diag[closed]=true;if(observed)badWire=true; });
         ws.on("framesent", ({payload}) => {
           try {
-            frames.sent(payload);
-            const f = JSON.parse(String(payload)), q = f.params;
+            decode(()=>frames.sent(payload));
+            const f = decode(()=>JSON.parse(String(payload))), q = f.params;
+            if(!recipient && blueWireId===undefined && f.type==="req" && f.method==="chat.send" && (q?.idempotencyKey===blue || q?.message===prompts[1])){
+              blueWireId=typeof f.id==="string"?f.id:undefined;
+              diag.blueFollowup=q?.queueMode==="followup"; diag.blueSessionMatch=q?.sessionKey===key;
+              diag.blueSubmittedMatch=q?.idempotencyKey===blue;
+            }
             if (f.type === "req" && f.method === "connect" && q?.client?.mode !== "webchat") badWire = true;
             if (f.type === "req" && f.method === "chat.send" && q?.sessionKey === key)
               pending.set(id(f.id), { source: id(q.idempotencyKey), prompt: prompts.indexOf(q.message) });
@@ -93,9 +129,13 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
         });
         ws.on("framereceived", ({payload}) => {
           try {
-            const decoded = frames.received(payload);
+            const decoded = decode(()=>frames.received(payload));
             if (!decoded?.complete) return;
-            const f = JSON.parse(decoded.text), q = f.payload;
+            const f = decode(()=>JSON.parse(decoded.text)), q = f.payload;
+            if(!recipient && diag.blueRequestMatch===null && blueWireId!==undefined && f.type==="res" && f.id===blueWireId){
+              diag.blueRequestMatch=true;
+              diag.blueAcceptedMatch=f.ok===true && q?.status==="started" && q.runId===blue;
+            }
             if (f.type === "res" && pending.has(f.id)) {
               const req = pending.get(f.id)!; pending.delete(f.id);
               need(f.ok === true && q?.status === "started", "send-not-accepted");
@@ -117,15 +157,20 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     };
     const sendWire = watch(sender, false), viewWire = watch(viewer, true);
     await pairFixture(sender, server.instance);
+    diag.stage="sender-paired";
     const rpc = <T,>(method: string, params: Record<string,unknown>) =>
       evaluateControlUiContext(sender, (app, arg) => app.gateway.snapshot.client!.request<T>(arg.method,arg.params), { method, params });
     const session = await rpc<{key:string; sessionId:string}>("sessions.create",{key,agentId:"main",label:"Card reading"});
     need(session.key === key, "session-scope"); const sid = id(session.sessionId);
+    diag.stage="session-created";
     await viewer.goto(controlUiSessionUrl(server.baseUrl,key)); // Initial recipient document, before either send.
     await waitForControlUiGatewayReady(viewer);
     await assertServedUi(viewer,server.baseUrl);
+    diag.stage="served-ui-verified";
     const conn = (p: Page) => evaluateControlUiContext(p, app => app.gateway.snapshot.hello?.server?.connId);
     const writer = id(await conn(sender)), reader = id(await conn(viewer)); need(writer !== reader, "independent-connections");
+    readSender=async()=>{const now=await conn(sender);return now==null?null:now===writer;};
+    readViewer=async()=>{const now=await conn(viewer);return now==null?null:now===reader;};
     Object.assign(e,{key,sid,writer,reader,blue});
     const controls = chatControls(viewer);
     await controls.composer.waitFor(); await viewer.bringToFront();
@@ -137,9 +182,10 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       let blueFrames=0, orderUnknown=0, orderUserId:string|undefined;
       let reversedFrame=0, reversedUserPos=0, reversedAnswerPos=0;
       let mutationBatches=0, mutationPeak=0, mutationGaps=0, lastFrame=performance.now();
-      const hidden=()=>{if(document.visibilityState!=="visible")lost=true;};
+      let everHidden=false,pageHidden=false,paneMissing=false,maxGap=0,diagnosticEnd:number|undefined;
+      const hidden=()=>{if(document.visibilityState!=="visible"){everHidden=true;lost=true;}};
       document.addEventListener("visibilitychange",hidden);
-      window.addEventListener("pagehide",()=>{lost=true;},{once:true});
+      window.addEventListener("pagehide",()=>{pageHidden=true;lost=true;},{once:true});
       const active=()=>document.querySelector(".chat-pane-cache__pane--active");
       const inspect=()=>{
         const bubbles=[...(active()?.querySelectorAll<HTMLElement>(".chat-thread .chat-bubble") ?? [])];
@@ -153,7 +199,9 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
         return {bubbles,u:bubbles.filter(b=>matches(b,"user",prompt)),a:visibleAssistant(answer),amber:visibleAssistant("Amber card read.")};
       };
       const sample=()=>{
-        hidden(); if(document!==original || !active() || performance.now()-lastFrame>2000)lost=true;
+        hidden();const missing=!active(),gap=performance.now()-lastFrame;
+        paneMissing ||= missing; if(diagnosticEnd===undefined)maxGap=Math.max(maxGap,gap);
+        if(document!==original || missing || gap>2000)lost=true;
         return {samples,early,peak,drops,beforeUser,lost,last,users,stableFrames,firstSeenMs,
           firstAmberFrame,firstBlueFrame,tieAmberIndex,tieBlueIndex,userId,answerId,blueFrames,orderUnknown,orderUserId,
           reversedFrame,reversedUserPos,reversedAnswerPos,mutationBatches,mutationPeak,mutationGaps};
@@ -191,49 +239,72 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       });
       mo.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true});
       frame=requestAnimationFrame(raf);
-      return {sample,release:()=>{const s=sample();released=true;return s;},
-        end:()=>{const s=sample();mo.disconnect();cancelAnimationFrame(frame);document.removeEventListener("visibilitychange",hidden);return s;}};
+      const diagnostics=()=>({visible:document.visibilityState==="visible",everHidden,pageHidden,
+        panePresent:!!active(),paneMissing,frames:Math.min(samples,1_000_000),
+        maxGapMs:Math.min(1_000_000,Math.ceil(Math.max(maxGap,(diagnosticEnd??performance.now())-lastFrame)))});
+      return {sample,diagnostics,release:()=>{const s=sample();released=true;return s;},
+        end:()=>{const s=sample();diagnosticEnd=performance.now();mo.disconnect();cancelAnimationFrame(frame);document.removeEventListener("visibilitychange",hidden);return s;}};
     }, { prompt:prompts[1]!, answer:answers[1]! });
-    viewer.on("framenavigated", f=>{if(observed && f===viewer.mainFrame())badWire=true;});
+    readDocument=()=>dom.evaluate(d=>d.diagnostics());
+    diag.viewerNavigated=false;
+    viewer.on("framenavigated", f=>{if(observed && f===viewer.mainFrame()){diag.viewerNavigated=true;badWire=true;}});
     continuity=async()=>{
       const writerNow=id(await conn(sender)),readerNow=id(await conn(viewer)),s=await dom.evaluate(d=>d.sample());
       return {writerNow,readerNow,wireIntact:!badWire,documentIntact:!s.lost,frames:s.samples};
     };
-    observed = true;
+    observed = true;diag.stage="observers-ready";
     phase = "admission";
-    await controls.composer.fill(prompts[0]!); await controls.send.click();
+    await controls.composer.fill(prompts[0]!); await controls.send.click();diag.stage="amber-submitted";
     const amber=await until(async()=>viewWire[0] && calls.length===1 ? viewWire[0] : undefined);
-    need(amber.prompt===0 && amber.source===amber.submitted && calls[0]===0,"amber-control");
+    need(amber.prompt===0 && amber.source===amber.submitted && calls[0]===0,"amber-control");diag.stage="amber-control";
     const ack=await rpc<{runId:string;status:string}>("chat.send",{sessionKey:key,message:prompts[1],queueMode:"followup",deliver:false,idempotencyKey:blue});
     const second=await until(async()=>sendWire[0]);
-    need(second.prompt===1 && second.submitted===blue && second.source===blue && ack.runId===blue && ack.status==="started","blue-control");
+    need(second.prompt===1 && second.submitted===blue && second.source===blue && ack.runId===blue && ack.status==="started","blue-control");diag.stage="blue-accepted";
     type Msg=Record<string,unknown>;
     type History={sessionKey:string;sessionId:string;messages:Msg[];inputReceipts:Msg[];pendingInputs:{items:Msg[]};inFlightRun?:unknown;sessionInfo?:{hasActiveRun?:boolean}};
     const history=async()=>{const h=await rpc<History>("chat.history",{sessionKey:key,inputRunIds:[blue],limit:20});
+      if(!admitted)diag.historySessionMatch=h.sessionKey===key && h.sessionId===sid;
       need(h.sessionKey===key && h.sessionId===sid,"history-scope");return h;};
     const admission=await until(async()=>{
       const h=await history(), a=h.inputReceipts,b=h.pendingInputs.items;
+      diag.pendingReceipt=a?.length===1 && a[0]?.runId===blue && a[0].state==="pending" && a[0].queued===true && !a[0].cancelled;
+      diag.queuedUserRow=b?.length===1 && b[0]?.runId===blue && b[0].state==="queued" && b[0].queued===true &&
+        rec(b[0].message)?.role==="user" && visible(b[0].message)===prompts[1];
       if(a?.length!==1 || a[0]?.runId!==blue || a[0].state!=="pending" || a[0].queued!==true || a[0].cancelled ||
         b.length!==1 || b[0]?.runId!==blue || b[0].state!=="queued" || b[0].queued!==true ||
         rec(b[0].message)?.role!=="user" || visible(b[0].message)!==prompts[1]) return undefined;
       return {source:a[0].runId,state:a[0].state,queued:a[0].queued,row:id(b[0].id),rowSource:b[0].runId,
         rowState:b[0].state,rowQueued:b[0].queued,prompt:visible(b[0].message),at:++tick};
     });
+    diag.stage="public-admission-read";diag.admissionProviderCount=Math.min(3,calls.length);
+    diag.admissionTerminalCount=Math.min(9,terminals.length);diag.admissionAmberHeld=releaseAmber===0 && finishes[0]===0;
     need(calls.length===1 && !finishes[0] && !badWire,"queue-control");
-    admitted=true; Object.assign(e,{amber,second,admission});
+    admitted=true; Object.assign(e,{amber,second,admission});diag.stage="admission-verified";
     const wrong=(reason:string,facts:Record<string,unknown>={}):never=>{
       failure=reason;
       e.witness={at:++tick,releaseAmber,releaseBlue,releaseMs,calls:[...calls],finishes:[...finishes],terminals:terminals.slice(0,8),...facts};
       throw new Error(reason);
     };
     if(terminals.length)wrong("early-terminal");
-    releaseAmber=++tick; releases[0]!.resolve();
-    await until(async()=>{if(terminals.some(t=>t.source===blue))wrong("early-terminal");return calls.length===2 ? true:undefined;});
-    need(calls[1]===1 && !badWire,"blue-provider-control");
+    releaseAmber=++tick; releases[0]!.resolve();diag.stage="amber-released";
+    diag.providerWait="pending";
+    try {
+      await until(async()=>{if(terminals.some(t=>t.source===blue))wrong("early-terminal");return calls.length===2 ? true:undefined;});
+      diag.providerWait="ok";diag.stage="second-provider-count";
+    } catch(err) {
+      diag.providerWait=err instanceof Error && err.message==="observation-timeout"?"timeout":"error";
+      throw err;
+    }
+    need(calls[1]===1 && !badWire,"blue-provider-control");diag.stage="blue-provider-control";
     const store=async()=> (await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env})).flatMap(e=>{
       const event=rec(e), m=rec(event?.message);return event?.type==="message" && m ? [{id:event.id,m}] : [];
     });
-    const heldHistory=await history(), heldStore=await store();
+    const heldRead=async<T,>(k:"heldHistory"|"heldStorage",read:()=>Promise<T>)=>{
+      diag[k]="pending";
+      try{const value=await read();diag[k]="ok";diag.stage=k==="heldHistory"?"held-history-read":"held-storage-read";return value;}
+      catch(err){diag[k]="error";throw err;}
+    };
+    const heldHistory=await heldRead("heldHistory",history), heldStore=await heldRead("heldStorage",store);
     const matchesBlue=(m:unknown)=>rec(m)?.role==="assistant" && visible(m)===answers[1];
     const earlyH=heldHistory.messages.filter(matchesBlue), earlyS=heldStore.map(r=>r.m).filter(matchesBlue);
     if(earlyH.length || earlyS.length)wrong("early-answer",{historyCount:earlyH.length,storageCount:earlyS.length,
@@ -241,9 +312,9 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       storageBlue:earlyS.filter(m=>rec(m.__openclaw)?.runId===blue).length});
     const held=await dom.evaluate(d=>d.release());
     need(!held.lost && !badWire,"recipient-continuity");
-    need(held.samples>0,"no-held-frame"); e.held=held;
+    need(held.samples>0,"no-held-frame"); e.held=held;diag.stage="held-frame";
     if(held.early || held.peak)wrong("early-bubble");
-    releaseBlue=++tick; releaseMs=Date.now(); releases[1]!.resolve();
+    releaseBlue=++tick; releaseMs=Date.now(); releases[1]!.resolve();diag.stage="blue-released";
     phase="settlement";
     const postFinal=blueTerminal.promise.then(async()=>({h:await history(),s:await store()}));
     void postFinal.catch(()=>{});
@@ -251,7 +322,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     if (terminals.some(t=>t.source===blue && t.state!=="final")) wrong("provider-terminal");
     need(waited.status==="ok","source-not-settled");
     const settled=await until(async()=>{const h=await history();return !h.inFlightRun && h.sessionInfo?.hasActiveRun!==true && h.pendingInputs.items.length===0 ? h:undefined;});
-    e.wait=waited.status; e.settledAt=++tick;
+    e.wait=waited.status; e.settledAt=++tick;diag.stage="settled";
     const join=(rows:Array<{id:unknown;m:Msg}>, read:string)=>{
       const users=rows.filter(({m})=>m.role==="user" && visible(m)===prompts[1]);
       const owned=rows.filter(({m})=>m.role==="assistant" && m.display!==false && rec(m.__openclaw)?.runId===blue);
@@ -272,7 +343,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
       return j;
     };
     const hj=histJoin(settled,"settled-history"), sj=join(await store(),"settled-storage");
-    if(hj.user!==sj.user || hj.answer!==sj.answer)wrong("storage-join",{hj,sj});
+    if(hj.user!==sj.user || hj.answer!==sj.answer)wrong("storage-join",{hj,sj});diag.stage="storage-joined";
     phase="reconciliation";
     // No RPC, re-navigation or refresh on the recipient. A committed DOM identity is the positive fence.
     // Give normal rendering up to 15 s after storage/settlement, with continuous paint/mutation sampling.
@@ -302,11 +373,11 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
         !["lifecycle-only",answers[0]!].includes(a[0]!.body))wrong("terminal-mismatch");
     const firstRead=await postFinal;
     const finalH=histJoin(firstRead.h,"final-history"), finalS=join(firstRead.s,"final-storage");
-    Object.assign(e,{finalH,finalS});
+    Object.assign(e,{finalH,finalS});diag.stage="final-reads";
     if([endH,endS,finalH,finalS].some(j=>j.user!==sj.user || j.answer!==sj.answer))wrong("unstable-row");
     need(!badWire && sendWire.length===1 && viewWire.length===1 && calls.length===2,"send-count");
     Object.assign(e,{releaseBlue,finishes,calls,terminals,held,screen,hj,sj,endH,endS,wait:waited.status});
-    e.continuity=await continuity(); need(!badWire,"recipient-continuity"); outcome="pass";
+    e.continuity=await continuity(); need(!badWire,"recipient-continuity"); outcome="pass";diag.stage="pass";
   } catch {
     if(admitted && failure && observed && !badWire && continuity){
       try { e.continuity=await continuity(); } catch { badWire=true; }
@@ -315,8 +386,21 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     throw new Error("queue-105-ui: "+outcome+" at "+phase);
   } finally {
     if (badWire && outcome!=="pass") outcome="inconclusive";
-    observed=false; for(const gate of releases)gate.resolve();
-    try { await browser?.close(); } finally { await server.close(); }
-    await writeFile("/trial/case.json",JSON.stringify({outcome,phase,failure,admitted,releaseMs,releaseBlue,finishes,calls:calls.slice(0,3),terminals:terminals.slice(0,8),...e}),{flag:"wx",mode:0o600});
+    observed=false;
+    const casePayload=JSON.stringify({outcome,phase,failure,admitted,releaseMs,releaseBlue,finishes,calls:calls.slice(0,3),terminals:terminals.slice(0,8),...e});
+    const frozen={...diag,amberFinished:diag.providerRequests===null?null:finishes[0]>0,
+      secondProviderArrived:diag.providerRequests===null?null:diag.providerRequests>=2,
+      amberReleased:releaseAmber!==0,blueReleased:releaseBlue!==0};
+    const [writerSame,readerSame,doc]=await Promise.all([bounded(readSender),bounded(readViewer),bounded(readDocument)]);
+    const proof=admitted ? {key:e.key,sid:e.sid,blue:e.blue,reader:e.reader,writer:e.writer,amber:e.amber,second:e.second,
+      admission:{...rec(e.admission),prompt:undefined,promptMatch:rec(e.admission)?.prompt===prompts[1]}} : null;
+    try {
+      const data=JSON.stringify({snapshot:{...frozen,writerSame,readerSame,doc},proof});
+      if(Buffer.byteLength(data)<=4096)await writeFile("/trial/diagnostic.json",data,{flag:"wx",mode:0o600});
+    } catch { /* Diagnostic capture cannot change the trial verdict. */ } finally {
+      for(const gate of releases)gate.resolve();
+      try { await browser?.close(); } finally { await closeServer?.(); }
+    }
+    await writeFile("/trial/case.json",casePayload,{flag:"wx",mode:0o600});
   }
 });
