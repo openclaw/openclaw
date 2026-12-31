@@ -315,6 +315,16 @@ it("keeps a block that closes later in the same turn and closes a block that con
       summaries: ["```\nsecond\n```", "Incident summary."],
       expected: "````\nfirst\n````\n\n```\nsecond\n```\n\nIncident summary.",
     },
+    {
+      text: "> ```js\n> first",
+      summaries: ["> Second", "Incident summary."],
+      expected: "> ```js\n> first\n\n> Second\n\nIncident summary.",
+    },
+    {
+      text: "[badge]: /badge.png",
+      summaries: ["![<details>][badge]"],
+      expected: "[badge]: /badge.png\n\n![<details>][badge]",
+    },
   ]) {
     expect(exportTurns([[text, ...summaries], ["Next turn"]])).toBe(
       turnsAsSaved([[expected], ["Next turn"]]),
@@ -475,6 +485,11 @@ it.each([
     text: "[x]: <a>\na | b\n--- | ---",
     gitHub: "\\[x]: <a>\na | b\n--- | ---",
   },
+  {
+    name: "a link name before a table",
+    text: "[x]: /url\na | b\n--- | ---\n\n![<details>][x]",
+    gitHub: "\\[x]: /url\na | b\n--- | ---\n\n![<details>][x]",
+  },
 ])("closes a tag only GitHub leaves open after $name", ({ text, gitHub }) => {
   const markdown = exportTurns([[text], ["Next turn"]]);
   expect(markdown).toContain(text);
@@ -487,18 +502,48 @@ it.each([
 });
 
 it.each([
-  ["linked", "See <https://example.com/incidents/1>"],
-  ["formatted", "Line one<br>line two"],
-])("renders many %s summaries without quadratic work", (_name, summary) => {
+  {
+    name: "linked",
+    parts: (count: number) => [
+      "Intro",
+      ...Array.from({ length: count }, () => "See <https://example.com/incidents/1>"),
+    ],
+    exact: true,
+  },
+  {
+    name: "formatted",
+    parts: (count: number) => [
+      "Intro",
+      ...Array.from({ length: count }, () => "Line one<br>line two"),
+    ],
+    exact: true,
+  },
+  {
+    name: "formatted inside a fence",
+    parts: (count: number) => [
+      "```ts\nconst x = 1;",
+      ...Array.from({ length: count }, () => "Line one<br>line two"),
+      "```",
+    ],
+    exact: true,
+  },
+  {
+    name: "open details",
+    parts: (count: number) => ["Intro", ...Array.from({ length: count }, () => "<details>\nLog")],
+    exact: false,
+  },
+])("renders many $name summaries without quadratic work", ({ parts, exact }) => {
   const render = vi.spyOn(MarkdownIt.prototype, "render");
   const measureRenderedChars = (count: number) => {
     render.mockClear();
-    const summaries = Array.from({ length: count }, () => summary);
-    const markdown = exportTurns([["Intro", ...summaries], ["Next turn"]]);
-    expect(markdown).toBe(turnsAsSaved([["Intro\n\n" + summaries.join("\n\n")], ["Next turn"]]));
+    const turn = parts(count);
+    const markdown = exportTurns([turn, ["Next turn"]]);
+    if (exact) {
+      expect(markdown).toBe(turnsAsSaved([[turn.join("\n\n")], ["Next turn"]]));
+    }
     return render.mock.calls.reduce((sum, [input]) => sum + input.length, 0);
   };
-  const twenty = measureRenderedChars(20);
-  const forty = measureRenderedChars(40);
-  expect(forty).toBeLessThanOrEqual(twenty * 2.5);
+  const base = measureRenderedChars(100);
+  const doubled = measureRenderedChars(200);
+  expect(doubled).toBeLessThanOrEqual(base * 2.5);
 });
