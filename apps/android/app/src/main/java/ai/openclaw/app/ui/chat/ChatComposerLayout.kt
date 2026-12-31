@@ -274,7 +274,6 @@ internal fun ChatComposer(
   talkStarting: Boolean,
   onFixConnection: () -> Unit,
   onRetryConnection: () -> Unit,
-  onOpenProvidersModels: () -> Unit,
   onCopyDiagnostics: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
@@ -308,13 +307,6 @@ internal fun ChatComposer(
       ComposerWarning(shareImportNotice) {
         IconButton(onClick = onDismissShareImportNotice, modifier = Modifier.size(32.dp)) {
           Icon(Icons.Default.Close, contentDescription = nativeString("Dismiss attachment warning"))
-        }
-      }
-    }
-    if (modelUnavailableMessage != null) {
-      ComposerWarning(modelUnavailableMessage) {
-        TextButton(onClick = onOpenProvidersModels) {
-          Text(nativeString("Providers"))
         }
       }
     }

@@ -87,44 +87,60 @@ import kotlinx.serialization.json.contentOrNull
 internal fun ProviderSignInDialog(
   controller: ProviderAuthController,
   gatewayName: String = nativeString("Gateway"),
+  connected: Boolean = true,
+  initialProvider: String? = null,
+  onRenew: () -> ProviderAuthController? = { null },
+  onDone: (String) -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   val state by controller.state.collectAsState()
-  var chosen by remember(controller) { mutableStateOf<ProviderMethodRow?>(null) }
+  var chosen by remember { mutableStateOf<ProviderMethodRow?>(null) }
+  var routed by remember { mutableStateOf(initialProvider == null) }
+  LaunchedEffect(state.authStatus) {
+    if (routed || state.authStatus == null) return@LaunchedEffect
+    routed = true
+    chosen = providerSignInRows(state).filter { it.provider.equals(initialProvider, ignoreCase = true) }.singleOrNull()
+  }
   LaunchedEffect(controller) { controller.refresh() }
   DisposableEffect(controller) { onDispose { controller.close() } }
   AppDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     val row = chosen
     val method = row?.method
     if (method == null) {
-      ProviderSignInMethodsPage(state, gatewayName, onDismiss, onRefresh = { controller.refresh(refresh = true) }, onChoose = { chosen = it })
+      ProviderSignInMethodsPage(state, gatewayName, initialProvider, onDismiss, onRefresh = { controller.refresh(refresh = true) }, onChoose = { chosen = it })
     } else {
       ProviderSignInPage(
-        controller = controller,
+        controller = controller.takeIf { connected && it.usable },
         method = method,
         providerName = row.name,
         gatewayName = gatewayName,
         onLeave = onDismiss,
-        onRestart = { method.choiceId?.let(controller::start) },
+        onRestart = { method.choiceId?.let { (controller.takeIf(ProviderAuthController::usable) ?: onRenew())?.start(it) } },
         onOtherProviders = { chosen = null },
         onOpenModels = null,
-        onDone = onDismiss,
+        onDone = { onDone(method.provider) },
       )
     }
   }
+}
+
+private fun providerSignInRows(state: ProviderAuthState): List<ProviderMethodRow> {
+  val providers = parseGatewayModelProviders(state.authStatus?.get("providers") as? JsonArray)
+  val methods = parseProviderSignInMethods(state.authStatus?.get("providerCapabilities") as? JsonArray)
+  return providerMethodRows(providers, methods).filter { it.method != null }
 }
 
 @Composable
 private fun ProviderSignInMethodsPage(
   state: ProviderAuthState,
   gatewayName: String,
+  initialProvider: String?,
   onDismiss: () -> Unit,
   onRefresh: () -> Unit,
   onChoose: (ProviderMethodRow) -> Unit,
 ) {
-  val providers = remember(state.authStatus) { parseGatewayModelProviders(state.authStatus?.get("providers") as? JsonArray) }
-  val methods = remember(state.authStatus) { parseProviderSignInMethods(state.authStatus?.get("providerCapabilities") as? JsonArray) }
-  val rows = remember(providers, methods) { providerMethodRows(providers, methods).filter { it.method != null } }
+  val rows = remember(state.authStatus) { providerSignInRows(state) }
+  val initial = rows.firstOrNull { it.provider.equals(initialProvider, ignoreCase = true) }
   CatalogPage(
     title = nativeString("Provider accounts"),
     onNavigate = onDismiss,
@@ -132,7 +148,7 @@ private fun ProviderSignInMethodsPage(
   ) {
     when {
       rows.isNotEmpty() -> {
-        ProviderMethodsContent(rows, onOpenAccounts = {}, onSignIn = { method -> onChoose(rows.first { it.method == method }) })
+        ProviderMethodsContent(rows, initialQuery = initial?.name.orEmpty(), onOpenAccounts = {}, onSignIn = { method -> onChoose(rows.first { it.method == method }) })
       }
 
       state.busy || (state.authStatus == null && state.errorText == null) -> {

@@ -58,10 +58,11 @@ import java.util.Locale
 @Composable
 internal fun ColumnScope.ProviderMethodsContent(
   rows: List<ProviderMethodRow>,
+  initialQuery: String = "",
   onOpenAccounts: (String) -> Unit,
   onSignIn: (GatewayProviderSignInMethod) -> Unit,
 ) {
-  var query by rememberSaveable { mutableStateOf("") }
+  var query by rememberSaveable { mutableStateOf(initialQuery) }
   val matches = rows.filter { it.matches(query) }
   CatalogSearchField(query, { query = it }, nativeString("Search providers"))
   matches.forEach { row ->

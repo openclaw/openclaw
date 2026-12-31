@@ -11,7 +11,7 @@ data class ChatModelFailure(
   val provider: String?,
   val model: String?,
 ) {
-  enum class Kind { UsageLimit }
+  enum class Kind { UsageLimit, SignIn }
 
   fun appliesTo(
     sessionKey: String,
@@ -40,6 +40,12 @@ internal fun parseChatModelFailure(
   val limited =
     codes.any(usageLimitCodes::contains) ||
       (detail.nonBlankString("failoverReason") == "rate_limit" && resetAtMs != null && resetAtMs - nowMs > MOMENTARY_RATE_LIMIT_MS)
-  if (!limited) return null
-  return ChatModelFailure(ChatModelFailure.Kind.UsageLimit, sessionKey, selectedModelRef, detail.nonBlankString("provider"), detail.nonBlankString("model"))
+  val provider = detail.nonBlankString("provider")
+  val kind =
+    when {
+      limited -> ChatModelFailure.Kind.UsageLimit
+      provider != null && detail.nonBlankString("failoverReason") in setOf("auth", "auth_permanent") -> ChatModelFailure.Kind.SignIn
+      else -> return null
+    }
+  return ChatModelFailure(kind, sessionKey, selectedModelRef, provider, detail.nonBlankString("model"))
 }
