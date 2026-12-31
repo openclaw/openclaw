@@ -284,7 +284,7 @@ class SecurePrefs(
   val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
 
   private val _chatFollowUpMode = MutableStateFlow(ChatFollowUpMode.fromRawValue(plainPrefs.getString("chat.followUpMode", null)))
-  internal val chatFollowUpMode: StateFlow<ChatFollowUpMode> = _chatFollowUpMode
+  val chatFollowUpMode: StateFlow<ChatFollowUpMode> = _chatFollowUpMode
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
