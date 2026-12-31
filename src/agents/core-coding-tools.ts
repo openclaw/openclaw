@@ -389,7 +389,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
           skills?.flatMap((skill) => {
             const filePath = resolveSkillReadPath(skill);
-            const content = { filePath, readContent: skill.readContent };
+            const content = { filePath, baseDir: skill.baseDir, readContent: skill.readContent };
             return !skill.baseDir && filePath !== skill.filePath
               ? [content, { ...content, filePath: skill.filePath }]
               : [content];

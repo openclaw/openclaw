@@ -69,19 +69,20 @@ it("reads an installed skill outside the workspace and returns live edits", asyn
   expect((await read(pathToFileURL(skillPath).href)).ok).toBe(true);
 });
 
-it("returns the admitted flat instruction instead of a shared folder marker", async () => {
-  const agents = path.join(directory, "agents");
-  await fs.mkdir(agents);
-  skillPath = path.join(agents, "release-notes.md");
-  await fs.writeFile(skillPath, content);
-  const admitted = loadSkillRootRecords({
-    dir: agents,
-    source: "openclaw-extra",
-    markdownFiles: true,
-  });
-  expect(admitted).toHaveLength(1);
-  discovered.mockResolvedValue({ entries: admitted });
-  for (const sharedMarker of [false, true]) {
+it.each([false, true])(
+  "returns the admitted flat instruction (shared marker: %s)",
+  async (sharedMarker) => {
+    const agents = path.join(directory, "agents");
+    await fs.mkdir(agents);
+    skillPath = path.join(agents, "release-notes.md");
+    await fs.writeFile(skillPath, content);
+    const admitted = loadSkillRootRecords({
+      dir: agents,
+      source: "openclaw-extra",
+      markdownFiles: true,
+    });
+    expect(admitted).toHaveLength(1);
+    discovered.mockResolvedValue({ entries: admitted });
     if (sharedMarker) {
       await fs.writeFile(path.join(agents, "SKILL.md"), "Wrong shared instructions.");
     }
@@ -89,8 +90,8 @@ it("returns the admitted flat instruction instead of a shared folder marker", as
       ok: true,
       response: { path: skillPath, name: "release-notes", content },
     });
-  }
-});
+  },
+);
 
 it("rejects unknown agents and files outside the discovered skill allowlist", async () => {
   expect((await read(skillPath, "unknown")).ok).toBe(false);

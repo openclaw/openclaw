@@ -246,7 +246,11 @@ it("reads selected flat instructions without admitting their shared siblings", a
   prepareSkillReadIndex(snapshot);
   const { readTool, writeTool } = workspaceTools(workspaceDir, { skillsSnapshot: snapshot });
   for (const skill of resolvedSkills) {
-    for (const file of [skill.filePath, pathToFileURL(skill.filePath).href]) {
+    for (const file of [
+      skill.filePath,
+      pathToFileURL(skill.filePath).href,
+      `workspace-skill://workspace/${skill.name}/SKILL.md`,
+    ]) {
       expect(await readText(readTool, skill.name, file)).toContain(
         `Selected ${skill.name} instruction.`,
       );
