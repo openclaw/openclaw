@@ -1,5 +1,7 @@
 import { loadBundledPluginPublicArtifactModuleSync } from "../../plugins/public-surface-loader.js";
 
+type GeminiCliTurnStart = { file?: string; position: number };
+
 type GeminiCliHistoryRequest = {
   homeDir: string;
   cliSessionId: string;
@@ -8,7 +10,7 @@ type GeminiCliHistoryRequest = {
   replyIds?: readonly string[];
   maxChars: number;
   abortSignal?: AbortSignal;
-  startOffsets?: Record<string, number>;
+  start?: GeminiCliTurnStart;
 };
 
 type GeminiCliTurnRequest = Pick<GeminiCliHistoryRequest, "homeDir" | "abortSignal"> & {
@@ -32,15 +34,17 @@ function historySurface() {
     readGeminiCliNativeHistory: (
       params: GeminiCliHistoryRequest,
     ) => Promise<GeminiCliHistoryResult | undefined>;
-    captureGeminiCliNativeTurn: (params: GeminiCliTurnRequest) => Promise<Record<string, number>>;
+    captureGeminiCliNativeTurn: (
+      params: GeminiCliTurnRequest,
+    ) => Promise<GeminiCliTurnStart | undefined>;
   }>({ dirName: "google", artifactBasename: "runtime-api.js" });
 }
 
 export async function captureGeminiCliNativeTurn(
   params: GeminiCliTurnRequest,
-): Promise<Record<string, number> | undefined> {
+): Promise<GeminiCliTurnStart | undefined> {
   if (!params.cliSessionId) {
-    return {};
+    return { position: 0 };
   }
   try {
     return await historySurface().captureGeminiCliNativeTurn(params);

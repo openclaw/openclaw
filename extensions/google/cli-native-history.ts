@@ -6,6 +6,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-normalization-runtime";
 
 type RecordRange = { start: number; end: number };
+type GeminiCliTurnStart = { file?: string; position: number };
 type NativeMessage = RecordRange & {
   id: string;
   type: unknown;
@@ -23,7 +24,7 @@ type GeminiCliHistoryRequest = {
   replyIds?: readonly string[];
   maxChars: number;
   abortSignal?: AbortSignal;
-  startOffsets?: Record<string, number>;
+  start?: GeminiCliTurnStart;
 };
 
 type GeminiCliHistoryResult = {
@@ -127,22 +128,50 @@ async function* readJsonLines(handle: FileHandle, signal?: AbortSignal, position
   }
 }
 
+async function readMetadata(handle: FileHandle, signal?: AbortSignal) {
+  const chunks: Buffer[] = [];
+  const buffer = Buffer.alloc(4096);
+  let position = 0;
+  while (true) {
+    signal?.throwIfAborted();
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    if (!bytesRead) {
+      break;
+    }
+    const chunk = buffer.subarray(0, bytesRead);
+    const newline = chunk.indexOf(10);
+    chunks.push(Buffer.from(newline < 0 ? chunk : chunk.subarray(0, newline)));
+    position += bytesRead;
+    if (newline >= 0) {
+      break;
+    }
+  }
+  const first = asOptionalRecord(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  return {
+    sessionId: first?.sessionId,
+    projectHash: first?.projectHash,
+    messages: Array.isArray(first?.messages),
+  };
+}
+
+function matchesConversation<T extends { sessionId: unknown }>(
+  conversation: T | undefined,
+  params: Pick<GeminiCliHistoryRequest, "cliSessionId">,
+): conversation is T {
+  if (conversation?.sessionId !== params.cliSessionId) {
+    return false;
+  }
+  return true;
+}
+
 async function indexConversation(
   handle: FileHandle,
   params: GeminiCliHistoryRequest,
   position = 0,
 ) {
-  const metadata: Record<string, unknown> = {};
+  const metadata: Record<string, unknown> =
+    position > 0 ? await readMetadata(handle, params.abortSignal) : {};
   const messages = new Map<string, NativeMessage>();
-  if (position > 0) {
-    for await (const { raw } of readJsonLines(handle, params.abortSignal)) {
-      const first = asOptionalRecord(JSON.parse(raw));
-      metadata.sessionId = first?.sessionId;
-      metadata.projectHash = first?.projectHash;
-      metadata.messages = Array.isArray(first?.messages);
-      break;
-    }
-  }
   const amend = (value: unknown, range: RecordRange, update: number) => {
     const patch = asOptionalRecord(value);
     const message = typeof patch?.id === "string" ? messages.get(patch.id) : undefined;
@@ -274,7 +303,7 @@ async function readConversation(
     return undefined;
   }
   const conversation = await indexConversation(handle, params, position);
-  if (conversation?.sessionId !== params.cliSessionId) {
+  if (!matchesConversation(conversation, params)) {
     return undefined;
   }
   const terminal = conversation.messages.at(-1);
@@ -387,31 +416,45 @@ export async function captureGeminiCliNativeTurn(params: {
   homeDir: string;
   cliSessionId?: string;
   abortSignal?: AbortSignal;
-}): Promise<Record<string, number>> {
-  const offsets: Record<string, number> = {};
+}): Promise<GeminiCliTurnStart | undefined> {
   if (!params.cliSessionId) {
-    return offsets;
+    return { position: 0 };
   }
   const home = await root(params.homeDir);
-  for await (const file of recordingFiles({ ...params, cliSessionId: params.cliSessionId })) {
-    await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
-    offsets[file] = (await opened.handle.stat()).size;
+  const requested = { ...params, cliSessionId: params.cliSessionId };
+  for await (const file of recordingFiles(requested)) {
+    try {
+      await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
+      const conversation = await readMetadata(opened.handle, params.abortSignal);
+      if (
+        matchesConversation(conversation, requested) &&
+        conversation.projectHash &&
+        !conversation.messages
+      ) {
+        return { file, position: (await opened.handle.stat()).size };
+      }
+    } catch {
+      params.abortSignal?.throwIfAborted();
+    }
   }
-  return offsets;
+  return undefined;
 }
 
 export async function readGeminiCliNativeHistory(
   params: GeminiCliHistoryRequest,
 ): Promise<GeminiCliHistoryResult | undefined> {
   const home = await root(params.homeDir);
-  for await (const file of recordingFiles(params)) {
+  const files = params.start?.file ? [params.start.file] : recordingFiles(params);
+  for await (const file of files) {
     try {
       await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
-      const result = await readConversation(
-        opened.handle,
-        params,
-        params.startOffsets?.[file] ?? 0,
-      );
+      if (params.start && !params.start.file) {
+        const conversation = await readMetadata(opened.handle, params.abortSignal);
+        if (!matchesConversation(conversation, params)) {
+          continue;
+        }
+      }
+      const result = await readConversation(opened.handle, params, params.start?.position ?? 0);
       if (result) {
         return result;
       }

@@ -769,7 +769,7 @@ async function runPreparedCliAgentOwned(
             cliSessionId: output.sessionId,
             terminalText: nativeFinalText,
             startedAt: context.started,
-            startOffsets: geminiHistoryStart,
+            start: geminiHistoryStart,
             abortSignal: params.abortSignal,
           });
           params.abortSignal?.throwIfAborted();

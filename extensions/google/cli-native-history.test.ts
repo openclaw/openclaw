@@ -214,6 +214,10 @@ it("checks full JSONL identities during discovery without an unrelated-entry cut
           maxChars: 64,
         }),
       ).toEqual({ terminalMessageId: "reply", toolResults: [] });
+      expect(await captureGeminiCliNativeTurn({ homeDir, cliSessionId })).toEqual({
+        file: path.join(".gemini", "tmp", "project-name", "chats", exactName),
+        position: (await fs.stat(path.join(chats, exactName))).size,
+      });
     } finally {
       spy.mockRestore();
     }
@@ -333,8 +337,11 @@ it("links a resumed reply without reading the old recording body", async () =>
       return handle;
     });
     try {
-      const startOffsets = await captureGeminiCliNativeTurn({ homeDir, cliSessionId });
-      expect(streams).toHaveLength(0);
+      const start = await captureGeminiCliNativeTurn({ homeDir, cliSessionId });
+      expect(start).toEqual({
+        file: path.join(".gemini", "tmp", "project", "chats", path.basename(file)),
+        position: previousSize,
+      });
       const timestamp = "2026-12-31T12:00:00.000Z";
       await fs.appendFile(
         file,
@@ -349,7 +356,7 @@ it("links a resumed reply without reading the old recording body", async () =>
       const request = {
         homeDir,
         cliSessionId,
-        startOffsets,
+        start,
         terminalText: "Recorded.",
         startedAt: Date.parse(timestamp),
         maxChars: 1024,
@@ -364,7 +371,7 @@ it("links a resumed reply without reading the old recording body", async () =>
       );
       await fs.writeFile(file, JSON.stringify(header) + "\n");
       expect(await readGeminiCliNativeHistory(request)).toBeUndefined();
-      expect(await captureGeminiCliNativeTurn({ homeDir })).toEqual({});
+      expect(await captureGeminiCliNativeTurn({ homeDir })).toEqual({ position: 0 });
     } finally {
       spy.mockRestore();
     }
