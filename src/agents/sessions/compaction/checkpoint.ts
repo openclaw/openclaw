@@ -165,6 +165,7 @@ export type CheckpointRequest = (
   instruction: string,
   signal: AbortSignal,
   onProgress?: () => void,
+  cutoffs?: Readonly<Record<string, number>>,
 ) => Promise<CheckpointReply>;
 
 function readShownReply(message: AssistantHistoryMessage): string {
@@ -1043,7 +1044,7 @@ export function createColdCheckpointRequest(params: {
     );
     return "retry";
   };
-  return async (instruction, signal, onProgress) => {
+  return async (instruction, signal, onProgress, cutoffs) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
@@ -1111,7 +1112,12 @@ export function createColdCheckpointRequest(params: {
         params.model,
         {
           systemPrompt: params.systemPrompt,
-          messages: await params.convertToLlm([...messages, request]),
+          messages: await params.convertToLlm([
+            ...(cutoffs
+              ? messages.map((message) => applySearchReplayCutoff(message, cutoffs))
+              : messages),
+            request,
+          ]),
           ...(params.tools ? { tools: params.tools } : {}),
         },
         options,
@@ -1119,12 +1125,6 @@ export function createColdCheckpointRequest(params: {
       undefined,
       onProgress,
     );
-    const recovery = anthropicSearchRecovery(response);
-    if (recovery) {
-      for (const row of history) {
-        row.message = applySearchReplayCutoff(row.message, recovery);
-      }
-    }
     params.onResponse?.(response);
     const tooLong =
       response.stopReason === "error" &&
@@ -1339,8 +1339,13 @@ export async function runCheckpointCompaction(params: {
     if (!summarize) {
       continue;
     }
-    const request: CheckpointRequest = async (...args) => {
-      const reply = await summarize(...args);
+    const request: CheckpointRequest = async (prompt, requestSignal, onProgress) => {
+      const reply = await summarize(
+        prompt,
+        requestSignal,
+        onProgress,
+        Object.keys(searchReplayCutoffs).length ? searchReplayCutoffs : undefined,
+      );
       const recovery = anthropicSearchRecovery(reply);
       if (recovery) {
         Object.assign(searchReplayCutoffs, recovery);

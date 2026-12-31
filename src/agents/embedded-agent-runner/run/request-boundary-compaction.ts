@@ -1,6 +1,5 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import {
-  anthropicSearchRecovery,
   markCompactedSearchReplay,
   isToolChoiceCacheNeutral,
   resolveCompactionThreshold,
@@ -983,11 +982,10 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    let summaryMessages = context.messages;
     const compactionError = await compact(
       overWindow || liveHistoryIncomplete
         ? undefined
-        : async (instructions, signal, onProgress) => {
+        : async (instructions, signal, onProgress, cutoffs) => {
             const instruction = {
               role: "user",
               content: [{ type: "text", text: instructions }],
@@ -1009,7 +1007,16 @@ export function createRequestBoundaryCompaction(params: {
                 model,
                 {
                   ...context,
-                  messages: [...summaryMessages, instruction],
+                  messages: [
+                    ...(cutoffs
+                      ? context.messages.map((message) =>
+                          message.role === "assistant"
+                            ? markCompactedSearchReplay(message, cutoffs)
+                            : message,
+                        )
+                      : context.messages),
+                    instruction,
+                  ],
                 },
                 {
                   ...summaryOptions,
@@ -1023,14 +1030,6 @@ export function createRequestBoundaryCompaction(params: {
               undefined,
               onProgress,
             );
-            const recovery = anthropicSearchRecovery(response);
-            if (recovery) {
-              summaryMessages = summaryMessages.map((message) =>
-                message.role === "assistant"
-                  ? markCompactedSearchReplay(message, recovery)
-                  : message,
-              );
-            }
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },

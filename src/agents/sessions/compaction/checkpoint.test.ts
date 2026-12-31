@@ -479,7 +479,21 @@ describe("checkpoint compaction", () => {
 
   it("asks for a checkpoint that fits a smaller request and regenerates one that does not", async () => {
     const oversized = checkpointText({ Done: "x".repeat(8_000) });
-    const warm = vi.fn<CheckpointRequest>(async () => reply(oversized));
+    const warm = vi
+      .fn<CheckpointRequest>(async () => reply(oversized))
+      .mockResolvedValueOnce({
+        ...reply(oversized),
+        timestamp: 42,
+        providerReplay: {
+          v: 1,
+          type: "anthropic-web-search",
+          id: "discard-prior-search",
+          data: "[]",
+          api: "anthropic-messages",
+          provider: "anthropic",
+          model: "claude",
+        },
+      });
     const cold = vi.fn<CheckpointRequest>(async () => reply(checkpointText({ Goal: "Ship it." })));
 
     const { summary, details } = await run({ warm, cold, summaryTokenBudget: 1_500 });
@@ -490,6 +504,8 @@ describe("checkpoint compaction", () => {
     expect(warm).toHaveBeenCalledTimes(2);
     expect(warm.mock.calls[1]![0]).toContain(`keep it within the ${budget}-token budget`);
     expect(cold).toHaveBeenCalledOnce();
+    expect(Object.values(cold.mock.calls[0]?.[3] ?? {})).toEqual([42]);
+    expect(details).toHaveProperty("searchReplayCutoffs", cold.mock.calls[0]?.[3]);
     expect(summary).toContain("## Goal\nShip it.");
     expect(summary).not.toContain("x".repeat(100));
     expect(details).not.toHaveProperty("qualityDegraded");
