@@ -194,12 +194,13 @@ export type PreparedModelRuntimePublicationOptions = {
 
 export type PreparedModelRuntimeRefreshOptions = {
   gatewayLifecycle?: boolean;
-  startup?: boolean;
+  startup?: boolean | "background";
   defaultWorkspaceDir?: string;
   catalogMode?: PreparedModelRuntimeCatalogMode;
   onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void;
   allowGatewaySubagentBinding?: boolean;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
+  isStartupCurrent?: () => boolean;
   isPublicationCurrent?: () => boolean;
   joinSupersedingPublication?: boolean;
   retryRetiredPluginGeneration?: boolean;
@@ -300,6 +301,9 @@ export type PreparedModelRuntimeOwner = {
 export type PreparedModelRuntimeReplacement = {
   agentIds?: ReadonlySet<string>;
   degraded?: boolean;
+  checkBuildExtension?: () => void;
+  restoreReadyProfiles?: () => boolean;
+  deferredAgentIds?: ReadonlySet<string>;
   gateId: PreparedModelRuntimeReplacementGateId;
   promise: Promise<void>;
   resolve: () => void;

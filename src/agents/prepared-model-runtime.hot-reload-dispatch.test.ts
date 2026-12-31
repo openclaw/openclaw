@@ -245,6 +245,7 @@ describe("Gateway plugin reload run admission", () => {
     const heldWorkspace = fixture.state.path("held-workspace");
     mocks.configuredWorkspaces.set("held", heldWorkspace);
     const modelConfig = (id: string): OpenClawConfig => ({
+      timeouts: { "gateway.deferred-model-build": 60_000 },
       agents: { defaults: { model: `custom/${id}` } },
       models: {
         providers: {
@@ -349,7 +350,10 @@ describe("Gateway plugin reload run admission", () => {
     let reload: Reload | undefined;
     try {
       await acquisitionStarted.promise;
-      await vi.advanceTimersByTimeAsync(120_000);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(oldSignal?.aborted).toBe(false);
+      expect(getPreparedModelRuntimeStartupStatus()?.degraded).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       await startup;
       expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
         degraded: true,

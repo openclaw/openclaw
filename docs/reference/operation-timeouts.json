@@ -268,6 +268,7 @@
     {"surface":"operation","key":"gateway.cloud-backend-check","unit":"ms","fallback":30000,"locations":["src/plugins/worker-profile-suggestions.ts:91"]},
     {"surface":"operation","key":"gateway.cloud-suggestions","unit":"ms","fallback":1000,"locations":["src/gateway/server-methods/environments.ts:129"]},
     {"surface":"operation","key":"gateway.cron-add-naming","unit":"ms","fallback":5000,"locations":["src/gateway/server-methods/cron-add.ts:250"]},
+    {"surface":"operation","key":"gateway.deferred-model-build","unit":"ms","fallback":600000,"locations":["src/agents/prepared-model-runtime.ts:742"]},
     {"surface":"operation","key":"gateway.discussion-title-wait","unit":"ms","fallback":10000,"locations":["src/gateway/server-methods/session-discussion.ts:115"]},
     {"surface":"operation","key":"gateway.node-package-update","unit":"ms","fallback":900000,"locations":["src/gateway/node-package-update.ts:95"]},
     {"surface":"operation","key":"gateway.node-package-update-reconnect","unit":"ms","fallback":180000,"locations":["src/gateway/node-package-update.ts:123"]},

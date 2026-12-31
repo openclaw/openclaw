@@ -224,11 +224,16 @@ export function activateGatewayAgentDatabaseStartup(params: {
         ) {
           throw new Error(`Agent ${agentId} secrets preparation has not published its auth store`);
         }
-        const assertPreparationCurrent = () => {
+        const assertStartupCurrent = () => {
           signal.throwIfAborted();
           assertCurrent();
+          if (!params.isCurrent()) {
+            throw new AgentDatabaseStartupSupersededError(agentId, "startup");
+          }
+        };
+        const assertPreparationCurrent = () => {
+          assertStartupCurrent();
           if (
-            !params.isCurrent() ||
             params.getConfig() !== cfg ||
             getActiveSecretsRuntimeSnapshotRevision() !== secretsRevision
           ) {
@@ -241,10 +246,12 @@ export function activateGatewayAgentDatabaseStartup(params: {
         await withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
           refreshPreparedModelRuntimeSnapshots(cfg, {
             agentIds: new Set([agentId]),
+            startup: "background",
             defaultWorkspaceDir,
             catalogMode: "static",
             allowGatewaySubagentBinding: true,
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
+            isStartupCurrent: () => assertionSucceeds(assertStartupCurrent),
             isPublicationCurrent: () => assertionSucceeds(assertPreparationCurrent),
           }),
         ).catch(async (error: unknown) => {

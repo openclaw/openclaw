@@ -1,5 +1,9 @@
 import { createDeferredCore } from "../shared/deferred.js";
-import { setPreparedModelRuntimeStartupStatus } from "./prepared-model-runtime.startup-status.js";
+import { capturePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
+import {
+  getPreparedModelRuntimeStartupStatus,
+  setPreparedModelRuntimeStartupStatus,
+} from "./prepared-model-runtime.startup-status.js";
 import type {
   PreparedModelRuntimeOwner,
   PreparedModelRuntimeReplacement,
@@ -8,15 +12,18 @@ import type {
 export class PreparedModelRuntimeStartup {
   readonly #foreground = createDeferredCore();
   #stage = "previous generation completion";
+  readonly #published = new WeakMap<PreparedModelRuntimeOwner, AbortSignal>();
   readonly release = this.#foreground.promise;
 
   constructor(
     private readonly host: {
       replacement: PreparedModelRuntimeReplacement;
+      background: boolean;
       owners: () => Iterable<PreparedModelRuntimeOwner>;
       isCurrent: () => boolean;
       timeoutMs: number;
       publish: (owners: PreparedModelRuntimeOwner[]) => void;
+      refreshCatalogs: (owners: PreparedModelRuntimeOwner[]) => void;
       onDegraded: (publish: () => void) => void;
       warn: (message: string) => void;
     },
@@ -27,28 +34,77 @@ export class PreparedModelRuntimeStartup {
       this.#stage = stage;
       this.update();
     },
-    onPublished: () => this.update(true),
+    onPublished: (owner: PreparedModelRuntimeOwner) => {
+      this.#published.set(owner, capturePreparedModelRuntimeGeneration(owner));
+      this.update("publish");
+    },
+    retainReadyOnFailure: () => !this.host.background || this.host.replacement.degraded === true,
   };
 
-  update(publish = false): void {
-    if (!this.host.isCurrent()) {
-      return;
+  update(
+    event: "stage" | "publish" | "profile-failed" | "rejected" = "stage",
+    uncommittedProfiles?: ReadonlySet<PreparedModelRuntimeOwner>,
+  ): boolean {
+    const current = this.host.isCurrent();
+    const settling = event === "rejected" && this.host.background;
+    if (!current && !settling) {
+      return false;
     }
-    const configured = [...this.host.owners()].filter((owner) => owner.provenance === "configured");
-    setPreparedModelRuntimeStartupStatus({
-      degraded: this.host.replacement.degraded === true,
-      pendingAgents: configured.flatMap((owner) =>
-        owner.needsRefresh || !owner.snapshot || owner.pending
-          ? [owner.input.agentId ?? owner.input.agentDir]
-          : [],
-      ),
-      stage: this.#stage,
-    });
-    if (publish && this.host.replacement.degraded) {
-      this.host.publish(
-        configured.filter((owner) => owner.snapshot && !owner.needsRefresh && !owner.pending),
-      );
+    const ready = PreparedModelRuntimeStartup.record(
+      this.host.owners(),
+      { stage: this.#stage, degraded: this.host.replacement.degraded === true },
+      settling,
+    );
+    if (current && event !== "stage" && this.host.replacement.degraded) {
+      if (!ready.length && (event === "profile-failed" || settling)) {
+        return false;
+      }
+      this.host.publish(ready);
+      if (event === "rejected") {
+        const retained = ready.filter(
+          (owner) =>
+            this.#published.get(owner)?.aborted === false || uncommittedProfiles?.has(owner),
+        );
+        if (retained.length) {
+          this.host.refreshCatalogs(retained);
+        }
+      }
+      return true;
     }
+    return false;
+  }
+
+  static updateRemaining(owners: Iterable<PreparedModelRuntimeOwner>, settling: boolean) {
+    const status = getPreparedModelRuntimeStartupStatus();
+    if (status && (status.degraded || status.pendingAgents.length > 0)) {
+      return PreparedModelRuntimeStartup.record(owners, status, settling);
+    }
+    return undefined;
+  }
+
+  private static record(
+    owners: Iterable<PreparedModelRuntimeOwner>,
+    status: { stage?: string; degraded: boolean },
+    settling: boolean,
+  ) {
+    const pendingAgents: string[] = [];
+    const ready: PreparedModelRuntimeOwner[] = [];
+    for (const owner of owners) {
+      if (owner.provenance !== "configured") {
+        continue;
+      }
+      if (owner.needsRefresh || !owner.snapshot || owner.pending) {
+        pendingAgents.push(owner.input.agentId ?? owner.input.agentDir);
+      } else {
+        ready.push(owner);
+      }
+    }
+    setPreparedModelRuntimeStartupStatus(
+      settling && pendingAgents.length === 0
+        ? { degraded: false, pendingAgents }
+        : { ...status, pendingAgents },
+    );
+    return ready;
   }
 
   complete(): void {
@@ -59,8 +115,9 @@ export class PreparedModelRuntimeStartup {
     const timer = setTimeout(() => {
       if (this.host.isCurrent()) {
         this.host.replacement.degraded = true;
-        this.host.onDegraded(() => this.update(true));
-        this.update(true);
+        this.host.replacement.restoreReadyProfiles = () => this.update("profile-failed");
+        this.host.onDegraded(() => this.update("publish"));
+        this.update("publish");
         const pending = [...this.host.owners()].filter(
           (owner) => owner.needsRefresh || !owner.snapshot,
         );
@@ -78,6 +135,9 @@ export class PreparedModelRuntimeStartup {
         this.host.warn(`background model runtime publication failed: ${String(error)}`);
       }
     });
-    return Promise.race([publication, this.release]).finally(() => clearTimeout(timer));
+    const completion = this.host.background
+      ? publication
+      : Promise.race([publication, this.release]);
+    return completion.finally(() => clearTimeout(timer));
   }
 }

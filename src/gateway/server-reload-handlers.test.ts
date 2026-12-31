@@ -368,6 +368,7 @@ const hoisted = vi.hoisted(() => ({
   loadModelCatalog: vi.fn(async (_params: { config: OpenClawConfig }) => []),
   resetModelCatalogCache: vi.fn(() => {}),
   advancePreparedModelRuntimeConfig: vi.fn((_cfg: OpenClawConfig) => {}),
+  recheckPreparedModelRuntimeBuild: vi.fn(),
   markPreparedModelRuntimeSnapshotsStale: vi.fn(
     (
       _reason?: string,
@@ -439,8 +440,10 @@ vi.mock("../agents/model-catalog.js", () => ({
   },
 }));
 
+// mock-isolation: Importing the runtime registers process-wide auth mutation listeners.
 vi.mock("../agents/prepared-model-runtime.js", () => ({
   advancePreparedModelRuntimeConfig: hoisted.advancePreparedModelRuntimeConfig,
+  recheckPreparedModelRuntimeBuild: hoisted.recheckPreparedModelRuntimeBuild,
   beginPreparedModelRuntimePluginDrain: () => ({ pendingPublication: false, release: () => {} }),
   markPreparedModelRuntimeSnapshotsStale: (
     reason?: string,
@@ -2951,6 +2954,7 @@ describe("gateway Gmail hot reload handlers", () => {
       watcher.emit("change", "/tmp/openclaw.json");
       await initialPromoted.promise;
       expect(activateRuntimeSecrets.prepareSnapshot).not.toHaveBeenCalled();
+      hoisted.recheckPreparedModelRuntimeBuild.mockClear();
 
       const unrelatedSourceConfig = {
         ...initialSourceConfig,
@@ -2967,6 +2971,8 @@ describe("gateway Gmail hot reload handlers", () => {
         ),
       );
       await unrelatedWrite;
+      expect(hoisted.recheckPreparedModelRuntimeBuild).toHaveBeenCalledOnce();
+      hoisted.recheckPreparedModelRuntimeBuild.mockClear();
 
       expect(activateRuntimeSecrets.prepareSnapshot).not.toHaveBeenCalled();
       expect(getActiveSecretsRuntimeSnapshot()?.sourceConfig).toEqual(unrelatedSourceConfig);
@@ -2984,6 +2990,7 @@ describe("gateway Gmail hot reload handlers", () => {
         ),
       );
       await nextSourceWrite;
+      expect(hoisted.recheckPreparedModelRuntimeBuild).toHaveBeenCalledOnce();
 
       expect(activateRuntimeSecrets.prepareSnapshot.mock.calls[0]?.[0]).toMatchObject({
         includeAuthStoreRefs: true,

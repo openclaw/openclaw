@@ -15,11 +15,13 @@ import {
   normalizeOptionalDir,
   normalizePreparedModelRuntimeInput,
   ownerKey,
+  recordPreparedModelRuntimeFailure,
   prepareModelRuntimeOwner,
   resolveConfiguredOwner,
 } from "./prepared-model-runtime.owner.js";
 import type {
   PreparedModelRuntimeOwner,
+  PreparedModelRuntimeReplacement,
   PreparedModelRuntimeReplacementGateId,
   PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.types.js";
@@ -32,8 +34,9 @@ export type PreparedModelRuntimeAuthMutation = {
   oauthRenewal?: OAuthRenewal;
 };
 
-type PreparedModelRuntimeAuthTransaction = {
+export type PreparedModelRuntimeAuthTransaction = {
   adoptedBy?: PreparedModelRuntimeReplacementGateId;
+  readyWhileAdopted?: Set<PreparedModelRuntimeOwner>;
   publishedOwners: Set<PreparedModelRuntimeOwner>;
   ownerGates: Map<
     PreparedModelRuntimeOwner,
@@ -69,6 +72,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   readonly #events: (readonly PreparedModelRuntimeOwner[])[] = [];
   #transaction: PreparedModelRuntimeAuthTransaction | undefined;
   #drainTail: Promise<void> = Promise.resolve();
+  #workAvailable?: Deferred;
 
   get hasPendingPublication(): boolean {
     return this.#transaction !== undefined;
@@ -79,7 +83,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     profileSetChanged = false,
   ): PreparedModelRuntimeAuthTransaction {
     this.#events.push([...invalidatedOwners]);
-    const transaction =
+    const transaction: PreparedModelRuntimeAuthTransaction =
       this.#transaction ??
       (this.#transaction = {
         publishedOwners: new Set(),
@@ -89,6 +93,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       });
     transaction.profileSetChanged ||= profileSetChanged;
     for (const owner of invalidatedOwners) {
+      transaction.readyWhileAdopted?.delete(owner);
       let gate = transaction.ownerGates.get(owner);
       if (!gate) {
         gate = createDeferredCore<PreparedModelRuntimeSnapshot>();
@@ -97,6 +102,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       }
       owner.pending = gate.promise;
     }
+    this.#workAvailable?.resolve();
     return transaction;
   }
 
@@ -128,31 +134,46 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   }
 
   prepareAdoptedCommit(
-    gateId: PreparedModelRuntimeReplacementGateId,
+    replacement: PreparedModelRuntimeReplacement,
   ): PreparedModelRuntimeAuthTransaction | undefined {
     const transaction = this.#transaction;
-    if (transaction?.adoptedBy !== gateId) {
+    if (
+      !transaction ||
+      (transaction.adoptedBy
+        ? transaction.adoptedBy !== replacement.gateId
+        : !replacement.degraded || transaction.ownerGates.size > 0)
+    ) {
       return undefined;
     }
     this.clearOwnerGates(transaction);
     return transaction;
   }
 
-  releaseAdopted(gateId: PreparedModelRuntimeReplacementGateId): void {
+  releaseAdopted(
+    gateId: PreparedModelRuntimeReplacementGateId,
+  ): PreparedModelRuntimeAuthTransaction | undefined {
     if (this.#transaction?.adoptedBy === gateId) {
       this.#transaction.adoptedBy = undefined;
+      this.#workAvailable?.resolve();
+      return this.#transaction;
     }
+    return undefined;
   }
 
-  resolve(
+  finishPublication(
     transaction: PreparedModelRuntimeAuthTransaction,
     owners: Map<string, PreparedModelRuntimeOwner>,
-  ): boolean {
+  ): ReadonlySet<PreparedModelRuntimeOwner> | undefined {
     if (this.#transaction !== transaction) {
-      return false;
+      return undefined;
     }
     if (!transaction.adoptedBy && transaction.ownerGates.size > 0) {
-      return false;
+      const { publishedOwners } = transaction;
+      if (!publishedOwners.size) {
+        return undefined;
+      }
+      transaction.publishedOwners = new Set();
+      return publishedOwners;
     }
     this.#transaction = undefined;
     this.clearOwnerGates(transaction);
@@ -170,16 +191,19 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         );
       }
     }
-    return true;
+    return transaction.publishedOwners;
   }
 
-  settleComponent(
+  private settleComponent(
     transaction: PreparedModelRuntimeAuthTransaction,
     componentOwners: readonly PreparedModelRuntimeOwner[],
-    owners: Map<string, PreparedModelRuntimeOwner>,
-    publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void,
+    {
+      owners,
+      publishOwners,
+      onComponentPublished,
+    }: Parameters<PreparedModelRuntimeAuthPublicationOwner["drain"]>[0],
   ): void {
-    if (this.#transaction !== transaction || transaction.adoptedBy) {
+    if (this.#transaction !== transaction) {
       return;
     }
     const queuedOwners = new Set(this.#events.flat());
@@ -187,6 +211,13 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       const gate = transaction.ownerGates.get(owner);
       return gate && !queuedOwners.has(owner) ? [{ owner, gate }] : [];
     });
+    if (transaction.adoptedBy) {
+      const ready = (transaction.readyWhileAdopted ??= new Set());
+      for (const { owner } of unsettled) {
+        ready.add(owner);
+      }
+      return;
+    }
     const completed = unsettled.flatMap(({ owner, gate }) => {
       const published =
         owners.get(ownerKey(owner.input)) ?? resolveConfiguredOwner(owners, owner.input);
@@ -228,10 +259,14 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         "prepared model runtime auth publication owner was superseded",
       ),
     );
+    if (completed.length > 0) {
+      onComponentPublished?.();
+    }
   }
 
   reject(transaction: PreparedModelRuntimeAuthTransaction, error: Error): void {
     if (this.#transaction === transaction) {
+      this.#events.length = 0;
       this.#transaction = undefined;
     }
     this.clearOwnerGates(transaction);
@@ -240,22 +275,72 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     }
   }
 
-  rejectAdopted(gateId: PreparedModelRuntimeReplacementGateId, error: Error): void {
-    if (this.#transaction?.adoptedBy === gateId) {
-      this.reject(this.#transaction, error);
+  private takeComponents(
+    deferredAgentIds?: ReadonlySet<string>,
+    pending = false,
+    busy?: (owner: PreparedModelRuntimeOwner) => boolean,
+  ) {
+    return partitionAuthMutationOwners(this.#events.splice(0)).filter((component) => {
+      const held = component.some(
+        (owner) =>
+          busy?.(owner) || (owner.input.agentId && deferredAgentIds?.has(owner.input.agentId)),
+      );
+      if (held === pending) {
+        return true;
+      }
+      this.#events.push(component);
+      return false;
+    });
+  }
+
+  rejectReplacement(
+    { gateId, deferredAgentIds }: PreparedModelRuntimeReplacement,
+    error: Error,
+  ): ReadonlySet<PreparedModelRuntimeOwner> | undefined {
+    const transaction = this.#transaction;
+    if (!transaction || (transaction.adoptedBy && transaction.adoptedBy !== gateId)) {
+      return undefined;
     }
+    const adopted = transaction.adoptedBy === gateId;
+    if (!deferredAgentIds?.size) {
+      if (adopted) {
+        this.reject(transaction, error);
+      }
+      return undefined;
+    }
+    const failed = adopted
+      ? [...transaction.ownerGates.keys()]
+      : this.takeComponents(deferredAgentIds, true).flat();
+    if (adopted) {
+      this.#events.length = 0;
+    }
+    this.rejectComponentOwners(
+      transaction,
+      failed,
+      error,
+      ({ input }) => !input.agentId || !deferredAgentIds.has(input.agentId),
+    );
+    if (!transaction.ownerGates.size) {
+      this.#transaction = undefined;
+      return transaction.publishedOwners;
+    }
+    return undefined;
   }
 
   async drain(params: {
+    holdUntilCommit?: ReadonlySet<string>;
+    deferredAgentIds?: () => ReadonlySet<string> | undefined;
     owners: Map<string, PreparedModelRuntimeOwner>;
     publish: (
       owners: PreparedModelRuntimeOwner[],
       includeCredentialProviders: boolean,
       reusePluginGenerations: boolean,
       isBuildCurrent: (isCurrent: () => boolean) => boolean,
+      heldForAdmission: boolean,
     ) => Promise<void>;
     publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void;
     commit?: () => void;
+    onComponentPublished?: () => void;
     onOwnerFailure?: (error: unknown) => void;
   }): Promise<void> {
     const pending = this.#drainTail.then(() => this.drainNow(params));
@@ -269,127 +354,194 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   private async drainNow(
     params: Parameters<PreparedModelRuntimeAuthPublicationOwner["drain"]>[0],
   ): Promise<void> {
-    while (this.#events.length > 0) {
-      const components = partitionAuthMutationOwners(this.#events.splice(0));
-      for (const componentOwners of components) {
-        const owners = componentOwners.filter(
-          (owner) => params.owners.get(ownerKey(owner.input)) === owner,
-        );
-        const reusedOwners = new Set(
-          owners.filter((owner) => owner.pluginGeneration !== undefined),
-        );
-        const gates = owners.flatMap((owner) => this.#transaction?.ownerGates.get(owner) ?? []);
-        const retries = Math.max(0, ...gates.map((gate) => gate.retries ?? 0));
-        const retrying = retries > 0;
-        for (const gate of gates) {
-          gate.retries = retries;
+    const held = new Set<PreparedModelRuntimeOwner>();
+    const needsAdmission = (owner: PreparedModelRuntimeOwner) =>
+      held.has(owner) ||
+      (owner.input.agentId !== undefined &&
+        params.holdUntilCommit?.has(owner.input.agentId) === true);
+    let admission: Promise<void> | undefined;
+    let settled = false;
+    const wake = () => {
+      settled = true;
+      this.#workAvailable?.resolve();
+    };
+    try {
+      while (admission || this.#events.length) {
+        if (admission && settled) {
+          const ready = admission;
+          admission = undefined;
+          await ready;
+          continue;
         }
-        const hasQueuedUpdate = () =>
-          this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
-        try {
-          if (owners.length > 0) {
-            const publish = async () => {
-              try {
-                await params.publish(
-                  owners,
-                  this.#transaction?.profileSetChanged === true,
-                  !retrying,
-                  (isCurrent) => isCurrent() && !hasQueuedUpdate(),
-                );
-              } catch (error) {
-                const transaction = this.#transaction;
-                if (
-                  !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-                  !transaction ||
-                  transaction.adoptedBy
-                ) {
-                  throw error;
-                }
-                const authGates = new Set(
-                  [...transaction.ownerGates.values()].map((gate) => gate.promise),
-                );
-                const replacements = componentOwners.flatMap((owner) => {
-                  const published =
-                    params.owners.get(ownerKey(owner.input)) ??
-                    resolveConfiguredOwner(params.owners, owner.input);
-                  const gate = transaction.ownerGates.get(owner);
-                  if (!published || !gate) {
-                    return [];
-                  }
-                  if (published.pending && !authGates.has(published.pending)) {
-                    return [published.pending];
-                  }
-                  return published.snapshot && !published.needsRefresh
-                    ? [Promise.resolve(published.snapshot)]
-                    : [];
-                });
-                if (replacements.length !== componentOwners.length) {
-                  throw error;
-                }
-                await Promise.all(replacements);
-              }
-            };
-            await (retrying
-              ? runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-                  runOutsidePluginRuntimeGenerationScope(publish),
-                )
-              : publish());
-          }
-          const transaction = this.#transaction;
-          if (transaction) {
-            this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
-          }
-        } catch (error) {
-          const adopted = this.#transaction?.adoptedBy;
-          if (
-            (adopted
-              ? error instanceof PreparedModelRuntimePublicationSupersededError
-              : error instanceof PreparedModelRuntimeInputSupersededError) &&
-            hasQueuedUpdate()
-          ) {
-            this.#events.push(componentOwners);
-            continue;
-          }
-          if (adopted) {
-            throw error;
-          }
-          const transaction = this.#transaction;
-          const currentOwners = owners.filter(
-            (owner) =>
-              owner.pending !== undefined &&
-              params.owners.get(ownerKey(owner.input)) === owner &&
-              transaction?.ownerGates.get(owner)?.promise === owner.pending,
+        const transaction = this.#transaction;
+        if (transaction?.readyWhileAdopted && !transaction.adoptedBy) {
+          const ready = [...transaction.readyWhileAdopted].filter(
+            (owner) => !needsAdmission(owner),
           );
-          const superseded = error instanceof PreparedModelRuntimePublicationSupersededError;
-          if (
-            transaction &&
-            retries < (superseded ? 2 : 1) &&
-            isPreparedModelRuntimePluginLifecycleFailure(error) &&
-            currentOwners.some((owner) => superseded || reusedOwners.has(owner))
-          ) {
-            for (const owner of currentOwners) {
-              transaction.ownerGates.get(owner)!.retries = retries + 1;
-            }
-            this.#events.push(componentOwners);
+          transaction.readyWhileAdopted = undefined;
+          this.settleComponent(transaction, ready, params);
+        }
+        const components =
+          admission && this.#transaction?.adoptedBy
+            ? []
+            : this.takeComponents(
+                params.deferredAgentIds?.(),
+                false,
+                admission ? needsAdmission : undefined,
+              );
+        if (!components.length) {
+          if (admission) {
+            this.#workAvailable = createDeferredCore();
+            await this.#workAvailable.promise;
             continue;
           }
-          const Failure = superseded ? PreparedModelRuntimePublicationSupersededError : Error;
-          const failure = retrying
-            ? new Failure(
-                `Auth-triggered model runtime refresh failed after ${retries} fresh-generation ${retries === 1 ? "retry" : "retries"}: ${toStringifiedError(error).message}${superseded ? "; retry the request" : ""}`,
-                { cause: error },
-              )
-            : error;
-          if (
-            transaction &&
-            this.rejectComponentOwners(transaction, componentOwners, failure, true) > 0
-          ) {
-            params.onOwnerFailure?.(failure);
+          if (this.#transaction) {
+            this.#transaction.publicationQueued = false;
           }
+          break;
         }
+        for (const [i, component] of components.entries()) {
+          if (component.some(needsAdmission)) {
+            for (const owner of component) {
+              held.add(owner);
+            }
+            this.#events.unshift(...components.slice(i + 1));
+            settled = false;
+            admission = this.publishComponent(params, component, true);
+            void admission.then(wake, wake);
+            break;
+          }
+          await this.publishComponent(params, component, false);
+        }
+      }
+    } finally {
+      this.#workAvailable = undefined;
+      if (admission) {
+        await admission;
       }
     }
     params.commit?.();
+  }
+
+  private async publishComponent(
+    params: Parameters<PreparedModelRuntimeAuthPublicationOwner["drain"]>[0],
+    componentOwners: PreparedModelRuntimeOwner[],
+    heldForAdmission: boolean,
+  ): Promise<void> {
+    const owners = componentOwners.filter(
+      (owner) => params.owners.get(ownerKey(owner.input)) === owner,
+    );
+    const reusedOwners = new Set(owners.filter((owner) => owner.pluginGeneration !== undefined));
+    const gates = owners.flatMap((owner) => this.#transaction?.ownerGates.get(owner) ?? []);
+    const retries = Math.max(0, ...gates.map((gate) => gate.retries ?? 0));
+    const retrying = retries > 0;
+    for (const gate of gates) {
+      gate.retries = retries;
+    }
+    const hasQueuedUpdate = () =>
+      this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
+    try {
+      if (owners.length > 0) {
+        const publish = async () => {
+          try {
+            await params.publish(
+              owners,
+              this.#transaction?.profileSetChanged === true,
+              !retrying,
+              (isCurrent) => isCurrent() && !hasQueuedUpdate(),
+              heldForAdmission,
+            );
+          } catch (error) {
+            const transaction = this.#transaction;
+            if (
+              !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
+              !transaction ||
+              transaction.adoptedBy
+            ) {
+              throw error;
+            }
+            const authGates = new Set(
+              [...transaction.ownerGates.values()].map((gate) => gate.promise),
+            );
+            const replacements = componentOwners.flatMap((owner) => {
+              const published =
+                params.owners.get(ownerKey(owner.input)) ??
+                resolveConfiguredOwner(params.owners, owner.input);
+              const gate = transaction.ownerGates.get(owner);
+              if (!published || !gate) {
+                return [];
+              }
+              if (published.pending && !authGates.has(published.pending)) {
+                return [published.pending];
+              }
+              return published.snapshot && !published.needsRefresh
+                ? [Promise.resolve(published.snapshot)]
+                : [];
+            });
+            if (replacements.length !== componentOwners.length) {
+              throw error;
+            }
+            await Promise.all(replacements);
+          }
+        };
+        await (retrying
+          ? runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+              runOutsidePluginRuntimeGenerationScope(publish),
+            )
+          : publish());
+      }
+      const transaction = this.#transaction;
+      if (transaction && !heldForAdmission) {
+        this.settleComponent(transaction, componentOwners, params);
+      }
+    } catch (error) {
+      const adopted = this.#transaction?.adoptedBy;
+      if (
+        (adopted
+          ? error instanceof PreparedModelRuntimePublicationSupersededError
+          : error instanceof PreparedModelRuntimeInputSupersededError) &&
+        hasQueuedUpdate()
+      ) {
+        this.#events.push(componentOwners);
+        return;
+      }
+      if (adopted) {
+        throw error;
+      }
+      const transaction = this.#transaction;
+      const currentOwners = owners.filter(
+        (owner) =>
+          owner.pending !== undefined &&
+          params.owners.get(ownerKey(owner.input)) === owner &&
+          transaction?.ownerGates.get(owner)?.promise === owner.pending,
+      );
+      const superseded = error instanceof PreparedModelRuntimePublicationSupersededError;
+      if (
+        transaction &&
+        retries < (superseded ? 2 : 1) &&
+        isPreparedModelRuntimePluginLifecycleFailure(error) &&
+        currentOwners.some((owner) => superseded || reusedOwners.has(owner))
+      ) {
+        for (const owner of currentOwners) {
+          transaction.ownerGates.get(owner)!.retries = retries + 1;
+        }
+        this.#events.push(componentOwners);
+        return;
+      }
+      const Failure = superseded ? PreparedModelRuntimePublicationSupersededError : Error;
+      const failure = retrying
+        ? new Failure(
+            `Auth-triggered model runtime refresh failed after ${retries} fresh-generation ${retries === 1 ? "retry" : "retries"}: ${toStringifiedError(error).message}${superseded ? "; retry the request" : ""}`,
+            { cause: error },
+          )
+        : error;
+      if (
+        transaction &&
+        this.rejectComponentOwners(transaction, componentOwners, failure, () => true) > 0
+      ) {
+        params.onOwnerFailure?.(failure);
+      }
+    }
   }
 
   reset(error: Error): void {
@@ -411,7 +563,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     transaction: PreparedModelRuntimeAuthTransaction,
     componentOwners: readonly PreparedModelRuntimeOwner[],
     error: unknown,
-    recordRefreshError = false,
+    canRecover?: (owner: PreparedModelRuntimeOwner) => boolean,
   ): number {
     const queuedOwners = new Set(this.#events.flat());
     let rejected = 0;
@@ -423,19 +575,15 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       if (!gate) {
         continue;
       }
-      if (owner.pending === gate.promise) {
+      if (
+        owner.pending === gate.promise ||
+        (transaction.adoptedBy &&
+          !owner.pending &&
+          owner.refreshError === capturePreparedModelRuntimeRefreshError(error))
+      ) {
         owner.pending = undefined;
-        if (recordRefreshError) {
-          owner.refreshError = capturePreparedModelRuntimeRefreshError(error);
-          owner.needsRefresh = true;
-          if (owner.provenance === "configured") {
-            owner.catalogRecovery ??= {
-              error: owner.refreshError,
-              scheduledAttempted: false,
-              retryAfter: 0,
-            };
-            owner.catalogRecovery.error = owner.refreshError;
-          }
+        if (canRecover?.(owner)) {
+          recordPreparedModelRuntimeFailure(owner, error);
         }
       }
       transaction.ownerGates.delete(owner);

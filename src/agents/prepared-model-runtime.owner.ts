@@ -20,6 +20,7 @@ import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { preparePublishedModelCatalogOwnerIdentity } from "./prepared-model-catalog-owner.js";
 import {
   startSerializedSnapshotBuildBatch,
+  type PreparedModelRuntimeBuildExtension,
   type PreparedModelRuntimeBuildResult,
 } from "./prepared-model-runtime.build.js";
 import { stampPreparedModelRuntimeSnapshotConfig } from "./prepared-model-runtime.capture.js";
@@ -407,6 +408,22 @@ export function hasSameLifecycleInput(
   );
 }
 
+export function recordPreparedModelRuntimeFailure(
+  owner: PreparedModelRuntimeOwner,
+  error: unknown,
+  recover = true,
+): void {
+  owner.needsRefresh = true;
+  owner.refreshError = capturePreparedModelRuntimeRefreshError(error);
+  if (recover && owner.provenance === "configured") {
+    owner.catalogRecovery ??= {
+      error: owner.refreshError,
+      scheduledAttempted: false,
+      retryAfter: 0,
+    };
+    owner.catalogRecovery.error = owner.refreshError;
+  }
+}
 function createPreparedModelRuntimeGenerationGuard(
   owner: PreparedModelRuntimeOwner,
   generation: number,
@@ -476,12 +493,16 @@ function createPreparedModelRuntimePublicationCandidate(
   };
 }
 
+export type PreparedModelRuntimeBuildDeadline = Readonly<{
+  buildTimeoutMs: number | undefined;
+  extension?: PreparedModelRuntimeBuildExtension;
+}>;
+
 export async function publishPreparedModelRuntimeOwnerBatch(
-  params: {
+  params: PreparedModelRuntimeBuildDeadline & {
     ownersToPublish: readonly PreparedModelRuntimeOwner[];
     owners: Map<string, PreparedModelRuntimeOwner>;
     agentBuildCompletions: Map<string, Promise<void>>;
-    buildTimeoutMs: number | undefined;
     includeCredentialProviders?: boolean;
     providerDiscoveryTimeoutMs?: number;
     isPublicationCurrent?: () => boolean;
@@ -494,7 +515,12 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       owner: PreparedModelRuntimeOwner,
     ) => PreparedModelRuntimePluginGeneration | undefined;
     pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
-    progress?: { onStage: (stage: string) => void; onPublished: () => void };
+    progress?: {
+      onStage: (stage: string) => void;
+      onPublished: (owner: PreparedModelRuntimeOwner) => void;
+      retainReadyOnFailure: () => boolean;
+      admission?: { agentIds: ReadonlySet<string>; staged: Array<() => void> };
+    };
     acquisitionSignal?: AbortSignal;
   },
   settleSingleOwner?: {
@@ -502,6 +528,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     failed: (error: Error, isCurrent: () => boolean) => void;
   },
 ): Promise<void> {
+  const { progress } = params;
   const catalogGeneration = captureRemoteModelCatalogStartupSnapshot();
   const candidates = params.ownersToPublish.map((owner) => {
     const input = owner.input;
@@ -544,10 +571,22 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       );
     }
     publishPreparedPluginGeneration(candidate.owner, result.pluginGeneration);
-    const snapshot = publishPreparedModelRuntimeOwnerSnapshot(candidate.owner, result.snapshot);
-    results.set(candidate.owner, { ...result, snapshot });
     candidate.owner.pluginGeneration = result.pluginGeneration;
-    candidate.owner.needsRefresh = false;
+    const publish = () => {
+      if (!candidate.isCurrent()) {
+        return;
+      }
+      const snapshot = publishPreparedModelRuntimeOwnerSnapshot(candidate.owner, result.snapshot);
+      results.set(candidate.owner, { ...result, snapshot });
+      candidate.owner.needsRefresh = false;
+    };
+    const id = candidate.input.agentId;
+    if (id && progress?.admission?.agentIds.has(id)) {
+      progress.admission.staged.push(publish);
+    } else {
+      publish();
+      progress?.onPublished(candidate.owner);
+    }
   };
   await using _ = {
     [Symbol.asyncDispose]: async () => {
@@ -583,19 +622,22 @@ export async function publishPreparedModelRuntimeOwnerBatch(
         params.onBuildStats,
         params.pluginMetadataSnapshot,
         params.includeCredentialProviders,
-        params.progress
-          ? {
-              onStage: params.progress.onStage,
-              onPrepared: (input, result) => {
-                const candidate = currentGroup.find((entry) => entry.input === input)!;
-                results.set(candidate.owner, result);
-                publishCandidate(candidate);
-                params.progress!.onPublished();
-              },
-            }
-          : undefined,
-        params.acquisitionSignal,
-        params.providerDiscoveryTimeoutMs,
+        {
+          acquisitionSignal: params.acquisitionSignal,
+          providerDiscoveryTimeoutMs: params.providerDiscoveryTimeoutMs,
+          extension: params.extension,
+          progress: progress && {
+            onStage: progress.onStage,
+            onPrepared: (input, result) => {
+              const candidate = currentGroup.find((entry) => entry.input === input)!;
+              results.set(candidate.owner, result);
+              if (input.agentId && progress.admission?.agentIds.has(input.agentId)) {
+                return;
+              }
+              publishCandidate(candidate);
+            },
+          },
+        },
       );
       for (const candidate of currentGroup) {
         if (params.registerEntriesAfterBuildStart === true) {
@@ -638,22 +680,18 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       if (!candidate.isCurrent()) {
         continue;
       }
-      if (params.progress && candidate.owner.snapshot && !candidate.owner.needsRefresh) {
+      if (
+        progress?.retainReadyOnFailure() &&
+        candidate.owner.snapshot &&
+        !candidate.owner.needsRefresh
+      ) {
         continue;
       }
-      candidate.owner.needsRefresh = true;
-      candidate.owner.refreshError = capturePreparedModelRuntimeRefreshError(refreshError);
-      if (
-        candidate.owner.provenance === "configured" &&
-        !(refreshError instanceof PreparedModelRuntimePublicationSupersededError)
-      ) {
-        candidate.owner.catalogRecovery ??= {
-          error: candidate.owner.refreshError,
-          scheduledAttempted: false,
-          retryAfter: 0,
-        };
-        candidate.owner.catalogRecovery.error = candidate.owner.refreshError;
-      }
+      recordPreparedModelRuntimeFailure(
+        candidate.owner,
+        refreshError,
+        !(refreshError instanceof PreparedModelRuntimePublicationSupersededError),
+      );
     }
     settleSingleOwner?.failed(refreshError, candidates[0]!.isCurrent);
     throw refreshError;

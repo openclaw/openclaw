@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
@@ -117,6 +118,11 @@ export type PreparedModelRuntimeBuildCandidate = Readonly<{
   inspectRegistry?: boolean;
 }>;
 
+export type PreparedModelRuntimeBuildExtension = Readonly<{
+  afterMs: number;
+  signal: AbortSignal;
+}>;
+
 export type PreparedModelRuntimeBuildResult = Readonly<{
   snapshot: PreparedModelRuntimeSnapshot;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
@@ -200,8 +206,10 @@ async function buildSnapshotBatch(
     results.set(candidate.input, result);
     onPrepared?.(candidate.requestedInput, result);
   };
-  const assertBuildCurrent = (input: PreparedModelRuntimeInput) =>
+  const assertBuildCurrent = (input: PreparedModelRuntimeInput) => {
     assertPreparedModelRuntimeInputCurrent(input, candidateByInput.get(input)!.isBuildCurrent);
+    signal?.throwIfAborted();
+  };
   const preparedGenerations = new Set<PreparedModelRuntimePluginGeneration>();
   try {
     const generations = groupRecords(candidates, (candidate) => candidate.pluginGeneration);
@@ -534,12 +542,23 @@ export function startSerializedSnapshotBuildBatch(
   onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void,
   pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
   includeCredentialProviders = catalogMode === "live",
-  progress?: {
-    onStage: (stage: string) => void;
-    onPrepared: (input: PreparedModelRuntimeInput, result: PreparedModelRuntimeBuildResult) => void;
-  },
-  acquisitionSignal?: AbortSignal,
-  providerDiscoveryTimeoutMs?: number,
+  {
+    progress,
+    acquisitionSignal,
+    providerDiscoveryTimeoutMs,
+    extension,
+  }: {
+    progress?: {
+      onStage: (stage: string) => void;
+      onPrepared: (
+        input: PreparedModelRuntimeInput,
+        result: PreparedModelRuntimeBuildResult,
+      ) => void;
+    };
+    acquisitionSignal?: AbortSignal;
+    providerDiscoveryTimeoutMs?: number;
+    extension?: PreparedModelRuntimeBuildExtension;
+  } = {},
 ): {
   pending: Promise<PreparedModelRuntimeBuildResult[]>;
   completion: Promise<void>;
@@ -604,7 +623,25 @@ export function startSerializedSnapshotBuildBatch(
   })();
   let abandoned = false;
   const pending = runAbortableTimeout(
-    () => startBuild,
+    async () => {
+      if (!extension) {
+        return startBuild;
+      }
+      const built = await raceWithTimeout(startBuild, extension.afterMs, () => undefined, {
+        ref: false,
+      });
+      return (
+        built ??
+        racePromiseWithAbortSignal(
+          startBuild,
+          extension.signal,
+          () =>
+            new Error(
+              `prepared model runtime publication (${stage}) timed out after a configuration change`,
+            ),
+        )
+      );
+    },
     buildTimeoutMs,
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {
