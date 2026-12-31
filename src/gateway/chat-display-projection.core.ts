@@ -27,7 +27,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatProviderRefusalText,
 } from "../shared/assistant-error-format.js";
-import { labelUnphasedToolCallCommentary } from "../shared/chat-message-content.js";
+import { labelUnphasedInterimCommentary } from "../shared/chat-message-content.js";
 import {
   readRunFailureCause,
   readRunFailureNotice,
@@ -732,7 +732,7 @@ export function projectRecoveredChatMessages(
   );
   const result = {
     messages: projectCurrentUserProfileAvatars(
-      displayMessages.map(labelUnphasedToolCallCommentary),
+      labelUnphasedInterimCommentary(displayMessages),
       options?.resolveCurrentUserProfileDisplay,
     ),
     turnBoundaryPending: filtered.turnBoundaryPending,

@@ -514,3 +514,95 @@ it("keeps work inline when an oversized reply recovers as thinking alone", () =>
 
   expect(items.some((item) => item.kind === "work-group")).toBe(false);
 });
+
+it("keeps trailing work inline when a same-run capped follow-up recovers as thinking alone", () => {
+  const messages = [
+    message("user", "Read the notes.", 1),
+    message("assistant", [{ type: "toolCall", id: "read-first", name: "read", arguments: {} }], 2, {
+      ...provider,
+      runId: "same-run",
+      stopReason: "toolUse",
+    }),
+    tool("read-first", 3, { runId: "same-run" }),
+    message("assistant", [{ type: "text", text: "First answer." }], 4, {
+      ...provider,
+      runId: "same-run",
+      phase: "final_answer",
+      stopReason: "stop",
+    }),
+    message(
+      "assistant",
+      [{ type: "toolCall", id: "read-second", name: "read", arguments: {} }],
+      5,
+      { ...provider, runId: "same-run", stopReason: "toolUse" },
+    ),
+    tool("read-second", 6, { runId: "same-run" }),
+    message("assistant", omitted, 7, {
+      ...provider,
+      runId: "same-run",
+      __openclaw: { id: "thinking-only-reply", truncated: true, reason: "oversized", media },
+    }),
+  ];
+
+  const items = collapse(messages, () => ({
+    role: "assistant",
+    content: [fullThinking],
+    stopReason: "stop",
+  }));
+  const workGroups = items.filter((item) => item.kind === "work-group");
+  expect(workGroups).toHaveLength(1);
+  const folded = JSON.stringify(workGroups[0]);
+  expect(folded).toContain("read-first");
+  expect(folded).not.toContain("read-second");
+
+  const visible = JSON.stringify(items.filter((item) => item.kind !== "work-group"));
+  expect(visible).toContain("First answer.");
+  expect(visible).toContain("read-second");
+  expect(visible).toContain("thinking-only-reply");
+});
+
+it("treats a recovered media-only reply with a text placeholder as a reply boundary", () => {
+  const messages = [
+    message("user", "Render the proof.", 1),
+    message("assistant", [{ type: "text", text: "Failed attempt." }], 2, {
+      ...provider,
+      runId: "media-run",
+      stopReason: "error",
+    }),
+    message("assistant", omitted, 3, {
+      ...provider,
+      runId: "media-run",
+      __openclaw: { id: "media-answer", truncated: true, reason: "oversized" },
+    }),
+    message("assistant", [{ type: "toolCall", id: "read-tail", name: "read", arguments: {} }], 4, {
+      ...provider,
+      runId: "media-run",
+      stopReason: "toolUse",
+    }),
+    tool("read-tail", 5, { runId: "media-run" }),
+  ];
+
+  const items = collapse(messages, (row) =>
+    JSON.stringify(row).includes('"media-answer"')
+      ? {
+          role: "assistant",
+          content: [{ type: "image", source: { type: "base64", data: "image-data" } }],
+          __openclaw: { id: "media-answer", media },
+          stopReason: "stop",
+        }
+      : undefined,
+  );
+  const workGroups = items.filter((item) => item.kind === "work-group");
+  expect(workGroups).toHaveLength(1);
+  const folded = JSON.stringify(workGroups[0]);
+  expect(folded).toContain("read-tail");
+  expect(
+    JSON.stringify(
+      workGroups[0].groups.map((group) => group.messages.map((entry) => entry.message)),
+    ),
+  ).not.toContain("media-answer");
+
+  const visible = JSON.stringify(items.filter((item) => item.kind !== "work-group"));
+  expect(visible).toContain("Failed attempt.");
+  expect(visible).toContain("media-answer");
+});

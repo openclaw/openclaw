@@ -776,6 +776,27 @@ describe("completed-turn rollup", () => {
     }
   });
 
+  it("folds narration labeled as derived commentary by the gateway", () => {
+    const derived = openAIMessage(
+      [
+        {
+          type: "text",
+          text: "Let me check the notes.",
+          textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
+        },
+      ],
+      2,
+      { ...run, stopReason: "toolUse" },
+    );
+    const messages = [ask, derived, tool("first", 3, run), answer];
+    for (const history of [messages, structuredClone(messages)]) {
+      const items = projected(history);
+      expect(items.map((item) => item.kind)).toEqual(["group", "work-group", "group"]);
+      expect(visible(items)).toEqual([ask, answer]);
+      expect(JSON.stringify(work(items))).toContain("Let me check the notes.");
+    }
+  });
+
   it("keeps tool-result images inside completed work without hiding the answer", () => {
     const frame = { type: "image", mimeType: "image/png", artifactId: "frame", omitted: true };
     const result = toolResult("frame", "view_image", [textBlock("Loaded"), frame, frame], 3, run);

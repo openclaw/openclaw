@@ -398,10 +398,9 @@
         {"role": "toolResult", "toolCallId": "call-permission", "toolName": "read", "content": [{"type": "text", "text": "output"}], "isError": true, "details": {"permissionMissing": {"nodeId": "example-mac", "nodeName": "Example Mac", "command": "screen.capture", "capabilities": ["screenRecording"], "state": "denied"}}, "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "r"}},
         {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "r"}}
       ],
-      "worked": [],
-      "inline": ["call-a", "call-permission", "answer-a"],
-      "iosOnly": true,
-      "swift": {"worked": ["call-a"], "inline": ["call-permission", "answer-a"]}
+      "worked": ["call-a"],
+      "inline": ["call-permission", "answer-a"],
+      "iosOnly": true
     },
     {
       "name": "late failed-run tool row before an untagged success",
@@ -589,10 +588,10 @@
         {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer-b", "toolName": "read", "isError": false, "timestamp": 9000, "__openclaw": {"id": "m9", "seq": 9, "runId": "r"}},
         {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 10000, "__openclaw": {"id": "m10", "seq": 10, "runId": "r"}}
       ],
-      "worked": [],
-      "inline": ["call-nested", "call-permission", "call-nested-b", "answer-a"],
+      "worked": ["call-nested", "call-nested-b"],
+      "inline": ["call-permission", "answer-a"],
       "iosOnly": true,
-      "disclosures": 0,
+      "disclosures": 1,
       "swift": {"worked": ["call-nested", "call-nested-b"], "inline": ["call-permission", "answer-a"], "disclosures": 2, "order": ["call-nested", "call-permission", "call-nested-b", "answer-a"]}
     }
   ]

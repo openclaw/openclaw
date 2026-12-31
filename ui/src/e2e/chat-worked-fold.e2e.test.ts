@@ -761,7 +761,6 @@ suite.define(() => {
       const started = now - 12_000;
       let seq = 0;
       const workRun = "work-run";
-      const runId = "requests-run";
       const row = (
         role: string,
         content: unknown,
@@ -817,8 +816,8 @@ suite.define(() => {
               state: "denied",
             },
           },
-          runId,
-          __openclaw: { runId },
+          runId: workRun,
+          __openclaw: { runId: workRun },
         }),
         row("toolResult", [{ type: "text", text: "Sign-in required." }], {
           toolCallId: "fieldnotes",
@@ -830,14 +829,14 @@ suite.define(() => {
               authorizationUrl: "https://accounts.fieldnotes.example/sign-in",
             },
           },
-          runId,
-          __openclaw: { runId },
+          runId: workRun,
+          __openclaw: { runId: workRun },
         }),
         row("assistant", [{ type: "text", text: "Grant access and sign in to continue." }], {
           ...provider,
-          runId,
+          runId: workRun,
           stopReason: "stop",
-          __openclaw: { runId },
+          __openclaw: { runId: workRun },
         }),
       ];
       await installMockGateway(page, {

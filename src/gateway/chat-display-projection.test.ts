@@ -1083,6 +1083,53 @@ it("marks unlabelled narration beside a tool call as commentary work", () => {
   ).toEqual(projected);
 });
 
+it("marks unlabelled tool-use narration before tool activity as commentary work", () => {
+  const narration = assistant([text("Let me check the repo.")], {
+    stopReason: "toolUse",
+    provider: "opencode-go",
+    model: "deepseek-v4.1-flash",
+    api: "openai-completions",
+    timestamp: 2,
+    __openclaw: { id: "narration-1", seq: 2, runId: "run-1" },
+  });
+  const toolCall = assistant([{ type: "toolCall", id: "call-1", name: "read", arguments: {} }], {
+    stopReason: "toolUse",
+    timestamp: 3,
+    __openclaw: { id: "tool-1", seq: 3, runId: "run-1" },
+  });
+  const result = {
+    role: "toolResult",
+    content: "ok",
+    toolCallId: "call-1",
+    toolName: "read",
+    timestamp: 4,
+    __openclaw: { id: "result-1", seq: 4, runId: "run-1" },
+  };
+  const projected = projectStable([
+    user,
+    narration,
+    toolCall,
+    result,
+    assistant([text("Here is the answer.")], { stopReason: "stop", timestamp: 5 }),
+  ]);
+  expect(projected[1]).toMatchObject({
+    content: [
+      {
+        type: "text",
+        text: "Let me check the repo.",
+        textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
+      },
+    ],
+  });
+  expect(projected[4]).toMatchObject({ content: [{ type: "text", text: "Here is the answer." }] });
+  expect(
+    projectChatDisplayMessagesWithState(projected, { includeCommentaryFallbacks: true }).messages,
+  ).toEqual(projected);
+  expect(
+    sanitizeChatHistoryMessages(projected, 2000, { includeCommentaryFallbacks: true }),
+  ).toEqual(projected);
+});
+
 it.each([false, true])(
   "retains completed material without settling pending recovery (earlier page=%s)",
   (assistantErrorPending) => {

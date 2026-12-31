@@ -120,56 +120,128 @@ export function labelUnphasedToolCallCommentary<T>(message: T): T {
   if (!entry || entry.role !== "assistant" || !Array.isArray(entry.content)) {
     return message;
   }
-  if (resolveAssistantMessagePhase(entry)) {
+  if (!hasLabelableInterimText(entry)) {
     return message;
+  }
+  if (!entry.content.some((block) => isToolCallBlockType(asOptionalObjectRecord(block)?.type))) {
+    return message;
+  }
+  return labelAssistantTextCommentary(message, entry);
+}
+
+const TOOL_RESULT_ROLES = new Set(["tool", "toolresult", "tool_result", "function"]);
+
+function hasLabelableInterimText(entry: Record<string, unknown>): boolean {
+  if (resolveAssistantMessagePhase(entry)) {
+    return false;
   }
   const stopReason = typeof entry.stopReason === "string" ? entry.stopReason.toLowerCase() : "";
   if (["aborted", "cancelled", "canceled", "error", "timeout", "timed_out"].includes(stopReason)) {
-    return message;
+    return false;
   }
-  let hasToolCall = false;
+  if (!Array.isArray(entry.content)) {
+    return false;
+  }
   let hasUnphasedText = false;
   for (const block of entry.content) {
     const record = asOptionalObjectRecord(block);
-    if (!record) {
-      continue;
-    }
-    if (isToolCallBlockType(record.type)) {
-      hasToolCall = true;
-      continue;
-    }
-    if (!isAssistantTextContentBlockType(record.type)) {
+    if (!record || !isAssistantTextContentBlockType(record.type)) {
       continue;
     }
     if (parseAssistantTextSignature(record)?.phase) {
-      return message;
+      return false;
     }
     if (typeof record.text === "string" && record.text.trim()) {
       hasUnphasedText = true;
     }
   }
-  if (!hasToolCall || !hasUnphasedText) {
-    return message;
+  return hasUnphasedText;
+}
+
+export function hasDerivedAssistantCommentaryText(message: unknown): boolean {
+  const entry = asOptionalObjectRecord(message);
+  if (!entry || !Array.isArray(entry.content)) {
+    return false;
   }
-  return {
-    ...entry,
-    content: entry.content.map((block) => {
-      const record = asOptionalObjectRecord(block);
-      if (
-        !record ||
-        !isAssistantTextContentBlockType(record.type) ||
-        typeof record.text !== "string" ||
-        !record.text.trim() ||
-        record.textSignature !== undefined
-      ) {
-        return block;
+  return entry.content.some((block) => {
+    const record = asOptionalObjectRecord(block);
+    return Boolean(
+      record &&
+      isAssistantTextContentBlockType(record.type) &&
+      parseAssistantTextSignature(record)?.derived === true,
+    );
+  });
+}
+
+function labelAssistantTextCommentary<T>(message: T, entry: Record<string, unknown>): T {
+  let changed = false;
+  const content = (entry.content as unknown[]).map((block) => {
+    const record = asOptionalObjectRecord(block);
+    if (
+      !record ||
+      !isAssistantTextContentBlockType(record.type) ||
+      typeof record.text !== "string" ||
+      !record.text.trim() ||
+      record.textSignature !== undefined
+    ) {
+      return block;
+    }
+    changed = true;
+    return {
+      ...record,
+      textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
+    };
+  });
+  return changed ? ({ ...entry, content } as T) : message;
+}
+
+/**
+ * Label interim narration across a page of projected messages: text sharing a message with a
+ * tool call, and unlabelled tool-use text messages followed by tool activity in the same turn.
+ */
+export function labelUnphasedInterimCommentary<T>(messages: readonly T[]): T[] {
+  const entries = messages.map((message) => asOptionalObjectRecord(message));
+  return messages.map((message, index) => {
+    const entry = entries[index];
+    if (!entry || entry.role !== "assistant" || !Array.isArray(entry.content)) {
+      return message;
+    }
+    const hasToolCall = entry.content.some((block) =>
+      isToolCallBlockType(asOptionalObjectRecord(block)?.type),
+    );
+    if (hasToolCall) {
+      return labelUnphasedToolCallCommentary(message);
+    }
+    const stopReason = typeof entry.stopReason === "string" ? entry.stopReason.toLowerCase() : "";
+    if (stopReason !== "tooluse" || !hasLabelableInterimText(entry)) {
+      return message;
+    }
+    let followedByToolActivity = false;
+    for (let next = index + 1; next < entries.length; next += 1) {
+      const later = entries[next];
+      if (!later) {
+        continue;
       }
-      return {
-        ...record,
-        textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
-      };
-    }),
-  } as T;
+      const role = typeof later.role === "string" ? later.role.toLowerCase() : "";
+      if (role === "user") {
+        break;
+      }
+      if (
+        (Array.isArray(later.content) &&
+          later.content.some((block) =>
+            isToolCallBlockType(asOptionalObjectRecord(block)?.type),
+          )) ||
+        TOOL_RESULT_ROLES.has(role)
+      ) {
+        followedByToolActivity = true;
+        break;
+      }
+      if (resolveAssistantMessagePhase(later) === "final_answer") {
+        break;
+      }
+    }
+    return followedByToolActivity ? labelAssistantTextCommentary(message, entry) : message;
+  });
 }
 
 export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {

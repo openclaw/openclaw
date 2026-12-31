@@ -342,8 +342,11 @@ extension ChatTranscriptRow {
     }
 
     private static func failedAttemptCursors(in turn: [Self]) -> Set<Int> {
+        // A capped placeholder is an unresolved attempt boundary: keep its tools beside it
+        // until a recovered outcome can decide (web outcomeOf maps it to a failure).
         func boundaryFailed(_ message: OpenClawChatMessage) -> Bool? {
-            message.endsRunInFailure ? true : (message.isFinalReply ? false : nil)
+            if message.endsRunInFailure || message.isOversizedPlaceholder { return true }
+            return message.isFinalReply ? false : nil
         }
         var failed = Set<Int>()
         var unresolved = Set<Int>()

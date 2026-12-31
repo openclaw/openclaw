@@ -336,7 +336,7 @@ it.each([
 });
 
 it.each([
-  { name: "beside another tool call", meta: run("capture"), note: false, rows: 0 },
+  { name: "beside another tool call", meta: run("capture"), note: false, rows: 1 },
   { name: "after a progress note", meta: run("capture"), note: true, rows: 1 },
   { name: "in history without run ids", meta: {}, note: true, rows: 1 },
 ])("keeps a permission request visible $name", async ({ name, meta, note, rows }) => {

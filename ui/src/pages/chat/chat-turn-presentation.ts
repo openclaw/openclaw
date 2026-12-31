@@ -6,12 +6,12 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
-import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
@@ -177,23 +177,54 @@ function groupHasVisibleReplyContent(group: MessageGroup, includeText: boolean):
   return group.visibleContent === "non-text" || (includeText && group.visibleContent === "text");
 }
 
+type ReplyClassification = {
+  outcome: unknown;
+  visibleContent: MessageGroup["visibleContent"];
+};
+
+function classifyReplyMessage(
+  message: unknown,
+  groupVisibleContent: MessageGroup["visibleContent"],
+  outcomeOf: (message: unknown) => unknown,
+): ReplyClassification {
+  const outcome = outcomeOf(message);
+  return {
+    outcome,
+    visibleContent: assistantOutcomeIsCapped(message)
+      ? resolveMessageVisibleContent(outcome, normalizeMessage(outcome))
+      : groupVisibleContent,
+  };
+}
+
+function groupIsCappedWithoutVisibleAnswer(
+  item: MessageGroup,
+  outcomeOf: (message: unknown) => unknown,
+): boolean {
+  return (
+    item.messages.length > 0 &&
+    item.messages.every(
+      ({ message }) =>
+        assistantOutcomeIsCapped(message) &&
+        classifyReplyMessage(message, item.visibleContent, outcomeOf).visibleContent === "none",
+    )
+  );
+}
+
 function isFinalReplyGroup(
   item: TurnRenderItem,
   outcomeOf: (message: unknown) => unknown,
 ): item is MessageGroup {
+  if (
+    item.kind !== "group" ||
+    item.isStreaming ||
+    !assistantGroupCanOwnActiveRunStatus(item) ||
+    groupIsCappedWithoutVisibleAnswer(item, outcomeOf)
+  ) {
+    return false;
+  }
+  const first = classifyReplyMessage(item.messages[0]?.message, item.visibleContent, outcomeOf);
   return (
-    item.kind === "group" &&
-    !item.isStreaming &&
-    assistantGroupCanOwnActiveRunStatus(item) &&
-    !item.messages.every(({ message }) => {
-      if (!assistantOutcomeIsCapped(message)) {
-        return false;
-      }
-      const outcome = outcomeOf(message);
-      return resolveMessageVisibleContent(outcome, normalizeMessage(outcome)) === "none";
-    }) &&
-    assistantMessageKind(outcomeOf(item.messages[0]?.message), item.visibleContent) !==
-      "commentary" &&
+    assistantMessageKind(first.outcome, first.visibleContent) !== "commentary" &&
     !groupEndsRunInFailure(item, outcomeOf)
   );
 }
@@ -204,13 +235,17 @@ function isReplyBoundaryGroup(
 ): boolean {
   return (
     assistantGroupCanOwnActiveRunStatus(item) &&
-    item.messages.some(
-      ({ message }) =>
-        Boolean(
-          extractTextCached(outcomeOf(message))?.trim() || item.visibleContent === "non-text",
-        ) &&
-        assistantMessageKind(outcomeOf(message), item.visibleContent) !== "commentary",
-    )
+    item.messages.some(({ message }) => {
+      const { outcome, visibleContent } = classifyReplyMessage(
+        message,
+        item.visibleContent,
+        outcomeOf,
+      );
+      return (
+        Boolean(extractTextCached(outcome)?.trim() || visibleContent === "non-text") &&
+        assistantMessageKind(outcome, visibleContent) !== "commentary"
+      );
+    })
   );
 }
 
@@ -220,7 +255,7 @@ function failedAttemptGroups(
 ): ReadonlySet<MessageGroup> {
   const groups = turn.filter((item): item is MessageGroup => item.kind === "group");
   const boundaryFailed = (group: MessageGroup) =>
-    groupEndsRunInFailure(group, outcomeOf)
+    groupEndsRunInFailure(group, outcomeOf) || groupIsCappedWithoutVisibleAnswer(group, outcomeOf)
       ? true
       : isReplyBoundaryGroup(group, outcomeOf)
         ? false

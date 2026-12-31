@@ -16,6 +16,7 @@ import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
+  hasDerivedAssistantCommentaryText,
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
@@ -711,6 +712,9 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     return false;
   }
   if (isProjectedForwardedMessage(entry)) {
+    return false;
+  }
+  if (hasDerivedAssistantCommentaryText(entry)) {
     return false;
   }
   return resolveAssistantMessagePhase(message) === "commentary"

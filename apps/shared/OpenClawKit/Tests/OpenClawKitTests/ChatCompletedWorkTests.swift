@@ -648,6 +648,48 @@ struct ChatCompletedWorkTests {
         #expect(!capped.contains(false))
     }
 
+    @Test func `oversized stopped partial keeps its same-run read beside it`() throws {
+        func read(_ id: String, at time: Double) throws -> [OpenClawChatMessage] {
+            [
+                try Self.decode(
+                    #"{"role":"assistant","timestamp":\#(time),"stopReason":"toolUse","__openclaw":{"runId":"r"},"#
+                        + #""content":[{"type":"toolCall","id":"\#(id)","name":"read","arguments":{"path":"notes.md"}}]}"#),
+                try Self.decode(
+                    #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"read","timestamp":\#(time + 0.5),"#
+                        + #""__openclaw":{"runId":"r"},"content":"notes"}"#),
+            ]
+        }
+        let user = Self.message("user", "Read the notes.", at: 0, run: "r")
+        let answer = Self.message("assistant", "First answer.", at: 3, run: "r", phase: "final_answer")
+        let placeholder = try Self.decode(
+            #"{"role":"assistant","timestamp":6,"__openclaw":{"runId":"r","truncated":true,"reason":"oversized"},"#
+                + #""content":[{"type":"text","text":"[chat.history omitted: message too large]"}]}"#)
+        let source = [user] + (try read("first", at: 1)) + [answer] + (try read("second", at: 4)) + [placeholder]
+        let rows = ChatTranscriptRow.collapseCompletedWork(
+            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: source).withFixtureAuthor()),
+            runWorking: false)
+
+        let works = Self.work(in: rows)
+        #expect(works.count == 1)
+        let folded = try Self.json(works.flatMap(\.messages))
+        #expect(folded.contains("\"first\""))
+        #expect(!folded.contains("\"second\""))
+        let visible = try Self.json(rows.compactMap { row -> OpenClawChatMessage? in
+            if case let .message(message) = row { return message }
+            return nil
+        })
+        #expect(visible.contains("\"second\""))
+        #expect(visible.contains("First answer."))
+        #expect(visible.contains("chat.history omitted"))
+        let readRange = try #require(visible.range(of: "\"second\""))
+        let placeholderRange = try #require(visible.range(of: "chat.history omitted"))
+        #expect(readRange.lowerBound < placeholderRange.lowerBound)
+    }
+
+    private static func json(_ messages: [OpenClawChatMessage]) throws -> String {
+        String(decoding: try JSONEncoder().encode(messages), as: UTF8.self)
+    }
+
     private static func decode(_ json: String) throws -> OpenClawChatMessage {
         try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
     }
