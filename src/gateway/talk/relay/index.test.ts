@@ -3222,6 +3222,50 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    "Отмени задачу",
+    "Останови задачу",
+    "Прекрати выполнение",
+    "Отменить задачу",
+    "Прекрати задачу",
+  ])("cancels an active relay run from explicit Russian delegation %s", async (text) => {
+    const abortEmbeddedRun = vi.fn();
+    const captured = captureControlProvider(true, true);
+    const { abortController } = await createAbortableRelayRunFixture(captured.provider, {
+      backend: embeddedBackend(abortEmbeddedRun),
+    });
+    const respond = vi.fn();
+
+    expect(captured.request?.handleDelegationInput?.(text, respond)).toBe("control");
+    await vi.waitFor(() => expect(abortEmbeddedRun).toHaveBeenCalledTimes(1));
+    expect(abortController.signal.aborted).toBe(true);
+    expect(respond).toHaveBeenCalledWith(
+      expect.stringContaining("Cancelled the active OpenClaw run."),
+    );
+  });
+
+  it.each([
+    "Стоп",
+    "Помолчи",
+    "Не говори",
+    "Дай сказать",
+    "Не отменяй задачу",
+    "Не останавливай задачу",
+  ])("does not auto-cancel an active relay run for Russian speech %s", async (text) => {
+    const abortEmbeddedRun = vi.fn();
+    const captured = captureControlProvider(true, true);
+    const { abortController } = await createAbortableRelayRunFixture(captured.provider, {
+      backend: embeddedBackend(abortEmbeddedRun),
+    });
+    const respond = vi.fn();
+
+    expect(captured.request?.handleDelegationInput?.(text, respond)).toBe("consult");
+    await nextEventLoopTurn();
+    expect(abortEmbeddedRun).not.toHaveBeenCalled();
+    expect(abortController.signal.aborted).toBe(false);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
   it.each(["client-stop", "provider-close", "provider-error", "explicit-abort"] as const)(
     "applies pending voice replacement policy when the relay ends via %s",
     async (ending) => {
