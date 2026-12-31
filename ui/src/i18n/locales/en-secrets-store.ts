@@ -5,7 +5,7 @@ const enSecretsStore = {
   secretsStore: {
     name: "Name",
     nameReadOnlyHint:
-      "Names can’t be changed: SecretRefs and agent commands use them. To rename, add the value under the new name and point those references and commands to it before you delete this one.",
+      "Names can’t be changed: SecretRefs and agent commands use them. Add the value under the new name with the same Access mode. For Protected secret, copy Allowed hosts. Point references and commands to the new name. Check that they work before deleting this entry.",
     accessMode: "Access mode",
     value: "Value",
     allowedHosts: en.secretsStore.allowedHosts,
