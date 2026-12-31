@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Where the delegated work sheet is. A child opened from a list goes back to that list. */
@@ -236,6 +237,8 @@ private fun RowScope.SubagentTab(
   }
 }
 
+private const val WRITING_REFRESH_MS = 2_000L
+
 /** The task this child received and what it answered. Its chat stays unselected. */
 @Composable
 private fun SubagentDetail(
@@ -247,12 +250,17 @@ private fun SubagentDetail(
   var failed by remember(child.key) { mutableStateOf(false) }
   LaunchedEffect(child.key, child.state, attempt) {
     failed = false
-    try {
-      messages = readTranscript(child.key)
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (_: Exception) {
-      failed = true
+    while (true) {
+      try {
+        messages = readTranscript(child.key)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        // What was already read stays; only a sheet with nothing to show asks for another try.
+        failed = messages == null
+      }
+      if (failed || child.state.finished) break
+      delay(WRITING_REFRESH_MS)
     }
   }
   Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -872,7 +872,13 @@ internal fun ChatScreen(
       backEnabled = chatUnobscured,
       onOpenAutomation = onOpenAutomation,
     )
-  val subagents = subagentRoster?.takeIf { it.sessionKey == sessionKey }?.children.orEmpty()
+  val subagents =
+    remember(subagentRoster, sessionKey, modelCatalog) {
+      subagentRoster?.takeIf { it.sessionKey == sessionKey }?.children.orEmpty().map { child ->
+        val model = modelCatalog.firstOrNull { it.id == child.model && (child.modelProvider == null || it.provider == child.modelProvider) }
+        if (model == null) child else child.copy(model = model.name)
+      }
+    }
   val needsSubagents = activeSession?.hasActiveSubagentRun == true || messages.any { it.completedSubagents.isNotEmpty() }
   LaunchedEffect(composerOwner, selectionGeneration, needsSubagents, healthOk) { if (needsSubagents && healthOk) viewModel.trackChatSubagents() }
   var subagentRoute by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSubagentRoute?>(null) }

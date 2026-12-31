@@ -5975,14 +5975,16 @@ class ChatController internal constructor(
     refreshSwarmSessions()
   }
 
-  /** Reads what one child was asked and answered, without selecting its chat. */
+  /** Reads what one child was asked and answered so far, without selecting its chat. */
   internal suspend fun readSubagentTranscript(sessionKey: String): List<ChatMessage> {
     val params =
       buildJsonObject {
         put("sessionKey", JsonPrimitive(sessionKey))
         put("limit", JsonPrimitive(SUBAGENT_TRANSCRIPT_LIMIT))
       }
-    return parseHistory(requestGateway("chat.history", params.toString()), sessionKey, previousMessages = emptyList()).messages
+    val history = parseHistory(requestGateway("chat.history", params.toString()), sessionKey, previousMessages = emptyList())
+    val writing = history.inFlightRun?.takeIf { it.text.isNotBlank() } ?: return history.messages
+    return history.messages + ChatMessage(id = "writing:${writing.runId}", role = "assistant", content = listOf(ChatMessageContent(text = writing.text)), timestampMs = null, runId = writing.runId)
   }
 
   /** Stops only this child. The row changes when the Gateway confirms it. */
