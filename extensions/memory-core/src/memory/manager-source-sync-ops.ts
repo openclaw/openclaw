@@ -67,7 +67,7 @@ function createSourceSyncYield(total: number): () => Promise<void> {
 }
 
 export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyncOps {
-  private reportedUnreadableDirectories: UnreadableMemoryDirectories = new Map();
+  protected reportedUnreadableDirectories: UnreadableMemoryDirectories = new Map();
   protected async deleteIndexedFile(
     pathname: string,
     source: MemorySource,

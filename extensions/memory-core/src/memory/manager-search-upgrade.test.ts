@@ -18,6 +18,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { runMemoryIndex } from "../cli-index-search.runtime.js";
 import { runMemoryStatus } from "../cli-status.runtime.js";
+import { searchMemoryForCli } from "../memory-search-operation.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -599,6 +600,9 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       const manager = await fixture.getFreshManager(cfg, "cli");
       try {
         await manager.sync({ reason: "cli" });
+        expect(
+          (await searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" })).warning,
+        ).toContain('memory folder "shared/locked" (EACCES) cannot be read');
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",
           "shared/entry.md",
