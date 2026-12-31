@@ -757,6 +757,69 @@ it.each([
   },
 );
 
+it.each([
+  ["lost answer", "allowed", new Error("request timed out"), null],
+  [
+    "lost answer",
+    "pending",
+    new Error("request timed out"),
+    "Your decision wasn’t saved. Choose again.",
+  ],
+  [
+    "refusal",
+    "pending",
+    new GatewayRequestError({ code: "INVALID_REQUEST", message: "Update this app to decide." }),
+    "Update this app to decide.",
+  ],
+] as const)(
+  "says nothing about a %s until a read finds the approval %s",
+  async (_name, status, failure, reason) => {
+    let readable = true;
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.resolve") {
+        readable = false;
+        throw failure;
+      }
+      if (!readable) {
+        throw new Error("Gateway failure");
+      }
+      return get(
+        request.mock.calls.length > 1 && status === "allowed" ? terminal() : pendingApproval(),
+      );
+    });
+    const { page, source } = await createPage(request);
+    decision(page).click();
+    await waitForSolid(() => expect(busy(page)).toBe("false"));
+    const alerts = () =>
+      [...page.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent?.trim());
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).toContain("Disconnected");
+    readable = true;
+    source.update({ phase: "reconnecting" });
+    source.update({ phase: "connected" });
+    await waitForSolid(() => expect(alerts()).toEqual(reason ? [reason] : []));
+    if (status === "allowed") {
+      expect(text(page, "h1")).toBe("Approved");
+    }
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+  },
+);
+
+it("says nothing about a decision while the connection is lost", async () => {
+  const held = Promise.withResolvers<ApprovalResolveResult>();
+  const { page, source } = await createPage(decisionRequest(held.promise));
+  decision(page).click();
+  await waitForSolid(() => expect(busy(page)).toBe("true"));
+  source.update({ phase: "reconnecting" });
+  held.reject(new Error("gateway closed (1006)"));
+  await settle(page, 3);
+  expect(page.textContent).not.toContain("wasn’t saved");
+  source.update({ phase: "connected" });
+  await waitForSolid(() =>
+    expect(text(page, '[role="alert"]')).toBe("Your decision wasn’t saved. Choose again."),
+  );
+});
+
 it.each(["success", "failure"] as const)(
   "shows a held decision once and settles its %s feedback",
   async (outcome) => {

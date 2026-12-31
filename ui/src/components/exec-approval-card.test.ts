@@ -10,6 +10,7 @@ import {
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
+import { approvalRecord } from "../app/overlays-access.test-support.ts";
 import { i18n } from "../i18n/index.ts";
 import { ApplicationProvider } from "../lib/reactive/context.ts";
 import { projectSessionApprovalReplay } from "../pages/chat/session-approval-projection.ts";
@@ -476,7 +477,15 @@ describe("exec approval card", () => {
         },
         true,
       );
-      const client = { request: vi.fn(async () => ({})) };
+      const client = {
+        request: vi.fn(async (_method: string, params?: unknown) => {
+          const { id, decision } = params as { id: string; decision: string };
+          return {
+            applied: true,
+            ...approvalRecord(id, decision === "deny" ? "denied" : "allowed", decision),
+          };
+        }),
+      };
       const onDecision = vi.fn(async (id: string, decision: ExecApprovalDecision) => {
         expect(id).toBe(request.id);
         await resolveApprovalRequest(client, request, decision);

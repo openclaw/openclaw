@@ -13,6 +13,7 @@ import {
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import {
   approval,
+  approvalRecord as record,
   client,
   createGatewayHarness,
   flushMicrotasks,
@@ -43,8 +44,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const recorded = (id: string, decision = "allow-once") => ({
+  applied: true,
+  ...record(id, decision === "deny" ? "denied" : "allowed", decision),
+});
 const successfulRequest = () =>
-  vi.fn<RequestFn>(async (method) => (method.endsWith(".list") ? [] : { ok: true }));
+  vi.fn<RequestFn>(async (method, params) => {
+    if (method.endsWith(".list")) {
+      return [];
+    }
+    const { id, decision } = params as { id: string; decision: string };
+    return recorded(id, decision);
+  });
 const isDecision = (method: string) => method.endsWith(".resolve");
 const replyRequest = (response: Promise<unknown>) =>
   vi.fn<RequestFn>((method) => (method.endsWith(".list") ? Promise.resolve([]) : response));
@@ -56,9 +67,8 @@ const unconfirmed =
 const notSaved = "Your decision wasn’t saved. Choose again.";
 const notFound = () =>
   Object.assign(new Error("approval not found"), { details: { reason: "APPROVAL_NOT_FOUND" } });
-const record = (id: string, status: string, decision?: string) => ({
-  approval: { id, status, ...(decision ? { decision } : {}) },
-});
+const readsSent = (request: ReturnType<typeof vi.fn<RequestFn>>) =>
+  request.mock.calls.filter(([method]) => method === "approval.get").length;
 const decisionsSent = (request: ReturnType<typeof vi.fn<RequestFn>>) =>
   request.mock.calls.filter(([method]) => isDecision(method)).length;
 function pendingRequests(matches: string | ((method: string) => boolean)) {
@@ -667,7 +677,7 @@ describe("application approval overlays", () => {
       if (boundary === "client" || boundary === "dispose") {
         first.reject(new Error("retired"));
       } else {
-        first.resolve({ ok: true });
+        first.resolve(recorded("stale"));
       }
       await staleDecision;
       if (boundary !== "dispose") {
@@ -678,7 +688,7 @@ describe("application approval overlays", () => {
         expect(overlays.snapshot.approvalErrors).toEqual(new Map());
       }
       if (currentDecision) {
-        second.resolve({ ok: true });
+        second.resolve(recorded("current"));
         await currentDecision;
         expect(overlays.snapshot.approvalBusy).toBe(false);
         expectQueue(overlays, ...(boundary === "grant only" ? ["stale"] : []));
@@ -775,7 +785,34 @@ describe("application approval overlays", () => {
     expect(decisionsSent(request)).toBe(1);
   });
 
-  it("unlocks the buttons within ten seconds when the record never arrives", async () => {
+  it("shows the result of a read that takes three seconds", async () => {
+    vi.useFakeTimers();
+    vi.mocked(showToast).mockClear();
+    const request = vi.fn(
+      (method: string, _params?: unknown, options?: { timeoutMs?: number | null }) =>
+        method === "approval.resolve"
+          ? Promise.reject(new Error("request timed out"))
+          : method === "approval.get"
+            ? new Promise<unknown>((resolve, reject) => {
+                setTimeout(() => resolve(record("slow", "allowed", "allow-once")), 3_000);
+                if (options?.timeoutMs) {
+                  setTimeout(() => reject(new Error("request timed out")), options.timeoutMs);
+                }
+              })
+            : Promise.resolve([]),
+    );
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("slow", Date.now());
+    const decision = overlays.decideApproval("allow-once", "slow");
+    await vi.advanceTimersByTimeAsync(3_500);
+    await decision;
+    expectQueue(overlays);
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Allowed: echo slow",
+    ]);
+  });
+
+  it("accepts a new decision within thirty seconds when the record never arrives", async () => {
     vi.useFakeTimers();
     const request = vi.fn(
       (method: string, _params?: unknown, options?: { timeoutMs?: number | null }) =>
@@ -793,12 +830,135 @@ describe("application approval overlays", () => {
     harness.emitApproval("silent", Date.now());
     void overlays.decideApproval("allow-once", "silent");
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(overlays.snapshot.approvalBusy).toBe(true);
-    await vi.advanceTimersByTimeAsync(5_000);
     expect(overlays.snapshot.approvalBusy).toBe(false);
     expectError(overlays, "silent", unconfirmed);
-    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+    void overlays.decideApproval("allow-once", "silent");
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(decisionsSent(request)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expectError(overlays, "silent", unconfirmed);
+    void overlays.decideApproval("allow-once", "silent");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(decisionsSent(request)).toBe(2);
   });
+
+  it("keeps reading one approval back while a decision on another fails", async () => {
+    vi.mocked(showToast).mockClear();
+    const reads = { first: deferred<unknown>(), second: deferred<unknown>() };
+    const request = vi.fn<RequestFn>(async (method, params) => {
+      if (method === "approval.resolve") {
+        throw new Error("request timed out");
+      }
+      return method === "approval.get"
+        ? reads[(params as { id: "first" | "second" }).id].promise
+        : [];
+    });
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("first", 1_000);
+    harness.emitApproval("second", 2_000);
+    const first = overlays.decideApproval("allow-once", "first");
+    await vi.waitFor(() => expect(readsSent(request)).toBe(1));
+    const second = overlays.decideApproval("deny", "second");
+    await vi.waitFor(() => expect(readsSent(request)).toBe(2));
+    await overlays.decideApproval("deny", "first");
+    expect(decisionsSent(request)).toBe(2);
+    reads.first.resolve(record("first", "allowed", "allow-once"));
+    reads.second.resolve(record("second", "denied", "deny"));
+    await Promise.all([first, second]);
+    expectQueue(overlays);
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Allowed: echo first",
+      "Denied: echo second",
+    ]);
+  });
+
+  it("keeps a read after a reconnect when a decision on another approval fails", async () => {
+    vi.mocked(showToast).mockClear();
+    const answer = deferred<unknown>();
+    const firstRead = deferred<unknown>();
+    const request = vi.fn<RequestFn>(async (method, params) => {
+      const first = (params as { id?: string }).id === "first";
+      if (method === "approval.resolve") {
+        if (first) {
+          return answer.promise;
+        }
+        throw new Error("request timed out");
+      }
+      if (method !== "approval.get") {
+        return [approval("first", 1_000), approval("second", 2_000)];
+      }
+      return first ? firstRead.promise : record("second", "denied", "deny");
+    });
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("first", 1_000);
+    harness.emitApproval("second", 2_000);
+    const first = overlays.decideApproval("allow-once", "first");
+    harness.update({ phase: "reconnecting" });
+    answer.reject(new Error("gateway closed (1006)"));
+    await first;
+    harness.update({ phase: "connected" });
+    await vi.waitFor(() => expect(readsSent(request)).toBe(1));
+    await overlays.decideApproval("deny", "second");
+    firstRead.resolve(record("first", "allowed", "allow-once"));
+    await flushMicrotasks();
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Denied: echo second",
+      "Allowed: echo first",
+    ]);
+    expect(decisionsSent(request)).toBe(2);
+  });
+
+  it("reads two lost decisions back after one reconnect", async () => {
+    vi.mocked(showToast).mockClear();
+    let answering = false;
+    const request = vi.fn<RequestFn>(async (method, params) => {
+      if (method === "approval.resolve") {
+        throw new Error("gateway closed (1006)");
+      }
+      if (method !== "approval.get") {
+        return [];
+      }
+      return answering
+        ? record((params as { id: string }).id, "allowed", "allow-once")
+        : new Promise(() => {});
+    });
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("first", 1_000);
+    harness.emitApproval("second", 2_000);
+    void overlays.decideApproval("allow-once", "first");
+    await vi.waitFor(() => expect(readsSent(request)).toBe(1));
+    void overlays.decideApproval("allow-once", "second");
+    await vi.waitFor(() => expect(readsSent(request)).toBe(2));
+    harness.update({ phase: "reconnecting" });
+    answering = true;
+    harness.update({ phase: "connected" });
+    await vi.waitFor(() => expectQueue(overlays));
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Allowed: echo first",
+      "Allowed: echo second",
+    ]);
+    expect(decisionsSent(request)).toBe(2);
+  });
+
+  it.each([{}, { applied: true }, { applied: true, ...record("other", "allowed", "allow-once") }])(
+    "reads the record after an invalid decision answer: %j",
+    async (answer) => {
+      vi.mocked(showToast).mockClear();
+      const request = vi.fn<RequestFn>(async (method) =>
+        method === "approval.resolve"
+          ? answer
+          : method === "approval.get"
+            ? record("odd", "pending")
+            : [],
+      );
+      const { harness, overlays } = fixture(request);
+      harness.emitApproval("odd", 1_000);
+      await overlays.decideApproval("allow-once", "odd");
+      expectQueue(overlays, "odd");
+      expectError(overlays, "odd", notSaved);
+      expect(decisionsSent(request)).toBe(1);
+    },
+  );
 
   it("reads a lost decision back after the connection returns", async () => {
     vi.mocked(showToast).mockClear();
@@ -817,7 +977,8 @@ describe("application approval overlays", () => {
     answer.reject(new Error("gateway closed (1006)"));
     await decision;
     expectQueue(overlays, "lost");
-    expect(request).not.toHaveBeenCalledWith("approval.get", expect.anything());
+    expect(readsSent(request)).toBe(0);
+    expectError(overlays, "lost", unconfirmed);
 
     harness.update({ phase: "connected" });
 

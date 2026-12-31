@@ -38,7 +38,21 @@ suite.define(() => {
         deferredMethods: ["approval.resolve"],
         methodResponses: {
           "approval.get": {
-            approval: { id: pending.id, status: scenario.status, decision: scenario.decision },
+            approval: {
+              id: pending.id,
+              urlPath: `/approve/${pending.id}`,
+              createdAtMs: pending.createdAtMs,
+              expiresAtMs: pending.expiresAtMs,
+              presentation: {
+                kind: "exec",
+                commandText: request.command,
+                allowedDecisions: ["allow-once", "deny"],
+              },
+              status: scenario.status,
+              ...(scenario.decision
+                ? { decision: scenario.decision, reason: "user", resolvedAtMs: Date.now() }
+                : {}),
+            },
           },
         },
       });
