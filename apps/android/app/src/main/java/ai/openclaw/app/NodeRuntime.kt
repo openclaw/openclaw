@@ -1297,7 +1297,6 @@ class NodeRuntime internal constructor(
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
   private val _skillsAgentId = MutableStateFlow<String?>(null)
 
-  /** The agent whose skill list is loaded. Availability differs per agent; the on/off switch does not. */
   val skillsAgentId: StateFlow<String?> = _skillsAgentId.asStateFlow()
   private val _gatewayHostPlatform = MutableStateFlow<String?>(null)
   val gatewayHostPlatform: StateFlow<String?> = _gatewayHostPlatform.asStateFlow()
@@ -8066,7 +8065,6 @@ class NodeRuntime internal constructor(
   private suspend fun refreshSkillsFromGateway(): List<GatewaySkillSummary>? {
     val agentId = resolveAgentIdFromMainSessionKey(chat.sessionKey.value) ?: chat.sessionOwnerAgentId.value ?: gatewayDefaultAgentId.value
     synchronized(gatewayDataScopeLock) {
-      // Another agent's list must not stay on screen under this agent's name.
       if (_skillsAgentId.value != agentId) skillsSummary.reset()
       _skillsAgentId.value = agentId
     }

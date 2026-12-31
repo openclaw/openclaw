@@ -13,7 +13,6 @@ internal const val CLAWHUB_SKILL_GATEWAY_UNAVAILABLE = "Update the Gateway to se
 internal val CLAWHUB_SKILL_GATEWAY_METHODS = setOf("skills.search", "skills.detail", "skills.install")
 internal const val CLAWHUB_UNSCANNED_TRUST_STATE = "not-scanned-by-clawhub"
 
-/** What the Gateway host still lacks, named exactly as the Gateway reported it. */
 data class GatewaySkillRequirements(
   val programs: List<String> = emptyList(),
   val anyPrograms: List<String> = emptyList(),
@@ -22,7 +21,6 @@ data class GatewaySkillRequirements(
   val platforms: List<String> = emptyList(),
 )
 
-/** The one reason a skill can or cannot run. Policy outranks setup: a blocked skill is not missing a package. */
 internal enum class GatewaySkillAvailability {
   Ready,
   Off,
@@ -118,7 +116,6 @@ internal fun parseGatewayHostPlatform(presence: JsonArray?): String? =
     ?.substringBefore(' ')
     ?.let(::skillPlatformName)
 
-/** Product names for the platform ids skills declare and the Gateway reports. */
 internal fun skillPlatformName(platform: String): String =
   when (platform.lowercase()) {
     "darwin", "macos" -> "macOS"
