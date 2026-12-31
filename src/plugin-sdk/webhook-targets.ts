@@ -16,9 +16,8 @@ export type RegisterWebhookTargetOptions<T extends { path: string }> = {
 
 type RegisterPluginHttpRouteParams = Parameters<typeof registerRoute>[0];
 
-export function registerPluginHttpRoute(params: RegisterPluginHttpRouteParams): () => void {
-  return registerRoute(params);
-}
+export const registerPluginHttpRoute: (params: RegisterPluginHttpRouteParams) => () => void =
+  registerRoute;
 
 export function normalizeWebhookPath(raw: string): string {
   const path = normalizePluginHttpPath(raw.trim()) ?? "/";
