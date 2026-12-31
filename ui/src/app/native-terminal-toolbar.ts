@@ -5,7 +5,7 @@ type ToolbarBridge = {
   onmessage: ((event: { data: unknown }) => void) | null;
 };
 
-export type NativeTerminalHost = { gatewayName?: string };
+export type NativeTerminalHost = { gatewayName?: string; keyboardVisible?: boolean };
 
 export type NativeTerminalToolbar = {
   back(): void;
@@ -26,8 +26,11 @@ function toolbarBridge(): ToolbarBridge | undefined {
 function readHost(data: unknown): NativeTerminalHost {
   try {
     const host: unknown = typeof data === "string" ? JSON.parse(data) : undefined;
-    return isRecord(host) && typeof host.gatewayName === "string"
-      ? { gatewayName: host.gatewayName }
+    return isRecord(host)
+      ? {
+          gatewayName: typeof host.gatewayName === "string" ? host.gatewayName : undefined,
+          keyboardVisible: host.keyboardVisible === true,
+        }
       : {};
   } catch {
     return {};

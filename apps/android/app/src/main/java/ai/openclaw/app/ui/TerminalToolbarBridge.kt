@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -15,6 +16,24 @@ internal class TerminalToolbarBridge(
   val onVisibleChange: (Boolean) -> Unit,
   val onBack: () -> Unit,
 ) {
+  private var page: JavaScriptReplyProxy? = null
+
+  var keyboardVisible = false
+    set(value) {
+      if (field == value) return
+      field = value
+      describeHost()
+    }
+
+  private fun describeHost() {
+    page?.postMessage(
+      buildJsonObject {
+        put("gatewayName", gatewayName())
+        put("keyboardVisible", keyboardVisible)
+      }.toString(),
+    )
+  }
+
   fun install(
     view: WebView,
     origin: String,
@@ -27,11 +46,13 @@ internal class TerminalToolbarBridge(
       }
       when (message.data) {
         "shown" -> {
+          page = reply
           onVisibleChange(true)
-          reply.postMessage(buildJsonObject { put("gatewayName", gatewayName()) }.toString())
+          describeHost()
         }
 
         "hidden" -> {
+          page = null
           onVisibleChange(false)
         }
 
@@ -46,6 +67,7 @@ internal class TerminalToolbarBridge(
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       WebViewCompat.removeWebMessageListener(view, TERMINAL_TOOLBAR_BRIDGE)
     }
+    page = null
     onVisibleChange(false)
   }
 }

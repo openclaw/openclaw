@@ -567,6 +567,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const recovery = new TerminalPanelSessionRecovery({
     storageScope: () =>
       host.inputs.page ? `:page:${JSON.stringify(host.inputs.routeTarget)}` : "",
+    durable: () => host.inputs.toolbar !== undefined,
     ownerDocument: () => host.inputs.ownerDocument,
     tabs: () => state.tabs,
     captureOperation: () => captureTerminalOperation(),
