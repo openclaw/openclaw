@@ -3278,6 +3278,46 @@ describe("initSessionState internal channel routing preservation", () => {
       },
     );
 
+    it.each(["-1001234567890:topic:42", "42"])(
+      "routes a handoff to the explicit topic %s after resetting a bare group",
+      async (threadId) => {
+        await registerTelegram();
+        const key = "agent:main:telegram:group:-1001234567890";
+        const storePath = await makeStorePath("webchat-rollover-");
+        await seedSession(storePath, key, {
+          sessionId: "telegram-group",
+          updatedAt: Date.now(),
+          chatType: "group",
+          groupId: "-1001234567890",
+          route: { channel: "telegram", target: { to: chat }, accountId: "default" },
+        });
+        const result = await initSessionState({
+          ctx: {
+            ...webchatTurn,
+            SessionKey: key,
+            Body: "/reset",
+            OriginatingChannel: "telegram",
+            OriginatingTo: chat,
+            AccountId: "default",
+            MessageThreadId: threadId,
+            ExplicitDeliverRoute: true,
+          },
+          cfg: { session: { store: storePath } },
+        });
+        expect(result.isNewSession).toBe(true);
+        const entry = loadSessionEntry({ storePath, sessionKey: key });
+        expect(
+          resolveEffectiveReplyRoute({
+            ctx: {
+              Provider: "webchat",
+              InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+            },
+            entry,
+          }),
+        ).toMatchObject({ channel: "telegram", to: chat, accountId: "default", threadId: "42" });
+      },
+    );
+
     it("routes a handoff to the new Matrix recipient even when the thread is unchanged", async () => {
       const { resolveInboundConversation } = await loadBundledPluginFacade<{
         resolveInboundConversation: NonNullable<

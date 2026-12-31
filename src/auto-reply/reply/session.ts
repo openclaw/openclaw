@@ -66,6 +66,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   type ChannelRouteRef,
   channelRoutesMatchExact,
+  normalizeChannelRouteRef,
   normalizeChannelRouteTarget,
   stringifyRouteThreadId,
 } from "../../plugin-sdk/channel-route.js";
@@ -161,6 +162,17 @@ const log = createSubsystemLogger("session-init");
 
 export { resolveReplySessionPreprocessingState } from "./session-initialization-admission.js";
 
+function resolveRolloverThread(channel: string, threadId?: string | number) {
+  if (typeof threadId !== "string") {
+    return threadId;
+  }
+  return (
+    getChannelPlugin(channel)?.messaging?.resolveDeliveryTarget?.({
+      conversationId: threadId,
+    })?.threadId ?? threadId
+  );
+}
+
 function matchesStoredDeliveryRoute(
   stored: ChannelRouteRef,
   { cfg, ctx }: Pick<InitSessionStateParams, "cfg" | "ctx">,
@@ -193,11 +205,12 @@ function matchesStoredDeliveryRoute(
     }
   }
   const comparisonRoute = (to: string, threadId?: string | number) => {
-    const thread = stringifyRouteThreadId(threadId);
+    const resolved = resolveRolloverThread(channel, threadId);
+    const thread = stringifyRouteThreadId(resolved);
     const encodedThread = thread
       ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: to })?.threadId
       : undefined;
-    return { to, threadId: thread === encodedThread ? undefined : threadId, transport: true };
+    return { to, threadId: thread === encodedThread ? undefined : resolved, transport: true };
   };
   return (
     deliveryRoutesShareConversation({
@@ -686,6 +699,31 @@ async function initSessionStateAttemptLocked(
         ctx.TransportThreadId ??
         (preservePersistedThread ? deliveryContext?.threadId : undefined),
     };
+    if (
+      storedRoute &&
+      channel &&
+      to &&
+      ctx.ExplicitDeliverRoute &&
+      isInternalMessageChannel(ctx.Provider) &&
+      channel === storedRoute.channel &&
+      to === storedRoute.target?.to &&
+      deliveryContext.accountId === storedRoute.accountId &&
+      deliveryContext.threadId != null
+    ) {
+      const threadId = resolveRolloverThread(channel, deliveryContext.threadId);
+      const plugin = getChannelPlugin(channel);
+      const scopedTo = plugin?.threading?.resolveCurrentChannelId?.({ to, threadId });
+      const encoded =
+        scopedTo && scopedTo !== to
+          ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: scopedTo })
+          : undefined;
+      deliveryRoute = normalizeChannelRouteRef({
+        ...deliveryContext,
+        to: encoded?.threadId === stringifyRouteThreadId(threadId) ? (scopedTo ?? to) : to,
+        threadId,
+        threadSource: "explicit",
+      });
+    }
   }
   const delivery =
     isSystemEvent && !isThread
