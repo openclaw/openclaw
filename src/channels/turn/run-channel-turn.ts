@@ -1,6 +1,6 @@
 import { recordChannelHistoryEntryWithMedia } from "../../auto-reply/reply/history.js";
 import { toHistoryMediaEntries } from "../inbound-event/media.js";
-import { runPreparedChannelTurn } from "./execution.js";
+import { runPreparedChannelTurnCore } from "./execution.js";
 import {
   assembleResolvedChannelTurn,
   dispatchAssembledChannelTurn,
@@ -241,10 +241,14 @@ export async function runChannelTurn<
     }
     const dispatchResult = (
       "runDispatch" in resolved
-        ? await runPreparedChannelTurn({
-            ...resolved,
-            ...dispatchContext,
-          })
+        ? await runPreparedChannelTurnCore(
+            { ...resolved, ...dispatchContext },
+            {
+              suppressObserveOnlyDispatch: true,
+              diagnosticsEnabled:
+                "cfg" in unresolved ? unresolved.cfg.diagnostics?.enabled : undefined,
+            },
+          )
         : isRoutedTurn
           ? await dispatchRoutedChannelTurn({
               ...(unresolved as ChannelTurnPlan<ChannelTurnDeliveryAdapter>),

@@ -79,6 +79,7 @@ import {
   noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
+  resumeChannelTurnTrace,
   shouldPrepareDiagnosticTracePropagation,
 } from "./diagnostic-trace-propagation.js";
 import { recordDiagnosticModelUsageTimeline } from "./diagnostics-timeline.js";
@@ -1292,6 +1293,12 @@ function emitDiagnosticEventWithTrust(
     noteDashboardHarnessTrace(enriched.runId, enriched.trace);
   }
   const { hostPluginId, internal = false, privateData } = options;
+  if (
+    (internal || trusted) &&
+    (enriched.type === "message.processed" || enriched.type === "message.dispatch.started")
+  ) {
+    resumeChannelTurnTrace(enriched.trace);
+  }
   let cronJob: DiagnosticCronJob | undefined;
   if (
     (trusted &&

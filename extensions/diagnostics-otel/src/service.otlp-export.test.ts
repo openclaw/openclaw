@@ -51,6 +51,7 @@ import {
   sendOtelChannelReply,
   deliverTelegramTestVideo,
   deliverTestPayload,
+  dispatchWithoutDiagnostics,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
   startDiagnosticGatewayHttpSpan,
@@ -1236,17 +1237,54 @@ test("distinguishes a failed observer recording from suppressed dispatch", async
   ).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET]);
 });
 
-test("resumes a retryable turn when the exporter reloads during recording", async () => {
-  const { service, ctx } = await startOtelService({ traces: true });
-  await sendOtelChannelReply("discord", "retry", { when: "record", run: () => service.start(ctx) });
-  const turns = sdk.exporter
-    .getFinishedSpans()
-    .filter((span) => span.name === "openclaw.message.processed");
-  expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.status.code])).toEqual([
-    [undefined, SpanStatusCode.UNSET],
-    ["completed", SpanStatusCode.UNSET],
-  ]);
+test("respects a buffered dispatch diagnostics opt-out while the exporter is running", async () => {
+  await startOtelService({ traces: true });
+  await expect(dispatchWithoutDiagnostics()).resolves.toMatchObject({ queuedFinal: false });
+  await waitForDiagnosticEventsDrained();
+  expect(sdk.exporter.getFinishedSpans().map((s) => s.name)).not.toContain(
+    "openclaw.message.processed",
+  );
 });
+
+test("keeps delivery inside a child run connected to the sending turn", async () => {
+  await startOtelService({ traces: true });
+  await sendOtelChannelReply("discord", "early", {
+    when: "before",
+    run: async () => {
+      const run = { ...runBase, trace: createDiagnosticTraceContextFromActiveScope() };
+      emit({ type: "run.started", ...run });
+      await waitForDiagnosticEventsDrained();
+      await runWithDiagnosticTraceContext(run.trace, () => deliverTestPayload("discord"));
+      emit({ type: "run.completed", ...run, ...completed });
+    },
+  });
+  const spans = sdk.exporter.getFinishedSpans();
+  const turn = spans.find((s) => s.name === "openclaw.message.processed");
+  const run = spans.find((s) => s.name === "openclaw.run");
+  expect(turn).toBeDefined();
+  expect(run?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+  const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+  expect(deliveries.map((s) => s.parentSpanContext?.spanId)).toEqual([
+    turn?.spanContext().spanId,
+    run?.spanContext().spanId,
+  ]);
+  expect(new Set(spans.map((s) => s.spanContext().traceId)).size).toBe(1);
+});
+
+test.each(["record", "attempt"] as const)(
+  "resumes a retryable turn when the exporter reloads during %s",
+  async (when) => {
+    const { service, ctx } = await startOtelService({ traces: true });
+    await sendOtelChannelReply("discord", "retry", { when, run: () => service.start(ctx) });
+    const turns = sdk.exporter
+      .getFinishedSpans()
+      .filter((span) => span.name === "openclaw.message.processed");
+    expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.status.code])).toEqual([
+      [undefined, SpanStatusCode.UNSET],
+      ["completed", SpanStatusCode.UNSET],
+    ]);
+  },
+);
 
 test("keeps a deferred delivery under a settled turn across exporter reload", async () => {
   const { service, ctx } = await startOtelService({ traces: true });

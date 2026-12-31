@@ -200,9 +200,15 @@ type DispatchInboundParams = {
   onSettled?: () => void | Promise<void>;
 };
 
-function withInboundTurn<T>(ctx: MsgContext, run: () => Promise<T>): Promise<T> {
+function withInboundTurn<T>(
+  { ctx, cfg }: Pick<DispatchInboundParams, "ctx" | "cfg">,
+  run: () => Promise<T>,
+): Promise<T> {
   const channel = ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider;
-  return !channel || ctx.InternalTurnSource || channel === INTERNAL_MESSAGE_CHANNEL
+  return !channel ||
+    ctx.InternalTurnSource ||
+    channel === INTERNAL_MESSAGE_CHANNEL ||
+    !isDiagnosticsEnabled(cfg)
     ? run()
     : runWithChannelTurnTrace(channel, "inbound", ctx, run);
 }
@@ -210,7 +216,7 @@ function withInboundTurn<T>(ctx: MsgContext, run: () => Promise<T>): Promise<T> 
 export async function dispatchInboundMessage(
   params: DispatchInboundParams,
 ): Promise<DispatchInboundResult> {
-  return withInboundTurn(params.ctx, () => dispatchInboundMessageCore(params));
+  return withInboundTurn(params, () => dispatchInboundMessageCore(params));
 }
 
 async function dispatchInboundMessageCore(
@@ -293,7 +299,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   params: BufferedInboundDispatcherParams,
   ownership: InboundHookOwnership,
 ): Promise<DispatchInboundResult> {
-  return withInboundTurn(params.ctx, () => dispatchBuffered(params, ownership));
+  return withInboundTurn(params, () => dispatchBuffered(params, ownership));
 }
 
 async function dispatchBuffered(

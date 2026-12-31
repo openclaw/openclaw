@@ -252,7 +252,10 @@ export async function sendOtelChannelReply(
     | "unknown"
     | "not-sent"
     | "mixed",
-  restart?: { when: "record" | "before" | "after" | "backoff"; run: () => void | Promise<void> },
+  restart?: {
+    when: "record" | "before" | "after" | "attempt" | "backoff";
+    run: () => void | Promise<void>;
+  },
 ) {
   try {
     if (phase === "direct-group") {
@@ -293,7 +296,10 @@ export async function sendOtelChannelReply(
               async () => {
                 if (++attempts === 1 || phase === "exhausted") {
                   const error = new ReplySessionInitConflictError(routeSessionKey);
-                  return await sendOtelBufferedReply(channel, false, undefined, ctxPayload, error);
+                  return await sendOtelBufferedReply(channel, false, undefined, ctxPayload, {
+                    error,
+                    beforeError: restart?.when === "attempt" ? restart.run : undefined,
+                  });
                 }
                 await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
                 return { ...result, attempts };
@@ -372,6 +378,32 @@ function bufferedContext(channel: string, group: boolean) {
   });
 }
 
+export async function dispatchWithoutDiagnostics() {
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  const { dispatchAssembledChannelTurn } =
+    await import("../../../../src/channels/turn/lifecycle.js");
+  const cfg = { diagnostics: { enabled: false } };
+  const result = { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+  await dispatchAssembledChannelTurn({
+    cfg,
+    channel: "discord",
+    agentId: "main",
+    routeSessionKey: "agent:main:discord:direct:example",
+    storePath: ":memory:",
+    ctxPayload: bufferedContext("discord", false),
+    recordInboundSession: async () => {},
+    dispatchReplyWithBufferedBlockDispatcher: async () => result,
+    delivery: { deliver: async () => {} },
+  });
+  return dispatchInboundMessageWithBufferedDispatcher({
+    cfg,
+    ctx: bufferedContext("discord", false),
+    dispatcherOptions: { deliver: async () => {} },
+    dispatchReplyFromConfig: async () => result,
+  });
+}
+
 export async function sendOtelBufferedReply(
   channel: string,
   group = true,
@@ -380,7 +412,7 @@ export async function sendOtelBufferedReply(
     channel,
     group,
   ),
-  failure?: Error,
+  failure?: { error: Error; beforeError?: () => void | Promise<void> },
 ) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
@@ -402,14 +434,15 @@ export async function sendOtelBufferedReply(
     },
     dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
       if (failure) {
+        await failure.beforeError?.();
         logMessageProcessed({
           channel,
           sessionKey: ctx.SessionKey,
           outcome: "error",
           reason: "conflict",
-          error: failure.message,
+          error: failure.error.message,
         });
-        throw failure;
+        throw failure.error;
       }
       logMessageDispatchStarted({ channel, sessionKey: ctx.SessionKey, source: "replyResolver" });
       dispatcher.sendFinalReply({ text: "Synthetic reply" });
