@@ -1,5 +1,6 @@
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -13,7 +14,7 @@ import {
   runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
+import { withSpanOrigin } from "./diagnostic-trace-origin.js";
 
 type McpRequest = {
   serverName: string;
@@ -114,12 +115,12 @@ const preparedTurn = new AsyncContext<{
   message: object | undefined;
   originalMessage?: object;
   canRetry?: (message: string) => boolean;
-  resume: () => void;
+  resume?: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
 
 export function hasActiveChannelTurnTrace(): boolean {
   const turn = preparedTurn.getStore();
-  return turn !== undefined && turn.trace === getActiveDiagnosticTraceContext();
+  return turn?.resume !== undefined && turn.trace === getActiveDiagnosticTraceContext();
 }
 
 export function runRetryableChannelAttempt<T>(
@@ -127,7 +128,7 @@ export function runRetryableChannelAttempt<T>(
   canRetry: (message: string) => boolean,
 ): Promise<T> {
   const turn = preparedTurn.getStore();
-  return turn && turn.trace === getActiveDiagnosticTraceContext()
+  return turn?.resume && turn.trace === getActiveDiagnosticTraceContext()
     ? preparedTurn.run({ ...turn, canRetry }, attempt)
     : attempt();
 }
@@ -137,7 +138,7 @@ export function resumeChannelTurnTrace(
   processingError: string | undefined,
 ) {
   const turn = preparedTurn.getStore();
-  if (turn && trace && (turn.trace === trace || turn.deliveryTrace === trace)) {
+  if (turn?.resume && trace && (turn.trace === trace || turn.deliveryTrace === trace)) {
     turn.resume();
     if (typeof processingError === "string" && turn.canRetry?.(processingError)) {
       try {
@@ -149,7 +150,7 @@ export function resumeChannelTurnTrace(
 
 export function noteChannelTurnRetry(): ((ready: boolean) => void) | undefined {
   const turn = preparedTurn.getStore();
-  if (!turn || turn.trace !== getActiveDiagnosticTraceContext()) {
+  if (!turn?.resume || turn.trace !== getActiveDiagnosticTraceContext()) {
     return undefined;
   }
   try {
@@ -157,7 +158,7 @@ export function noteChannelTurnRetry(): ((ready: boolean) => void) | undefined {
   } catch {}
   return (ready) => {
     try {
-      turn.resume();
+      turn.resume?.();
       if (!ready) {
         tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace, "cancelled");
       }
@@ -173,11 +174,6 @@ export async function runWithChannelTurnTrace<T>(
   originalMessage?: object,
 ): Promise<T> {
   let start = tracePropagationState.activeBridge?.startChannelTurn;
-  if (!start) {
-    return origin === "inbound" && !getActiveDiagnosticTraceContext()
-      ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
-      : run();
-  }
   const active = getActiveDiagnosticTraceContext();
   const prepared = preparedTurn.getStore();
   if (
@@ -186,8 +182,19 @@ export async function runWithChannelTurnTrace<T>(
     (prepared.message === message || prepared.originalMessage === message) &&
     prepared.trace === active
   ) {
-    prepared.resume();
+    prepared.resume?.();
     return preparedTurn.run({ ...prepared, message: undefined, originalMessage: undefined }, run);
+  }
+  if (!start) {
+    if (!hasInternalDiagnosticEventInterest("message.processed")) {
+      return run();
+    }
+    if (origin === "prepared" && active) {
+      return preparedTurn.run({ trace: active, message, originalMessage }, run);
+    }
+    return origin === "inbound"
+      ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
+      : run();
   }
   const agentId = typeof origin === "object" ? origin.participant : undefined;
   const trace = agentId
@@ -201,7 +208,7 @@ export async function runWithChannelTurnTrace<T>(
   let end: ((failed: boolean) => void) | undefined;
   try {
     if (agentId) {
-      prepared?.resume();
+      prepared?.resume?.();
     }
     end = start(trace, channel, agentId);
   } catch {}
@@ -213,7 +220,7 @@ export async function runWithChannelTurnTrace<T>(
     if (end && next && next !== start) {
       try {
         if (agentId) {
-          prepared?.resume();
+          prepared?.resume?.();
         }
         end = next(trace, channel, agentId) ?? end;
         start = next;
@@ -432,8 +439,16 @@ export function runWithExportedDiagnosticTraceContext<T>(
   run: () => T,
 ): T {
   const bridge = tracePropagationState.activeBridge;
-  if (!bridge && trace?.spanId && isLocalDiagnosticSpan(trace)) {
-    return runWithDiagnosticTraceContext(trace, run);
+  if (
+    !bridge &&
+    trace?.spanId &&
+    hasInternalDiagnosticEventInterest("message.delivery.completed")
+  ) {
+    const sender = withSpanOrigin(
+      { traceId: trace.traceId, spanId: trace.spanId, traceFlags: trace.traceFlags },
+      true,
+    );
+    return runWithDiagnosticTraceContext(sender, run);
   }
   if (trace?.spanId && bridge) {
     let available = Boolean(resolveExportedTraceContext(bridge, trace)?.spanId);

@@ -1111,36 +1111,63 @@ test.each(["resolver", "late"] as const)(
   },
 );
 
-test("links standalone and restored sends to their event-only senders", async () => {
-  await startOtelService({
-    traces: true,
-    configure(fixture) {
-      delete fixture.internalDiagnostics!.registerTracePropagationBridge;
-    },
-  });
-  await sendOtelBufferedReply("discord", false);
-  const run = { ...runBase, trace: createDiagnosticTraceContext() };
-  emit({ type: "run.started", ...run });
-  emit({ type: "run.completed", ...run, ...completed });
-  await waitForDiagnosticEventsDrained();
-  await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
-    deliverAnnouncement(run.trace),
-  );
-  await waitForDiagnosticEventsDrained();
-  const spans = sdk.exporter.getFinishedSpans();
-  for (const [channel, origin] of [
-    ["discord", "openclaw.message.processed"],
-    ["matrix", "openclaw.run"],
-  ]) {
-    const parent = spans.find((s) => s.name === origin);
-    const delivery = spans.find(
-      (s) => s.name === "openclaw.message.delivery" && s.attributes["openclaw.channel"] === channel,
+test.each(["generated", "explicit"] as const)(
+  "links standalone and restored sends to their event-only senders: %s",
+  async (ids) => {
+    await startOtelService({
+      traces: true,
+      configure(fixture) {
+        delete fixture.internalDiagnostics!.registerTracePropagationBridge;
+      },
+    });
+    await sendOtelBufferedReply("discord", false, {
+      onSettled: async () => {
+        await sendOtelBufferedReply("slack", false);
+        await deliverTestPayload("discord");
+      },
+    });
+    const run = {
+      ...runBase,
+      trace: createDiagnosticTraceContext(
+        ids === "explicit" ? { traceId: TRACE_ID, spanId: SPAN_ID } : {},
+      ),
+    };
+    emit({ type: "run.started", ...run });
+    emit({ type: "run.completed", ...run, ...completed });
+    await waitForDiagnosticEventsDrained();
+    await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      deliverAnnouncement(run.trace),
     );
-    expect(parent, channel).toBeDefined();
-    expect.soft(delivery?.parentSpanContext?.spanId, channel).toBe(parent?.spanContext().spanId);
-    expect.soft(delivery?.spanContext().traceId, channel).toBe(parent?.spanContext().traceId);
-  }
-});
+    await waitForDiagnosticEventsDrained();
+    const spans = sdk.exporter.getFinishedSpans();
+    for (const [channel, origin] of [
+      ["discord", "openclaw.message.processed"],
+      ["matrix", "openclaw.run"],
+    ]) {
+      const parent = spans.find(
+        (s) =>
+          s.name === origin &&
+          (origin === "openclaw.run" || s.attributes["openclaw.channel"] === channel),
+      );
+      const delivery = spans.find(
+        (s) =>
+          s.name === "openclaw.message.delivery" && s.attributes["openclaw.channel"] === channel,
+      );
+      expect(parent, channel).toBeDefined();
+      expect.soft(delivery?.parentSpanContext?.spanId, channel).toBe(parent?.spanContext().spanId);
+      expect.soft(delivery?.spanContext().traceId, channel).toBe(parent?.spanContext().traceId);
+    }
+    await deliverAnnouncement(
+      createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: "1111111111111111" }),
+    );
+    await waitForDiagnosticEventsDrained();
+    const missing = sdk.exporter
+      .getFinishedSpans()
+      .findLast((s) => s.name === "openclaw.message.delivery");
+    expect(missing?.parentSpanContext).toBeUndefined();
+    expect(missing?.attributes["openclaw.parent_missing"]).toBe(true);
+  },
+);
 
 test("keeps event-only group deliveries on exported processing spans", async () => {
   await startOtelService({
