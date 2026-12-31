@@ -154,7 +154,11 @@ describe("chat app notification settings", () => {
     const wildcard = harness({ links: [], allowFrom: ["*"], admin: true });
     await vi.waitFor(() => expect(wildcard.state.loading).toBe(false));
     expect(wildcard.state.prompt).toBeNull();
-    const concrete = harness({ links: [], allowFrom: ["*", "telegram:42"], admin: true });
+    const concrete = harness({
+      links: [],
+      allowFrom: ["*", "accessGroup:operators", "telegram:42"],
+      admin: true,
+    });
     await vi.waitFor(() =>
       expect(concrete.state.prompt).toEqual({
         channelId: "telegram",

@@ -14,6 +14,7 @@ import {
   type UsersPrefsGetResult,
   type UsersPrefsSetResult,
 } from "../../../../packages/gateway-protocol/src/schema/users.ts";
+import { parseAccessGroupAllowFromEntry } from "../../../../src/channels/allow-from.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
@@ -67,7 +68,7 @@ function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | nul
         const senderId = trimmed.startsWith(`${channelId}:`)
           ? trimmed.slice(channelId.length + 1)
           : trimmed;
-        if (senderId && senderId !== "*") {
+        if (senderId && senderId !== "*" && !parseAccessGroupAllowFromEntry(senderId)) {
           return {
             channelId,
             accountId: account.accountId,
