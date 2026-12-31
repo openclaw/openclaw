@@ -20,6 +20,7 @@ import {
 import { type Hunk, parsePatchText } from "./apply-patch-parse.js";
 import { resolveApplyPatchInputPath, toDisplayPath } from "./apply-patch-paths.js";
 import { applyUpdateHunk } from "./apply-patch-update.js";
+import { normalizeNewFileLineEndings } from "./line-endings.js";
 import {
   preserveAtPrefixedRelativePath,
   resolvePathFromInput,
@@ -242,7 +243,13 @@ async function resolvePatchHunks(
         ? hardlinkInode(await fs.stat(target.target.resolved).catch(() => undefined))
         : undefined;
     resolved.push({
-      hunk,
+      hunk:
+        hunk.kind === "add"
+          ? {
+              ...hunk,
+              contents: normalizeNewFileLineEndings(target.target.resolved, hunk.contents),
+            }
+          : hunk,
       target: target.target,
       stage: target.stage,
       keys: moveTarget ? [...target.keys, ...moveTarget.keys] : target.keys,
@@ -474,10 +481,11 @@ async function preflightPatchHunks(
     if (planned === null || (planned === undefined && (readmit || stage.startsWith(PATH_STAGE)))) {
       return;
     }
-    const exists =
-      planned === undefined
-        ? (await lstatIfExists(target.resolved)) !== undefined
-        : planned !== REMOVED;
+    const entry = planned === undefined ? await lstatIfExists(target.resolved) : undefined;
+    if (options.workspaceOnly === false && operation === "delete" && entry?.isDirectory()) {
+      throw new Error(`Cannot delete ${target.display}: expected a file, found a directory.`);
+    }
+    const exists = planned === undefined ? entry !== undefined : planned !== REMOVED;
     if (exists === (operation === "delete") || hasCaseVariant(staged, stage)) {
       return;
     }

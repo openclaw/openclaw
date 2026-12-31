@@ -19,11 +19,11 @@ export const SessionsCreateToolSchema = Type.Object(
         description: "Destination agent. Default: the requesting agent.",
       }),
     ),
-    cwd: Type.Optional(
+    projectId: Type.Optional(
       Type.String({
         minLength: 1,
         description:
-          "Absolute Gateway working directory, subject to existing workspace permissions. Omitted uses destination defaults.",
+          "Registered project ID from session_project list. The session works in its own new worktree of that project. Omitted uses destination defaults.",
       }),
     ),
     group: SessionsCreateParamsSchema.properties.category,
@@ -32,15 +32,7 @@ export const SessionsCreateToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const OrchestratorSessionsCreateToolSchema = Type.Object(
-  {
-    ...SessionsCreateToolSchema.properties,
-    asUser: Type.Optional(
-      Type.Boolean({
-        description:
-          "Dangerous. Set true to require a top-level session as the owner. This is the default when the owner asks directly in their own top-level chat and user is omitted. Set false to create a child session using normal delegation rules.",
-      }),
-    ),
-  },
-  { additionalProperties: false },
+export const WorkerCreateSchema = Type.Omit(SessionsCreateToolSchema, ["user"]);
+export const IdleWorkerCreateSchema = Type.Object(
+  Type.Omit(WorkerCreateSchema, ["message"]).properties,
 );

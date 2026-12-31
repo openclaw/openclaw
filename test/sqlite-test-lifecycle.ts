@@ -2,6 +2,7 @@ import path from "node:path";
 import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
 import { vi } from "vitest";
 import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
+import { releaseSqliteWorkerKeepalive } from "./setup-removed-databases.ts";
 import {
   describeSqliteTestCloses,
   sqliteTestAgentResources,
@@ -9,6 +10,7 @@ import {
 
 const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
 const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
+const authReaderSource = source("src/agents/auth-profiles/sqlite-read-pool.ts");
 const agentKey = Symbol.for("openclaw.agentDatabaseLifecycle");
 const brokerKey = Symbol.for("openclaw.sqliteWorkerBroker");
 const stateKey = Symbol.for("openclaw.stateDatabaseLifecycle");
@@ -103,6 +105,10 @@ type AgentLifecycleModule = Pick<
   typeof import("../src/state/openclaw-agent-db-lifecycle.js"),
   "agentDatabaseLifecycle" | "closeOpenClawAgentDatabasesAsync"
 >;
+type AuthReaderModule = Pick<
+  typeof import("../src/agents/auth-profiles/sqlite-read-pool.js"),
+  "closeAuthProfileReadPool"
+>;
 type DiskBudgetOwner = {
   pool: Pick<import("../src/infra/worker-task-pool.js").WorkerTaskPool<string, unknown>, "close">;
 };
@@ -133,6 +139,7 @@ export async function drainSqliteTestSingletons(
   onError: (phase: string, error: unknown) => void,
   canRetireSource?: (key: symbol) => boolean,
 ): Promise<void> {
+  await releaseSqliteWorkerKeepalive().catch((error: unknown) => onError("warm workers", error));
   const resets = (globalThis as Record<PropertyKey, unknown>)[resetKey] as
     | Map<symbol, SingletonReset>
     | undefined;
@@ -242,6 +249,16 @@ export async function drainSqliteTestAgentOwner(
     throw new Error(
       `SQLite test teardown cannot retire agent owners with unsettled database custody from ${testFiles}: ${JSON.stringify(custody())}`,
     );
+  }
+}
+
+export function closeSqliteTestAuthReaders(modules: Iterable<EvaluatedModuleNode>): void {
+  for (const node of modules) {
+    if (node.file !== authReaderSource || node.id.startsWith("mock:")) {
+      continue;
+    }
+    const exports = node.exports as Partial<AuthReaderModule> | undefined;
+    exports?.closeAuthProfileReadPool?.();
   }
 }
 

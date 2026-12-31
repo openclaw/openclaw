@@ -25,6 +25,7 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { completeSessionDelivery } from "../infra/session-delivery-queue-storage.js";
 import { enqueueUnclaimedSessionDeliveryFixture as enqueueSessionDelivery } from "../infra/session-delivery-queue.test-helpers.js";
 import { readImageProbeFromHeader, resizeToJpeg } from "../media/image-ops.js";
+import * as localMedia from "../media/local-media-access.js";
 import {
   disposeStoreRemoteFixtures,
   withStoreRemoteFixture,
@@ -553,6 +554,28 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(result.headers["content-disposition"]).toContain(`filename="${expectedName}"`);
   });
 
+  it("prepares a managed MP4 and an inline video under the webchat limit", async () => {
+    const root = path.join(stateDir, "media");
+    const file = path.join(root, "clip.mp4");
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    bytes.write("000000186674797069736f6d0000020069736f6d6d703431", "hex");
+    await writeSource(file, bytes);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: [
+        { url: pathToFileURL(file).href, mimeType: "video/mp4", trustedLocal: true },
+        {
+          url: `data:video/mp4;base64,${bytes.toString("base64")}`,
+          mimeType: "video/mp4",
+          trustedLocal: false,
+        },
+      ],
+    });
+    expect(blocks.map((block) => block.type)).toEqual(["video", "video"]);
+  });
+
   it("caps managed video data URLs by media kind", async () => {
     const oversized = Buffer.alloc(maxBytesForKind("video") + 1).toString("base64");
     await expect(createImages([`data:video/mp4;base64,${oversized}`])).rejects.toThrow(
@@ -749,6 +772,182 @@ describe("createManagedOutgoingImageBlocks", () => {
     await expectPathMissing(originalsDir);
   });
 
+  it.each([
+    ["cached.patch", Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]), false],
+    ["tail.patch", Buffer.concat([Buffer.from("+".repeat(17_000)), Buffer.from([0xff])]), false],
+    ["split.patch", Buffer.from(`${"a".repeat(16_383)}\u00e9\n`), true],
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+  ] as const)(
+    "publishes %s with a text/x-diff hint only for complete UTF-8 text",
+    async (name, body, ok) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, name), body);
+      const blocks = await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, name), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        continueOnPrepareError: true,
+      });
+
+      expect(blocks).toMatchObject([
+        ok
+          ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+          : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+      ]);
+      expect(await listManagedImageRecordEntries({ stateDir })).toHaveLength(ok ? 1 : 0);
+    },
+  );
+
+  it.each([
+    [
+      "fix.diff",
+      "review.patch",
+      "diff --git a/a.ts b/a.ts\n-old\n+new\n",
+      "review.patch",
+      "text/x-diff",
+    ],
+    ["doc.pdf", "doc.patch", "%PDF-1.4\n% test\n", "doc.pdf", undefined],
+  ] as const)(
+    "names %s sent as %s by its confirmed type",
+    async (source, filename, body, title, mimeType) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, source), Buffer.from(body));
+      await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, source), filename, mimeType, trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+      });
+
+      const entries = await listManagedImageRecordEntries({ stateDir });
+      expect(entries.map((entry) => entry.record.original.filename)).toEqual([title]);
+    },
+  );
+
+  it.each([
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+    ["blob.patch", Buffer.from([0x9f, 0x10, 0x80, 0xfe]), false],
+  ] as const)("confirms %s without a MIME hint from its saved bytes", async (name, body, ok) => {
+    const dir = path.join(stateDir, "media", "outbound");
+    await writeSource(path.join(dir, name), body);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [{ url: path.join(dir, name), trustedLocal: true }],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      ok
+        ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+        : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it.each(["abort", "revoke"] as const)(
+    "stops the patch read and publishes nothing on %s during preparation",
+    async (mode) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, "fix.patch"), Buffer.from("diff --git a/a.ts b/a.ts\n"));
+      const controller = new AbortController();
+      const revocation = new Error("requester access revoked");
+      let revoked = false;
+      const read = localMedia.readLocalMediaFile;
+      let snapshotRead: ReturnType<typeof read> | undefined;
+      using reader = vi.spyOn(localMedia, "readLocalMediaFile");
+      if (mode === "abort") {
+        controller.abort();
+      } else {
+        const originalsSuffix = path.join(path.sep, MANAGED_OUTGOING_ORIGINALS_SUBDIR);
+        reader.mockImplementation(async (...args) => {
+          const [filePath] = args;
+          if (!path.dirname(filePath).endsWith(originalsSuffix)) {
+            return read(...args);
+          }
+          expect((await fs.stat(filePath)).isFile()).toBe(true);
+          expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+          revoked = true;
+          snapshotRead = read(...args);
+          return snapshotRead;
+        });
+      }
+      const assertCurrent = () => {
+        if (revoked) {
+          throw revocation;
+        }
+      };
+
+      const publication = createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, "fix.patch"), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        assertCurrent,
+        abortSignal: controller.signal,
+      });
+      if (mode === "revoke") {
+        await expect(publication).rejects.toBe(revocation);
+        await expect(snapshotRead).rejects.toBe(revocation);
+      } else {
+        await expect(publication).rejects.toThrow();
+      }
+      expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+    },
+  );
+
+  it("refuses binary bytes sent with an explicit .patch filename", async () => {
+    const dir = path.join(stateDir, "workspace");
+    await writeSource(path.join(dir, "blob.patch"), Buffer.from([0x9f, 0x10, 0x80, 0xfe]));
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [
+        {
+          url: path.join(dir, "blob.patch"),
+          filename: "review.patch",
+          mimeType: "text/x-diff",
+          trustedLocal: true,
+        },
+      ],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it("refuses a remote text/x-diff header on non-text bytes", async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/x-diff");
+      res.end(Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]));
+    });
+    const origin = await listenLoopback(upstream);
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+        const sourceUrl = `${origin}/fix.patch`;
+        const blocks = await withStoreRemoteFixture({ url: sourceUrl }, () =>
+          createManagedOutgoingImageBlocksActual({
+            sessionKey: "agent:main:main",
+            items: [{ url: sourceUrl, trustedLocal: false }],
+            stateDir,
+            continueOnPrepareError: true,
+          }),
+        );
+        expect(blocks).toMatchObject([
+          { type: "attachment_error", attachment: { code: "unsupported-format" } },
+        ]);
+        expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+      });
+    } finally {
+      await closeHttpServer(upstream);
+    }
+  });
+
   it("does not serve legacy SVG records over GET", async () => {
     const body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>');
     const { attachmentId, sessionKey } = await createFixture(stateDir, {
@@ -861,6 +1060,60 @@ describe("createManagedOutgoingImageBlocks", () => {
       mimeType: "application/pdf",
       sizeBytes: 16,
     });
+  });
+
+  it("creates managed document attachments for buffer-verified CAD and KiCad files and rejects spoofed GLB", async () => {
+    const glbJson = Buffer.from('{"asset":{"version":"2.0"}} ');
+    const glbBytes = Buffer.alloc(20 + glbJson.length);
+    glbBytes.writeUInt32LE(0x46546c67, 0);
+    glbBytes.writeUInt32LE(2, 4);
+    glbBytes.writeUInt32LE(glbBytes.length, 8);
+    glbBytes.writeUInt32LE(glbJson.length, 12);
+    glbBytes.writeUInt32LE(0x4e4f534a, 16);
+    glbJson.copy(glbBytes, 20);
+
+    const pcbBytes = Buffer.from("(kicad_pcb (version 20240108))\n");
+    const glbPath = path.join(stateDir, "sample-board.glb");
+    const pcbPath = path.join(stateDir, "sample-board.kicad_pcb");
+    const fakeGlbPath = path.join(stateDir, "spoofed.glb");
+    await fs.writeFile(glbPath, glbBytes);
+    await fs.writeFile(pcbPath, pcbBytes);
+    await fs.writeFile(fakeGlbPath, Buffer.from("not a valid glb container"));
+
+    const blocks = await createImages([glbPath, pcbPath], {
+      localRoots: [stateDir],
+      allowLocalNonImage: true,
+      messageId: "msg-cad-1",
+    });
+
+    expect(blocks).toEqual([
+      {
+        type: "attachment",
+        attachment: expect.objectContaining({
+          kind: "document",
+          label: "sample-board.glb",
+          mimeType: "model/gltf-binary",
+          sizeBytes: glbBytes.length,
+        }),
+      },
+      {
+        type: "attachment",
+        attachment: expect.objectContaining({
+          kind: "document",
+          label: "sample-board.kicad_pcb",
+          mimeType: "application/x-kicad-pcb",
+          sizeBytes: pcbBytes.length,
+        }),
+      },
+    ]);
+
+    await expect(
+      createImages([fakeGlbPath], {
+        localRoots: [stateDir],
+        allowLocalNonImage: true,
+        messageId: "msg-cad-2",
+      }),
+    ).rejects.toThrow(/unsupported|could not be prepared/i);
   });
 });
 

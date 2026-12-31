@@ -8,8 +8,11 @@ import {
   notifyRuntimeConfigWriteListeners,
   type ConfigWriteAfterWrite,
   type RuntimeConfigWritePreparedCandidate,
+  type RuntimeConfigSnapshotRefreshOptions,
 } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
+
+type DeferredApplication = { status: "deferred"; reason: string; appliesWhen: string };
 
 export type RuntimeConfigWriteApplicationStatus =
   | "applied"
@@ -19,10 +22,12 @@ export type RuntimeConfigWriteApplicationStatus =
   | "failed"
   | "stopped"
   | "unclaimed"
-  | { status: "deferred"; reason: string; appliesWhen: string };
+  | DeferredApplication;
 
 export type RuntimeConfigWriteApplicationClaim = {
+  verifiedSshDestinations?: RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"];
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
+  acknowledgeDeferred?: (status: DeferredApplication) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;
   prepare?: (assertCurrent: () => void) => Promise<void>;
   requireImmediateApplication?: boolean;
@@ -40,8 +45,11 @@ const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApp
 
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
-  activation?: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication">,
+  options: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
+    allowDeferredAcknowledgement?: boolean;
+  } = {},
 ): RuntimeConfigWriteApplication {
+  const { allowDeferredAcknowledgement, ...activation } = options;
   let claimed = false;
   let settled = false;
   let isCarriedBy: RuntimeConfigWriteApplicationClaim["isCarriedBy"];
@@ -52,7 +60,7 @@ export function createRuntimeConfigWriteApplication(
       return claimed;
     },
     recordConfigChange: (previous, written) => {
-      if (!activation?.prepare && !activation?.requireImmediateApplication) {
+      if (!activation.prepare && !activation.requireImmediateApplication) {
         const patch = createMergePatch(previous, written);
         isCarriedBy = (config) => !settled && !mergePatchConflicts(written, config, patch);
       }
@@ -62,11 +70,16 @@ export function createRuntimeConfigWriteApplication(
         return null;
       }
       claimed = true;
+      const acknowledge = (status: RuntimeConfigWriteApplicationStatus) => {
+        delete claim.runTransaction;
+        delete claim.acknowledgeDeferred;
+        result.resolve(status);
+      };
       const claim: RuntimeConfigWriteApplicationClaim = {
+        ...(allowDeferredAcknowledgement ? { acknowledgeDeferred: acknowledge } : {}),
         settle: (status) => {
           settled = true;
-          delete claim.runTransaction;
-          result.resolve(status);
+          acknowledge(status);
         },
         ...(runTransaction ? { runTransaction } : {}),
         ...activation,
@@ -153,6 +166,9 @@ export function publishRuntimeConfigWrite(params: {
           fingerprint: hashRuntimeConfigValue(runtimeConfig),
           sourceFingerprint: hashRuntimeConfigValue(params.sourceConfig),
         };
+  const runtimeRefresh = { ...params.writeOptions?.runtimeRefresh };
+  delete runtimeRefresh.assertPreflightCurrent;
+  delete runtimeRefresh.prepareSecrets;
   notifyRuntimeConfigWriteListeners(
     copyRuntimeConfigWriteApplication(params.writeOptions, {
       configPath: params.configPath,
@@ -164,9 +180,7 @@ export function publishRuntimeConfigWrite(params: {
       fingerprint: metadata.fingerprint,
       sourceFingerprint: metadata.sourceFingerprint,
       afterWrite: params.afterWrite ?? params.writeOptions?.afterWrite,
-      ...(params.writeOptions?.runtimeRefresh
-        ? { runtimeRefresh: params.writeOptions.runtimeRefresh }
-        : {}),
+      ...(params.writeOptions?.runtimeRefresh ? { runtimeRefresh } : {}),
       ...(preparedCandidatesByOwner.size > 0 ? { preparedCandidatesByOwner } : {}),
     }),
   );

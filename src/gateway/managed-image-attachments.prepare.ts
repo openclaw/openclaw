@@ -1,6 +1,6 @@
 import path from "node:path";
 import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
-import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import {
   getReplyPayloadMetadata,
@@ -8,9 +8,13 @@ import {
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
 import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
+import { isCadDocumentMime, isCadFileName } from "../media/cad-media.js";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
+import { isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
 import { saveMediaBuffer, saveMediaSource } from "../media/store.js";
+import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
+import { resolveManagedMediaKind } from "./managed-image-attachments.media-kind.js";
 
 export type PreparedOutgoingMedia = {
   url: string;
@@ -35,7 +39,10 @@ export function toRecordFilename(
   }
   const safeName = sanitizeUntrustedFileName(attachmentName, fallback);
   const extension =
-    contentType === "application/octet-stream" || mimeTypeFromFilePath(safeName) === contentType
+    contentType === "application/octet-stream" ||
+    mimeTypeFromFilePath(safeName) === contentType ||
+    (contentType === PATCH_MIME && isPatchFileName(safeName)) ||
+    (isCadDocumentMime(contentType) && isCadFileName(safeName))
       ? path.extname(safeName)
       : path.extname(filePath);
   return `${path.parse(safeName).name}${extension}`;
@@ -140,6 +147,15 @@ export function createManagedMediaSourceLoader(params: {
         subdir: "outgoing/originals",
         maxBytes,
         abortSignal: params.abortSignal,
+        createTooLargeError: (responseContentType) => {
+          const mimeType = normalizeMimeType(responseContentType);
+          return new ManagedMediaTooLargeError(
+            "Managed media attachment is too large to download",
+            !mimeType || /^(?:application|binary)\/octet-stream$/u.test(mimeType)
+              ? undefined
+              : resolveManagedMediaKind(mimeType),
+          );
+        },
       });
     }
     return await saveMediaSource(ingestSource, undefined, "outgoing/originals", maxBytes);

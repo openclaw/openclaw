@@ -93,8 +93,6 @@
   padding: 4px calc(16px + 50% - 50cqi);
 }
 
-@supports selector(::-webkit-scrollbar) {
-  .chat-details-desktop-body::-webkit-scrollbar-track {
-    margin-block: 16px;
-  }
+.chat-details-desktop-body::-webkit-scrollbar-track {
+  margin-block: 16px;
 }

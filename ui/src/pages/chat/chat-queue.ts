@@ -31,7 +31,14 @@ export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost
 
 export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
-    return Boolean(item.pendingRunId) && !item.cancelled && !item.removing;
+    return (
+      !item.steering &&
+      !item.unconfirmed &&
+      item.waitingFor !== "automation" &&
+      Boolean(item.pendingRunId) &&
+      !item.cancelled &&
+      !item.removing
+    );
   }
   return isMovableChatQueueItem(item) && item.sendState !== "failed" && !item.localCommandName;
 }

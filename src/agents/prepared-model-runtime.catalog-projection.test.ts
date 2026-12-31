@@ -21,6 +21,7 @@ import {
   providerConfig as configuredProvider,
 } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   getPreparedModelRuntimeSnapshot,
   markPreparedModelRuntimeSnapshotsStale,
@@ -284,7 +285,9 @@ describe("native session creation authority", () => {
         }
         await loadNative.mock.results[0]?.value;
       } else {
-        await expect(creation).rejects.toThrow("prepared model runtime publication was superseded");
+        await expect(creation).rejects.toBeInstanceOf(
+          PreparedModelRuntimePublicationSupersededError,
+        );
       }
       const entry = loadSessionEntry({ agentId: "default", sessionKey: key });
       expect(entry).toBeUndefined();

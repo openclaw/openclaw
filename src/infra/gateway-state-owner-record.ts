@@ -142,7 +142,7 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   const activity = schema ? "has a schema lock held" : "is undergoing offline maintenance";
   throw new Refusal(
     databasePath,
-    `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
+    `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "finishing" : "unknown")}`,
     owner.pid,
     namespace === "same",
   );

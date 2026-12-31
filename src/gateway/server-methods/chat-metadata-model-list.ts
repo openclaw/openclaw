@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
@@ -8,24 +9,24 @@ import { PreparedModelRuntimePublicationSupersededError } from "../../agents/pre
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
-import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
-import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
+import { readUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import type { PreparedGenerationFacts } from "./chat-metadata-facts.js";
-import type {
-  GatewayModelCatalogContext,
-  PreparedModelsListRequest,
+import {
+  preparedRecordingCatalog,
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import type { prepareModelsListResult } from "./models-list-result.js";
 
 type SharedModelsListRequest = Omit<
   PreparedModelsListRequest,
-  "requesterProfileId" | "readScope"
+  "requesterProfileId" | "readScope" | "bindAccountLinks"
 > & {
   readScope?: Pick<
     NonNullable<PreparedModelsListRequest["readScope"]>,
-    "agentId" | "sessionKey" | "sessionEntry"
+    "agentId" | "sessionKey" | "sessionEntry" | "turnModel"
   >;
 };
 type PreparedModels = Awaited<ReturnType<typeof prepareModelsListResult>>;
@@ -101,9 +102,28 @@ export function retainPublishedModelsList(
     return result;
   };
   const { models, decisionModels, providerOutcomes, pendingProviders, ...rest } = published;
+  const retained = models.filter((model) => keep(model.provider));
+  const recording = preparedRecordingCatalog.get(models);
+  if (recording && retained.length) {
+    preparedRecordingCatalog.set(retained, recording);
+  }
+  const fallback = rest.modelSelectionPolicy?.defaultModel;
+  const selection = ({ config, agentId }: Pick<ProviderIdentitySource, "config" | "agentId">) => [
+    config.agents?.defaults?.model,
+    config.agents?.entries?.[agentId]?.model,
+    config.agents?.defaults?.modelPolicy,
+    config.agents?.entries?.[agentId]?.modelPolicy,
+  ];
+  if (
+    !isDeepStrictEqual(selection(previous), selection(current)) ||
+    (fallback &&
+      !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback))
+  ) {
+    rest.modelSelectionPolicy = { restricted: true, defaultModel: null };
+  }
   return {
     ...rest,
-    models: models.filter((model) => keep(model.provider)),
+    models: retained,
     ...(decisionModels && {
       decisionModels: decisionModels.filter((model) => keep(model.provider)),
     }),
@@ -130,6 +150,7 @@ export function createChatMetadataModelList(params: {
       { ...request.params, sessionKey: Boolean(request.params.sessionKey) },
       request.includeManualSelection,
       request.readScope?.sessionEntry,
+      request.readScope?.turnModel,
     ]);
     const existing = projections.get(key);
     if (existing) {
@@ -176,7 +197,7 @@ export function createChatMetadataModelList(params: {
   };
   return {
     async read(request: PreparedModelsListRequest): Promise<PreparedModels | undefined> {
-      const { requesterProfileId, readScope, ...shared } = request;
+      const { requesterProfileId, readScope, bindAccountLinks, ...shared } = request;
       if (readScope) {
         const entry = readScope.sessionEntry;
         if (
@@ -191,6 +212,7 @@ export function createChatMetadataModelList(params: {
             readScope: {
               agentId: request.agentId,
               sessionKey: readScope.sessionKey,
+              turnModel: readScope.turnModel,
               sessionEntry: entry && {
                 modelOverride: entry.modelOverride,
                 modelOverrideSource: entry.modelOverrideSource,
@@ -198,6 +220,9 @@ export function createChatMetadataModelList(params: {
                 modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
                 modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
                 modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
+                agentHarnessId: entry.agentHarnessId,
+                modelSelectionLocked: entry.modelSelectionLocked,
+                pluginOwnerId: entry.pluginOwnerId,
                 agentRuntimeOverride: entry.agentRuntimeOverride,
                 authProfileOverride: entry.authProfileOverride,
                 authProfileOverrideSource: entry.authProfileOverrideSource,
@@ -208,13 +233,9 @@ export function createChatMetadataModelList(params: {
           readScope,
         );
       }
-      if (requesterProfileId && request.params.view !== "provider-config") {
-        const authority = captureUserProfileModelAccountLinksAuthority(
-          captureOpenClawStateReadContext().admission,
-          requesterProfileId,
-        );
-        const links = await listUserProfileAuthLinksAsync(requesterProfileId);
-        if (!authority()) {
+      if (requesterProfileId && usesRequesterModelDefaults(request)) {
+        const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
+        if (!isCurrent()) {
           return { isCurrent: () => false, read: () => ({ models: [] }) };
         }
         if (links.length > 0) {
@@ -222,11 +243,14 @@ export function createChatMetadataModelList(params: {
         }
         const projection = await prepare(shared);
         return {
-          isCurrent: () => authority() && projection.isCurrent(),
-          read: (): ModelsListResult => ({
-            ...projection.read(),
-            accountSelection: { kind: "automatic", label: "Automatic account selection" },
-          }),
+          isCurrent: () => isCurrent() && projection.isCurrent(),
+          read: (): ModelsListResult => {
+            bindAccountLinks?.(isCurrent);
+            return {
+              ...projection.read(),
+              accountSelection: { kind: "automatic", label: "Automatic account selection" },
+            };
+          },
         };
       }
       return prepare(shared);

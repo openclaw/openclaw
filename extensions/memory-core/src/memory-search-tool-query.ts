@@ -176,7 +176,11 @@ async function finalizeMemorySearchToolQuery(params: {
     (pausedIndexIdentity.chunkingVersionOnly === true ||
       pausedIndexIdentity.lexicalCompatible === true) &&
     Boolean(status.fts?.enabled && status.fts?.available);
-  if (pausedIndexIdentity && !formatUpgradeKeywordOnly) {
+  const scopeOnly =
+    pausedIndexIdentity?.status === "mismatched" &&
+    pausedIndexIdentity.owner === "configuration" &&
+    pausedIndexIdentity.scopeOnly === true;
+  if (pausedIndexIdentity && !formatUpgradeKeywordOnly && !scopeOnly) {
     return {
       searchStartedAt: startedAt,
       status,

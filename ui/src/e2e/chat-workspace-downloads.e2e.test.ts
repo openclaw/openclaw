@@ -16,7 +16,7 @@ import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { resumableClaudeCatalog } from "./claude-sessions.test-support.ts";
 import {
   createControlUiE2eContextOptions,
-  expandCodingSection,
+  waitForSessionCatalog,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -216,7 +216,7 @@ suite.define(() => {
           })),
         },
       });
-      await expandCodingSection(page);
+      await waitForSessionCatalog(page);
       await page
         .locator('[data-catalog-session-key^="catalog:claude:"]')
         .filter({ hasText: "Native Claude terminal" })

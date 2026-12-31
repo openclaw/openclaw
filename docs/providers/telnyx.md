@@ -7,11 +7,10 @@ read_when:
 ---
 
 [Telnyx AI inference](https://developers.telnyx.com/docs/inference/getting-started)
-provides hosted, OpenAI-compatible access to open-weight models plus proxied
-frontier routes. The vendor-maintained external
+provides OpenAI-compatible access to open-weight models and proxied frontier
+models. Install the vendor-maintained
 [`@telnyx/openclaw-provider`](https://github.com/team-telnyx/openclaw-telnyx-provider)
-plugin supplies the runtime; OpenClaw carries its catalog and onboarding
-metadata. Follow [OpenAI-compatible providers](/providers/openai-compatible)
+plugin. Follow [OpenAI-compatible providers](/providers/openai-compatible)
 for auth and config; Telnyx-specific values are below.
 
 | Property        | Value                                                            |
@@ -46,14 +45,11 @@ The default `telnyx/moonshotai/Kimi-K3` supports text and image input, tool
 calling, reasoning, a 1M-token context window, and up to 64k output tokens.
 Use `/model telnyx/moonshotai/Kimi-K3` to switch an existing chat.
 
-With usable auth, the plugin fetches the authenticated `/models` endpoint,
-caches the result for five minutes, and merges those rows over the bundled
-catalog, so the list follows every model enabled for your Telnyx account. New Telnyx models appear without a plugin release, including proxied
-frontier routes such as `telnyx/openai/gpt-5.x`,
-`telnyx/anthropic/claude-haiku-4-5`, and `telnyx/google/gemini-2.5-flash`.
-Without auth, it stays offline and uses the bundled fallback below, which
-holds the models available when that plugin release was built. Refresh
-with `openclaw models list --refresh --provider telnyx`.
+With an API key, OpenClaw lists every model enabled for your Telnyx account,
+including new models and proxied routes such as `telnyx/openai/gpt-5.x` and
+`telnyx/google/gemini-2.5-flash`. Without one, it shows the built-in list below.
+To refresh the list, run
+`openclaw models list --refresh --provider telnyx`.
 
 | Model ref                           | Input       | Context | Max output |
 | ----------------------------------- | ----------- | ------: | ---------: |
@@ -72,9 +68,6 @@ with `openclaw models list --refresh --provider telnyx`.
 | `telnyx/openai/gpt-5`               | text        |    400k |         8k |
 | `telnyx/anthropic/claude-haiku-4-5` | text        |    400k |         8k |
 
-All bundled models support tool calling and reasoning. The `openai/*` and
-`anthropic/*` ids are Telnyx-proxied frontier routes; the rest are
-Telnyx-hosted open-weight models. Streaming usage is reported on the final
-chunk. The authenticated live catalog is authoritative: it refreshes model ids,
-context limits, output limits, and pricing while keeping model-specific
-transport policy.
+All these models support tool calling and reasoning. Telnyx proxies the
+`openai/*` and `anthropic/*` ids; it hosts the rest. The live list for your
+account overrides the limits shown here.

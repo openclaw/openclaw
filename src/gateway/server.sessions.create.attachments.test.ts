@@ -110,8 +110,8 @@ test.each(["initial", "follow-up"] as const)(
   },
 );
 
-test.each(["invalid", "over budget"])(
-  "sessions.create rejects %s recording bytes before saving a mixed turn",
+test.each(["invalid", "over budget", "recording plus upload", "file over configured limit"])(
+  "sessions.create rejects %s before saving a mixed turn",
   async (kind) => {
     const { storePath } = await createSessionStoreDir();
     const key = "agent:main:dashboard:invalid-recording";
@@ -133,10 +133,18 @@ test.each(["invalid", "over budget"])(
         content: bytes.toString("base64"),
       };
     };
+    const upload = (mib: number) => ({
+      ...recording(mib * 1024 * 1024),
+      type: "file",
+      origin: "file",
+    });
     const clips =
       kind === "invalid"
         ? [recording(1)]
-        : [recording(9 * 1024 * 1024), recording(8 * 1024 * 1024)];
+        : [
+            kind === "file over configured limit" ? upload(9) : recording(9 * 1024 * 1024),
+            kind === "over budget" ? recording(8 * 1024 * 1024) : upload(8),
+          ];
     const result = await directSessionReq(
       "sessions.create",
       {
@@ -153,6 +161,9 @@ test.each(["invalid", "over budget"])(
         context: {
           getRuntimeConfig: () => ({
             ...cfg,
+            ...(kind === "file over configured limit"
+              ? { agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, mediaMaxMb: 8 } } }
+              : {}),
             gateway: {
               ...cfg.gateway,
               controlUi: { ...cfg.gateway?.controlUi, experimental: { audioRecordings: true } },
@@ -167,7 +178,13 @@ test.each(["invalid", "over budget"])(
       error: {
         code: "INVALID_REQUEST",
         message: expect.stringMatching(
-          kind === "invalid" ? /WAV or MP3/ : /exceeds.*limit.*shorter clip or fewer recordings/i,
+          kind === "invalid"
+            ? /WAV or MP3/
+            : kind === "over budget"
+              ? /exceeds.*limit.*shorter clip or fewer recordings/i
+              : kind === "file over configured limit"
+                ? /exceeds.*limit/i
+                : /audio exceeds the size limit/i,
         ),
       },
     });

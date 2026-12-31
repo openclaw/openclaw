@@ -52,6 +52,20 @@ describe("buildBootstrapContextFiles", () => {
     expect(renderFile({ content }, { maxChars: 1500 })).toBe(content.trimEnd());
   });
 
+  it("gives a long shared AGENTS.md only the budget the other files leave", () => {
+    const own = makeFile({ path: "/w/AGENTS.md", content: "w".repeat(600) });
+    const shared = makeFile({
+      path: "/shared/AGENTS.md",
+      content: "s".repeat(5_000),
+      sharedAgents: true,
+    });
+    const project = makeFile({ path: "/project/AGENTS.md", content: "p".repeat(200) });
+    const files = buildBootstrapContextFiles([own, shared, project], { totalMaxChars: 1_000 });
+    expect(files.map((file) => file.path)).toEqual([own.path, project.path, shared.path]);
+    expect(files[0]?.content).toBe(own.content);
+    expect(files[1]?.content).toBe(project.content);
+  });
+
   it("skips empty or whitespace-only content", () => {
     expect(buildBootstrapContextFiles([makeFile({ content: "   \n  " })])).toStrictEqual([]);
   });

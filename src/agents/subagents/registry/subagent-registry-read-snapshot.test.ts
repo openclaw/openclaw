@@ -19,6 +19,7 @@ import {
 } from "./subagent-registry-state.fixture.test-support.js";
 import {
   clearSubagentRunsReadCacheForTest as clearReadCache,
+  getSubagentRunsSnapshotForRead,
   prepareSubagentRunsSnapshotForRunIds,
   prepareSubagentRunsSnapshotForSessions as prepareSessions,
 } from "./subagent-registry-state.js";
@@ -58,6 +59,23 @@ aroundEach((runTest) =>
     },
   ),
 );
+
+it("selects direct and current swarm IDs but not scheduler slots in both snapshots", async () => {
+  persist(memory);
+  memory.set(entry.runId, { ...entry, swarmRunId: "moved", schedulerSlotId: "slot" });
+
+  for (const [id, expected] of [
+    ["physical", ["physical"]],
+    ["moved", ["physical"]],
+    ["collector", []],
+    ["slot", []],
+  ] as const) {
+    expect([...getSubagentRunsSnapshotForRead(memory, id).keys()], id).toEqual(expected);
+    const prepared = await prepareSubagentRunsSnapshotForRunIds(memory, [id]);
+    const result = prepared.consume((runs) => [...runs.keys()]);
+    expect(result, id).toEqual({ ready: true, value: expected });
+  }
+});
 
 it.each(["live-only delete", "update", "delete"] as const)(
   "consumes committed resident %s",

@@ -63,6 +63,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    inheritedToolPolicyScope: entry.inheritedToolPolicyScope,
     delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
@@ -83,6 +84,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     spawnedBy: entry.spawnedBy,
     spawnDepth: entry.spawnDepth,
     createdIndependently: entry.createdIndependently,
+    $creatorSession: entry.$creatorSession,
     parentSessionKey: entry.parentSessionKey,
     // Fork lineage, including the room a scheduled owner's tool policy reads.
     forkSource: entry.forkSource,

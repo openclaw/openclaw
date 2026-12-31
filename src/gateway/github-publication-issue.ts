@@ -78,11 +78,16 @@ export async function postSessionGitHubProjectItem(
     assertCurrent: () => options.sessionMutationAuthorization?.assertCurrent(),
   });
   const { entry, agentId, canonicalKey } = selected.readCurrent();
-  if (!entry?.projectId || entry.archivedAt !== undefined) {
+  if (entry?.projectId && entry.archivedAt !== undefined) {
     throw new Error(
-      isComment
-        ? "Comment from an active conversation in the intended registered GitHub project. No worktree is needed."
-        : "File the issue from an active conversation in the intended registered GitHub project. No worktree is needed.",
+      "Unarchive this conversation or use another active conversation in the same GitHub project. No worktree is needed.",
+    );
+  }
+  if (!entry?.projectId) {
+    const action = isComment ? "Comment" : "File the issue";
+    throw new Error(
+      `${action} from an active conversation in the intended registered GitHub project. No worktree is needed. ` +
+        'If the repository is not registered, ask an administrator (operator.admin) to use Control UI → Sessions → Projects → Register project or run `openclaw gateway call projects.register --params \'{"path":"/absolute/path/on/gateway"}\'`.',
     );
   }
   const admitted = await admitGitHubPublicationRequester(
