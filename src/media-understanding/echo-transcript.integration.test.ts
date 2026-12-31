@@ -108,17 +108,21 @@ describe("Telegram transcript echo durable ownership", () => {
       },
     );
 
-    await sendTranscriptEcho({
-      cfg: { session: { store: storePath } },
-      ctx: {
-        Provider: "telegram",
-        OriginatingTo: "telegram:-100123:topic:7",
-        MessageThreadId: 7,
-        MessageSid: "42",
-      },
-      transcript: "identical synthetic transcript",
-      preserveIdleDeadline: true,
-    });
+    const sendPairedEcho = () =>
+      sendTranscriptEcho({
+        cfg: { session: { store: storePath } },
+        ctx: {
+          Provider: "telegram",
+          AccountId: "account-fixture",
+          OriginatingTo: "telegram:-100123:topic:7",
+          MessageThreadId: 7,
+          MessageSid: "42",
+        },
+        transcript: "identical synthetic transcript",
+        preserveIdleDeadline: true,
+      });
+    await sendPairedEcho();
+    await sendPairedEcho();
 
     expect(sendText).toHaveBeenCalledOnce();
     const entry = loadSessionEntryReadOnly({ sessionKey, storePath });
@@ -141,7 +145,7 @@ describe("Telegram transcript echo durable ownership", () => {
       sessionId: "expired-session",
       storePath,
     });
-    expect(JSON.stringify(events)).toContain("identical synthetic transcript");
+    expect(JSON.stringify(events).split("identical synthetic transcript")).toHaveLength(2);
   });
 
   it("preserves separate source messages, accounts, and chats with identical transcripts", async () => {
