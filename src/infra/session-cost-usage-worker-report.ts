@@ -512,6 +512,8 @@ export async function projectUsageCostSessionsInWorker(params: {
       ...(await projectSessionCostSummaries({
         ...source,
         ...operation,
+        modelMode:
+          entries.size > 0 && operation.modelMode === "search" ? "grouped" : operation.modelMode,
         files: sessionPaths.map((filePath) => filesByPath.get(filePath ?? "")),
         sqliteMutationTimes,
         appendFreshness,

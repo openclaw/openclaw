@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { usageModelIdentity } from "../shared/usage-aggregates.js";
+import { usageModelGroup } from "../shared/usage-aggregates.js";
 import { includesUsageDay, type UsageCalendar } from "../shared/usage-calendar.js";
 import { computeLatencyStats, type SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { CostUsageTotals } from "./session-cost-usage.types.js";
@@ -171,7 +171,7 @@ export function encodeUsageCostQuarters(
     ]);
     pushMissing(QUARTER_MISSING, row, bucket.totals);
     for (const model of bucket.models) {
-      const id = dictionary(models, modelIndex, usageModelIdentity(model.provider, model.model), [
+      const id = dictionary(models, modelIndex, usageModelGroup(model.provider, model.model), [
         model.provider ?? null,
         model.model ?? null,
       ]);

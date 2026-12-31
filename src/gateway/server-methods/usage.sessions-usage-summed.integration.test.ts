@@ -350,7 +350,9 @@ it.for(["owner", "invited viewer"] as const)(
           return payload as SessionsUsageResult;
         };
         try {
-          expect((await read()).totals.totalTokens).toBe(40);
+          const initial = await read();
+          expect(initial.totals.totalTokens).toBe(40);
+          expect(initial.comparisonRevision).toEqual(expect.any(String));
           const loaded = overviewReads();
           expect(loaded).toBe(2);
           for (let index = 0; index < 3; index += 1) {
@@ -362,8 +364,10 @@ it.for(["owner", "invited viewer"] as const)(
             });
             bumpGatewayAccessRevision();
           }
-          expect((await read()).totals.totalTokens).toBe(40);
+          const reused = await read();
+          expect(reused.totals.totalTokens).toBe(40);
           expect(overviewReads()).toBe(loaded);
+          expect(reused.comparisonRevision).toBe(initial.comparisonRevision);
           await drainGlobalSingletonLifecycleState("restart");
           observers.defer((await prepareUserProfileCatalog()).release);
           expect((await read()).totals.totalTokens).toBe(40);

@@ -90,19 +90,23 @@ const normalizeQueryValues = (items: Array<string | undefined>): string[] =>
     .filter((item): item is string => Boolean(item))
     .map((item) => normalizeLowercaseStringOrEmpty(item));
 
+function recordedNames(session: SessionUsageEntry, axis: UsageSearchAxis) {
+  const usage = session.usage;
+  return (usage?.modelUsage ?? []).map((entry) =>
+    entry[axis] === "unknown" && usage?.uncertainModels?.has(entry) ? undefined : entry[axis],
+  );
+}
+
 const getSessionProviders = (session: SessionUsageEntry): string[] =>
   normalizeQueryValues([
     session.modelProvider,
     session.providerOverride,
     session.origin?.provider,
-    ...(session.usage?.modelUsage ?? []).map((entry) => entry.provider),
+    ...recordedNames(session, "provider"),
   ]);
 
 export const getSessionModels = (session: SessionUsageEntry): string[] =>
-  normalizeQueryValues([
-    session.model,
-    ...(session.usage?.modelUsage ?? []).map((entry) => entry.model),
-  ]);
+  normalizeQueryValues([session.model, ...recordedNames(session, "model")]);
 
 const getSessionTools = (session: SessionUsageEntry): string[] =>
   (session.usage?.toolUsage?.tools ?? []).map((tool) => normalizeLowercaseStringOrEmpty(tool.name));
@@ -245,13 +249,19 @@ export function usageSearchChecks(row: SessionUsageEntry) {
   if (
     !entries ||
     uncertain?.size === 0 ||
-    !entries.some((entry) => !entry.model || !entry.provider)
+    !entries.some(
+      (entry) =>
+        !entry.model ||
+        !entry.provider ||
+        entry.model === "unknown" ||
+        entry.provider === "unknown",
+    )
   ) {
     return [];
   }
   return (["model", "provider"] as const).flatMap((axis) => {
     const count = countCreatorModelTokens(entries, { [axis]: "unknown" }, undefined, uncertain);
-    if (!count.needsCheck || count.tokens !== undefined) {
+    if (!count.needsCheck) {
       return [];
     }
     const names = axis === "model" ? getSessionModels(row) : getSessionProviders(row);

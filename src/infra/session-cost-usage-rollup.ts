@@ -185,7 +185,7 @@ function mergeTools(
 function mergeModels(
   target: Map<string, SessionModelUsage>,
   models: SessionModelUsage[],
-  mode: "grouped" | "stored" | "exact" = "exact",
+  mode: "stored" | "exact" = "exact",
 ): void {
   for (const model of models) {
     const modelRef =
@@ -198,9 +198,6 @@ function mergeModels(
       count: 0,
       totals: createEmptyCostUsageTotals(),
     };
-    if (mode === "grouped") {
-      mergeUsageModelMetadata(existing, model);
-    }
     existing.count += model.count;
     addCostUsageTotals(existing.totals, model.totals);
     target.set(modelRef, existing);
@@ -383,7 +380,9 @@ function addDailyModelUsage(
   source: SessionDailyModelUsage,
   preferNamedModel = false,
 ): void {
-  mergeUsageModelMetadata(target, source, preferNamedModel);
+  if (preferNamedModel) {
+    mergeUsageModelMetadata(target, source, true);
+  }
   target.tokens += source.tokens;
   target.cost += source.cost;
   target.count += source.count;
@@ -391,7 +390,7 @@ function addDailyModelUsage(
 
 function createSummaryModels(mode: UsageModelMode = "grouped") {
   const models = new Map<string, SessionModelUsage>();
-  const key = mode === "grouped" ? "grouped" : "exact";
+  const key = mode === "grouped" ? "stored" : "exact";
   const dailyKey = mode === "exact" ? usageDailyModelIdentity : usageDailyModelGroup;
   return {
     add: (rows: SessionModelUsage[]) => mergeModels(models, rows, key),

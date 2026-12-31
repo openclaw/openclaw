@@ -8,7 +8,7 @@ import {
 } from "../../infra/session-cost-usage-overview-batch.js";
 import { TOTAL_FIELDS } from "../../infra/session-cost-usage-quarters.js";
 import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
-import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import type { SessionUsageEntry, SessionsUsageResult } from "../../shared/usage-types.js";
 
 // mock-isolation: The response-row fixture must not load operator configuration.
 vi.mock("../../config/config.js", () => ({ getRuntimeConfig: () => config }));
@@ -60,7 +60,7 @@ async function readSessionsUsage(params: Record<string, unknown>) {
 }
 
 function mockPackedOverview(
-  usageFor: (id?: string) => SessionCostSummary | null | undefined,
+  usageFor: (id?: string) => SessionUsageEntry["usage"] | undefined,
   summarizing = 0,
 ) {
   vi.mocked(loadSessionUsageOverviewFromCache).mockImplementationOnce(async ({ families }) => {
@@ -84,6 +84,7 @@ function mockPackedOverview(
         base + ROW.TOTALS,
       );
       values[base + ROW.FIRST] = usage.firstActivity ?? Number.NaN;
+      values[base + ROW.STALE_SINCE] = usage.staleSince ?? Number.NaN;
       models.forEach((entry, index) => {
         const offset = base + ROW.HEADER + index * ROW.MODEL_WIDTH;
         values.set(
@@ -95,6 +96,9 @@ function mockPackedOverview(
           ],
           offset,
         );
+        if (usage.uncertainModels?.has(entry)) {
+          values[offset + ROW.MODEL_WIDTH - 1] = 1;
+        }
       });
       return false;
     });
@@ -153,6 +157,51 @@ it("searches partial packed usage in the report worker without decoding it on th
   expect(decode).not.toHaveBeenCalled();
   expect(summaryLoader).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["model", true],
+  ["model", false],
+  ["provider", true],
+  ["provider", false],
+] as const)(
+  "settles a reused %s label against the later quarter (literal first: %s)",
+  async (axis, literalFirst) => {
+    const key = "agent:main:packed";
+    const id = "packed";
+    projectionFixture = createUsageSessionStoreFixture(
+      { [key]: { sessionId: id, updatedAt: 100 } },
+      [[key, "main"]],
+    );
+    discovery.mockResolvedValueOnce([
+      { sessionId: id, sessionFile: "/fixture/packed.jsonl", mtime: 100 },
+    ]);
+    const pair = axis === "model" ? { provider: "cloud" } : { model: "Atlas" };
+    const totals = usageTotals(literalFirst ? 20 : 80);
+    const label = { ...pair, ...(literalFirst ? { [axis]: "unknown" } : {}), count: 1, totals };
+    mockPackedOverview(() => ({
+      ...totals,
+      modelUsage: [label],
+      uncertainModels: new Set([label]),
+    }));
+    const recorded = { ...pair, ...(literalFirst ? {} : { [axis]: "unknown" }), count: 1, totals };
+    summaryLoader.mockResolvedValueOnce(freshUsageBatch([{ ...totals, modelUsage: [recorded] }]));
+    const result = await readSessionsUsage({
+      agentId: "main",
+      projection: "overview",
+      query: axis + ":unknown",
+      creatorModel: pair,
+    });
+    expect(summaryLoader).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ verifyCreatorModel: { [axis]: "unknown" }, requestRefresh: false }),
+    );
+    expect(result.sessions.map((row) => row.key)).toEqual(literalFirst ? [] : [key]);
+    expect(result.totals.totalTokens).toBe(literalFirst ? 0 : 80);
+    expect(result.overview?.creatorModelUsage?.rows).toEqual(
+      literalFirst ? [] : [{ key: '["unknown"]', tokens: 80 }],
+    );
+    expect(result.partial).toBeUndefined();
+  },
+);
 
 it.each(["detail", "overview"] as const)(
   "fills final %s row attribution from dominant measured usage without changing accounting",

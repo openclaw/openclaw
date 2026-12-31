@@ -35,54 +35,101 @@ import type { SessionUsageEntry, UsageOverviewOptions } from "./usage-types.js";
 const utc: UsageDailyBucket = { mode: "utc-offset", utcOffsetMinutes: 0 };
 const date = "2026-08-01";
 
-it("verifies a shared monthly dictionary label even if only the second quarter is selected", () => {
-  const month = createSessionUsageRollupData();
-  for (const [day, tokens] of [
-    [1, 80],
-    [2, 20],
-  ] as const) {
-    appendSessionUsageRollupContribution(month, {
-      timestamp: Date.UTC(2026, 7, day),
-      provider: "cloud",
-      toolNames: [],
-      toolResultCounts: { total: 0, errors: 0 },
-      usageTotals: { ...createEmptyCostUsageTotals(), input: tokens, totalTokens: tokens },
-    });
-  }
-  const encoded = encodeUsageCostQuarters(date, month);
-  const block = decodeUsageCostQuarters(date, encoded.valueJson, encoded.blob)!;
-  expect(block.models).toEqual([["cloud", null]]);
-  const fold = createUsageOverviewFold(
-    createUsageQuarterRange({ calendar: createUsageCalendar(utc), startMs: Date.UTC(2026, 7, 2) }),
-  );
-  fold.addInstance({ computedAt: 1 });
-  fold.addBlock(block);
-  const builder = createUsageOverviewBatchBuilder();
-  fold.finishInto(builder);
-  const input = {
-    packed: [{ batch: builder.finish(), refreshing: false }],
-    rows: [
-      { key: "example", agentId: "main", creatorKey: "A", usage: null, usageRef: [0, 0] as const },
-    ],
-    dayBucket: utc,
-  };
-  for (const model of [null, "unknown"]) {
-    const outcome = runUsageOverviewTask({
-      kind: "report",
-      input: {
-        ...input,
-        options: { selectedDays: ["2026-08-02"], creatorModel: { provider: "cloud", model } },
-      },
-    });
-    expect(outcome).toMatchObject({
-      kind: "report",
-      value: {
-        creatorModelChecks: [{ key: "example", calls: 1, possibleTokens: 20 }],
-        overview: { creatorModelUsage: { rows: [] } },
-      },
-    });
-  }
-});
+it.each(["missing", "literal-first", "missing-first", "literal"] as const)(
+  "verifies a shared monthly dictionary label even if only the second quarter is selected (%s)",
+  (scenario) => {
+    const literalFirst = scenario === "literal-first" || scenario === "literal";
+    const month = createSessionUsageRollupData();
+    for (const [day, tokens] of [
+      [1, 80],
+      [2, 20],
+    ] as const) {
+      appendSessionUsageRollupContribution(month, {
+        timestamp: Date.UTC(2026, 7, day),
+        provider: "cloud",
+        model: (day === 1 ? literalFirst : scenario === "missing-first" || scenario === "literal")
+          ? "unknown"
+          : undefined,
+        toolNames: [],
+        toolResultCounts: { total: 0, errors: 0 },
+        usageTotals: { ...createEmptyCostUsageTotals(), input: tokens, totalTokens: tokens },
+      });
+    }
+    const encoded = encodeUsageCostQuarters(date, month);
+    const block = decodeUsageCostQuarters(date, encoded.valueJson, encoded.blob)!;
+    expect(block.models).toEqual([["cloud", literalFirst ? "unknown" : null]]);
+    const fold = createUsageOverviewFold(
+      createUsageQuarterRange({
+        calendar: createUsageCalendar(utc),
+        startMs: Date.UTC(2026, 7, 2),
+      }),
+    );
+    fold.addInstance({ computedAt: 1 });
+    fold.addBlock(block);
+    const builder = createUsageOverviewBatchBuilder();
+    fold.finishInto(builder);
+    const input = {
+      packed: [{ batch: builder.finish(), refreshing: false }],
+      rows: [
+        {
+          key: "example",
+          agentId: "main",
+          creatorKey: "A",
+          usage: null,
+          usageRef: [0, 0] as const,
+        },
+      ],
+      dayBucket: utc,
+    };
+    for (const query of ["model:unknown", "has:model"]) {
+      const search = runUsageOverviewTask({
+        kind: "report",
+        input: { ...input, options: { query, creatorModel: { provider: "cloud" } } },
+      });
+      expect(search).toMatchObject({
+        kind: "report",
+        checks: [{ axis: "model", calls: 1, possibleTokens: 20 }],
+        value: { sessions: [], overview: { creatorModelUsage: { rows: [] } } },
+      });
+      if (search.kind === "report" && search.checks) {
+        const verified = runUsageOverviewTask({
+          kind: "report",
+          input: {
+            ...input,
+            options: {
+              query,
+              creatorModel: { provider: "cloud" },
+              verifiedNames: { model: new Set(search.checks.map((check) => check.key)) },
+            },
+          },
+        });
+        expect(verified).toMatchObject({
+          kind: "report",
+          value: {
+            totals: { totalTokens: 20 },
+            overview: { creatorModelUsage: { rows: [{ key: "A", tokens: 20 }] } },
+          },
+        });
+      }
+    }
+    for (const model of [null, "unknown"]) {
+      const outcome = runUsageOverviewTask({
+        kind: "report",
+        input: {
+          ...input,
+          options: { selectedDays: ["2026-08-02"], creatorModel: { provider: "cloud", model } },
+        },
+      });
+      expect(outcome).toMatchObject({
+        kind: "report",
+        value: {
+          creatorModelChecks: [{ key: "example", calls: 1, possibleTokens: 20 }],
+          overview: { creatorModelUsage: { rows: [] } },
+        },
+      });
+    }
+  },
+);
 const timestamp = Date.parse(`${date}T12:00:00Z`);
 
 function row(

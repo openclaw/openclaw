@@ -87,9 +87,9 @@ import {
   usageCostHandler,
 } from "./usage-request.js";
 import {
+  captureUsageSnapshotRevision,
   loadSessionsUsageSnapshotCached,
   usageComparisonRevision,
-  usageComparisonSourceRevision,
 } from "./usage-result-cache.js";
 import { withUsageRowAttribution } from "./usage-row-attribution.js";
 import {
@@ -341,14 +341,14 @@ export const usageHandlers: GatewayRequestHandlers = {
           : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
         shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
-        load: async (sharedBudget, beginStoreRead) => {
+        load: async (
+          sharedBudget,
+          beginStoreRead,
+          sourceRevision = captureUsageSnapshotRevision(config, visibilityIdentity),
+        ) => {
           const readBudget = sharedBudget ?? budget;
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
-          const comparisonSourceRevision =
-            p.projection === "overview" && !activity
-              ? usageComparisonSourceRevision(config, loadedSessionRevision, visibilityIdentity)
-              : undefined;
           const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
           const creatorKeys =
             Array.isArray(pickedCreator) &&
@@ -544,7 +544,7 @@ export const usageHandlers: GatewayRequestHandlers = {
 
           return {
             updatedAt: now,
-            comparisonSourceRevision,
+            sourceRevision,
             sessions,
             cacheStatus: readBudget.exhausted()
               ? {
@@ -988,12 +988,10 @@ export const usageHandlers: GatewayRequestHandlers = {
         slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
       }
       getAsyncWorkSignal()?.throwIfAborted();
-      const comparisonRevision = usageComparisonRevision(
-        config,
-        result.comparisonSourceRevision,
-        slice.totals.totalTokens,
-        visibilityIdentity,
-      );
+      const comparisonRevision =
+        p.projection === "overview" && !activity
+          ? usageComparisonRevision(config, result, slice.totals.totalTokens, visibilityIdentity)
+          : undefined;
       const report = {
         ...slice,
         sessions: slice.sessions.map((session) => {
