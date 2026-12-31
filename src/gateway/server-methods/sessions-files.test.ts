@@ -402,7 +402,7 @@ describe("sessions.files RPC handlers", () => {
 
   it("bounds waiting workspace probes at the observation admission limit", async () => {
     const workspace = outsideDirs.make("session-files-probe-bounded-");
-    const reply = { type: "probe-workspace-file" as const, unknown: true };
+    const reply = { type: "probe-workspace-file" as const };
     using run = vi
       .spyOn(WorkerTaskPool.prototype, "run")
       .mockImplementation(() => Promise.resolve(reply));
@@ -426,7 +426,7 @@ describe("sessions.files RPC handlers", () => {
     );
   });
 
-  it("keeps a completed metadata answer when a later candidate probe refuses", async () => {
+  it("keeps a link retryable when one candidate is missing and a later probe refuses", async () => {
     writeWorkspace("packages/app/src/alternate.md", "nested");
     mockSession({
       sessionId: "sess-two-candidates",
@@ -434,9 +434,8 @@ describe("sessions.files RPC handlers", () => {
       spawnedCwd: workspacePath("packages/app"),
       spawnedWorkspaceDir: workspaceRoot,
     });
-    const probeUnknownReply: FsSafeWorkspaceObservationReply = {
+    const missingReply: FsSafeWorkspaceObservationReply = {
       type: "probe-workspace-file",
-      unknown: true,
     };
     const probePaths: string[] = [];
     const originalRun = Reflect.get(WorkerTaskPool.prototype, "run") as WorkerTaskPool<
@@ -461,7 +460,7 @@ describe("sessions.files RPC handlers", () => {
         const pathValue = command.path;
         probePaths.push(pathValue);
         if (pathValue.endsWith(path.join("packages", "app", "src", "alternate.md"))) {
-          return probeUnknownReply;
+          return missingReply;
         }
         if (pathValue.endsWith(path.join("src", "alternate.md"))) {
           throw new WorkerTaskError("filesystem worker is temporarily unavailable", "overloaded");
@@ -476,9 +475,9 @@ describe("sessions.files RPC handlers", () => {
       }),
     ).toEqual({
       sessionKey,
-      files: [{ path: "src/alternate.md", status: "unknown" }],
+      files: [{ path: "src/alternate.md", status: "unknown", retryable: true }],
     });
-    expect(probePaths).toHaveLength(1);
+    expect(probePaths).toHaveLength(2);
     expect(probePaths[0]).toMatch(/packages[\\/]app[\\/]src[\\/]alternate\.md$/u);
   });
 
