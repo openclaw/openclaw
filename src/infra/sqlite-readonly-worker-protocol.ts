@@ -13,7 +13,11 @@ import {
   markSqliteInspectionOperation,
   readSqliteInspectionOperation,
 } from "./sqlite-error-diagnostics.js";
-import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
+import {
+  SQLITE_SNAPSHOT_CLEANUP_MESSAGE_CHARS as CLEANUP_MESSAGE_CHARS,
+  SqliteSnapshotCleanupError,
+  SqliteSnapshotPreparationCleanupError,
+} from "./sqlite-lifecycle-errors.js";
 import type { SqlitePrivateSnapshotFamily } from "./sqlite-readonly-location.types.js";
 import type {
   SqliteReadOnlyOperationCommand,
@@ -195,14 +199,17 @@ export type SqliteReadOnlyWorkerValue =
 export const SQLITE_READONLY_STDERR_TAIL_CHARS = 4_000;
 
 const CLEANUP_MESSAGE_LIMIT = 8;
-const CLEANUP_MESSAGE_CHARS = 2_000;
 
 export function createSqliteReadOnlyWorkerFailure(
   error: unknown,
   message: string,
 ): Extract<SqliteReadOnlyWorkerResult, { ok: false }> {
   const failures = collectNestedErrorCandidates(error);
-  const cleanup = failures.find((failure) => failure instanceof SqliteSnapshotCleanupError);
+  const cleanup = failures.find(
+    (failure) =>
+      failure instanceof SqliteSnapshotCleanupError ||
+      failure instanceof SqliteSnapshotPreparationCleanupError,
+  );
   if (!cleanup) {
     const operation = readSqliteInspectionOperation(error);
     return operation ? { ok: false, message, operation } : { ok: false, message };
@@ -215,7 +222,9 @@ export function createSqliteReadOnlyWorkerFailure(
     }
   };
   append(error);
-  append(cleanup);
+  append(
+    cleanup instanceof SqliteSnapshotPreparationCleanupError ? cleanup.cleanupDetail : cleanup,
+  );
   for (const failure of failures) {
     if (messages.length === CLEANUP_MESSAGE_LIMIT) {
       break;

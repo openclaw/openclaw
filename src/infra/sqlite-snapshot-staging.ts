@@ -8,7 +8,6 @@ import {
 } from "./private-directory-creation.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import {
-  formatSqliteReadOnlyInspectionFailure,
   markSqliteInspectionOperation,
   readSqliteInspectionOperation,
 } from "./sqlite-error-diagnostics.js";
@@ -211,19 +210,9 @@ export function createSqliteSnapshotStagingTokenSync(
   } catch (error) {
     const failure = sqliteSnapshotStagingError(root, error, true);
     if (directory) {
-      let cause: unknown;
-      const removed = removeTempDirectory(directory, (error) => {
-        cause = error;
-      });
-      if (!removed) {
-        const cleanup =
-          cause instanceof SqliteSnapshotCleanupError
-            ? cause
-            : new SqliteSnapshotCleanupError(
-                `SQLite snapshot cleanup failed: ${directory}: ${formatSqliteReadOnlyInspectionFailure(cause)}`,
-                { cause },
-              );
-        throw preparationCleanupError([failure, cleanup], "SQLite snapshot allocation");
+      const errors: unknown[] = [failure];
+      if (!removeTempDirectory(directory, (error) => errors.push(error))) {
+        throw preparationCleanupError(errors, `SQLite snapshot allocation in ${directory}`);
       }
     }
     throw failure;

@@ -18,12 +18,16 @@ import {
   captureSqliteDatabaseDescriptorCustodyLocations,
   retireSqliteDatabaseAdmissionForPath,
 } from "./sqlite-database-admission.js";
-import { recordSqliteSnapshotFailure } from "./sqlite-error-diagnostics.js";
+import {
+  formatSqliteReadOnlyInspectionFailure,
+  recordSqliteSnapshotFailure,
+} from "./sqlite-error-diagnostics.js";
 import {
   createSqliteLifecycleAggregateError,
   classifyRetiredSqliteSnapshotRemovalError,
   SqliteSnapshotCleanupError,
   SqliteSnapshotDirectoryBusyError,
+  SqliteSnapshotPreparationCleanupError,
 } from "./sqlite-lifecycle-errors.js";
 import type {
   PreparedSqliteReadOnlyLocation,
@@ -532,10 +536,10 @@ export function sealRetainedSnapshotTempDirectory(
 }
 
 export function preparationCleanupError(errors: unknown[], operation: string): AggregateError {
-  return createSqliteLifecycleAggregateError(
+  return new SqliteSnapshotPreparationCleanupError(
     errors,
     `${operation} and cleanup failed: ${coerceErrorMessage(errors[0])}`,
-    errors[0],
+    formatSqliteReadOnlyInspectionFailure(errors[1]),
   );
 }
 

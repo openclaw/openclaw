@@ -217,6 +217,33 @@ it.each(["overwrite WAL", "WAL-only growth"] as const)(
   },
 );
 
+function decodeCleanupFailure(failure: unknown) {
+  const reply = createSqliteReadOnlyWorkerFailure(
+    failure,
+    formatSqliteReadOnlyInspectionFailure(failure),
+  );
+  expect(reply.cleanup?.messages).toEqual(
+    expect.arrayContaining([expect.stringContaining("EACCES")]),
+  );
+  let decoded: unknown;
+  try {
+    readSqliteReadOnlyWorkerValue(
+      {
+        kind: "launched",
+        stdout: JSON.stringify(reply),
+        stderr: "",
+        status: 1,
+        failure: "exited with code 1",
+      },
+      "sync",
+    );
+  } catch (error) {
+    decoded = error;
+  }
+  expect(decoded).toBeInstanceOf(SqliteSnapshotCleanupError);
+  return decoded;
+}
+
 it("retains both ownership and cleanup failures when allocation cannot finish", () => {
   const root = tempDirs.make("sqlite-capacity-token-");
   const full = Object.assign(new Error("ownership file full"), { code: "ENOSPC" });
@@ -250,37 +277,12 @@ it("retains both ownership and cleanup failures when allocation cannot finish", 
   expect(fs.readdirSync(root)).toEqual([]);
   expect(failure).toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
-    errors: [expect.any(SqliteSnapshotCapacityError), expect.objectContaining({ cause: denied })],
+    errors: [expect.any(SqliteSnapshotCapacityError), denied],
     cause: { cause: full },
   });
   expect(isSqliteSnapshotCapacityError(failure)).toBe(false);
-  const reply = createSqliteReadOnlyWorkerFailure(
-    failure,
-    formatSqliteReadOnlyInspectionFailure(failure),
-  );
-  expect(reply.cleanup?.messages).toEqual(
-    expect.arrayContaining([
-      expect.stringMatching(/ownership file full.*free disk space/),
-      expect.stringContaining(directory),
-      expect.stringContaining("EACCES"),
-    ]),
-  );
-  let decoded: unknown;
-  try {
-    readSqliteReadOnlyWorkerValue(
-      {
-        kind: "launched",
-        stdout: JSON.stringify(reply),
-        stderr: "",
-        status: 1,
-        failure: "exited with code 1",
-      },
-      "sync",
-    );
-  } catch (error) {
-    decoded = error;
-  }
-  expect(decoded).toBeInstanceOf(SqliteSnapshotCleanupError);
+  const decoded = decodeCleanupFailure(failure);
+  expect(decoded).toMatchObject({ message: expect.stringContaining(directory) });
   expect(decoded).toMatchObject({
     cause: {
       errors: expect.arrayContaining([
@@ -293,31 +295,74 @@ it("retains both ownership and cleanup failures when allocation cannot finish", 
   });
 });
 
-it("keeps a failed copy blocking when snapshot cleanup also fails", async () => {
-  const databasePath = createTempDatabasePath("CREATE TABLE probe(value);");
-  const original = fs.readFileSync(databasePath);
-  const stagingRoot = tempDirs.make("sqlite-capacity-cleanup-");
-  const copyFailure = Object.assign(new Error("copy destination full"), { code: "ENOSPC" });
-  const cleanupFailure = Object.assign(new Error("snapshot cleanup denied"), { code: "EACCES" });
-  const copy = vi.spyOn(sqliteCopy, "copySqliteFile").mockRejectedValueOnce(copyFailure);
-  const remove = fs.rmSync.bind(fs);
-  let cleanupAttempted = false;
-  vi.spyOn(fs, "rmSync").mockImplementation((directory, options) => {
-    if (path.dirname(String(directory)) === stagingRoot) {
-      cleanupAttempted = true;
-      throw cleanupFailure;
-    }
-    remove(directory, options);
-  });
+it.each([false, true])(
+  "keeps a failed copy blocking when snapshot cleanup also fails (staged=%s)",
+  async (staged) => {
+    const databasePath = createTempDatabasePath("CREATE TABLE probe(value);");
+    const original = fs.readFileSync(databasePath);
+    const stagingRoot = tempDirs.make("sqlite-capacity-cleanup-");
+    const copyFailure = Object.assign(new Error("copy destination full"), {
+      code: staged ? "EDQUOT" : "ENOSPC",
+    });
+    const cleanupFailure = Object.assign(new Error("snapshot cleanup denied"), { code: "EACCES" });
+    const owned = staged ? createSqliteSnapshotStagingDirectorySync(stagingRoot) : undefined;
+    let partial = "";
+    const copy = vi
+      .spyOn(sqliteCopy, "copySqliteFile")
+      .mockImplementationOnce((_source, target) => {
+        partial = target;
+        fs.writeFileSync(target, "partial");
+        return Promise.reject(copyFailure);
+      });
+    const remove = fs.rmSync.bind(fs);
+    let cleanupAttempted = false;
+    const cleanup = vi.spyOn(fs, "rmSync").mockImplementation((directory, options) => {
+      if (staged ? directory === partial : path.dirname(String(directory)) === stagingRoot) {
+        cleanupAttempted = true;
+        throw cleanupFailure;
+      }
+      remove(directory, options);
+    });
 
-  const error = await prepareSqliteReadOnlyCopyInProcess(databasePath, stagingRoot).catch(
-    (cause: unknown) => cause,
-  );
-  expect(copy).toHaveBeenCalledTimes(1);
-  expect(cleanupAttempted).toBe(true);
-  expect(error).toBeInstanceOf(AggregateError);
-  expect(error).toMatchObject({ errors: expect.arrayContaining([cleanupFailure]) });
-  expect(isSqliteSnapshotCapacityError(error)).toBe(false);
-  expect(error instanceof Error && isSqliteSnapshotCapacityError(error.cause)).toBe(true);
-  expect(fs.readFileSync(databasePath)).toEqual(original);
+    const error = await prepareSqliteReadOnlyCopyInProcess(
+      databasePath,
+      owned ? { directory: owned } : stagingRoot,
+      undefined,
+      { copyOnly: true },
+    )
+      .catch((cause: unknown) => cause)
+      .finally(() => cleanup.mockRestore());
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(cleanupAttempted).toBe(true);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(error instanceof AggregateError && error.errors[1]).toBe(cleanupFailure);
+    expect(isSqliteSnapshotCapacityError(error)).toBe(false);
+    expect(error instanceof Error && isSqliteSnapshotCapacityError(error.cause)).toBe(true);
+    const decoded = decodeCleanupFailure(error);
+    expect(decoded).toMatchObject({
+      message: expect.stringMatching(/copy destination full.*snapshot cleanup denied.*EACCES/),
+      cause: {
+        errors: expect.arrayContaining([
+          expect.objectContaining({
+            message: expect.stringMatching(/snapshot cleanup denied.*EACCES/),
+          }),
+        ]),
+      },
+    });
+    expect(decoded).toMatchObject({
+      message: expect.stringContaining(staged ? "EDQUOT" : "ENOSPC"),
+    });
+    expect(path.dirname(path.dirname(partial))).toBe(stagingRoot);
+    expect(removeTempDirectory(path.dirname(partial))).toBe(true);
+    expect(fs.readdirSync(stagingRoot)).toEqual([]);
+    expect(fs.readFileSync(databasePath)).toEqual(original);
+  },
+);
+
+it("does not report unrelated aggregate errors as snapshot cleanup failures", () => {
+  const unrelated = new AggregateError([new Error("read failed"), new Error("other failure")]);
+  expect(createSqliteReadOnlyWorkerFailure(unrelated, "unrelated")).toEqual({
+    ok: false,
+    message: "unrelated",
+  });
 });
