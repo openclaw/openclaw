@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -13,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -25,8 +27,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -80,8 +84,10 @@ fun ChatCodeBlock(
     }
   ChatBlock {
     if (showHeader) ChatBlockHeader(title = codeLanguageName(language), copyLabel = nativeString("Copy code"), copyText = code)
-    Box(Modifier.padding(start = 16.dp, top = if (showHeader) 0.dp else 14.dp, end = 16.dp, bottom = if (short) 14.dp else 0.dp)) {
-      if (short) SelectableCode(source) else FadedPreview(content = source)
+    LeftToRight {
+      Box(Modifier.fillMaxWidth().padding(start = 16.dp, top = if (showHeader) 0.dp else 14.dp, end = 16.dp, bottom = if (short) 14.dp else 0.dp)) {
+        if (short) SelectableCode(source) else FadedPreview(content = source)
+      }
     }
     if (!short) {
       val readers = rememberChatReaders()
@@ -90,6 +96,10 @@ fun ChatCodeBlock(
     }
   }
 }
+
+/** Code reads left to right in every language. */
+@Composable
+internal fun LeftToRight(content: @Composable () -> Unit) = CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)
 
 /** The first lines of something longer, fading into the action that opens the rest. */
 @Composable
