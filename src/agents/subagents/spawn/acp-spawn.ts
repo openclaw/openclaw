@@ -366,9 +366,6 @@ export async function spawnAcpDirect(
     requesterSessionKey: ctx.agentSessionKey,
     explicitWorkspaceDir: senderRestricted ? requesterRoot : params.cwd,
   });
-  // ACP children persist the explicit cwd through the same contract as native
-  // children. Readers that group live runs by working directory would
-  // otherwise see ACP rows as workspace-inheriting and miss real collisions.
   const spawnedCwd = resolveExplicitSpawnedCwd(params.cwd);
   let runtimeCwd: string | undefined;
   try {

@@ -550,9 +550,6 @@ describe("buildSubagentList", () => {
     },
   );
 
-  // The shared-cwd advisory warns when a caller deliberately aimed two live
-  // children at one directory. Each directory is emitted once in a bounded
-  // summary; individual rows carry only a small group id.
   describe("shared cwd advisory", () => {
     const makeRun = (
       suffix: string,
@@ -621,8 +618,6 @@ describe("buildSubagentList", () => {
     });
 
     it("stays silent for live runs that inherited the parent workspace", async () => {
-      // Default `collect` swarms pass no `cwd`, so every child has
-      // spawnedCwd === undefined and legitimately shares the parent workspace.
       const now = Date.now();
       const runA = makeRun("inherited-a", now);
       const runB = makeRun("inherited-b", now);
@@ -673,8 +668,6 @@ describe("buildSubagentList", () => {
     });
 
     it("groups live runs that reached one directory through a symlink alias", async () => {
-      // Two callers can name the same checkout differently; lexical equality
-      // alone would leave both concurrent writers unflagged.
       const now = Date.now();
       const realDir = path.join(testWorkspaceDir, "alias-real-tree");
       const linkDir = path.join(testWorkspaceDir, "alias-link-tree");
@@ -699,19 +692,15 @@ describe("buildSubagentList", () => {
         {
           id: 1,
           path: expectedSharedCwdPath(canonical),
-          // The sample is ordered by run id, not by which alias was seen first.
           runIds: [runA.runId, runB.runId].toSorted(),
           runCount: 2,
         },
       ]);
       expect(byRunId.get(runA.runId)?.sharedCwdGroupId).toBe(1);
-      // The alias row reports the canonical directory, not the link it named.
       expect(byRunId.get(runB.runId)?.sharedCwdGroupId).toBe(1);
     });
 
     it("falls back to lexical comparison when an explicit directory no longer exists", async () => {
-      // A deleted directory cannot be canonicalized; grouping must still work
-      // off the recorded paths rather than throwing or dropping the advisory.
       const now = Date.now();
       const missingDir = path.join(testWorkspaceDir, "missing-tree");
       const runA = makeRun("missing-a", now);
@@ -761,16 +750,9 @@ describe("buildSubagentList", () => {
       }
     });
 
-    // Regression for the model-context budget (AGENTS.md): the advisory used to
-    // name every peer on every row, so one `subagents list` grew as
-    // O(live runs^2) with no cap on either the id list or the directory. At the
-    // schema maximum of 20 children for one agent session that measured ~30 KB /
-    // ~7.5K tokens of model-visible output. These tests pin the caps, not just
-    // the happy path.
     it("bounds group summaries and row references at the per-agent child maximum", async () => {
       const now = Date.now();
       const sharedDir = path.join(testWorkspaceDir, "shared-tree-max-children");
-      // 20 == `maxChildrenPerAgent`'s `.max(20)` in zod-schema.agent-defaults.ts.
       const runs = Array.from({ length: 20 }, (_unused, i) =>
         makeRun(`max-children-${String(i).padStart(2, "0")}`, now),
       );
@@ -810,8 +792,6 @@ describe("buildSubagentList", () => {
 
     it("caps the reported directory while grouping on the full path", async () => {
       const now = Date.now();
-      // Two sibling checkouts under one long prefix: they differ only in the
-      // tail, which is exactly what head-preserving truncation would destroy.
       const longPrefix = path.join(
         testWorkspaceDir,
         "a-deliberately-long-checkout-prefix",
@@ -852,13 +832,9 @@ describe("buildSubagentList", () => {
         expect(advisory?.path.length).toBeLessThanOrEqual(72);
         expect(advisory?.path.startsWith("...")).toBe(true);
       }
-      // The tail survives, so the two groups stay distinguishable — the reason
-      // the cap keeps the end of the path rather than the beginning.
       expect(alpha?.path.endsWith("openclaw-worktree-alpha")).toBe(true);
       expect(beta?.path.endsWith("openclaw-worktree-beta")).toBe(true);
       expect(alpha?.path).not.toBe(beta?.path);
-      // Grouping still used the full path: neither group absorbed the other
-      // despite sharing every character up to the leaf.
       expect(alpha?.runCount).toBe(2);
       expect(beta?.runCount).toBe(2);
       expect(alpha?.runIds).toEqual(sharedRuns.map((run) => run.runId));
@@ -900,14 +876,8 @@ describe("buildSubagentList", () => {
       }
     });
 
-    // Regression for encounter-order leakage: `sortSubagentRuns` compares start
-    // timestamps only, so a same-millisecond cohort reaches the advisory in
-    // whatever order the caller's array had. Group ids, samples, and — past the
-    // group cap — the reported directories must not move with it.
     it("reports identical shared-cwd groups for permuted equal-timestamp runs", async () => {
       const now = Date.now();
-      // Ten groups against a cap of eight forces the report to choose, and the
-      // single three-run group outranks the two-run ties on live-run count.
       const groupSpecs = [
         { tag: "zz", runIndexes: [0, 1, 2] },
         ...Array.from({ length: 9 }, (_unused, groupIndex) => ({
@@ -920,7 +890,6 @@ describe("buildSubagentList", () => {
       const runs: SubagentRunRecord[] = [];
       for (const spec of groupSpecs) {
         for (const runIndex of spec.runIndexes) {
-          // Every run carries the identical createdAt/startedAt from `makeRun`.
           const run = makeRun(`perm-${spec.tag}-${runIndex}`, now);
           runs.push(run);
           await addSubagentRunForTests(run);
@@ -934,8 +903,6 @@ describe("buildSubagentList", () => {
         return {
           total: list.sharedCwdGroupTotal,
           groups: list.sharedCwdGroups,
-          // Sorted so the comparison isolates group assignment from the row
-          // ordering the permutation legitimately changes.
           assignments: list.active
             .map((item) => `${item.runId}=${item.sharedCwdGroupId ?? "none"}`)
             .toSorted(),
@@ -951,7 +918,6 @@ describe("buildSubagentList", () => {
 
       expect(reversed).toEqual(inOrder);
       expect(interleaved).toEqual(inOrder);
-      // Pin the ordering itself, not only its stability across permutations.
       expect(inOrder.total).toBe(10);
       expect(inOrder.groups[0]).toEqual({
         id: 1,
@@ -965,7 +931,6 @@ describe("buildSubagentList", () => {
           expectedSharedCwdPath(dirForTag(String(groupIndex).padStart(2, "0"))),
         ),
       ]);
-      // The two lowest-ranked groups stay unreported under every permutation.
       for (const tag of ["07", "08"]) {
         expect(
           inOrder.groups.some((group) => group.path === expectedSharedCwdPath(dirForTag(tag))),
@@ -975,8 +940,6 @@ describe("buildSubagentList", () => {
     });
 
     it("does not flag a live run whose only directory peer has ended", async () => {
-      // Exclusivity is only at risk while both runs are live; a settled peer
-      // leaves the directory to the survivor.
       const now = Date.now();
       const sharedDir = path.join(testWorkspaceDir, "shared-tree-mixed");
       const liveRun = makeRun("mixed-live", now);
@@ -998,12 +961,6 @@ describe("buildSubagentList", () => {
       expect(list.recent[0]?.sharedCwdGroupId).toBeUndefined();
     });
 
-    // Raw child session keys repeat across agents, so the list reader resolves
-    // each run's owner store separately and keys the selection by run id — the
-    // separation https://github.com/openclaw/openclaw/pull/166550 introduced so
-    // one agent's metadata cannot overwrite another's. Grouping must consume
-    // that selection by the same key: reading it by child session key returns
-    // undefined for every ordinary child and silently disables the advisory.
     it("groups by each run's own metadata when two agents share one raw session key", async () => {
       await withOpenClawTestState({ label: "subagent-list-shared-cwd-raw-key" }, async (state) => {
         const cfg: OpenClawConfig = {
@@ -1032,8 +989,6 @@ describe("buildSubagentList", () => {
         const list = () =>
           buildSubagentList({ cfg, runs, recentMinutes: 30, readSnapshot: new Map() });
 
-        // Distinct directories under one raw key: each run keeps its own
-        // metadata, so there is no collision to report.
         await seedOwnerEntry(runs[0]!, sharedDir);
         await seedOwnerEntry(runs[1]!, ownDir);
         const distinct = await list();
@@ -1041,8 +996,6 @@ describe("buildSubagentList", () => {
         expect(distinct.sharedCwdGroupTotal).toBe(0);
         expect(distinct.active.every((item) => item.sharedCwdGroupId === undefined)).toBe(true);
 
-        // Same directory under one raw key: both runs are found and grouped,
-        // which a child-session-key lookup can never report.
         await seedOwnerEntry(runs[1]!, sharedDir);
         const collided = await list();
         expect(collided.sharedCwdGroupTotal).toBe(1);

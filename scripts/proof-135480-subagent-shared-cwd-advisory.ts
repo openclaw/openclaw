@@ -1,75 +1,3 @@
-/**
- * Real-behavior proof for the subagent shared-working-directory advisory
- * (PR #135480).
- *
- * What is REAL here (no vitest, no mocks of the seam under test):
- *   - `resolveExplicitSpawnedCwd()` — the one explicit-cwd contract both the
- *     native and the ACP spawn owner now persist through.
- *   - `upsertSessionEntryCore()` — the exact session writer `acp-spawn.ts`
- *     calls, invoked with the exact creation patch the ACP owner now builds,
- *     against a real on-disk session store in a temp OPENCLAW_HOME.
- *   - `buildSubagentList()` — the changed production owner.
- *   - `handleSubagentsListAction()` — the real `/subagents` text renderer that
- *     consumes it.
- *   - Real directories, a real symlink, and a real deleted directory on disk;
- *     canonicalization runs against the actual filesystem.
- *
- * What is NOT executed: the ACP dispatch itself. `spawnAcpDirect()` launches an
- * external ACP agent through a live Gateway, which this offline script cannot
- * stand up. The ACP owner's own patch assembly is pinned instead by
- * `src/agents/subagents/spawn/acp-spawn-policy.test-support.ts`, registered
- * into the `acp-spawn.test.ts` suite ("persists an explicit ACP cwd
- * so working-directory readers see it like a native child", and "keeps a
- * restricted same-agent ACP helper in the requester's root"); what this script
- * proves is that an ACP-shaped child session written through the production
- * writer is grouped and reported by the production readers, and that the same
- * child WITHOUT the persisted field — i.e. current `main` — is not.
- *
- * Scenarios:
- *   1. Pre-fix control: two ACP children in one directory, no `spawnedCwd`
- *      persisted (current `main`) — no advisory. This is the reported bug.
- *   2. Post-fix: the same two ACP children with the field persisted — both
- *      refer to one directory summary in tool JSON and `/subagents` text.
- *   3. Cross-runtime: one native child and one ACP child in one directory —
- *      both refer to the same group.
- *   4. Symlink alias: two children reach one checkout by different paths —
- *      grouped, and the canonical directory is reported.
- *   5. Inherited workspace (no explicit cwd) — silent.
- *   6. Distinct directories — silent.
- *   7. Deleted directory — canonicalization fails, lexical fallback still
- *      groups rather than throwing or dropping the row.
- *   8. Model-context bound at the supported child maximum: 20 live children in
- *      one long-pathed directory. Measures the real model-visible payload the
- *      `subagents` tool emits for `action: "list"` and asserts the advisory's
- *      whole-response contribution is capped — the P0 regression. Also drives
- *      25 shared directories across 50 children to prove only eight directory
- *      summaries are model-visible, and that permuting that equal-timestamp
- *      cohort leaves the ids, samples, and reported directories identical.
- *   9. The reader/advisory metadata key contract. `readSubagentListSessionEntries`
- *      keys its selection by run id, not by child session key, because raw child
- *      session keys repeat across agents
- *      (https://github.com/openclaw/openclaw/pull/166550). Feeds the real
- *      reader's own selection object straight into `buildSubagentList`, so a
- *      producer/consumer key disagreement cannot pass.
- *      The cross-agent raw-key case itself needs an admitted database for a
- *      non-default agent, which this offline harness does not stand up; it is
- *      covered by `subagent-list.test.ts` ("groups by each run's own metadata
- *      when two agents share one raw session key") through the supported test
- *      state.
- *  10. Sender-restricted helpers. A restricted sender's helper is handed the
- *      requester's root as `spawnedCwd` even when the request named no cwd,
- *      because both owners refuse any other directory for it. Asserts the
- *      enforced directory is still on the entry, that two such helpers produce
- *      no advisory in either the structured list or the `/subagents` text, and
- *      — as the control — that the identical directory without the policy
- *      marker is still reported.
- *
- * Every reported directory is compared through `expectedSharedCwdPath()` — the
- * same helper the owner suites use — because the advisory keeps only the last 72
- * characters of a long directory, which a deep temporary root reaches.
- *
- * Run: node --import ./scripts/tsx.mjs scripts/proof-135480-subagent-shared-cwd-advisory.ts
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -139,17 +67,9 @@ async function main(): Promise<void> {
     (await import("../src/agents/subagents/registry/subagent-registry-queries.js")) as SubagentRegistryQueriesModule;
   const { handleSubagentsListAction } =
     (await import("../src/auto-reply/reply/commands-subagents/action-list.js")) as SubagentsCommandModule;
-  // The advisory's own display contract: the owner suites assert reported
-  // directories through this helper, so the proof must not hand-roll the cap.
   const { expectedSharedCwdPath } =
     (await import("../src/agents/subagents/registry/subagent-list.test-support.js")) as SubagentListTestSupportModule;
 
-  /**
-   * Captures the read context the same way the production caller does. This
-   * script never registers runs with the in-memory subagent registry, so the
-   * read index and "full runs" map are always empty — the advisory itself
-   * only reads persisted `spawnedCwd`, not registry state.
-   */
   const buildReadContext = (runs: SubagentRunRecord[], recentMinutes: number) => {
     const readIndex = buildSubagentRunReadIndexFromRuns<SubagentRunReadRecord>({
       runs: new Map<string, SubagentRunReadRecord>(),
@@ -163,22 +83,11 @@ async function main(): Promise<void> {
     );
   };
 
-  /**
-   * Writes a child session entry through the production writer using the exact
-   * creation patch `acp-spawn.ts` now builds for an ACP child (or the native
-   * equivalent — both owners resolve `spawnedCwd` through the same contract).
-   */
   const createChildSession = async (params: {
     storePath: string;
     sessionKey: string;
     requestedCwd?: string;
-    /** Set false to reproduce current `main`, which persists nothing for ACP. */
     persistCwd?: boolean;
-    /**
-     * Adds the two fields both owners stamp for a sender-restricted helper.
-     * The cwd then names the requester's root because policy put it there, not
-     * because the request asked for it.
-     */
     senderRestricted?: boolean;
   }) => {
     const spawnedCwd = resolveExplicitSpawnedCwd(params.requestedCwd);
@@ -202,7 +111,6 @@ async function main(): Promise<void> {
       context,
       sessionEntries: await readSubagentListSessionEntries(cfg, context),
     });
-    // The `/subagents` command surface, driven for real off the same build.
     const text = await handleSubagentsListAction({
       params: { cfg },
       readContext: { list: context },
@@ -291,7 +199,6 @@ async function main(): Promise<void> {
     check("the native and ACP rows refer to the same group", () => {
       assert.equal(list.active.find((item) => item.runId === nativeRun.runId)?.sharedCwdGroupId, 1);
       assert.equal(list.active.find((item) => item.runId === acpRun.runId)?.sharedCwdGroupId, 1);
-      // The sample is ordered by run id, not by which runtime was seen first.
       assert.deepEqual(
         groupFor(list, nativeRun.runId)?.runIds,
         [nativeRun.runId, acpRun.runId].toSorted(),
@@ -400,11 +307,7 @@ async function main(): Promise<void> {
 
   console.log("── scenario 8: model-context bound at the supported child maximum ──");
   {
-    // The advisory attaches to every row of `subagents list` AND to the rendered
-    // text view, so naming every peer made one ordinary call grow as O(runs^2).
-    // This scenario drives the real tool payload shape and measures it.
     const PATH_MAX = 72;
-    // A realistically long checkout path, as the finding calls out.
     const deepDir = path.join(
       root,
       "home/operator/projects/worktrees/openclaw-feat-subagent-shared-cwd-advisory/packages/agent-core",
@@ -425,8 +328,6 @@ async function main(): Promise<void> {
         });
       }
       const { list } = await listFor(store, runs);
-      // Exactly what subagents-tool.ts emits for `action: "list"`: structured
-      // rows with `line` stripped, plus the rendered text view.
       const modelVisible = JSON.stringify({
         sharedCwdGroupTotal: list.sharedCwdGroupTotal,
         sharedCwdGroups: list.sharedCwdGroups,
@@ -471,7 +372,6 @@ async function main(): Promise<void> {
       assert.ok(reported.length <= PATH_MAX, `reported path was ${reported.length} characters`);
       assert.ok(reported.startsWith("..."), `expected a truncation marker: ${reported}`);
       assert.ok(reported.endsWith("packages/agent-core"), `lost the path tail: ${reported}`);
-      // The untruncated path must not leak into the payload anywhere.
       assert.ok(
         !at20.modelVisible.includes(deepDir),
         "the full path reached the model-visible payload",
@@ -481,8 +381,6 @@ async function main(): Promise<void> {
       assert.ok(at20.list.text.includes("[cwd 1] 20 live runs:"));
       assert.equal(at20.list.text.split(at20.list.sharedCwdGroups[0]!.path).length, 2);
     });
-    // Sibling checkouts identical for their first 100+ characters, differing
-    // only past the display cap: grouping must still keep them apart.
     const alphaDir = path.join(deepDir, "openclaw-worktree-alpha");
     const betaDir = path.join(deepDir, "openclaw-worktree-beta");
     await fs.mkdir(alphaDir, { recursive: true });
@@ -542,18 +440,11 @@ async function main(): Promise<void> {
       assert.ok(manyList.text.includes("shared working directories (8/25 shown):"));
     });
 
-    // `sortSubagentRuns` compares start timestamps only, so this
-    // same-millisecond cohort reaches the advisory in whatever order the
-    // caller's array had. With 25 groups against a cap of 8, that order used to
-    // decide the group ids, the samples, and which directories were reported at
-    // all. Permuting it must now leave the whole report unchanged.
     const summarizeMany = async (input: SubagentRunRecord[]) => {
       const list = (await listFor(manyStore, input)).list;
       return JSON.stringify({
         total: list.sharedCwdGroupTotal,
         groups: list.sharedCwdGroups,
-        // Sorted so the comparison isolates group assignment from the row
-        // ordering the permutation legitimately changes.
         assignments: list.active
           .map((item) => `${item.runId}=${item.sharedCwdGroupId ?? "none"}`)
           .toSorted(),
@@ -576,11 +467,6 @@ async function main(): Promise<void> {
 
   console.log("── scenario 9: the reader/advisory metadata key contract ──");
   {
-    // The defect this round fixed was invisible to every scenario above that
-    // asserted only an end result: the advisory read the reader's selection by
-    // child session key while the reader stores it by run id, so every ordinary
-    // child resolved to `undefined` and the advisory went silent. Drive the real
-    // reader's own selection object through the owner, not a reconstructed one.
     const store = path.join(root, "sessions-key-contract.json");
     const dir = path.join(root, "key-contract-shared");
     await fs.mkdir(dir, { recursive: true });
@@ -600,10 +486,6 @@ async function main(): Promise<void> {
         .map((run) => run.runId)
         .join(", ")}; session keys: ${runs.map((run) => run.childSessionKey).join(", ")})`,
     );
-    // Same selection object the production callers pass, consumed by the owner
-    // under test — so a producer/consumer key disagreement cannot pass here.
-    // The key shape itself is not asserted separately: this call detects the
-    // disagreement, and `subagent-list.test.ts` covers cross-agent raw keys.
     const list = buildSubagentList({ context, sessionEntries: selection });
     check("the advisory consumes that selection under the same key", () => {
       assert.equal(list.sharedCwdGroupTotal, 1);
@@ -614,13 +496,6 @@ async function main(): Promise<void> {
 
   console.log("── scenario 10: sender-restricted helpers are not an explicit request ──");
   {
-    // Both spawn owners refuse any cwd that is not the requester's own root
-    // for a restricted sender, then hand the child exactly that root as
-    // `spawnedCwd` so the restriction stays enforceable. Two such helpers
-    // therefore always name one directory, with nothing the operator could
-    // change — the inherited-workspace case the advisory exempts. The control
-    // below writes the identical directory WITHOUT the policy marker, so this
-    // measures the marker rather than the path.
     const store = path.join(root, "sessions-restricted.json");
     const requesterRoot = path.join(root, "restricted-root");
     await fs.mkdir(requesterRoot, { recursive: true });

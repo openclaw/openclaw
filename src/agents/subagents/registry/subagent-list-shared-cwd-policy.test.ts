@@ -1,11 +1,4 @@
-// Covers one contract of the shared working-directory advisory: a cwd that
-// spawn policy imposed is not the explicit request the advisory reports on.
 //
-// These cases live here rather than in `subagent-list.test.ts` because that
-// file already sits at the oxlint `max-lines` cap and `check:line-cap-ratchet`
-// rejects any growth in it. The split is along a real seam — everything here
-// is about how a run's cwd was *decided*, while the cases there are about how
-// decided directories are grouped, canonicalized, capped and rendered.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -66,16 +59,9 @@ describe("shared cwd advisory: policy-inherited roots", () => {
         sessionId: `session-${sessionKey}`,
         updatedAt: Date.now(),
         spawnedCwd,
-        // The entry shape both spawn owners persist for a restricted helper.
-        // `subagent-spawn.workspace.test.ts` ("keeps a restricted same-agent
-        // helper's tools and root") and `acp-spawn-policy.test-support.ts`
-        // ("keeps a restricted same-agent ACP helper in the requester's root")
-        // pin it against the real owners.
         ...(options?.senderRestricted
           ? { inheritedToolPolicySource: "sender" as const, sessionRoot: spawnedCwd }
           : {}),
-        // The manager records the backend's effective cwd here
-        // (`manager.initialize-session.ts`); `spawnedCwd` stays the request.
         ...(options?.acpEffectiveCwd
           ? {
               acp: {
@@ -94,10 +80,6 @@ describe("shared cwd advisory: policy-inherited roots", () => {
   };
 
   it("stays silent for sender-restricted helpers handed the requester's root", async () => {
-    // A restricted sender's helpers cannot be pointed anywhere else: both
-    // spawn owners reject a cwd that is not the requester root and then
-    // persist that root as `spawnedCwd`. Every such pair collides by
-    // construction, so the advisory has nothing actionable to report.
     const now = Date.now();
     const requesterRoot = path.join(testWorkspaceDir, "restricted-root");
     const runA = makeRun("restricted-a", now);
@@ -126,9 +108,6 @@ describe("shared cwd advisory: policy-inherited roots", () => {
   });
 
   it("still reports the same directory when the pair is not sender-restricted", async () => {
-    // Control for the case above: identical paths, identical runs, only the
-    // policy marker removed. Pins that the exemption keys on how the cwd was
-    // decided, not on the directory it happens to name.
     const now = Date.now();
     const requesterRoot = path.join(testWorkspaceDir, "restricted-root");
     const runA = makeRun("unrestricted-a", now);
@@ -156,9 +135,6 @@ describe("shared cwd advisory: policy-inherited roots", () => {
   });
 
   it("counts a restricted helper as a writer next to a run whose cwd was chosen", async () => {
-    // Only a group made entirely of restricted helpers is unactionable. Next to
-    // an ordinary run the helper is a second live writer, and that run can be
-    // moved — dropping the helper first used to leave the pair unreported.
     const now = Date.now();
     const sharedDir = path.join(testWorkspaceDir, "restricted-mixed");
     const restricted = makeRun("mixed-restricted", now);
@@ -194,8 +170,6 @@ describe("shared cwd advisory: policy-inherited roots", () => {
   });
 
   it("groups an ACP run by the effective cwd its runtime reported", async () => {
-    // Both ACP runs named `requested`, but the backend placed one elsewhere:
-    // the named directory has a single live writer and the effective one two.
     const now = Date.now();
     const requested = path.join(testWorkspaceDir, "acp-requested");
     const effective = path.join(testWorkspaceDir, "acp-effective");
@@ -233,9 +207,6 @@ describe("shared cwd advisory: policy-inherited roots", () => {
   });
 
   it("keeps directories that differ only by case apart on Windows", async () => {
-    // A Windows directory can opt into case sensitivity, so `Tree` and `tree`
-    // may be two checkouts. Their canonical identities already differ; folding
-    // case by platform merged them into one group.
     const now = Date.now();
     const upper = makeRun("case-upper", now);
     const lower = makeRun("case-lower", now);

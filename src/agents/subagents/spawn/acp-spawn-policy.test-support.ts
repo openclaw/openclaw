@@ -92,12 +92,6 @@ export function registerAcpSpawnPolicyTests(fixture: {
         inheritedToolPolicySource: "sender",
         spawnDepth: 1,
         sessionRoot: os.tmpdir(),
-        // The policy root is persisted as this child's working directory even
-        // though the request named no cwd. Working-directory readers must read
-        // that as inherited rather than as an explicit request — see
-        // `buildSharedCwdIndex` in `subagent-list.ts`, which keys that
-        // exemption on `inheritedToolPolicySource` and so leaves the enforced
-        // directory on the entry.
         spawnedCwd: os.tmpdir(),
         inheritedToolDeny: ["browser"],
       }),
@@ -171,11 +165,6 @@ export function registerAcpSpawnPolicyTests(fixture: {
     expect(fixture.initializeSessionMock).not.toHaveBeenCalled();
   });
 
-  // Explicit-working-directory persistence. These live here rather than inline
-  // in `acp-spawn.test.ts` because that file is already far over the
-  // `max-lines` cap and `check:line-cap-ratchet` rejects any growth in it; this
-  // module already owns what root an ACP spawn receives and what the session
-  // writer records for it, and already holds both mocks.
   const spawnedCwdFromCreate = () =>
     (
       (fixture.upsertSessionEntryMock as { mock: { calls: unknown[][] } }).mock.calls[0]?.[1] as {
@@ -233,8 +222,6 @@ export function registerAcpSpawnPolicyTests(fixture: {
       );
 
       expect(result.status).toBe("accepted");
-      // Inheritance is not an explicit cwd: the advisory must stay silent for
-      // children that merely share the workspace they were given.
       expect(spawnedCwdFromCreate()).toBeUndefined();
     } finally {
       await fs.rm(workspaceRoot, { recursive: true, force: true });
