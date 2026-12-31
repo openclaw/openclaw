@@ -1,4 +1,5 @@
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   commitNativeExecAuthorization,
   type NativeExecAuthorization,
@@ -18,12 +19,20 @@ import { runWithLocalStateOwner } from "./local-state-owner.js";
 
 type LocalExecApprovalsSnapshot = Pick<ExecApprovalsSnapshot, "path" | "exists" | "hash" | "file">;
 
-export function loadSnapshotLocal(): Promise<LocalExecApprovalsSnapshot> {
+function nativeOwnerWait() {
+  return {
+    timeoutMs: Math.min(resolveTimeoutMs("cli-state-read", 500), 1_000),
+    pollIntervalMs: 50,
+  };
+}
+
+export function loadSnapshotLocal(source?: "native"): Promise<LocalExecApprovalsSnapshot> {
   return runWithLocalStateOwner({
     method: "exec.approvals.get",
     params: {},
     target: "default exec approvals",
     databaseEngine: "configured",
+    offlineOwnerWait: source === "native" ? nativeOwnerWait() : undefined,
     requiredCapabilities: [GATEWAY_SERVER_CAPS.EXEC_APPROVALS_GET_OWNER],
     recoveryCommand: "openclaw approvals get --json",
     runLocal: async ({ env, assertCurrent }) => {
@@ -85,6 +94,7 @@ export function commitNativeExecLocal(
     params: input,
     target: "native exec authorization",
     databaseEngine: "configured",
+    offlineOwnerWait: nativeOwnerWait(),
     requiredCapabilities: [GATEWAY_SERVER_CAPS.EXEC_APPROVALS_NATIVE_COMMIT],
     recoveryCommand: "openclaw approvals get --json",
     runLocal: async ({ assertCurrent }) => {

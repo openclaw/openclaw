@@ -195,6 +195,51 @@ describe("Gateway lock timeout diagnostics", () => {
     }
   });
 
+  it.each([
+    { holder: "agent-embedded" as const, routeGatewayOwner: true, expectedWaits: 1 },
+    { holder: "gateway" as const, routeGatewayOwner: true, expectedWaits: 0 },
+    { holder: "gateway" as const, routeGatewayOwner: false, expectedWaits: 1 },
+  ])(
+    "lets an embedded caller with a budget wait $expectedWaits time(s) on a $holder owner",
+    async ({ holder, routeGatewayOwner, expectedWaits }) => {
+      const { env } = await makeDefaultLockDirCase();
+      const owner = await acquireGatewayLock({
+        allowInTests: true,
+        env,
+        role: holder,
+        timeoutMs: 0,
+      });
+      const clock = createDeadlineClock();
+      let waits = 0;
+      const attempt = acquireGatewayLock({
+        allowInTests: true,
+        env,
+        role: "agent-embedded",
+        routeGatewayOwner,
+        timeoutMs: 50,
+        pollIntervalMs: 25,
+        now: clock.now,
+        sleep: async (ms) => {
+          waits += 1;
+          await owner?.release();
+          await clock.sleep(ms);
+        },
+      });
+      try {
+        if (expectedWaits) {
+          const lock = await attempt;
+          expect(lock).not.toBeNull();
+          await lock?.release();
+        } else {
+          await expect(attempt).rejects.toThrow("state database is busy");
+        }
+        expect(waits).toBe(expectedWaits);
+      } finally {
+        await owner?.release();
+      }
+    },
+  );
+
   it("names the process owner sidecar when a held owner cannot be verified", async () => {
     const { env, lockDir, stateDir, ownerLockPath, stateLockPath } = await makeCase();
     const holder = acquireGatewayStateOwner({

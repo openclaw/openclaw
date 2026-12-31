@@ -96,6 +96,7 @@ export type GatewayLockOptions = {
   databasePortRecovery?: DatabasePortRecoveryIntent;
   databaseAccess?: "none";
   waitForTransientSchemaOwner?: boolean;
+  routeGatewayOwner?: boolean;
   listenerMode?: "foreground" | "supervised";
   supervisor?: GatewayOwnerSupervisor | null;
 };
@@ -578,6 +579,14 @@ export async function acquireGatewayLock(
               opts.waitForTransientSchemaOwner === true &&
               error.transientSchemaRetry(schemaDeadline - now(), pollIntervalMs)
             );
+          }
+          if (
+            role === "agent-embedded" &&
+            opts.routeGatewayOwner &&
+            error.holder &&
+            (error.holder.role ?? "gateway") === "gateway"
+          ) {
+            return false;
           }
           if (!waited && deadlineMs > startedAt && role === "gateway") {
             onWait(
