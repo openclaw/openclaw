@@ -1666,26 +1666,15 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
-it("keeps the selected profile in update recovery hints", async () => {
-  const trial = await createTrialPending({
-    runId: "adopted-run",
-    target: "releases/new/openclaw",
-    previous: "releases/old/openclaw",
-    version: "2026.11.10",
-  });
-  const now = Date.now();
-  await writeTrial({ ...trial, createdAt: now - TRIAL_BUDGET_MS - 1 });
-  vi.stubEnv("OPENCLAW_PROFILE", "lab");
+it.each(["lab", "default"])("keeps --profile %s in update hints", async (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
   vi.resetModules();
   const selected = await import("./cli.js");
-  vi.spyOn(Date, "now")
-    .mockReturnValueOnce(now)
-    .mockReturnValue(now + TRIAL_BUDGET_MS);
   expect(await selected.waitForReleaseUpdateFailure()).toContain(
-    "`openclaw --profile lab update status`",
+    `\`openclaw --profile ${profile} update status\``,
   );
   expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
-    "`openclaw --profile lab update`",
+    `\`openclaw --profile ${profile} update\``,
   );
 });
 
