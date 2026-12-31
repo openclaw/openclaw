@@ -481,6 +481,7 @@ export async function resolveSystemRunFiles(params: {
       lookupName?: string;
       unguardedLogin?: boolean;
       guardLogin?: boolean;
+      guardBash?: boolean;
       delegatedBuiltin?: boolean;
       authorizationPlan?: ExecAuthorizationPlan;
       receivers?: SystemRunReceiver[];
@@ -620,7 +621,7 @@ export async function resolveSystemRunFiles(params: {
       if (startup && (scoped || (!inner && (params.bindOperand || params.reviewed)))) {
         return { ok: false, message: LOGIN_CWD_DENIED };
       }
-      if (loginPath || params.bindOperand) {
+      if (loginPath || params.bindOperand || params.reviewed) {
         const args = primary?.argv.slice(1) ?? [];
         const independent =
           !context.dynamicArguments &&
@@ -705,6 +706,7 @@ export async function resolveSystemRunFiles(params: {
     }
   }
   const receivers: SystemRunReceiver[] = [];
+  let guardBash = false;
   for (const launch of launches) {
     const { execution, argvIndex: index } = launch;
     const { rawExecutable, resolvedPath, resolvedRealPath } = execution;
@@ -727,6 +729,19 @@ export async function resolveSystemRunFiles(params: {
     const mode =
       isPosixScriptShell(invocation[0] ?? "") &&
       (index === argvIndex ? selection : selectSystemRunShell(invocation));
+    if (
+      index === argvIndex &&
+      process.platform === "linux" &&
+      !params.delegated &&
+      mode &&
+      !mode.startup &&
+      normalizeExecutableToken(name) === "bash" &&
+      trusted &&
+      receivers.length === 0 &&
+      (params.cwdBoundSegments?.size || (params.reviewed && directoryInput))
+    ) {
+      guardBash = true;
+    }
     if (
       !trusted ||
       (mode && !mode.ordinary) ||
@@ -787,6 +802,7 @@ export async function resolveSystemRunFiles(params: {
   return {
     ok: true,
     receivers,
+    guardBash,
     guardLogin,
     unguardedLogin,
     lookupName,

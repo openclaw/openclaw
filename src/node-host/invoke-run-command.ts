@@ -55,23 +55,25 @@ export async function runCommand(
   signal?: AbortSignal,
   assertCurrent?: () => void,
   pty = false,
-  requireLoginCwd = false,
+  guardCwdAt?: number,
 ): Promise<RunResult> {
   assertCurrent?.();
   try {
     const launch = resolveShellCommandLaunch(argv);
+    if (guardCwdAt !== undefined && cwd) {
+      launch.argv = [...argv];
+      launch.argv[guardCwdAt] =
+        `command test . -ef ${quoteCliArg(cwd)} || { command echo 'Shell startup changed the approved directory. Run directly in the approved directory.' >&2; exit 126; }; ${argv[guardCwdAt]}`;
+    }
     const servicePath = env?.PATH;
     let childEnv: NodeJS.ProcessEnv | undefined = env;
-    const [shell, flag, script] = argv;
+    const [shell, flag, script] = launch.argv;
     if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
       const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
-      let carried =
+      const carried =
         servicePath && carriesLoginPath(argv, env)
           ? prependShellPath(script, shellEnv, servicePath)
           : script;
-      if (requireLoginCwd && cwd) {
-        carried = `command test . -ef ${quoteCliArg(cwd)} || { command echo 'Login changed the approved directory. Run directly in the approved directory.' >&2; exit 126; }; ${carried}`;
-      }
       launch.argv = [shell, flag, carryShellScript(shell, carried, shellEnv)];
       childEnv = shellEnv;
     }

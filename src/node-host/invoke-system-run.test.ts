@@ -1667,15 +1667,26 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "keeps a direct login grant in its approved directory without raw text",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { shell: "/bin/sh", flag: "-lc", profile: ".profile", grant: "shell" },
+      ...(process.platform === "linux"
+        ? [{ shell: "/bin/bash", flag: "-c", profile: ".bashrc", grant: "child" }]
+        : []),
+    ])(
+    "keeps the $grant permission in its approved directory after $profile",
+    async ({ shell, flag, profile, grant }) => {
       const home = fixtureDir("direct-home-");
       const cwd = fixtureDir("direct-work-");
-      const command = ["/bin/sh", "-lc", "/bin/cat note.txt"];
+      const child = ["/bin/cat", "note.txt"];
+      const command = [shell, flag, child.join(" ")];
       const rule = {
-        pattern: fs.realpathSync("/bin/sh"),
-        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+        pattern: fs.realpathSync(grant === "shell" ? shell : "/bin/cat"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(
+          grant === "shell" ? command : child,
+          cwd,
+        ),
       };
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
@@ -1685,15 +1696,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const invoke = async () => {
         const run = await runLocal({
           command,
+          ...(grant === "child" ? { rawCommand: child.join(" ") } : {}),
           cwd,
           security: "allowlist",
           runCommand: (argv, dir, env, ...rest) =>
-            runLocalProcess(argv, dir, { ...env, HOME: home }, ...rest),
+            runLocalProcess(argv, dir, { ...env, HOME: home, SHLVL: "0" }, ...rest),
         });
         return await run.runCommand.mock.results[0]?.value;
       };
       expect(await invoke()).toMatchObject({ success: true, stdout: "work" });
-      fs.writeFileSync(path.join(home, ".profile"), 'cd "$HOME" || exit 1\n');
+      fs.writeFileSync(path.join(home, profile), 'cd "$HOME" || exit 1\n');
       expect(await invoke()).toMatchObject({ success: false, exitCode: 126, stdout: "" });
     },
   );

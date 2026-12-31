@@ -88,6 +88,7 @@ import {
   applyOutputTruncation,
   evaluateSystemRunAllowlist,
   resolvePlannedAllowlistArgv,
+  resolvePosixShellPayload,
   resolveSystemRunExecArgv,
 } from "./invoke-system-run-allowlist.js";
 import {
@@ -747,6 +748,7 @@ async function revalidateSystemRunApprovedPathBindings(
       receivers: undefined,
       delegatedArgv: undefined,
       lookupName: undefined,
+      guardBash: false,
       guardLogin: false,
       unguardedLogin: false,
       delegatedBuiltin: false,
@@ -1104,6 +1106,15 @@ async function executeSystemRunPhase(
     allowAlwaysDecision = { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
   const guardSavedCwd = canGuardLogin && allowAlwaysDecision?.kind === "patterns";
+  let guardCwdAt: number | undefined;
+  if (files.guardBash || requireLoginCwd || guardSavedCwd) {
+    const payload = resolvePosixShellPayload(execArgv);
+    if (!payload || !phase.cwd || execArgv[payload.index]?.trim() !== payload.command) {
+      await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
+      return;
+    }
+    guardCwdAt = payload.index;
+  }
   let assertCommittedAuthorization: () => void;
   try {
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
@@ -1150,7 +1161,7 @@ async function executeSystemRunPhase(
       opts.signal,
       assertCurrent,
       opts.params.pty === true,
-      ...(requireLoginCwd || guardSavedCwd ? [true] : []),
+      ...(guardCwdAt !== undefined ? [guardCwdAt] : []),
     );
     if (authorizationDenied) {
       throw new Error("Exec approval changed before execution");

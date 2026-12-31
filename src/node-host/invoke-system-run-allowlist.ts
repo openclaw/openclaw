@@ -163,7 +163,9 @@ export async function resolvePlannedAllowlistArgv(params: {
     if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution, true))) {
       return null;
     }
-    plannedAllowlistArgv[0] = execution.resolvedPath;
+    if (selectSystemRunShell(segment.resolution?.effectiveArgv ?? segment.argv)) {
+      plannedAllowlistArgv[0] = execution.resolvedPath;
+    }
   }
   const launch = segment.resolution?.shellLaunch;
   if (!launch?.retainPrefix) {
@@ -252,31 +254,35 @@ export async function resolveSystemRunExecArgv(params: {
   });
 }
 
-export function replacePosixShellInlineCommand(params: {
-  argv: string[];
-  oldCommand: string;
-  nextCommand: string;
-}): string[] | null {
-  const selection = selectSystemRunShell(params.argv);
+export function resolvePosixShellPayload(argv: string[]) {
+  const selection = selectSystemRunShell(argv);
   if (!selection) {
     return null;
   }
   const match = resolveInlineCommandMatch(selection.shell, POSIX_INLINE_COMMAND_FLAGS, {
     allowCombinedC: true,
   });
-  if (match.valueTokenIndex === null || match.command !== params.oldCommand) {
+  if (match.valueTokenIndex === null || match.command === null) {
     return null;
   }
-  const absoluteValueIndex = selection.index + match.valueTokenIndex;
-  const token = params.argv[absoluteValueIndex]?.trimEnd();
-  if (token === undefined) {
+  return { index: selection.index + match.valueTokenIndex, command: match.command };
+}
+
+export function replacePosixShellInlineCommand(params: {
+  argv: string[];
+  oldCommand: string;
+  nextCommand: string;
+}): string[] | null {
+  const payload = resolvePosixShellPayload(params.argv);
+  if (payload?.command !== params.oldCommand) {
     return null;
   }
-  if (!token.endsWith(params.oldCommand)) {
+  const token = params.argv[payload.index]?.trimEnd();
+  if (!token?.endsWith(params.oldCommand)) {
     return null;
   }
   const rewritten = [...params.argv];
-  rewritten[absoluteValueIndex] =
+  rewritten[payload.index] =
     token.slice(0, token.length - params.oldCommand.length) + params.nextCommand;
   return rewritten;
 }
