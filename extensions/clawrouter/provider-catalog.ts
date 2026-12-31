@@ -271,6 +271,24 @@ function microsPerMillionToCost(value: number | undefined): number {
   return value === undefined ? 0 : value / 1_000_000;
 }
 
+function cacheWritePrice(pricing: Record<string, unknown>, openAIResponses: boolean) {
+  const durationRate =
+    asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
+    asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 });
+  if (durationRate !== undefined) {
+    return durationRate;
+  }
+  const rate = asFiniteNumberInRange(pricing.cacheWriteInputMicrosPerMillion, { min: 0 });
+  const input = asFiniteNumberInRange(pricing.inputMicrosPerMillion, { min: 0 });
+  const includesLongTtlPremium =
+    openAIResponses &&
+    pricing.settlementBasis === "published_upper_bound" &&
+    input !== undefined &&
+    rate !== undefined &&
+    rate === input * 2.5;
+  return includesLongTtlPremium ? rate / 2 : rate;
+}
+
 function buildRoutedModel(
   rootUrl: string,
   provider: CatalogProvider,
@@ -573,9 +591,7 @@ function buildRoutedModel(
             asFiniteNumberInRange(pricing.cachedInputMicrosPerMillion, { min: 0 }),
           ),
           cacheWrite: microsPerMillionToCost(
-            asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
-              asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 }) ??
-              asFiniteNumberInRange(pricing.cacheWriteInputMicrosPerMillion, { min: 0 }),
+            cacheWritePrice(pricing, provider.id === "openai" && api === "openai-responses"),
           ),
         }
       : DEFAULT_COST,
