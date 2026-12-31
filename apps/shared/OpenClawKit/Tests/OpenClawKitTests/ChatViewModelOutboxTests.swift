@@ -1654,18 +1654,29 @@ struct ChatViewModelOutboxTests {
         if !isSent { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip") }
     }
 
-    @Test @MainActor func `a chat saved without its last entry by an earlier version is still checked`() async throws {
+    @Test(arguments: [(false, false), (false, true), (true, true), (true, false)]) @MainActor
+    func `queued chat checks the last saved entry before a progress note`(
+        savedNoteID: Bool, sameBranch: Bool) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
             try? FileManager.default.removeItem(at: directory)
         }
+        if savedNoteID {
+            let scope = OpenClawChatOutboxScope(sessionKey: "other", agentID: "main")
+            try #require(await store.updateLastActiveLeafEntryID("note", expectedEpoch: 0, for: scope))
+        }
+        let note = AnyCodable([
+            "role": "assistant", "content": "Checking files", "timestamp": 501.0,
+            "__openclaw": ["id": "note", "importedFrom": "claude-cli"],
+        ] as [String: Any])
         try #require(await store.enqueueCommand(outboxTestCommand(
             id: "background", text: "Written offline", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
         await store.storeCanonicalTranscript(
             sessionKey: "other",
             agentID: "main",
-            messages: OpenClawChatViewModel.decodeMessages(outboxHistoryRows(["last-read"])),
+            messages: OpenClawChatViewModel.decodeMessages(outboxHistoryRows(["last-read"]) + [note]),
             canonicalMessageIdempotencyKeys: [])
         let transport = OutboxTestTransport(healthy: true)
         await transport.state.update {
@@ -1673,7 +1684,7 @@ struct ChatViewModelOutboxTests {
             $0.advertisedMethods = ["sessions.branches.list"]
             $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
                 leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
-            $0.activePathEntryIDs = ["new-tip"]
+            $0.activePathEntryIDs = sameBranch ? ["last-read", "new-tip"] : ["new-tip"]
         }
         let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
         defer { model.detachTransport() }
@@ -1682,8 +1693,8 @@ struct ChatViewModelOutboxTests {
             try Task.checkCancellation()
             await Task.yield()
         }
-        #expect(await store.loadCommands().map(\.id) == ["background"])
-        #expect(await transport.state.sentMessages.isEmpty)
+        #expect(await store.loadCommands().map(\.id) == (sameBranch ? [] : ["background"]))
+        #expect(await transport.state.sentMessages == (sameBranch ? ["Written offline"] : []))
     }
 
     @Test @MainActor func `Try Again after a refusal waits until the chat can be read`() async throws {

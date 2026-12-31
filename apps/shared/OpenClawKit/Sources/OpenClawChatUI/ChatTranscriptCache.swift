@@ -1275,7 +1275,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
+                        lastActiveLeafEntryID: defersToGateway
+                            ? (previousState.lastActiveLeafEntryID ?? state.lastActiveLeafEntryID) : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)

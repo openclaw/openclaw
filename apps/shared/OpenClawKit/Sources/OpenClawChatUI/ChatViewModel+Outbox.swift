@@ -254,14 +254,26 @@ extension OpenClawChatViewModel {
         for scope: OpenClawChatOutboxScope,
         in outbox: any OpenClawChatCommandOutbox) async -> OpenClawChatOutboxBranchState?
     {
-        guard let state = await outbox.branchState(for: scope) else { return nil }
-        guard state.lastActiveLeafEntryID == nil, state.hadPendingCommands, let transcriptCache else { return state }
+        guard var state = await outbox.branchState(for: scope) else { return nil }
+        guard state.hadPendingCommands, state.switchPendingSince == nil, let transcriptCache else { return state }
         let saved = await transcriptCache.loadTranscript(
             sessionKey: scope.sessionKey,
             agentID: Self.transcriptCacheAgentID(sessionKey: scope.sessionKey, agentID: scope.agentID))
-        guard let tip = Self.transcriptLeafEntryID(in: saved),
-              await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope)
-        else { return state }
+        if let id = state.lastActiveLeafEntryID {
+            guard let note = saved.lastIndex(where: { $0.transcriptMessageID == id }),
+                  saved[note].branchEntryID == nil else { return state }
+            if let original = Self.transcriptLeafEntryID(in: saved[..<note]) {
+                state.lastActiveLeafEntryID = original
+                return state
+            }
+        } else if let tip = Self.transcriptLeafEntryID(in: saved) {
+            guard await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope) else {
+                return state
+            }
+            return await outbox.branchState(for: scope)
+        }
+        guard saved.contains(where: { $0.sourceMetadata?.importedFrom != nil }) else { return state }
+        guard await outbox.parkQueuedCommands(in: scope, lastError: Self.branchChangedError) else { return nil }
         return await outbox.branchState(for: scope)
     }
 
@@ -272,7 +284,7 @@ extension OpenClawChatViewModel {
 
     func observeOutboxTranscriptTip(_ message: OpenClawChatMessage, session: SessionSnapshot) {
         guard let outbox, let scope = self.outboxBranchScope(for: session),
-              let tip = message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines), !tip.isEmpty
+              let tip = message.branchEntryID
         else { return }
         self.outboxRestoreEvidence.confirmedEntryIDs.insert(tip)
         let state = Task { await outbox.branchState(for: scope) }
@@ -330,7 +342,7 @@ extension OpenClawChatViewModel {
         let activeTranscriptEntryIDs: Set<String> = if visibleSession() == nil {
             []
         } else if self.usesWebConversation {
-            Set(self.messages.compactMap(\.transcriptMessageID))
+            Set(self.messages.compactMap(\.branchEntryID))
         } else {
             self.isTranscriptCurrent ? self.outboxRestoreEvidence.confirmedEntryIDs : []
         }
