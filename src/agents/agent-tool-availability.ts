@@ -15,7 +15,10 @@ export type AgentToolAvailabilityBinding = {
   executionSchema?: (schema: unknown) => unknown;
 };
 
-type LocalImageCheck = (buffer: Buffer, contentType: string) => Promise<boolean>;
+type LocalImageCheck = {
+  cwd: string | undefined;
+  accepts: (buffer: Buffer, contentType: string) => Promise<boolean>;
+};
 
 const availabilityBindings = new WeakMap<
   object,

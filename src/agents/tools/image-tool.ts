@@ -626,27 +626,30 @@ export function createImageTool(options?: {
         return output;
       }),
   };
-  return bindLocalImageCheck(tool, async (buffer, contentType) => {
-    const media = await import("../../media/web-media.js");
-    const maxBytes = byteLimit();
-    if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {
-      return false;
-    }
-    return runWithAsyncWorkResources(async (onAcquired) => {
-      const context = await captureOperator(onAcquired);
-      const route = await prepareRoute(context, 1, { localOnly: true });
-      if (!media.passthroughImageType(buffer, contentType)) {
-        return true;
+  return bindLocalImageCheck(tool, {
+    cwd: options?.cwd ?? options?.fsPolicy?.root ?? options?.workspaceDir,
+    accepts: async (buffer, contentType) => {
+      const media = await import("../../media/web-media.js");
+      const maxBytes = byteLimit();
+      if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {
+        return false;
       }
-      const imageCompression = route.kind === "fallback" ? route.imageCompression : undefined;
-      await media.optimizeImageBufferForWebMedia({
-        buffer,
-        contentType,
-        maxBytes,
-        imageCompression,
+      return runWithAsyncWorkResources(async (onAcquired) => {
+        const context = await captureOperator(onAcquired);
+        const route = await prepareRoute(context, 1, { localOnly: true });
+        if (!media.passthroughImageType(buffer, contentType)) {
+          return true;
+        }
+        const imageCompression = route.kind === "fallback" ? route.imageCompression : undefined;
+        await media.optimizeImageBufferForWebMedia({
+          buffer,
+          contentType,
+          maxBytes,
+          imageCompression,
+        });
+        context.assertCurrent();
+        return true;
       });
-      context.assertCurrent();
-      return true;
-    });
+    },
   });
 }

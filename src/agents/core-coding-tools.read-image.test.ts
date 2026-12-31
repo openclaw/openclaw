@@ -27,6 +27,7 @@ function imageTools(
   bridge?: ReturnType<typeof createHostSandboxFsBridge>,
   mediaMaxMb?: number,
   model?: { maxBytes: number; auto?: boolean; fallbackBytes?: number },
+  codingRoot = root,
 ) {
   const config: import("../config/config.js").OpenClawConfig = {
     agents: {
@@ -65,7 +66,7 @@ function imageTools(
   };
   const tools = createCoreCodingTools({
     ...prepareCoreToolPolicy({ config }),
-    codingRoot: root,
+    codingRoot,
     containmentRoot: root,
     includeBaseCodingTools: true,
     shellTools: "disabled",
@@ -102,6 +103,20 @@ function imageTools(
   };
   return { tools, withViewer: [...tools, viewer], notice };
 }
+
+it("suggests the run file relative to the viewer workspace", async () => {
+  const root = tempDirs.make("openclaw-read-image-");
+  const task = path.join(root, "task");
+  await fs.mkdir(task);
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  await fs.writeFile(
+    path.join(task, "pixel.png"),
+    encodePngRgba(Buffer.from([0, 255, 0, 255]), 1, 1),
+  );
+  const { withViewer, notice } = imageTools(root, undefined, undefined, undefined, task);
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("pixel.png")).toContain('view_image with {"path":"./task/pixel.png"}');
+});
 
 it.each([false, true])(
   "offers the callable viewer on a shared path (sandbox %s)",

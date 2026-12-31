@@ -5,6 +5,7 @@ import {
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import {
+  finalizeAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -422,6 +423,9 @@ async function constructMcpLoopbackTools(
           return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
+  // Gateway assembly prepared the workspace tools before the loopback grant
+  // could remove or gate a tool that another tool recommends.
+  finalizeAgentToolAvailability(tools);
   const toolSchema = buildMcpToolSchema(tools);
   const schemaNames = new Set(toolSchema.map((tool) => tool.name));
   scoped.captureFinalToolAllowlists?.(

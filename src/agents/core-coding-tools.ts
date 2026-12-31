@@ -358,7 +358,11 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       if (relativePathInsideSandboxRoot(options.containmentRoot, filePath) === null) {
         return undefined;
       }
-      const relative = path.relative(options.codingRoot, filePath);
+      // The viewer may use the workspace while read runs in a subdirectory.
+      if (!checkImage?.cwd) {
+        return undefined;
+      }
+      const relative = path.relative(checkImage.cwd, filePath);
       return relative.startsWith("@") ? undefined : "./" + relative.split(path.sep).join("/");
     };
     const resolveImageViewerPath = async (
@@ -374,7 +378,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         return undefined;
       }
       try {
-        return (await checkImage(buffer, contentType)) ? sharedPath : undefined;
+        return (await checkImage.accepts(buffer, contentType)) ? sharedPath : undefined;
       } catch {
         return undefined;
       }
