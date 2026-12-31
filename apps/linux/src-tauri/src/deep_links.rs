@@ -953,8 +953,25 @@ fn generic_route(
         // must work in every order. Keep an existing route if any can work.
         let mut found = None;
         let mut stops_menu = false;
+        let mut optional_parent: Option<PathBuf> = None;
         if nested_match(std::iter::once(dir), id, |child| {
             if let Some(value) = generic_command(child, id, check)? {
+                if check == RouteCheck::Menu {
+                    // A client that finds a file-only command returns from
+                    // this directory. Only other clients see its descendants.
+                    // The depth-first walk finishes one subtree at a time.
+                    let optional = direct == Some(UriDelivery::OfflineFile)
+                        || optional_parent
+                            .as_deref()
+                            .is_some_and(|p| child.starts_with(p));
+                    if value == UriDelivery::ProgramOnly {
+                        stops_menu |= !optional;
+                        return Ok(DirectoryVisit::Skip);
+                    }
+                    if value == UriDelivery::OfflineFile && !optional {
+                        optional_parent = Some(child.to_owned());
+                    }
+                }
                 let previous = found.unwrap_or(value);
                 found = Some(if check == RouteCheck::Candidate {
                     previous.min(value)
@@ -966,13 +983,8 @@ fn generic_route(
                         (s.can_forward(), check == RouteCheck::Menu && !file, *s)
                     })
                 });
-                if check == RouteCheck::Menu {
-                    // A file field returns from this directory on 1.2.1.
-                    // A name-only command exits the opener before later roots.
-                    stops_menu |= value == UriDelivery::ProgramOnly;
-                    if matches!(value, UriDelivery::ProgramOnly | UriDelivery::OneOpener) {
-                        return Ok(DirectoryVisit::Skip);
-                    }
+                if check == RouteCheck::Menu && value == UriDelivery::OneOpener {
+                    return Ok(DirectoryVisit::Skip);
                 }
             }
             Ok(DirectoryVisit::Descend)

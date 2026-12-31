@@ -1805,40 +1805,49 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             os.environ["XDG_MENU_PREFIX"] = prefix
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A file-only sibling hid the usable router")
+
+        def menu_result():
+            os.environ["XDG_MENU_PREFIX"] = "xfce-"
+            result = subprocess.run(["xdg-open", "openclaw://dashboard"], capture_output=True, timeout=10)
+            return result.returncode, result.stdout.strip()
+
         # Only the registering app has this viewer on PATH. Other clients
         # can skip it and reach the menu router in the system directory.
         local_viewer = drive / "registration-only-viewer"
         local_viewer.symlink_to("/usr/bin/echo")
         remote.write_text(original.replace(f"{menu_command.name} menu %u", f"{local_viewer.name} %c"))
-        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
         client_path = os.environ["PATH"]
-        expected_menu = None
-        for phase in ("before", "after"):
-            if phase == "after":
-                os.environ["XDG_MENU_PREFIX"] = ""
-                os.environ["PATH"] = f"{drive}:{client_path}"
-                try:
-                    links.restart_for_registration()
-                finally:
-                    os.environ["PATH"] = client_path
-                if cache.read_text() != f"[MIME Cache]\n{mime} ={remaining.name};\n":
-                    raise RuntimeError("Startup PATH displaced the menu router")
-            os.environ["XDG_MENU_PREFIX"] = "xfce-"
-            result = subprocess.run(["xdg-open", "openclaw://dashboard"], capture_output=True, timeout=10)
-            observed = result.returncode, result.stdout.strip()
-            if phase == "before":
-                # Older xdg-utils stops at the quoted command.
-                if observed not in ((4, b""), (0, b"menu openclaw://dashboard")):
-                    raise RuntimeError("Unexpected menu result before changing PATH")
-                expected_menu = observed
-            elif observed != expected_menu:
+        file_child = file_sibling / "child"
+        for startup_path in (f"{drive}:{client_path}", client_path):
+            if startup_path == client_path:
+                # 1.2.1 finds echo and skips the name-only command in child.
+                remote.unlink()
+                file_child.mkdir()
+                files_command = original.replace(f"{menu_command.name} menu %u", "echo files %f")
+                (file_sibling / quoted.name).write_text(files_command)
+                (file_child / quoted.name).write_text(remaining.read_text().replace("router %u", "viewer %c"))
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+            expected_menu = menu_result()
+            # Older xdg-utils stops at the quoted command.
+            if expected_menu not in ((4, b""), (0, b"menu openclaw://dashboard")):
+                raise RuntimeError("Unexpected menu result before changing PATH")
+            os.environ["XDG_MENU_PREFIX"] = ""
+            os.environ["PATH"] = startup_path
+            try:
+                links.restart_for_registration()
+            finally:
+                os.environ["PATH"] = client_path
+            if cache.read_text() != f"[MIME Cache]\n{mime} ={remaining.name};\n":
+                raise RuntimeError("Startup PATH displaced the menu router")
+            if menu_result() != expected_menu:
                 raise RuntimeError("Changing PATH changed the menu receiver")
         local_viewer.unlink()
+        (file_child / quoted.name).unlink()
+        file_child.rmdir()
         (file_sibling / quoted.name).unlink()
         file_sibling.rmdir()
         menu_copy.unlink()
         quoted.unlink()
-        remote.unlink()
         drive.rmdir()
         self.record("restart preserves the other menu and the shared GIO handler")
         if old_prefix is None:
