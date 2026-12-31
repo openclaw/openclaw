@@ -2085,8 +2085,6 @@ export class TranscriptAnnouncementState {
           );
           return;
         }
-        // While muted, silence any cues (including newly added pending local previews) that
-        // arrived during mute while preserving cues that were already pending before muting began.
         const addedFailures = newlyAddedFailures(
           { failures: existing.observedFailures ?? existing.failures },
           part.failures,
@@ -2507,8 +2505,6 @@ export class TranscriptAnnouncementState {
       let namedCount = 0;
       const sepCost = () => (hasLeadingSegment || used > 0 ? 1 : 0);
 
-      // Pass A: Fit complete filenames across all rows in the batch before any row spends budget
-      // on an overflow count ("+N attached file(s)").
       for (const entry of perCandidate) {
         for (const { cue, label } of entry.formatted) {
           const cost = label.length + sepCost();
@@ -2521,8 +2517,6 @@ export class TranscriptAnnouncementState {
         }
       }
 
-      // Pass A2: If no complete filename fit anywhere, allow truncating an inherently oversized
-      // (> ANNOUNCEMENT_MAX_CHARS) filename on the first eligible row.
       if (namedCount === 0) {
         for (const entry of perCandidate) {
           const first = entry.formatted[0];
@@ -2548,7 +2542,6 @@ export class TranscriptAnnouncementState {
         }
       }
 
-      // Pass B: Spend any remaining budget on overflow counts for rows with omitted files.
       for (const entry of perCandidate) {
         const omittedCount = entry.formatted.length - entry.announcedDelivered.length;
         if (omittedCount <= 0) {
@@ -2577,9 +2570,6 @@ export class TranscriptAnnouncementState {
       return { used, earlierUsed, namedCount, entries };
     };
 
-    // Tier 1: All named attachment failures first (primary, then earlier progress/commentary
-    // rows) so complete failure cues and recovery instructions are never truncated by prose
-    // reservations (#131826, #132102).
     let failureExhausted = false;
     if (primary && primary.deltaFailures.length > 0) {
       failureExhausted = emitFailuresFor(primary);
@@ -2591,9 +2581,6 @@ export class TranscriptAnnouncementState {
       failureExhausted = emitFailuresFor(candidate);
     }
 
-    // Tier 2: Primary reply prose/caption and primary delivered attachments. Reserve space for
-    // pending delivered attachment cues and earlier first captions across the run after
-    // guaranteeing at least min(prose.length, MIN_USABLE_CAPTION) for the final answer.
     if (primary && (primary.deltaProse || primary.deltaDelivered.length > 0)) {
       const sep = segments.length > 0 ? 1 : 0;
       const available = replyBudget - sep;
@@ -2704,8 +2691,6 @@ export class TranscriptAnnouncementState {
       }
     }
 
-    // Tier 4a: Optional delivered attachments on earlier/progress rows. Fit complete filenames
-    // across all earlier rows before spending leftover budget on overflow counts.
     if (hasProgressDelivered && replyBudget > 0) {
       const earlierPlan = planBatchDeliveredAttachments(
         earlierDeliveredCandidates,
@@ -2718,8 +2703,6 @@ export class TranscriptAnnouncementState {
       }
     }
 
-    // Tier 4b: Fair-share allocation for any previously unheard first captions added to earlier
-    // attachment-only replies so one long caption cannot starve another eligible caption.
     const earlierProseCandidates = candidates.filter(
       (candidate) => !candidate.isPrimary && Boolean(candidate.deltaProse),
     );

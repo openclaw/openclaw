@@ -125,7 +125,6 @@ suite.define(() => {
           observer.observe(el, { childList: true, characterData: true, subtree: true });
         });
 
-        // 1. Attachment-only provisional MEDIA: directive -> same-ID delivered managed image.
         const provisionalOnly = {
           role: "assistant",
           timestamp: Date.now(),
@@ -167,7 +166,6 @@ suite.define(() => {
         });
         await expect.poll(() => announcement.textContent()).toBe("report.png");
 
-        // 2. Prose + local MEDIA: directive -> same-ID delivered managed document.
         const provisionalMixed = {
           role: "assistant",
           timestamp: Date.now() + 1,
@@ -212,7 +210,6 @@ suite.define(() => {
         });
         await expect.poll(() => announcement.textContent()).toBe("summary.pdf");
 
-        // 3. Injected prose + external MEDIA: image URL.
         const injectedExternal = {
           role: "assistant",
           timestamp: Date.now() + 2,

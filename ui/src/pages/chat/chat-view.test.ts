@@ -958,7 +958,6 @@ describe("chat transcript rendering", () => {
     const render = (messages: unknown[], extra: Record<string, unknown> = {}) =>
       renderChatInto(container, { transcript, messages, ...extra });
 
-    // Initial history with a delivered attachment stays silent.
     render([existing]);
     await waitForElement(container, ".chat-virtual-row");
     const region = expectDefined(
@@ -967,7 +966,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // Streaming a raw MEDIA: directive only stays silent.
     render([existing], {
       runId: "run-media-only",
       runActive: true,
@@ -976,7 +974,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe("");
 
-    // Provisional attachment-only MEDIA: row stays silent; same-ID delivered image announces its label.
     const provisionalOnly = {
       id: "reply-media-only",
       role: "assistant",
@@ -1000,12 +997,10 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toBe("report.png");
     const deliveredNode = region.firstChild;
 
-    // Re-rendering the same delivered attachment does not replay it.
     render([existing, structuredClone(deliveredOnly)]);
     expect(region.firstChild).toBe(deliveredNode);
     expect(region.textContent).toBe("report.png");
 
-    // Prose + local MEDIA: provisional row announces only prose; same-ID delivered attachment announces label.
     const provisionalMixed = {
       id: "reply-mixed",
       role: "assistant",
@@ -1032,7 +1027,6 @@ describe("chat transcript rendering", () => {
     render([existing, deliveredOnly, deliveredMixed]);
     expect(region.textContent).toBe("summary.pdf");
 
-    // Prose + external MEDIA: URL announces prose and attachment label without raw MEDIA: directive.
     const injectedExternal = {
       id: "reply-injected",
       role: "assistant",
@@ -1057,7 +1051,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // 1. Media-only stream replacement must not replay the older saved answer.
     render([earlier], {
       runId: "run-replace",
       runActive: true,
@@ -1075,8 +1068,6 @@ describe("chat transcript rendering", () => {
     expect(region.firstChild).toBe(streamNode);
     expect(region.textContent).toBe("Checking the report");
 
-    // 2. Directive in a middle block between opening/closing fences in adjacent blocks is stripped,
-    // while a fenced example inside a single block remains intact.
     const crossBlockFence = {
       id: "reply-cross-block",
       role: "assistant",
@@ -1099,7 +1090,6 @@ describe("chat transcript rendering", () => {
     render([earlier, crossBlockFence, singleBlockFence]);
     expect(region.textContent).toContain("MEDIA:./demo.png");
 
-    // 3. Delivered filename stays audible within the 500-char reply cap beside long prose.
     const longProseWithAttachment = {
       id: "reply-long-prose-attachment",
       role: "assistant",
@@ -1119,8 +1109,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("summary.pdf");
     expect(region.textContent?.length).toBe(500);
 
-    // 4. First caption arriving after an attachment-only reply on the same ID is announced once;
-    // later prose edits on that same ID stay quiet.
     const attachmentFirst = {
       id: "reply-late-caption",
       role: "assistant",
@@ -1153,7 +1141,6 @@ describe("chat transcript rendering", () => {
     expect(region.firstChild).toBe(captionNode);
     expect(region.textContent).toBe("Here is the report.");
 
-    // 5. Two inline document cards pointing to the same URL with different labels are both announced.
     const sameUrlDocs = {
       id: "reply-same-url-docs",
       role: "assistant",
@@ -1187,7 +1174,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("Two downloads: alpha.pdf beta.pdf");
 
-    // 6. Top-level `text` containing a raw MEDIA: directive alongside a content array is stripped.
     const topLevelTextDirective = {
       id: "reply-top-level-text",
       role: "assistant",
@@ -1211,7 +1197,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("report.png");
 
-    // 7. Same-ID attachment_error arriving after a delivered attachment is announced.
     const deliveredThenFailure = {
       id: "reply-top-level-text",
       role: "assistant",
@@ -1236,8 +1221,6 @@ describe("chat transcript rendering", () => {
       "missing.pdf: Not sent. File not found. Check the path and try again.",
     );
 
-    // 8. Attachment-heavy replies reserve room for a first caption instead of letting long
-    // filenames consume the entire 500-unit budget.
     const heavyAttachmentsWithCaption = {
       id: "reply-heavy-attachments",
       role: "assistant",
@@ -1275,8 +1258,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain(`${"a".repeat(245)}.pdf`);
     expect((region.textContent ?? "").length).toBeLessThanOrEqual(500);
 
-    // 9. When two stream segments share a run/boundary and the newest segment is replaced with
-    // a media-only directive, stop at the newest segment instead of replaying the earlier one.
     const multiStream = [
       earlier,
       {
@@ -1319,7 +1300,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toBe("Checking the report");
     buildItems.mockRestore();
 
-    // 10. Interrupted stream disappearing does not replay a previously saved attachment-only reply.
     const savedImageOnly = {
       id: "saved-image-only",
       role: "assistant",
@@ -1358,7 +1338,6 @@ describe("chat transcript rendering", () => {
     expect(interruptedRegion.firstChild).toBe(abortedNode);
     expect(interruptedRegion.textContent).toBe("Checking the report");
 
-    // 11. A 250-char delivered filename fits beside a 500-char caption excerpt within the 500-char cap.
     const longBasename = `${"r".repeat(246)}.pdf`;
     const longCaptionAndLongFilename = {
       id: "reply-long-caption-and-filename",
@@ -1380,8 +1359,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("c".repeat(64));
     expect((region.textContent ?? "").length).toBe(500);
 
-    // 12. An attachment that could not fit beside an oversized failure remains pending and is
-    // announced when a same-ID update frees room.
     const oversizedFailureWithAttachment = {
       id: "reply-pending-attachment",
       role: "assistant",
@@ -1418,7 +1395,6 @@ describe("chat transcript rendering", () => {
     render([earlier, longCaptionAndLongFilename, freedSpaceUpdate]);
     expect(region.textContent).toBe("deferred.png");
 
-    // 13. A second named failure added on the same reply ID is announced without repeating the first.
     const firstFailure = {
       id: "reply-multi-failure",
       role: "assistant",
@@ -1449,8 +1425,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("chart.png: Not sent.");
     expect(region.textContent).not.toContain("missing.pdf");
 
-    // 14. Opening chat mid-stream over a saved attachment-only reply keeps the saved attachment
-    // quiet when the stream disappears without a final reply.
     const midStreamTranscript = createTestTranscript();
     const midStreamContainer = createComposerContainer();
     const renderMidStream = (messages: unknown[], extra: Record<string, unknown> = {}) =>
@@ -1470,7 +1444,6 @@ describe("chat transcript rendering", () => {
     renderMidStream([savedImageOnly], { runId: null, runActive: false, stream: null });
     expect(midStreamRegion.textContent).toBe("");
 
-    // 15. A 440-char PDF basename fits beside a 500-char caption excerpt within the 500-char cap.
     const veryLongBasename = `${"q".repeat(436)}.pdf`;
     const veryLongFilenameWithCaption = {
       id: "reply-very-long-filename",
@@ -1492,8 +1465,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("z".repeat(59));
     expect((region.textContent ?? "").length).toBe(500);
 
-    // 16. Dropping an older failure while keeping one and adding a new failure on the same ID
-    // announces only the newly added failure.
     const rotatedFailures = {
       id: "reply-multi-failure",
       role: "assistant",
@@ -1513,7 +1484,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).not.toContain("chart.png");
     expect(region.textContent).not.toContain("missing.pdf");
 
-    // 17. Opening chat directly on a provisional MEDIA: row still announces its same-ID delivery.
     const provisionalStartTranscript = createTestTranscript();
     const provisionalStartContainer = createComposerContainer();
     const renderProvisionalStart = (messages: unknown[]) =>
@@ -1548,8 +1518,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(provisionalStartRegion.textContent).toBe("report.png");
 
-    // 18. When the first delivered filename is too long after a named failure, a later fitting
-    // filename (`summary.pdf`) and caption excerpt are still selected and announced.
     const failureWithLongAndShortFiles = {
       id: "reply-failure-long-and-short-files",
       role: "assistant",
@@ -1582,8 +1550,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("Here is the report.");
     expect(region.textContent).toContain("summary.pdf");
 
-    // 19. An unheard second failure that could not fit beside an oversized first failure is
-    // announced once a later same-ID update removes the first failure and retains the second.
     const oversizedAndPendingFailure = {
       id: "reply-unheard-failure",
       role: "assistant",
@@ -1618,8 +1584,6 @@ describe("chat transcript rendering", () => {
     render([earlier, failureWithLongAndShortFiles, retainedSecondFailure]);
     expect(region.textContent).toContain("appendix.pdf: Not sent.");
 
-    // 20. Repeated layout redraws with an identical snapshot do not retry unspoken overflow cues,
-    // while a subsequent same-ID update that drops the first two and keeps the third announces it.
     const file1 = `${"u".repeat(186)}.pdf`;
     const file2 = `${"v".repeat(186)}.pdf`;
     const file3 = `${"w".repeat(186)}.pdf`;
@@ -1657,12 +1621,10 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toBe(`${file1} ${file2} +1 attached file`);
     const threeFilesNode = region.firstChild;
 
-    // Layout-only redraw with identical snapshot stays quiet.
     render([earlier, structuredClone(threeLongFiles)]);
     expect(region.firstChild).toBe(threeFilesNode);
     expect(region.textContent).toBe(`${file1} ${file2} +1 attached file`);
 
-    // Real same-ID update retaining only file3 announces file3.
     const onlyThirdFile = {
       id: "reply-three-long-files",
       role: "assistant",
@@ -1671,7 +1633,6 @@ describe("chat transcript rendering", () => {
     render([earlier, onlyThirdFile]);
     expect(region.textContent).toBe(file3);
 
-    // 21. Provisional local paths under /media/ stay quiet until Gateway delivers them.
     const provisionalUnderMedia = {
       id: "reply-provisional-under-media",
       role: "assistant",
@@ -1698,8 +1659,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("report.png");
 
-    // 22. Attachment-only reply with an oversized (>500-char) first name and a fitting second name
-    // announces the fitting filename without truncating the oversized one.
     const oversizedAndFitting = {
       id: "reply-oversized-and-fitting",
       role: "assistant",
@@ -1725,8 +1684,6 @@ describe("chat transcript rendering", () => {
     render([earlier, oversizedAndFitting]);
     expect(region.textContent).toBe("summary.pdf +1 attached file");
 
-    // 23. Replacing history while announce=true releases displaced initial baselines so a fresh
-    // reply arriving in the replaced history is announced cleanly.
     const replacedTranscript = createTestTranscript();
     const replacedContainer = createComposerContainer();
     const renderReplaced = (messages: unknown[]) =>
@@ -1759,7 +1716,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(replacedRegion.textContent).toBe("fresh.png");
 
-    // 24. Temporarily muting announcements preserves pending overflow cues on an already-seen reply.
     const mutedTranscript = createTestTranscript();
     const mutedContainer = createComposerContainer();
     const renderMuted = (messages: unknown[], announceTranscript = true) =>
@@ -1772,13 +1728,11 @@ describe("chat transcript rendering", () => {
     );
     renderMuted([earlier, threeLongFiles], true);
     expect(mutedRegion.textContent).toBe(`${file1} ${file2} +1 attached file`);
-    // Mute (e.g. search open) then unmute.
     renderMuted([earlier, threeLongFiles], false);
     expect(mutedRegion.textContent).toBe("");
     renderMuted([earlier, onlyThirdFile], true);
     expect(mutedRegion.textContent).toBe(file3);
 
-    // 25. Top-level directive-only `text` falls through to `content` caption blocks.
     const topLevelDirectiveWithContentCaption = {
       id: "reply-top-directive-content-caption",
       role: "assistant",
@@ -1795,7 +1749,6 @@ describe("chat transcript rendering", () => {
     render([earlier, topLevelDirectiveWithContentCaption]);
     expect(region.textContent).toBe("Your report. report.png");
 
-    // 26. Replacing a failure with a disjoint failure on the same reply ID announces the new failure.
     const disjointFailureStart = {
       id: "reply-disjoint-failure",
       role: "assistant",
@@ -1824,7 +1777,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("appendix.pdf: Not sent.");
     expect(region.textContent).not.toContain("missing.pdf");
 
-    // 27. Caption + a single >500-char filename announces both the caption and a truncated filename.
     const captionWithOversizedFilename = {
       id: "reply-caption-oversized-filename",
       role: "assistant",
@@ -1845,7 +1797,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("n".repeat(100));
     expect((region.textContent ?? "").length).toBe(500);
 
-    // 28. Top-level empty `text` or directive-only `text` falls through to string or array `content`.
     render([
       earlier,
       {
@@ -1875,7 +1826,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("Your report. report.png");
 
-    // 29. An oversized (>500-char) filename does not squeeze `"Your report."` to 1 char; full caption + bounded filename.
     render([
       earlier,
       {
@@ -1898,7 +1848,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("t".repeat(100));
     expect((region.textContent ?? "").length).toBe(500);
 
-    // 30. Mixed inline attachments preserve exact display order (`summary.pdf` before `chart.png`).
     render([
       earlier,
       {
@@ -1914,7 +1863,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("Your files. summary.pdf chart.png");
 
-    // 31. Flattened top-level `text` mirroring cross-block fenced content does not bypass per-block stripping.
     render([
       earlier,
       {
@@ -1931,8 +1879,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).not.toContain("MEDIA:");
     expect(region.textContent).not.toContain("report.png");
 
-    // 32. When UTF-16 truncation of a surrogate-pair filename emits "", the filename stays pending
-    // and is announced once a same-ID update frees room.
     const emojiPending = {
       id: "reply-emoji-utf16-pending",
       role: "assistant",
@@ -1979,7 +1925,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toContain("📄.pdf");
 
-    // 33. An 8th failure's filename/status fills the remaining budget before prose.
     const sevenFailures = Array.from({ length: 7 }, (_, i) => ({
       type: "attachment_error",
       attachment: {
@@ -2010,7 +1955,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("report.pdf: Not sent.");
     expect(region.textContent).not.toContain("Prose that should not crowd");
 
-    // 34. Independent top-level caption is preserved when `content` has a stripped MEDIA directive.
     render([
       earlier,
       {
@@ -2022,7 +1966,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("Your report.");
 
-    // 35. Structured non-directive legacy /media/ links are announced as delivered attachments.
     render([
       earlier,
       {
@@ -2042,8 +1985,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("legacy-audio.mp3");
 
-    // 36. Attachment delivery on an earlier progress row inside an active run is announced even
-    // while a later stream segment remains visible.
     const progressRunId = "run-progress-delivery";
     const progressProvisional = {
       id: "progress-row-1",
@@ -2079,8 +2020,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe("report.png");
 
-    // 37. Active run between stream segments still announces same-ID delivery on an earlier
-    // progress row when a later progress row already spoke its caption.
     const betweenRunId = "run-between-segments";
     const row1Provisional = {
       id: "between-row-1",
@@ -2120,9 +2059,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe("report.png");
 
-    // 38. Primary reply is budgeted before earlier progress attachments so the primary caption
-    // ("Working...") is never starved by heavy progress filenames, and normal-length filenames
-    // that don't fit in the leftover budget stay pending instead of truncating to a 2-char fragment.
     const sharedBudgetRunId = "run-shared-budget";
     const bigProgress1 = `${"x".repeat(244)}.pdf`;
     const bigProgress2 = `${"y".repeat(244)}.pdf`;
@@ -2157,7 +2093,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe(`Working... ${bigProgress1} +1 attached file`);
 
-    // 40. Completed run budgets final answer "Done." ahead of two 248-char progress filenames.
     const completedBudgetRunId = "run-completed-budget";
     const completedBudgetUser = {
       id: "completed-budget-user",
@@ -2182,8 +2117,6 @@ describe("chat transcript rendering", () => {
     render([earlier, completedBudgetUser, completedHeavyProgress, completedBudgetFinal]);
     expect(region.textContent).toBe(`Done. ${bigProgress1} +1 attached file`);
 
-    // 41. Progress row 2's normal-length filename ("report.png") is not truncated to "re" when
-    // progress row 1 leaves only 2 chars; it stays pending and announces in full on the next update.
     const fragRunId = "run-no-fragment";
     const fragRow1 = {
       id: "frag-row-1",
@@ -2221,7 +2154,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toBe(`Working... ${"p".repeat(483)}.pdf`);
     expect(region.textContent).not.toContain("re");
 
-    // Next transcript update: primary + row 1 are spoken, so row 2's "report.png" announces in full.
     render([earlier, fragRow1, fragRow2], {
       runId: fragRunId,
       runActive: true,
@@ -2230,7 +2162,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe("report.png");
 
-    // 39. Completed run still announces a late same-ID attachment delivery on an earlier commentary row.
     const completedRunId = "run-completed-progress";
     const completedUser = {
       id: "completed-user-1",
@@ -2271,8 +2202,6 @@ describe("chat transcript rendering", () => {
     render([earlier, completedUser, commentaryDelivered, finalOwner]);
     expect(region.textContent).toBe("report.png");
 
-    // 42. Progress row 2 already announced chart.png, then gains report.png while progress row 1
-    // consumes 497 units: report.png stays pending (snapshot not overwritten) and announces next.
     const retryProgressRunId = "run-retry-progress";
     const retryRow1Provisional = {
       id: "retry-row-1",
@@ -2336,7 +2265,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe(`${"b".repeat(493)}.pdf`);
 
-    // Next transcript update frees the budget and announces row 2's pending report.png.
     render([earlier, retryRow1Big, retryRow2ChartAndReport], {
       runId: retryProgressRunId,
       runActive: true,
@@ -2345,8 +2273,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe("report.png");
 
-    // 43. 491-unit failure + "Done." + "report.png" does not emit "re" or mark report.png spoken;
-    // removing the failure on a same-ID update announces "report.png" in full.
     const squeezedFailureLabel = `${"s".repeat(431)}.pdf`;
     render([
       earlier,
@@ -2386,8 +2312,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("report.png");
 
-    // 44. Completed run budgets a later progress row's named failure BEFORE "Done." and earlier
-    // progress filenames (#132102).
     const tierRunId = "run-failure-tier-priority";
     const tierUser = {
       id: "tier-user",
@@ -2427,8 +2351,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toContain(bigProgress1);
 
-    // 45. Unchanged settled commentary rows reuse cached media projections across live text deltas
-    // while a same-ID replacement recomputes and announces (#179141).
     const cacheRunId = "run-settled-cache";
     const commentaryRows = Array.from({ length: 5 }, (_, i) => ({
       id: `settled-commentary-${i}`,
@@ -2449,7 +2371,6 @@ describe("chat transcript rendering", () => {
       expect(region.textContent).toBe("Live delta 1");
       projectSpy.mockClear();
 
-      // Streaming text delta with identical commentary rows should NOT re-project commentary rows.
       render([earlier, ...commentaryRows], {
         runId: cacheRunId,
         runActive: true,
@@ -2461,7 +2382,6 @@ describe("chat transcript rendering", () => {
       );
       expect(commentaryCalls).toHaveLength(0);
 
-      // Same-ID replacement of one commentary row with a delivered image recomputes and announces.
       const updatedRows = [
         ...commentaryRows.slice(0, 4),
         {
@@ -2489,8 +2409,6 @@ describe("chat transcript rendering", () => {
       projectSpy.mockRestore();
     }
 
-    // 46. Short first caption stays pending when failure tier leaves only 2 chars, and announces
-    // cleanly once the failures clear.
     const failureSuffix = ": Not sent. File not found. Check the path and try again.";
     const clippedCaptionBase = `${"f".repeat(165)}.pdf`;
     const clippedCaptionFailure = {
@@ -2516,7 +2434,6 @@ describe("chat transcript rendering", () => {
       },
     ]);
     expect(region.textContent).toBe("report.png");
-    // Two failures totaling exactly 497 chars leave only 2 usable chars for "Done."
     const failureLen = `${clippedCaptionBase}${failureSuffix}`.length;
     const secondFailureLabel = `${"g".repeat(497 - failureLen - 1 - failureSuffix.length - 4)}.pdf`;
     render([
@@ -2546,7 +2463,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent?.length).toBe(497);
     expect(region.textContent).not.toContain(" Do");
     expect(region.textContent).not.toContain("Done.");
-    // Once failures clear on the same ID, the complete "Done." caption is announced.
     render([
       earlier,
       {
@@ -2564,8 +2480,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("Done.");
 
-    // 47. A 498-char filename stays pending (no 2-char fragment) when a 491-char failure + "Done."
-    // leaves only 2 chars, and announces in full once the failure clears.
     const long498Name = `${"q".repeat(494)}.pdf`;
     const failure491Label = "x".repeat(491 - failureSuffix.length);
     render([
@@ -2616,8 +2530,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe(long498Name);
 
-    // 48. Switching UI locale (English -> German) does not re-announce an already-spoken failure
-    // on a same-ID update that adds a newly delivered attachment.
     i18n.registerTranslation("de", {
       chat: {
         attachments: {
@@ -2679,8 +2591,6 @@ describe("chat transcript rendering", () => {
       await i18n.setLocale("en");
     }
 
-    // 49. Quiet history open defers media projection in TranscriptAnnouncementState for saved
-    // assistant rows until a same-ID replacement actually needs a baseline diff.
     const { TranscriptAnnouncementState, latestTranscriptAnnouncement } =
       await import("./components/chat-transcript-announcement.ts");
     const historicalRows = Array.from({ length: 12 }, (_, i) => ({
@@ -2701,8 +2611,6 @@ describe("chat transcript rendering", () => {
     const deferredSpy = vi.spyOn(mediaProjection, "projectMessageMedia");
     try {
       const announcementState = new TranscriptAnnouncementState();
-      // Opening quiet history mid-stream (so latestTranscriptAnnouncement reads the live stream,
-      // not saved rows) must perform ZERO projectMessageMedia calls on any saved history row.
       announcementState.sync(
         {
           reply: { key: "stream:deferred", text: "Working on follow-up", structured: true },
@@ -2713,8 +2621,6 @@ describe("chat transcript rendering", () => {
       expect(announcementState.current).toBeNull();
       expect(deferredSpy).not.toHaveBeenCalled();
 
-      // Same-ID replacement of the deferred tail row lazily projects ONLY that original saved
-      // row to compute the baseline diff and announces only the newly added attachment.
       const replacedTail = {
         id: "quiet-history-11",
         role: "assistant",
@@ -2765,8 +2671,6 @@ describe("chat transcript rendering", () => {
       deferredSpy.mockRestore();
     }
 
-    // 50. Provisional MEDIA:/media/outbound/report.png waits for managed delivery instead of
-    // speaking early as a legacy route.
     render([
       earlier,
       {
@@ -2792,8 +2696,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("report.png");
 
-    // 51. Switching locale (English -> German) does not re-announce an unnamed inline image
-    // ("Image" -> "Bild") when a same-ID update adds summary.pdf.
     i18n.registerTranslation("de", {
       chat: {
         imageLightbox: {
@@ -2844,8 +2746,6 @@ describe("chat transcript rendering", () => {
       await i18n.setLocale("en");
     }
 
-    // 52. Completed reply with 470-unit named failures + long caption starting
-    // "Done. The report is ready." preserves the 29-unit prose opening after the failures.
     const failure470Label = "k".repeat(470 - failureSuffix.length);
     const longCaption = "Done. The report is ready. Here are the full details for review.";
     render([
@@ -2870,8 +2770,6 @@ describe("chat transcript rendering", () => {
       `${failure470Label}${failureSuffix} ${longCaption.slice(0, 29)}`,
     );
 
-    // 53. Opening a saved conversation whose latest completed run has a final answer and 20
-    // commentary rows skips projecting all 20 commentary rows on initial quiet baseline setup.
     const savedRunId = "saved-completed-run-20";
     const savedCommentaryRows = Array.from({ length: 20 }, (_, i) => ({
       id: `saved-commentary-${i}`,
@@ -2926,8 +2824,6 @@ describe("chat transcript rendering", () => {
       savedRunSpy.mockRestore();
     }
 
-    // 54. Single-segment local directive MEDIA:/media/report.png stays quiet until managed
-    // delivery arrives under the same ID.
     render([
       earlier,
       {
@@ -2953,8 +2849,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("report.png");
 
-    // 55. Completed frame emits earlier commentary row's named failure cues intact before
-    // budgeting final prose (#132102).
     const reserveRunId = "run-reserve-final-answer";
     const reserveUser = {
       id: "reserve-user",
@@ -2992,9 +2886,6 @@ describe("chat transcript rendering", () => {
       `${reserveFail1Label}${failureSuffix} ${reserveFail2Label}${failureSuffix} Do`,
     );
 
-    // 56. Overflow on a commentary row settles against transcript updates, NOT identical redraws:
-    // Done. + two 248-char filenames emits Done. + filename 1; an identical redraw stays quiet;
-    // a subsequent real transcript update emits filename 2.
     const redrawRunId = "run-redraw-overflow";
     const redrawUser = {
       id: "redraw-user",
@@ -3038,11 +2929,9 @@ describe("chat transcript rendering", () => {
     render(redrawBatch);
     expect(region.textContent).toBe(`Done. ${redrawFile1} +1 attached file`);
 
-    // Identical redraw must NOT grant a fresh budget to announce filename 2.
     render(redrawBatch);
     expect(region.textContent).toBe(`Done. ${redrawFile1} +1 attached file`);
 
-    // A subsequent real transcript update on the commentary row DOES announce filename 2.
     const redrawCommentaryUpdated = {
       ...redrawCommentary,
       content: [
@@ -3059,8 +2948,6 @@ describe("chat transcript rendering", () => {
     render([earlier, redrawUser, redrawCommentaryUpdated, redrawFinal]);
     expect(region.textContent).toBe(redrawFile2);
 
-    // 57. Attachment updates received while muted (announce: false) stay quiet on reactivation,
-    // while cues already pending before muting are preserved.
     const mutedState = new TranscriptAnnouncementState();
     const mutedBaseMsg = {
       id: "muted-update-row",
@@ -3078,12 +2965,10 @@ describe("chat transcript rendering", () => {
         visibleContent: "text",
       },
     ]);
-    // Initialize quiet history, then announce "Your report."
     mutedState.sync({ reply: null, messages: [earlier] }, true);
     mutedState.sync({ reply: mutedBaseReply, messages: [earlier, mutedBaseMsg] }, true);
     expect(mutedState.current?.text).toBe("Your report.");
 
-    // Mute (e.g. transcript search opened), then same reply gains summary.pdf while muted.
     const mutedUpdatedMsg = {
       id: "muted-update-row",
       role: "assistant",
@@ -3114,12 +2999,9 @@ describe("chat transcript rendering", () => {
     mutedState.sync({ reply: mutedUpdatedReply, messages: [earlier, mutedUpdatedMsg] }, false);
     expect(mutedState.current).toBeNull();
 
-    // Unmute with the same transcript: summary.pdf arrived while muted, so it stays quiet.
     mutedState.sync({ reply: mutedUpdatedReply, messages: [earlier, mutedUpdatedMsg] }, true);
     expect(mutedState.current).toBeNull();
 
-    // 58. Completed commentary-only run (no final answer) with an earlier missing.pdf failure and
-    // a later row carrying two 248-unit delivered filenames announces missing.pdf first.
     const noFinalRunId = "run-commentary-only-failure";
     const noFinalUser = {
       id: "nofinal-user",
@@ -3205,8 +3087,6 @@ describe("chat transcript rendering", () => {
       `missing.pdf: Not sent. File not found. Check the path and try again. ${noFinalFile1} +1 attached file`,
     );
 
-    // 59. Pending attachment cues on a non-emitted progress row survive a mute/unmute cycle
-    // (transcript search) and still announce when a later transcript update frees budget.
     const searchPendingRunId = "run-search-pending-progress";
     const searchRow1Big = {
       id: "search-row-1",
@@ -3289,7 +3169,6 @@ describe("chat transcript rendering", () => {
     searchPendingState.sync({ reply: searchInitialReply, messages: [earlier] }, true);
     expect(searchPendingState.current?.text).toBe("Working...");
 
-    // Next update: row 1 consumes 497 units, so row 2's report.png cannot emit yet.
     const searchBusyReply = latestTranscriptAnnouncement([
       buildSearchFrame("Working... step 2", true),
     ]);
@@ -3299,7 +3178,6 @@ describe("chat transcript rendering", () => {
     );
     expect(searchPendingState.current?.text).toBe(`${"m".repeat(493)}.pdf`);
 
-    // Open and close transcript search (mute -> unmute) on the unchanged transcript.
     searchPendingState.sync(
       { reply: searchBusyReply, messages: [earlier, searchRow1Big, searchRow2Pending] },
       false,
@@ -3311,7 +3189,6 @@ describe("chat transcript rendering", () => {
     );
     expect(searchPendingState.current).toBeNull();
 
-    // Subsequent real transcript update frees budget -> report.png STILL announces!
     const searchFreedReply = latestTranscriptAnnouncement([
       buildSearchFrame("Working... step 3", true),
     ]);
@@ -3321,8 +3198,6 @@ describe("chat transcript rendering", () => {
     );
     expect(searchPendingState.current?.text).toBe("report.png");
 
-    // 60. Opening and closing transcript search on a 3-file overflow fixture without transcript
-    // changes stays quiet instead of speaking the 3rd file on unmute.
     const threeFileMuteState = new TranscriptAnnouncementState();
     threeFileMuteState.sync({ reply: null, messages: [earlier] }, true);
     const threeFileMuteMsg = {
@@ -3365,8 +3240,6 @@ describe("chat transcript rendering", () => {
     );
     expect(threeFileMuteState.current).toBeNull();
 
-    // 61. Completed run with earlier missing.pdf failure + 500-unit final prose + delivered
-    // summary.pdf reserves room for both attachment cues alongside a bounded prose excerpt.
     const longFinalRunId = "run-long-final-with-cues";
     const longFinalUser = {
       id: "longfinal-user",
@@ -3411,8 +3284,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toContain("summary.pdf");
 
-    // 62. Active transcript search filtering to an older message still tracks unfiltered
-    // attachment updates and preserves overflow batch signatures while muted.
     const { getTranscriptState } = await import("./components/chat-thread-interactions.ts");
     const { compileTranscriptSearch } = await import("./chat-transcript-query.ts");
     const searchPaneId = "search-hidden-announcement-pane";
@@ -3430,8 +3301,6 @@ describe("chat transcript rendering", () => {
         messages,
       });
 
-    // (a) Spoken "Your report." -> search filters to older message -> same-ID summary.pdf
-    // arrives while filtered out -> closing search stays quiet.
     renderSearch([olderNeedleMsg]);
     await waitForElement(searchContainer, ".chat-virtual-row");
     const searchRegion = expectDefined(
@@ -3473,8 +3342,6 @@ describe("chat transcript rendering", () => {
     renderSearch([olderNeedleMsg, searchReportWithPdf]);
     expect(searchRegion.textContent).toBe("");
 
-    // (b) 3-file overflow cue pending -> search filters to older message -> closing search
-    // with unchanged transcript stays quiet (does not announce the 3rd file).
     const searchThreeFiles = {
       id: "search-three-files-row",
       role: "assistant",
@@ -3501,8 +3368,6 @@ describe("chat transcript rendering", () => {
     renderSearch([olderNeedleMsg, searchReportWithPdf, searchThreeFiles]);
     expect(searchRegion.textContent).toBe("");
 
-    // 63. Active search filter reuses the filtered visible cache across consecutive unchanged
-    // renders instead of clobbering it with unfiltered announcement projection.
     const chatThreadBuild = await import("./chat-thread-build.ts");
     const buildItemsSpy = vi.spyOn(chatThreadBuild, "buildChatItems");
     try {
@@ -3525,8 +3390,6 @@ describe("chat transcript rendering", () => {
       buildItemsSpy.mockRestore();
     }
 
-    // 64. Same-ID reply replacing a delivered report.pdf with a distinct report.pdf at a
-    // different managed URL announces "report.pdf" again for the new delivered file.
     const sameNameState = new TranscriptAnnouncementState();
     const readSameNameAnnouncement = () => sameNameState.current?.text;
     sameNameState.sync({ reply: null, messages: [earlier] }, true);
@@ -3587,9 +3450,6 @@ describe("chat transcript rendering", () => {
     sameNameState.sync({ reply: sameNameReplyB, messages: [earlier, sameNameMsgB] }, true);
     expect(readSameNameAnnouncement()).toBe("report.pdf");
 
-    // 65. A 495-char filename beside a long caption stays pending (cannot fit beside even the
-    // 8-unit minimum excerpt), and announces its full 495-char name when a same-ID update leaves
-    // room.
     const long470Name = `${"n".repeat(491)}.pdf`;
     const longCaptionFor470 =
       "Here is the detailed quarterly summary report you requested for review.";
@@ -3633,8 +3493,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe(long470Name);
 
-    // 66. Partial streaming MEDIA: prefix stays quiet across split chunks ("MEDIA:" ->
-    // "MEDIA:/managed/outbound/report.png") and announces "report.png" once delivered.
     const partialMediaRunId = "run-partial-media-stream";
     const partialStreamContainer = createComposerContainer();
     const partialStreamTranscript = createTestTranscript();
@@ -3693,7 +3551,6 @@ describe("chat transcript rendering", () => {
     });
     expect(partialStreamRegion.textContent).toBe("report.png");
 
-    // 67. Consecutive unchanged renders with 400 saved messages perform 0 baseline-key scans.
     const identityMod = await import("./chat-thread-item-identity.ts");
     const fourHundredMessages = Array.from({ length: 400 }, (_, i) => ({
       id: `saved-400-${i}`,
@@ -3712,9 +3569,6 @@ describe("chat transcript rendering", () => {
       sourceKeySpy.mockRestore();
     }
 
-    // 68. Unclosed wrapped directive (**MEDIA:/managed/outbound/report.png -> closed -> delivered)
-    // and lowercase directive (media: -> media:/managed/outbound/report.png -> delivered) never
-    // leak raw directives or paths into the live region.
     const wrappedRunId = "run-wrapped-partial-media";
     const wrappedContainer = createComposerContainer();
     const wrappedTranscript = createTestTranscript();
@@ -3773,8 +3627,6 @@ describe("chat transcript rendering", () => {
     });
     expect(wrappedRegion.textContent).toBe("report.png");
 
-    // 69. Lowercase split media: directive stays quiet across chunks and announces report.png
-    // once delivered.
     const lowerRunId = "run-lower-partial-media";
     const lowerContainer = createComposerContainer();
     const lowerTranscript = createTestTranscript();
@@ -3831,8 +3683,6 @@ describe("chat transcript rendering", () => {
     });
     expect(lowerRegion.textContent).toBe("report.png");
 
-    // 70. Plain prose starting with "M" (held as possible MEDIA: prefix) is immediately announced
-    // once the live stream grows to "Morning update" without changing structural generation.
     const proseStreamRunId = "run-withheld-prose-growth";
     const proseStreamContainer = createComposerContainer();
     const proseStreamTranscript = createTestTranscript();
@@ -3878,8 +3728,6 @@ describe("chat transcript rendering", () => {
     });
     expect(proseStreamRegion.textContent).toBe("Morning update");
 
-    // 71. Incomplete media payload ("MEDIA:report" -> "MEDIA:report.png" -> delivered report.png)
-    // stays quiet during streaming and announces "report.png" once delivered.
     const incompletePayloadRunId = "run-incomplete-media-payload";
     const incompletePayloadContainer = createComposerContainer();
     const incompletePayloadTranscript = createTestTranscript();
@@ -3936,8 +3784,6 @@ describe("chat transcript rendering", () => {
     });
     expect(incompletePayloadRegion.textContent).toBe("report.png");
 
-    // 72. When Find has 0 matching rows, a same-ID attachment delivery while muted is still
-    // baselined so closing Find stays quiet.
     const zeroMatchPaneId = "search-zero-match-pane";
     const zeroMatchContainer = createComposerContainer();
     const zeroMatchTranscript = createTestTranscript();
@@ -3986,8 +3832,6 @@ describe("chat transcript rendering", () => {
     renderZeroMatch([olderNeedleMsg, zeroMatchUpdated]);
     expect(zeroMatchRegion.textContent).toBe("");
 
-    // 73. Completed run with commentary attachment report.png + 500-char final answer (no
-    // failures) reserves space for report.png alongside the bounded prose excerpt.
     const commentaryAttachRunId = "run-commentary-attach-long-final";
     const commentaryAttachUser = {
       id: "ca-user",
@@ -4019,8 +3863,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("Executive summary.");
     expect(region.textContent).toContain("report.png");
 
-    // 74. Text-only stream deltas do not rerun transcript.render (#182993) while still
-    // rechecking withheld prose ("M" -> "Morning update") in the live region.
     const { createChatProps: makeIsolatedChatProps, renderChatPropsInto } =
       await import("./chat-view.test-helpers.ts");
     const isolatedRunId = "run-isolated-stream-render";
@@ -4056,7 +3898,6 @@ describe("chat transcript rendering", () => {
       );
       expect(isolatedRegion.textContent).toBe("");
 
-      // Start live stream with withheld "M" prefix.
       setStreamRunId(isolatedRunId);
       setStreamActive(true);
       setStreamStartedAt(350);
@@ -4065,15 +3906,11 @@ describe("chat transcript rendering", () => {
       expect(isolatedRegion.textContent).toBe("");
       renderSpy.mockClear();
 
-      // Text-only stream deltas must NOT rerun transcript.render (#182993), while still
-      // rechecking and announcing "Morning update" in the live region.
       setStreamText("Morning update");
       flush();
       expect(isolatedRegion.textContent).toBe("Morning update");
       expect(renderSpy).not.toHaveBeenCalled();
 
-      // After prose settles, appending more text tokens must NOT rerun transcript.render OR
-      // re-run latestTranscriptAnnouncement / syncAnnouncement on every token.
       const announcementMod = await import("./components/chat-transcript-announcement.ts");
       const latestAnnouncementSpy = vi.spyOn(announcementMod, "latestTranscriptAnnouncement");
       const syncAnnouncementSpy = vi.spyOn(isolatedSession, "syncAnnouncement");
@@ -4093,8 +3930,6 @@ describe("chat transcript rendering", () => {
       renderSpy.mockRestore();
     }
 
-    // 75. Split media directive starting with a spaced backtick ("` MEDIA:/managed/outbound/report.png"
-    // -> closed -> delivered report.png) stays quiet during streaming and announces "report.png".
     const backtickRunId = "run-spaced-backtick-media";
     const backtickContainer = createComposerContainer();
     const backtickTranscript = createTestTranscript();
@@ -4151,8 +3986,6 @@ describe("chat transcript rendering", () => {
     });
     expect(backtickRegion.textContent).toBe("report.png");
 
-    // 76. Replacing an artifact-only image (no URL) with a distinct artifactId sharing the same
-    // display name under the same reply ID announces "report.png" again.
     const artifactState = new TranscriptAnnouncementState();
     const readArtifactAnnouncement = () => artifactState.current?.text;
     artifactState.sync({ reply: null, messages: [earlier] }, true);
@@ -4207,8 +4040,6 @@ describe("chat transcript rendering", () => {
     artifactState.sync({ reply: artifactReplyB, messages: [earlier, artifactMsgB] }, true);
     expect(readArtifactAnnouncement()).toBe("report.png");
 
-    // 77. Unicode horizontal whitespace after opening backtick (`\u00A0MEDIA:...`) is held back
-    // during streaming and announces report.png once delivered.
     const nbspRunId = "run-nbsp-backtick-media";
     const nbspContainer = createComposerContainer();
     const nbspTranscript = createTestTranscript();
@@ -4265,8 +4096,6 @@ describe("chat transcript rendering", () => {
     });
     expect(nbspRegion.textContent).toBe("report.png");
 
-    // 78. Provisional attachment-only reply (msg-1) followed by a separate newer reply (msg-2),
-    // then msg-1 is replaced under its original ID with delivered report.png -> announces report.png.
     const msg1Provisional = {
       id: "later-replace-msg-1",
       role: "assistant",
@@ -4295,8 +4124,6 @@ describe("chat transcript rendering", () => {
     render([earlier, msg1Delivered, msg2Newer]);
     expect(region.textContent).toBe("report.png");
 
-    // 79. Completed reply with "Done." + two PDF names of 249 and 250 UTF-16 units includes a
-    // bounded cue for the omitted 2nd attachment instead of leaving it completely unheard.
     const pdf249 = `${"a".repeat(245)}.pdf`;
     const pdf250 = `${"b".repeat(246)}.pdf`;
     render([
@@ -4320,8 +4147,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent?.length).toBeLessThanOrEqual(500);
     expect(region.textContent).toBe(`Done. ${pdf249} +1 attached file`);
 
-    // 80. A 4-backtick fence containing a 3-backtick line closes properly at the 4-backtick line,
-    // so a subsequent unclosed backtick-wrapped MEDIA: directive is held back during streaming.
     const fence4RunId = "run-fence4-partial-media";
     const fence4Container = createComposerContainer();
     const fence4Transcript = createTestTranscript();
@@ -4380,8 +4205,6 @@ describe("chat transcript rendering", () => {
     });
     expect(fence4Region.textContent).toContain("report.png");
 
-    // 81. Earlier row receiving delivered report.png while a newer stream is active shares its
-    // canonical receipt key when the newer stream ends without a saved reply (no duplicate speak).
     const sharedReceiptState = new TranscriptAnnouncementState();
     const readSharedReceipt = () => sharedReceiptState.current?.text;
     sharedReceiptState.sync({ reply: null, messages: [earlier] }, true);
@@ -4419,7 +4242,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readSharedReceipt()).toBe("report.png");
 
-    // Newer stream ends without a saved reply, so msg-1 becomes the primary reply again.
     sharedReceiptState.current = null;
     const sharedMsg1AsPrimary = latestTranscriptAnnouncement([
       {
@@ -4438,8 +4260,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readSharedReceipt()).toBeUndefined();
 
-    // 82. Completed reply with 500-unit prose + two 240-unit PDFs reserves room for "+1 attached file"
-    // alongside the prose excerpt and PDF 1 within 500 chars.
     const prose500ForTwoPdfs = `Final summary. ${"p".repeat(485)}`;
     const pdf240A = `${"a".repeat(236)}.pdf`;
     const pdf240B = `${"b".repeat(236)}.pdf`;
@@ -4466,8 +4286,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain(pdf240A);
     expect(region.textContent).toContain("+1 attached file");
 
-    // 83. Shared code regions handle 4-space indented code blocks and bare \r before partial
-    // MEDIA: directives during live streaming.
     const codeRegionRunId = "run-shared-code-regions";
     const codeRegionContainer = createComposerContainer();
     const codeRegionTranscript = createTestTranscript();
@@ -4501,9 +4319,6 @@ describe("chat transcript rendering", () => {
     });
     expect(codeRegionLive.textContent).toBe("Ready");
 
-    // 84. Earlier attachment-only reply receiving report.png while another reply streams keeps
-    // proseAnnounced=false, so when it later becomes primary and gains its first caption, that
-    // caption is announced.
     const earlierCaptionState = new TranscriptAnnouncementState();
     const readEarlierCaption = () => earlierCaptionState.current?.text;
     earlierCaptionState.sync({ reply: null, messages: [earlier] }, true);
@@ -4535,7 +4350,6 @@ describe("chat transcript rendering", () => {
     earlierCaptionState.sync({ reply: ecStream, messages: [earlier, ecMsg1Delivered] }, true);
     expect(readEarlierCaption()).toBe("report.png");
 
-    // Stream ends and ec-msg-1 becomes primary with its first caption.
     const ecMsg1WithCaption = {
       id: "ec-msg-1",
       role: "assistant",
@@ -4565,9 +4379,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readEarlierCaption()).toBe("Here is the report.");
 
-    // 85. Earlier-row delivery arriving while muted (e.g. Find open) is baselined and stays
-    // quiet even when the newer stream ends without saving a reply and surfaces the earlier row
-    // as primary.
     const mutedEarlierState = new TranscriptAnnouncementState();
     const readMutedEarlier = () => mutedEarlierState.current?.text;
     mutedEarlierState.sync({ reply: null, messages: [earlier] }, true);
@@ -4601,8 +4412,6 @@ describe("chat transcript rendering", () => {
     mutedEarlierState.sync({ reply: meStreamReply, messages: [earlier, meMsg1Delivered] }, true);
     expect(readMutedEarlier()).toBeUndefined();
 
-    // Newer stream ends without saving a reply, surfacing me-msg-1 as primary: report.png
-    // must NOT replay because it was settled while muted.
     const meMsg1AsPrimary = latestTranscriptAnnouncement([
       {
         kind: "group",
@@ -4617,8 +4426,6 @@ describe("chat transcript rendering", () => {
     mutedEarlierState.sync({ reply: meMsg1AsPrimary, messages: [earlier, meMsg1Delivered] }, true);
     expect(readMutedEarlier()).toBeUndefined();
 
-    // 86. Earlier-row report.png blocked when a newer reply consumes all 500 units with a failure
-    // is retried and announced on the next update when budget frees up.
     const blockedEarlierState = new TranscriptAnnouncementState();
     const readBlockedEarlier = () => blockedEarlierState.current?.text;
     blockedEarlierState.sync({ reply: null, messages: [earlier] }, true);
@@ -4668,7 +4475,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readBlockedEarlier()).toBe(`${beFail500Label}${failureSuffix}`);
 
-    // Next update clears msg-2's failure -> pending earlier-row report.png now announces!
     const beMsg2Cleared = {
       id: "be-msg-2",
       role: "assistant",
@@ -4691,8 +4497,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readBlockedEarlier()).toBe("All set. report.png");
 
-    // 87. Attachment-only reply with labels of 250, 248, and 10 UTF-16 units fits complete
-    // filenames first (250 + 1 + 248 = 499 <= 500) before spending space on overflow counts.
     const label250 = `${"a".repeat(246)}.pdf`;
     const label248 = `${"b".repeat(244)}.pdf`;
     const label10 = "report.pdf";
@@ -4710,9 +4514,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent?.length).toBeLessThanOrEqual(500);
     expect(region.textContent).toBe(`${label250} ${label248}`);
 
-    // 88. Earlier provisional attachment first gains a caption ("Here is the report.") while a
-    // newer reply streams, then receives report.png under its original ID; when the newer stream
-    // ends without saving a reply, "Here is the report." is announced and report.png does not replay.
     const twoStepCaptionState = new TranscriptAnnouncementState();
     const readTwoStepCaption = () => twoStepCaptionState.current?.text;
     twoStepCaptionState.sync({ reply: null, messages: [earlier] }, true);
@@ -4730,7 +4531,6 @@ describe("chat transcript rendering", () => {
     twoStepCaptionState.sync({ reply: tsStream, messages: [earlier, tsMsg1Prov] }, true);
     expect(readTwoStepCaption()).toBe("Streaming newer reply...");
 
-    // Step 1: earlier row gains its caption while newer reply is still streaming (no attachment yet).
     const tsMsg1WithCaptionOnly = {
       id: "ts-msg-1",
       role: "assistant",
@@ -4738,7 +4538,6 @@ describe("chat transcript rendering", () => {
     };
     twoStepCaptionState.sync({ reply: tsStream, messages: [earlier, tsMsg1WithCaptionOnly] }, true);
 
-    // Step 2: earlier row receives delivered report.png under its original ID.
     const tsMsg1DeliveredWithCaption = {
       id: "ts-msg-1",
       role: "assistant",
@@ -4757,8 +4556,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readTwoStepCaption()).toBe("report.png");
 
-    // Step 3: newer stream ends without saving a reply -> ts-msg-1 becomes primary; its
-    // never-announced caption "Here is the report." is announced and report.png does not replay.
     const tsMsg1Primary = latestTranscriptAnnouncement([
       {
         kind: "group",
@@ -4776,9 +4573,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readTwoStepCaption()).toBe("Here is the report.");
 
-    // 89. Attachment-only update with a 260-unit failure + delivered labels of 230 and 10 units
-    // (239 units remaining) reserves room for the singular overflow count before selecting the
-    // first label so the second file is always indicated within 500 chars.
     const fail260Label = "z".repeat(260 - failureSuffix.length);
     const label230 = `${"c".repeat(226)}.pdf`;
     const label10b = "brief.pdf";
@@ -4814,8 +4608,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent?.length).toBeLessThanOrEqual(500);
     expect(region.textContent).toBe(`${fail260Label}${failureSuffix} ${label230}`);
 
-    // 90. Two distinct assistant rows sharing the same source ID keep distinct receipts so the
-    // second reply is announced without replaying the first.
     const dupIdRow1 = {
       id: "shared-source-id-row",
       role: "assistant",
@@ -4830,14 +4622,10 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toBe("The first report is ready.");
     render([earlier, dupIdRow1, dupIdRow2]);
     expect(region.textContent).toBe("The second report is ready.");
-    // Re-rendering with only row1 again must not replay row1.
     region.textContent = "";
     render([earlier, dupIdRow1]);
     expect(region.textContent).toBe("");
 
-    // 91. Captioned reply with a 32-unit caption, a 460-unit filename, and a 10-unit filename
-    // skips the 460-unit filename that would crowd out the overflow count and selects the
-    // 10-unit filename alongside "+1 attached file" and the full 32-unit caption.
     const caption32 = "Here is your updated summary ok.";
     expect(caption32.length).toBe(32);
     const label460 = `${"k".repeat(456)}.pdf`;
@@ -4871,9 +4659,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent?.length).toBeLessThanOrEqual(500);
     expect(region.textContent).toBe(`${caption32} ${label460}`);
 
-    // 92. Adding a first caption ("Here is the report.") to an earlier attachment-only reply
-    // under its original ID after a newer reply has finished announces the caption immediately
-    // without replaying report.png.
     const earlierAttachOnly = {
       id: "earlier-caption-after-newer",
       role: "assistant",
@@ -4908,14 +4693,10 @@ describe("chat transcript rendering", () => {
     };
     render([earlier, earlierAttachWithCaption, newerFinishedReply]);
     expect(region.textContent).toBe("Here is the report.");
-    // Removing the newer reply must not replay either the caption or report.png.
     region.textContent = "";
     render([earlier, earlierAttachWithCaption]);
     expect(region.textContent).toBe("");
 
-    // 93. Attachment-only reply with two distinct external files whose displayed labels each
-    // exceed 500 UTF-16 units reserves room for "+1 attached file" alongside the shortened first
-    // filename within the 500-unit cap.
     const oversizedFileA = `${"m".repeat(506)}.pdf`;
     const oversizedFileB = `${"n".repeat(506)}.pdf`;
     render([
@@ -4946,8 +4727,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent?.length).toBeLessThanOrEqual(500);
     expect(region.textContent).toBe(`${oversizedFileA.slice(0, 483)} +1 attached file`);
 
-    // 94. Completed run announces a first caption added to an earlier commentary attachment row
-    // under its original ID while the final answer remains primary, without replaying report.png.
     const compCaptionRunId = "run-completed-commentary-caption";
     const compCaptionUser = {
       id: "comp-cap-user-1",
@@ -5004,13 +4783,10 @@ describe("chat transcript rendering", () => {
     };
     render([earlier, compCaptionUser, compCaptionWithProse, compCaptionFinal]);
     expect(region.textContent).toBe("Here is the report.");
-    // A subsequent no-op re-render stays quiet.
     region.textContent = "";
     render([earlier, compCaptionUser, compCaptionWithProse, compCaptionFinal]);
     expect(region.textContent).toBe("");
 
-    // 95. Completed run with a 495-unit external PDF label on an earlier commentary row and a
-    // 500-unit final answer reserves room for the "+1 attached file" cue alongside the prose.
     const compLongPdfRunId = "run-commentary-495-pdf-long-final";
     const compLongPdfUser = {
       id: "ca495-user",
@@ -5046,8 +4822,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("Executive summary.");
     expect(region.textContent).toContain("+1 attached file");
 
-    // 96. Commentary-only completed run (no final answer) announces the first caption added to
-    // the commentary attachment row under its original ID without replaying report.png.
     const compOnlyCapRunId = "run-commentary-only-caption";
     const compOnlyCapState = new TranscriptAnnouncementState();
     const readCompOnlyCap = () => compOnlyCapState.current?.text;
@@ -5122,9 +4896,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readCompOnlyCap()).toBeUndefined();
 
-    // 97. When one update adds a first caption ("Here is the report.") to an already-announced
-    // commentary attachment row AND completes the run with a 500-unit final answer, both an
-    // excerpt of the final answer and "Here is the report." are announced within 500 units.
     const simCapRunId = "run-simultaneous-commentary-caption-final";
     const simCapUser = {
       id: "simcap-user",
@@ -5168,13 +4939,10 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("Executive summary.");
     expect(region.textContent).toContain("Here is the report.");
     expect(region.textContent).not.toContain("report.png");
-    // Subsequent unchanged render must not replay the commentary caption.
     region.textContent = "";
     render([earlier, simCapUser, simCapRowWithProse, simCapLongFinal]);
     expect(region.textContent).toBe("");
 
-    // 98. Completed commentary-only row reads its first caption from a Gateway-style
-    // textSignature phase: "commentary" block without replaying report.png.
     const sigCapRunId = "run-commentary-text-signature-caption";
     const sigCapState = new TranscriptAnnouncementState();
     const readSigCap = () => sigCapState.current?.text;
@@ -5255,8 +5023,6 @@ describe("chat transcript rendering", () => {
     );
     expect(readSigCap()).toBeUndefined();
 
-    // 99. Switching announceTranscript off after a live stream has already announced prose clears
-    // the live region immediately instead of staying stuck on the old stream text.
     const muteStreamRunId = "run-mute-settled-stream";
     const [muteStreamAnnounce, setMuteStreamAnnounce] = createSignal(true);
     const [muteStreamText, setMuteStreamText] = createSignal<string | null>(null);
@@ -5314,10 +5080,6 @@ describe("chat transcript rendering", () => {
       muteStreamHost.remove();
     }
 
-    // 100. Completed commentary-only reply announces report.png, a distinct newer run starts and
-    // announces "Working on the next report.", and updating the earlier row under its original ID
-    // with report.png + a textSignature phase: "commentary" caption announces "Here is the report."
-    // immediately without replaying report.png.
     const earlierRunId = "run-earlier-sig-commentary";
     const nextRunId = "run-next-active-stream";
     const earlierRunUser = {
@@ -5375,8 +5137,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toBe("Here is the report.");
     expect(region.textContent).not.toContain("report.png");
 
-    // 101. Streaming "M" -> "Morning update" while Find mutes the announcer settles the quiet
-    // stream receipt so closing Find while the stream is still active does not announce it.
     const findStreamRunId = "run-find-settle-stream";
     const [findStreamAnnounce, setFindStreamAnnounce] = createSignal(true);
     const [findStreamText, setFindStreamText] = createSignal<string | null>(null);
@@ -5416,7 +5176,6 @@ describe("chat transcript rendering", () => {
         findStreamHost.querySelector(".chat-transcript-announcement"),
         "find settled stream live region",
       );
-      // Mute (as when Find is open), then stream "M" -> "Morning update".
       setFindStreamAnnounce(false);
       flush();
       setFindStreamText("M");
@@ -5426,7 +5185,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(findStreamRegion.textContent).toBe("");
 
-      // Unmute (as when Find closes) while the stream is still active -> stays quiet.
       setFindStreamAnnounce(true);
       flush();
       expect(findStreamRegion.textContent).toBe("");
@@ -5434,9 +5192,6 @@ describe("chat transcript rendering", () => {
       findStreamHost.remove();
     }
 
-    // 102. When an earlier progress row that already announced report.png gains a 500-unit first
-    // caption on the same update that completes the run with a 500-unit final answer and a newly
-    // delivered summary.pdf, summary.pdf is preserved alongside both prose excerpts within 500 units.
     const simLongCapRunId = "run-sim-long-caption-and-summary-pdf";
     const simLongCapUser = {
       id: "slc-user",
@@ -5495,9 +5250,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("summary.pdf");
     expect(region.textContent).toContain("Earlier caption.");
 
-    // 103. When an earlier progress row that already announced report.png gains a 500-unit first
-    // caption on the same update that completes the run with a 500-unit final answer and two
-    // delivered files (summary.pdf and details.pdf), BOTH filenames fit alongside both prose excerpts.
     const simTwoPdfRunId = "run-sim-long-caption-and-two-pdfs";
     const simTwoPdfUser = {
       id: "stp-user",
@@ -5565,9 +5317,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("details.pdf");
     expect(region.textContent).toContain("Earlier caption.");
 
-    // 104. When two commentary rows that already announced report.png and chart.png gain their
-    // first captions (500-unit caption on row 1, "See the chart." on row 2) in the same update
-    // that completes the run with a 500-unit final answer, all three remain audible within 500 units.
     const twoCapRunId = "run-two-commentary-captions-long-final";
     const twoCapUser = {
       id: "tc-user",
@@ -5639,10 +5388,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("First caption.");
     expect(region.textContent).toContain("See the chart.");
 
-    // 105. Admitted minima are honored before sharing surplus space: two commentary rows gain a
-    // 500-unit caption and a 32-unit caption ("Use the chart in appendix B now.") alongside a
-    // 500-unit final answer and two final PDF labels of 210 and 214 units -> the full 32-unit
-    // caption fits alongside both PDF names, the final excerpt, and an 8-unit excerpt of row 1.
     const minCapRunId = "run-two-captions-honor-minima";
     const minCapUser = {
       id: "mc-user",
@@ -5725,8 +5470,6 @@ describe("chat transcript rendering", () => {
     expect(region.textContent).toContain("Overview");
     expect(region.textContent).toContain("Use the chart in appendix B now.");
 
-    // 106. Unsettled remote MEDIA:https:// directive on a live agent commentary row stays quiet
-    // until Gateway rewrites the row with the settled managed image, announcing report.png once.
     const remoteAgentRunId = "run-remote-agent-media-settle";
     const remoteAgentUser = {
       id: "ra-user-1",
@@ -5769,8 +5512,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe("report.png");
 
-    // 107. Unsettled remote MEDIA:https:// directive on a live agent commentary row that later
-    // fails fetch announces only the attachment_error failure, never report.png as delivered first.
     const remoteFailRunId = "run-remote-agent-media-fail";
     const remoteFailUser = {
       id: "rf-user-1",
@@ -5812,8 +5553,6 @@ describe("chat transcript rendering", () => {
     });
     expect(region.textContent).toBe(`report.png${failureSuffix}`);
 
-    // 108. External link committed directly via chat.inject (model: "gateway-injected") still
-    // announces immediately.
     render([
       earlier,
       {
@@ -5827,8 +5566,6 @@ describe("chat transcript rendering", () => {
     ]);
     expect(region.textContent).toBe("injected-chart.png");
 
-    // 109. Live chat.inject reply with a permitted workspace local MEDIA: reference stays quiet
-    // while unresolved and announces project.png once the existing preview resolver resolves it.
     const { loadAssistantAttachmentAvailability, resolveAssistantAttachmentAvailability } =
       await import("./components/chat-message-attachment-availability.ts");
     let resolvePreviewFetch: ((response: Response) => void) | undefined;
@@ -5876,7 +5613,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(injectedLocalRegion.textContent).toBe("");
 
-      // Existing preview resolver receives { available: true } -> live region announces project.png.
       resolvePreviewFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -5891,8 +5627,6 @@ describe("chat transcript rendering", () => {
       fetchSpy.mockRestore();
     }
 
-    // 110. A single run delivering files on 65 commentary rows does not evict row #1's receipt
-    // before the final answer arrives, so row #1's old filename is never re-announced.
     const longRunId = "run-65-commentary-rows";
     const longRunUser = {
       id: "lr-user-1",
@@ -5934,8 +5668,6 @@ describe("chat transcript rendering", () => {
     render([earlier, longRunUser, ...longRunRows, longRunFinal]);
     expect(region.textContent).toBe("All 65 files delivered.");
 
-    // 111. Injected workspace local image resolves AFTER a newer reply arrives -> earlier row
-    // announces project.png once via scoped availability.
     let resolveEarlierLocalFetch: ((response: Response) => void) | undefined;
     const earlierLocalFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
       () =>
@@ -5988,7 +5720,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(earlierLocalRegion.textContent).toBe("");
 
-      // Newer reply arrives before earlier-project.png resolves.
       renderChatInto(earlierLocalHost, {
         sessionKey: "agent:main:main",
         selectedSession: undefined,
@@ -5998,7 +5729,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(earlierLocalRegion.textContent).toBe("Next answer arrived.");
 
-      // Earlier local preview resolves -> earlier-project.png announces once.
       resolveEarlierLocalFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -6013,8 +5743,6 @@ describe("chat transcript rendering", () => {
       earlierLocalFetchSpy.mockRestore();
     }
 
-    // 112. Opening and closing Find (muted sync) after 65 commentary attachments does not evict
-    // f1.png's receipt before the final answer arrives.
     const longMuteRunId = "run-65-commentary-muted-find";
     const longMuteUser = {
       id: "lm-user-1",
@@ -6046,7 +5774,6 @@ describe("chat transcript rendering", () => {
       });
     }
     expect(region.textContent).toBe("m65.png");
-    // Open Find (mute) then close Find (unmute) before final answer.
     render([earlier, longMuteUser, ...longMuteRows], {
       runId: longMuteRunId,
       runActive: true,
@@ -6072,8 +5799,6 @@ describe("chat transcript rendering", () => {
     render([earlier, longMuteUser, ...longMuteRows, longMuteFinal]);
     expect(region.textContent).toBe("All 65 muted files delivered.");
 
-    // 113. Local attachment availability stays scoped to the preview policyKey: resolving under
-    // policyKey "full" does not carry over when the same message object is projected under "workspace".
     let resolvePolicyFetch: ((response: Response) => void) | undefined;
     const policyFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
       () =>
@@ -6133,7 +5858,6 @@ describe("chat transcript rendering", () => {
       );
       expect(underFull?.deliveredAttachments?.map((cue) => cue.kind)).toEqual(["named"]);
 
-      // Same message object under "workspace-policy" must NOT count outsidePath as delivered.
       const underWorkspace = latestTranscriptAnnouncement(
         policyItems,
         undefined,
@@ -6146,8 +5870,6 @@ describe("chat transcript rendering", () => {
       policyFetchSpy.mockRestore();
     }
 
-    // 114. Injected workspace image whose preview resolves while a newer live stream is already
-    // settled (having announced its first prose) still announces delayed-project.png immediately.
     let resolveDuringStreamFetch: ((response: Response) => void) | undefined;
     const duringStreamFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
       () =>
@@ -6202,7 +5924,6 @@ describe("chat transcript rendering", () => {
         "delayed local during settled stream live region",
       );
 
-      // Inject delayed-project.png while its preview request is still pending.
       setDsMessages([earlier, delayedStreamInjectedMsg]);
       const delayedStreamOpts = {
         sessionKey: "agent:main:main",
@@ -6213,7 +5934,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(duringStreamRegion.textContent).toBe("");
 
-      // Start a newer live stream that announces its first prose and enters the settled fast path.
       setDsMessages([earlier, delayedStreamInjectedMsg, duringStreamUser]);
       setDsRunId(duringStreamRunId);
       setDsRunActive(true);
@@ -6221,12 +5941,10 @@ describe("chat transcript rendering", () => {
       setDsStream("Streaming newer update.");
       flush();
       expect(duringStreamRegion.textContent).toBe("Streaming newer update.");
-      // Append extra stream tokens so the settled-stream shortcut is active.
       setDsStream("Streaming newer update. More tokens...");
       flush();
       expect(duringStreamRegion.textContent).toBe("Streaming newer update.");
 
-      // Resolve delayed-project.png while the settled stream is still active -> announces immediately.
       resolveDuringStreamFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -6241,9 +5959,6 @@ describe("chat transcript rendering", () => {
       duringStreamFetchSpy.mockRestore();
     }
 
-    // Restoring a saved chat whose last assistant reply contains "Your chart." and a permitted
-    // workspace project.png preview (metadata request still pending) must stay quiet when the
-    // preview later resolves, while still announcing a genuinely new same-ID attachment.
     let resolveRestoredFetch: ((response: Response) => void) | undefined;
     const restoredFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
       () =>
@@ -6294,7 +6009,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(restoredRegion.textContent).toBe("");
 
-      // Resolve the restored card's metadata request -> live region must remain quiet.
       resolveRestoredFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -6305,7 +6019,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(restoredRegion.textContent).toBe("");
 
-      // A genuinely new attachment added on the same ID still announces cleanly.
       setRestoredMessages([
         earlier,
         {
@@ -6330,8 +6043,6 @@ describe("chat transcript rendering", () => {
       restoredFetchSpy.mockRestore();
     }
 
-    // Pending workspace preview pushed beyond the 64-message tail window still announces once
-    // resolved, and a pending row removed from the transcript retires cleanly without announcing.
     let resolveDeepFetch: ((response: Response) => void) | undefined;
     let resolveRemovedFetch: ((response: Response) => void) | undefined;
     const deepImage = "/workspace/.openclaw/tmp/proof/deep-project.png";
@@ -6385,7 +6096,6 @@ describe("chat transcript rendering", () => {
         "deep tail local preview live region",
       );
 
-      // Inject both pending previews.
       setDeepMessages([earlier, deepMsg, removedMsg]);
       const deepOpts = {
         sessionKey: "agent:main:main",
@@ -6402,7 +6112,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(deepRegion.textContent).toBe("");
 
-      // Push deepMsg past the 64-message tail window and drop removedMsg from the transcript.
       const filler = Array.from({ length: 66 }, (_, index) => ({
         id: `deep-filler-${index}`,
         __openclaw: { id: `deep-filler-${index}` },
@@ -6414,7 +6123,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(deepRegion.textContent).toBe("Filler message 65.");
 
-      // Resolving removedMsg after it left the transcript stays quiet.
       resolveRemovedFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -6425,7 +6133,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(deepRegion.textContent).toBe("Filler message 65.");
 
-      // Resolving deepMsg beyond the 64-message tail window announces deep-project.png.
       resolveDeepFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -6440,8 +6147,6 @@ describe("chat transcript rendering", () => {
       deepFetchSpy.mockRestore();
     }
 
-    // An expired retained mediaTicket must NOT be treated as confirmed availability until a fresh
-    // valid ticket resolves.
     let ticketAttempt = 0;
     const ticketImage = "/workspace/.openclaw/tmp/proof/ticket-project.png";
     const ticketFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -6500,13 +6205,11 @@ describe("chat transcript rendering", () => {
         agentId: "main",
         messageId: "chat-inject-expired-ticket",
       };
-      // Populate retained cache with an already-expired ticket.
       await loadAssistantAttachmentAvailability(ticketImage, ticketOpts);
       setTicketMessages([earlier, ticketMsg]);
       flush();
       expect(ticketRegion.textContent).toBe("");
 
-      // Rechecking availability rejects the expired ticket, then a fresh valid ticket announces.
       resolveAssistantAttachmentAvailability(ticketImage, ticketOpts);
       await loadAssistantAttachmentAvailability(ticketImage, ticketOpts);
       flush();
@@ -6516,8 +6219,6 @@ describe("chat transcript rendering", () => {
       ticketFetchSpy.mockRestore();
     }
 
-    // Pending workspace previews arriving while Find is open stay quiet after Find closes and
-    // meta=1 resolves, while previews already pending before Find opened still announce.
     let resolveMutedFindFetch: ((response: Response) => void) | undefined;
     let resolvePreFindFetch: ((response: Response) => void) | undefined;
     const mutedFindImage = "/workspace/.openclaw/tmp/proof/find-muted-project.png";
@@ -6573,7 +6274,6 @@ describe("chat transcript rendering", () => {
         "find preview scope live region",
       );
 
-      // 1) preFindMsg arrives BEFORE Find opens while its preview is still pending.
       const preFindOpts = {
         sessionKey: "agent:main:find-preview-scope",
         agentId: "main",
@@ -6584,7 +6284,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(findRegion.textContent).toBe("");
 
-      // 2) Open Find (mute announcements) and inject mutedFindMsg while its preview is held.
       setFindAnnounce(false);
       flush();
       const mutedFindOpts = {
@@ -6597,7 +6296,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(findRegion.textContent).toBe("");
 
-      // 3) Close Find -> release mutedFindMsg first: must stay quiet because it arrived while muted.
       setFindAnnounce(true);
       flush();
       expect(findRegion.textContent).toBe("");
@@ -6611,7 +6309,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(findRegion.textContent).toBe("");
 
-      // 4) Release preFindMsg -> must announce because it was already pending before Find opened.
       resolvePreFindFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -6626,8 +6323,6 @@ describe("chat transcript rendering", () => {
       findFetchSpy.mockRestore();
     }
 
-    // Settling a preview in Chat A must NOT trigger announcement sync in an unrelated mounted
-    // Chat B, and permanently unavailable files must retire from pending scans.
     let resolveChatAFetch: ((response: Response) => void) | undefined;
     let resolveTerminalFetch: ((response: Response) => void) | undefined;
     const chatAImage = "/workspace/.openclaw/tmp/proof/chat-a-preview.png";
@@ -6641,7 +6336,6 @@ describe("chat transcript rendering", () => {
         } else if (url.includes("terminal-missing.png")) {
           resolveTerminalFetch = resolve;
         }
-        // Leave chat-b-pending.png intentionally unresolved.
       });
     });
     try {
@@ -6736,11 +6430,9 @@ describe("chat transcript rendering", () => {
       resolveAssistantAttachmentAvailability(chatBImage, chatBOpts);
       resolveAssistantAttachmentAvailability(terminalImage, terminalOpts);
       flush();
-      // Now push both pending rows past the 64-message tail window.
       setChatBMessages([earlier, chatBMsg, terminalMsg, ...chatBFiller]);
       flush();
 
-      // Spy on Chat B's syncAnnouncement; settling Chat A must NOT wake Chat B.
       let chatBSyncCalls = 0;
       chatBTranscript.renderSession("agent:main:scope-chat-b", (session) => {
         const origChatBSync = session.syncAnnouncement.bind(session);
@@ -6760,8 +6452,6 @@ describe("chat transcript rendering", () => {
       expect(chatARegion.textContent).toBe("chat-a-preview.png");
       expect(chatBSyncCalls).toBe(0);
 
-      // Settling terminal-missing.png as permanently unavailable wakes Chat B once to retire it
-      // and never announces it.
       resolveTerminalFetch?.(
         new Response(JSON.stringify({ available: false, retryable: false }), {
           status: 200,
@@ -6783,8 +6473,6 @@ describe("chat transcript rendering", () => {
       scopedFetchSpy.mockRestore();
     }
 
-    // Adding a pending workspace preview to an already-announced reply while Find is open must
-    // keep that newly added preview quiet after Find closes and meta=1 resolves.
     let resolveAddedDuringFindFetch: ((response: Response) => void) | undefined;
     const addedDuringFindImage = "/workspace/.openclaw/tmp/proof/added-during-find.png";
     const addedFindFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
@@ -6830,12 +6518,10 @@ describe("chat transcript rendering", () => {
         "added during find live region",
       );
 
-      // Announce "Your chart." before opening Find.
       setAddedFindMessages([earlier, baseChartMsg]);
       flush();
       expect(addedFindRegion.textContent).toBe("Your chart.");
 
-      // Open Find, then update the same message ID to add a held workspace preview.
       setAddedFindAnnounce(false);
       flush();
       const addedFindOpts = {
@@ -6853,7 +6539,6 @@ describe("chat transcript rendering", () => {
       resolveAssistantAttachmentAvailability(addedDuringFindImage, addedFindOpts);
       flush();
 
-      // Close Find and release meta=1 -> must stay quiet.
       setAddedFindAnnounce(true);
       flush();
       expect(addedFindRegion.textContent).toBe("");
@@ -6871,8 +6556,6 @@ describe("chat transcript rendering", () => {
       addedFindFetchSpy.mockRestore();
     }
 
-    // Earlier workspace preview that exhausts automatic retries (dropped from pending tracking)
-    // still announces when the user explicitly retries and succeeds after a newer reply is visible.
     let retryAttempt = 0;
     const retryImage = "/workspace/.openclaw/tmp/proof/retry-recovered.png";
     const retryFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -6932,12 +6615,10 @@ describe("chat transcript rendering", () => {
       flush();
       expect(retryRegion.textContent).toBe("");
 
-      // Newer reply arrives while retryMsg is terminal unavailable (retired from pending tracking).
       setRetryMessages([earlier, retryMsg, newerReply]);
       flush();
       expect(retryRegion.textContent).toBe("Later update.");
 
-      // Explicit user Retry succeeds -> targeted settled notification recovers retryMsg and speaks it.
       await loadAssistantAttachmentAvailability(retryImage, retryOpts, true);
       flush();
       expect(retryRegion.textContent).toBe("retry-recovered.png");
@@ -6946,8 +6627,6 @@ describe("chat transcript rendering", () => {
       retryFetchSpy.mockRestore();
     }
 
-    // Hidden/parked chat must NOT run syncAnnouncement on preview settlement while hidden, and
-    // must catch up once when it becomes visible again (#194752).
     let resolveHiddenFetch: ((response: Response) => void) | undefined;
     const hiddenImage = "/workspace/.openclaw/tmp/proof/hidden-parked.png";
     const hiddenFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
@@ -6998,7 +6677,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(hiddenRegion.textContent).toBe("");
 
-      // Park the chat (hidden pane) and spy on syncAnnouncement.
       setHiddenVisible(false);
       flush();
       let hiddenSyncCalls = 0;
@@ -7010,7 +6688,6 @@ describe("chat transcript rendering", () => {
         };
       });
 
-      // Settle preview while hidden -> parked projection does NOT wake syncAnnouncement.
       resolveHiddenFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -7022,7 +6699,6 @@ describe("chat transcript rendering", () => {
       expect(hiddenSyncCalls).toBe(0);
       expect(hiddenRegion.textContent).toBe("");
 
-      // Return visibility -> catches up once and announces hidden-parked.png.
       setHiddenVisible(true);
       flush();
       expect(hiddenSyncCalls).toBe(1);
@@ -7307,7 +6983,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(emptyRegion.textContent).toBe("");
 
-      // Open and close Find before releasing metadata -> must NOT re-seed first live row as saved history.
       setEmptyAnnounce(false);
       flush();
       setEmptyAnnounce(true);
@@ -7393,7 +7068,6 @@ describe("chat transcript rendering", () => {
         "earlier during find live region",
       );
 
-      // 1) Announce "Your chart.", then a newer reply "Next reply.".
       setEarlierFindMessages([savedBase, chartMsg]);
       flush();
       expect(earlierFindRegion.textContent).toBe("Your chart.");
@@ -7401,7 +7075,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(earlierFindRegion.textContent).toBe("Next reply.");
 
-      // 2) Open Find and add a held workspace preview to the earlier chartMsg under its same ID.
       setEarlierFindAnnounce(false);
       flush();
       const earlierFindOpts = {
@@ -7420,7 +7093,6 @@ describe("chat transcript rendering", () => {
       resolveAssistantAttachmentAvailability(earlierFindImage, earlierFindOpts);
       flush();
 
-      // 3) Close Find and resolve meta=1 -> must stay quiet because it was added during Find.
       setEarlierFindAnnounce(true);
       flush();
       expect(earlierFindRegion.textContent).toBe("");
@@ -7502,7 +7174,6 @@ describe("chat transcript rendering", () => {
         "earlier attachment-only during find live region",
       );
 
-      // 1) Announce "Your chart.", then a newer reply "Next reply.".
       setMessages([savedBase, chartMsg]);
       flush();
       expect(region.textContent).toBe("Your chart.");
@@ -7510,8 +7181,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(region.textContent).toBe("Next reply.");
 
-      // 2) Open Find and replace the earlier reply under its existing ID with an attachment-only
-      // workspace preview (no caption) while its metadata request is held.
       setAnnounce(false);
       flush();
       const opts = {
@@ -7530,7 +7199,6 @@ describe("chat transcript rendering", () => {
       resolveAssistantAttachmentAvailability(earlierOnlyImage, opts);
       flush();
 
-      // 3) Close Find and resolve meta=1 -> must stay quiet.
       setAnnounce(true);
       flush();
       expect(region.textContent).toBe("");
@@ -7581,8 +7249,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // Receive an attachment-only reply containing report.png and a newer reply saying "Done."
-    // in one single history delta.
     const reportReply = {
       id: "same-delta-report",
       __openclaw: { id: "same-delta-report" },
@@ -8083,7 +7749,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // 1) Active run latest row announces report.png between stream segments.
     const reportRow = {
       id: "active-commentary-report",
       __openclaw: { id: "active-commentary-report" },
@@ -8103,7 +7768,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("report.png");
 
-    // 2) Same row updates with a commentary-tagged caption while run is still active.
     setMessages([
       savedBase,
       userMsg,
@@ -8520,8 +8184,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // Open Find (mute announcements), then receive a provisional captioned reply with a managed
-    // MEDIA directive.
     setAnnounce(false);
     flush();
     const provisionalManaged = {
@@ -8537,12 +8199,10 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("");
 
-    // Close Find; the muted caption stays quiet.
     setAnnounce(true);
     flush();
     expect(region.textContent).toBe("");
 
-    // Append 66 newer messages pushing the provisional row past the 64-message tail window.
     const fillerMessages = Array.from({ length: 66 }, (_, index) => ({
       id: `find-deep-managed-filler-${index}`,
       __openclaw: { id: `find-deep-managed-filler-${index}` },
@@ -8554,7 +8214,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("Follow-up 65.");
 
-    // Gateway replaces the provisional row under the same ID with the delivered image.
     const deliveredManaged = {
       id: "find-deep-managed-row",
       __openclaw: { id: "find-deep-managed-row" },
@@ -8630,8 +8289,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe(`${fail500Label}${suffix}`);
 
-    // A separate newer reply arrives while firstReply stays unchanged: both "Done." and the
-    // previously unspoken "report.png" are announced.
     const secondReply = {
       id: "primary-overflow-retry-second",
       __openclaw: { id: "primary-overflow-retry-second" },
@@ -8737,8 +8394,6 @@ describe("chat transcript rendering", () => {
 
     const suffix = ": Not sent. File not found. Check the path and try again.";
     const fail500Label = "f".repeat(500 - suffix.length);
-    // Row without a unique source ID (shares savedBase's ID, so it receives a :projection: key)
-    // carrying a short caption, report.png, and a 500-unit failure.
     const projectedFirstReply = {
       id: "projected-overflow-retry-base",
       __openclaw: { id: "projected-overflow-retry-base" },
@@ -8761,9 +8416,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe(`${fail500Label}${suffix}`);
 
-    // Full chat.history snapshot refresh returning brand-new message objects (not reusing
-    // projectedFirstReply's object reference) alongside a newer reply: announces the newer reply,
-    // the unspoken filename, AND the unspoken short caption.
     const refreshedSavedBase = {
       id: "projected-overflow-retry-base",
       __openclaw: { id: "projected-overflow-retry-base" },
@@ -8867,12 +8519,10 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // 1) Repeated-ID row emits its 500-unit failure while report.png waits for space.
     setMessages([makeBase(), makeProjectedRow(false)]);
     flush();
     expect(region.textContent).toBe(`${fail500Label}${suffix}`);
 
-    // 2) Open Find, refresh history with a newer reply AND add summary.pdf to the displaced row.
     setAnnounce(false);
     flush();
     const newerReply = {
@@ -8887,8 +8537,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("");
 
-    // 3) Close Find -> only report.png (which was already pending before Find opened) announces;
-    // summary.pdf and Done. (arrived during Find) stay quiet.
     setAnnounce(true);
     flush();
     expect(region.textContent).toBe("report.png");
@@ -8952,14 +8600,11 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // 1) In-place replacement at index 0 adds summary.pdf under the existing ID.
     const updatedOlder = makeSavedOlder(true);
     setMessages([updatedOlder, ...initialNewer]);
     flush();
     expect(region.textContent).toBe("summary.pdf");
 
-    // 2) Full chat.history snapshot refresh with fresh objects adds appendix.pdf to row 0 while
-    // leaving all 65 newer rows unchanged -> only appendix.pdf announces (no replay).
     const snapshotOlder = {
       ...makeSavedOlder(true),
       content: [
@@ -9033,7 +8678,6 @@ describe("chat transcript rendering", () => {
       );
       expect(region.textContent).toBe("");
 
-      // Replace older row 0 in place to introduce a pending workspace preview while meta=1 is held.
       const previewOpts = {
         sessionKey: "agent:main:older-saved-preview",
         agentId: "main",
@@ -9048,7 +8692,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(region.textContent).toBe("");
 
-      // Resolve metadata -> targeted settlement announces project.png without replaying prose.
       resolvePreviewFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
@@ -9133,7 +8776,6 @@ describe("chat transcript rendering", () => {
       };
       resolveAssistantAttachmentAvailability(savedPreviewPath, previewOpts);
 
-      // While Find is open, add another pending preview to the older attachment-only saved row.
       setAnnounce(false);
       flush();
       const updatedOlder = {
@@ -9144,7 +8786,6 @@ describe("chat transcript rendering", () => {
       resolveAssistantAttachmentAvailability(addedPreviewPath, previewOpts);
       flush();
 
-      // Close Find and resolve the restored project.png preview -> must stay quiet!
       setAnnounce(true);
       flush();
       resolvers.get("project.png")?.(
@@ -9196,7 +8837,6 @@ describe("chat transcript rendering", () => {
       );
       expect(region.textContent).toBe("");
 
-      // 1) Repeated-ID older row announces its caption with no pending cues.
       const olderRepeated = {
         id: "repeated-id-late-delivery",
         __openclaw: { id: "repeated-id-late-delivery" },
@@ -9208,7 +8848,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(region.textContent).toBe("First repeated reply.");
 
-      // 2) Append a newer reply.
       const newerReply = {
         id: "repeated-id-late-delivery-newer",
         __openclaw: { id: "repeated-id-late-delivery-newer" },
@@ -9220,7 +8859,6 @@ describe("chat transcript rendering", () => {
       flush();
       expect(region.textContent).toBe("Second reply.");
 
-      // 3) Deliver summary.pdf in place on the older repeated-ID row -> announces summary.pdf.
       const olderRepeatedWithPdf = {
         ...olderRepeated,
         content: [
@@ -9281,7 +8919,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // 1) Provisional repeated-ID row announces its caption while MEDIA directive awaits delivery.
     const provisionalRepeated = {
       id: "repeated-id-directive-delivery",
       __openclaw: { id: "repeated-id-directive-delivery" },
@@ -9295,7 +8932,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("First repeated reply.");
 
-    // 2) Append a newer reply that stays primary.
     const newerReply = {
       id: "repeated-id-directive-delivery-newer",
       __openclaw: { id: "repeated-id-directive-delivery-newer" },
@@ -9307,9 +8943,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("Second reply.");
 
-    // 3) Delivery replaces the MEDIA directive with the card and revises the caption, changing the
-    // raw text digest -> announces summary.pdf once and leaves the edited caption quiet while
-    // keeping savedBase (which shares the same ID) separate.
     const deliveredRepeated = {
       id: "repeated-id-directive-delivery",
       __openclaw: { id: "repeated-id-directive-delivery" },
@@ -9382,7 +9015,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("report.png");
 
-    // Push attachmentOnlyRow beyond 64 newer messages while a newer reply stays primary.
     const newerRows = Array.from({ length: 66 }, (_, index) => ({
       id: `deep-first-caption-newer-${index}`,
       __openclaw: { id: `deep-first-caption-newer-${index}` },
@@ -9394,7 +9026,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("Follow-up 65.");
 
-    // Add first caption "Here is the report." under the original ID beyond the 64-message tail.
     const captionedRow = {
       ...attachmentOnlyRow,
       content: [{ type: "text", text: "Here is the report." }, ...attachmentOnlyRow.content],
@@ -9437,7 +9068,6 @@ describe("chat transcript rendering", () => {
     );
     expect(region.textContent).toBe("");
 
-    // Two distinct replies share the same ID: an earlier attachment-only reply and a separate reply.
     const firstRepeatedAttachment = {
       id: "shared-deep-caption-id",
       __openclaw: { id: "shared-deep-caption-id" },
@@ -9466,7 +9096,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("Separate repeated reply.");
 
-    // Push firstRepeatedAttachment beyond 64 newer messages while a newer reply stays primary.
     const newerRows = Array.from({ length: 66 }, (_, index) => ({
       id: `repeated-id-deep-newer-${index}`,
       __openclaw: { id: `repeated-id-deep-newer-${index}` },
@@ -9478,8 +9107,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("Follow-up 65.");
 
-    // Add first caption "Here is the report." to the earlier repeated-ID attachment-only row ->
-    // announces "Here is the report." without replaying report.png or "Separate repeated reply.".
     const captionedRepeated = {
       ...firstRepeatedAttachment,
       content: [{ type: "text", text: "Here is the report." }, ...firstRepeatedAttachment.content],
@@ -9488,7 +9115,6 @@ describe("chat transcript rendering", () => {
     flush();
     expect(region.textContent).toBe("Here is the report.");
 
-    // Updating the other distinct repeated-ID entry remains completely separate.
     const updatedSecondRepeated = {
       ...secondRepeatedReply,
       content: [
@@ -9551,7 +9177,6 @@ describe("chat transcript rendering", () => {
       );
       expect(region.textContent).toBe("");
 
-      // Live reply WITHOUT a Gateway message ID renders a pending workspace preview project.png.
       const workspaceProjectImage = "/workspace/.openclaw/tmp/proof/untargeted-project.png";
       const earlierWithoutId = {
         role: "assistant",
@@ -9576,12 +9201,10 @@ describe("chat transcript rendering", () => {
       flush();
       expect(region.textContent).toBe("");
 
-      // Newer reply becomes primary while untargeted-project.png is still loading.
       setMessages([savedBase, earlierWithoutId, newerReply]);
       flush();
       expect(region.textContent).toBe("Newer primary reply.");
 
-      // Metadata settles without a messageId -> pending-row reconciliation announces untargeted-project.png.
       resolvePreviewFetch?.(
         new Response(JSON.stringify({ available: true }), {
           status: 200,
