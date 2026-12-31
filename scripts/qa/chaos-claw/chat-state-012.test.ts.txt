@@ -7,7 +7,10 @@ import { expect as expectBrowser } from "playwright/test";
 import { scanSessionTranscriptTree, selectSessionTranscriptTreePathNodes } from "../../../src/config/sessions/transcript-tree.ts";
 import { labelRuntimeContextText } from "../../../packages/llm-core/src/types.ts";
 import { projectRuntimeContextFragments } from "../../../src/agents/internal-runtime-context.ts";
-import { loadTranscriptEvents } from "../../../src/config/sessions/session-accessor.ts";
+import { buildInboundMediaNoteProjection } from "../../../src/auto-reply/media-note.ts";
+import { readPersistedMediaFacts } from "../../../src/media/media-facts.ts";
+import { readPersistedMediaImageLayout } from "../../../src/agents/embedded-agent-runner/run/prompt-image-metadata.ts";
+import { loadTranscriptEvents, readSessionSubmittedInput } from "../../../src/config/sessions/session-accessor.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -57,8 +60,37 @@ function contentProof(rows:Row[]) {
   return rows.filter(m=>m.role==="user" || m.role==="assistant").map(m=>sha256StableValue([m.role,m.content]).digest);
 }
 
-type Send = { id:string; source:string; ack:boolean };
-type Turn = { i:number; key:string; sent:()=>Send | undefined; read:()=>Promise<Row[]>; baseline:string[] };
+type Send = { id:string; key:string; source:string; ack:boolean; caption:string; png:boolean; fileName?:string };
+type Turn = { i:number; key:string; sent:()=>Send | undefined; read:()=>Promise<Row[]>; baseline:string[]; submitted:(source:string)=>Promise<Row|undefined>; diag:TurnDiag; track:Track; stop:(k:Field)=>void };
+const DIAG_FIELDS = ["send","png","ack","arrival","route","model","stream","predecessors","caption","mediaNote","imageCount","imageBytes","carrier","finish","settlement","history"] as const;
+type Field = typeof DIAG_FIELDS[number];
+type Observed = boolean|null;
+type TurnDiag = { started:boolean; firstStop:Field|null; media:"unknown"|"absent"|"matched"|"mismatch"; runtime:"unknown"|"absent"|"matched"|"mismatch"; facts:Record<Field,Observed> };
+const newDiag=():TurnDiag=>({started:false, firstStop:null, media:"unknown", runtime:"unknown",
+  facts:Object.fromEntries(DIAG_FIELDS.map(k=>[k,null])) as Record<Field,Observed>});
+class Unobserved extends Error {}
+type Track = (field:Field,value:boolean)=>void;
+function checked(turn:Turn,k:Field,v:unknown):asserts v {turn.track(k,!!v);need(v);}
+async function mediaProjection(turn:Turn,send:Send) {
+  const m=await turn.submitted(send.source).catch(()=>{throw new Unobserved();});
+  if(!m)throw new Unobserved();
+  need(m.role==="user" && m.idempotencyKey===send.source+":user" && body(m)===questions[turn.i]);
+  const facts=readPersistedMediaFacts(m), layout=readPersistedMediaImageLayout(m);
+  need(facts?.length===1 && layout?.slots.length===1 && layout.slots[0]?.kind==="inline" &&
+    layout.slots[0].factIndex===0 && !layout.suppressedFactIndexes?.length);
+  const fact=facts[0]!;
+  need(fact.kind==="image" && fact.contentType==="image/png" && (fact.sizeBytes===undefined || fact.sizeBytes===png.length) &&
+    typeof fact.url==="string" && /^media:\/\/inbound\/[A-Za-z0-9._-]+$/u.test(fact.url) &&
+    (fact.fileName===undefined || fact.fileName===send.fileName));
+  // WebChat saves the inline upload's fact URL, but projects the managed inbound
+  // path + MIME + optional original file name into the model note (no second URL).
+  // Use the persisted URL as the already normalized path, never a path from model text.
+  const projection=buildInboundMediaNoteProjection({media:[{path:fact.url,contentType:fact.contentType,
+    fileName:fact.fileName,hydrationSuppressed:true}]});
+  need(eq(projection.mediaIndexes,[0]) && typeof projection.text==="string" && projection.text.length>0);
+  return projection.text;
+}
+
 // Exact authored content after documented stock framing only. No arbitrary line selection.
 function authored(value:string) {
   let s=value.replaceAll("\r\n","\n"), seenInfo=false, seenStamp=false;
@@ -85,51 +117,78 @@ function relocation(s:string,key:string) {
 }
 const eventTag=(e:Row)=>tag(JSON.stringify(e));
 async function identify(b:Row, turn:Turn) {
-  const {i}=turn; const sent=turn.sent();need(sent && b.model==="folios" && b.stream===true &&
-    Array.isArray(b.input) && !b.previous_response_id && !String(b.instructions||"").includes("conversationLabelSource"));
-  const a:Row[]=b.input;let start=0,seen=0;
-  for(let j=0;j<a.length;j++){const x=a[j]!;
-    if(x.role==="assistant"){
-      need(x.type==="message" && Array.isArray(x.content) && x.content.length===1 &&
-        x.content[0]?.type==="output_text" && x.content[0].text===answers[seen] && seen<i);
-      seen++;start=j+1;
-    }else need(x.role==="user" || x.role==="system" || x.role==="developer" || x.type==="reasoning");
-  }
-  need(seen===i);
-  const firstUser=a.findIndex(x=>x.role==="user");
-  let got=false,carrier:string|undefined;const expectedImage="data:image/png;base64,"+png.toString("base64");
-  for(let j=start;j<a.length;j++){const x=a[j]!;
-    if(i===0 && j<firstUser && (x.role==="system" || x.role==="developer"))continue;
-    need(x.role==="user" && (x.type===undefined || x.type==="message"));
-    const parts:Row[]=typeof x.content==="string"?[{type:"input_text",text:x.content}]:
-      Array.isArray(x.content)?[...x.content]:[];
-    if(j===firstUser && parts.length>1 && parts.at(-1)?.type==="input_text" && relocation(parts.at(-1)!.text,turn.key))parts.pop();
-    need(parts.length && parts.every(p=>p.type==="input_image" || (p.type==="input_text" && typeof p.text==="string")));
-    const texts=parts.filter(p=>p.type==="input_text"), imgs=parts.filter(p=>p.type==="input_image");
-    need(texts.length===1);const t=texts[0]!.text;
-    if(authored(t)===questions[i]){need(!got && (i===1?imgs.length===1 && imgs[0]!.image_url===expectedImage:imgs.length===0));got=true;}
-    else {need(!carrier && !imgs.length && t.startsWith("OpenClaw runtime context:\n") && t.endsWith("\nEnd OpenClaw runtime context."));carrier=t;}
-  }
-  need(got);
-  if(carrier!==undefined){
-    // The one open browser send follows the completed prior turn. Never search all
-    // history for matching context: require a new typed entry in this send's append window.
-    const events=await turn.read();
-    need(events.length>turn.baseline.length && eq(events.slice(0,turn.baseline.length).map(eventTag),turn.baseline));
-    const added=events.slice(turn.baseline.length);
-    need(!added.some(v=>v.type==="message" && v.message?.role==="assistant"));
-    const matches=added.filter(v=>{
-      const d=v.details;
-      if(v.type!=="custom_message" || v.display!==false || v.customType!=="openclaw.runtime-context" ||
-        d?.runtimeContextCarrier!==true || d.source!=="openclaw-runtime-context" || typeof v.content!=="string")return false;
-      if(d.runId!==undefined && d.runId!==sent.source)return false;
-      const projected=Array.isArray(d.fragments) && d.fragments.length && d.fragments.every((x:Row)=>
-        ["runtime-instruction","conversation-data","heartbeat-outcome"].includes(x.kind) && typeof x.text==="string")
-        ?projectRuntimeContextFragments(d.fragments):v.content;
-      return labelRuntimeContextText(projected)===carrier;
-    });
-    need(matches.length===1);
-  }
+  const {i,diag}=turn;const sent=turn.sent();
+  // The send witness belongs to the observed browser connection and the fresh session;
+  // its source is an idempotency key, not the WebSocket request ID.
+  need(sent && sent.key===turn.key && sent.caption===questions[i]);
+  checked(turn,"model",b.model==="folios");checked(turn,"stream",b.stream===true);
+  let phase:Field="predecessors";
+  try {
+    need(Array.isArray(b.input) && !b.previous_response_id && !String(b.instructions||"").includes("conversationLabelSource"));
+    const a:Row[]=b.input;let start=0,seen=0;
+    for(let j=0;j<a.length;j++){const x=a[j]!;
+      if(x.role==="assistant"){
+        need(x.type==="message" && Array.isArray(x.content) && x.content.length===1 &&
+          x.content[0]?.type==="output_text" && x.content[0].text===answers[seen] && seen<i);
+        seen++;start=j+1;
+      }else need(x.role==="user" || x.role==="system" || x.role==="developer" || x.type==="reasoning");
+    }
+    checked(turn,phase,seen===i);
+    const firstUser=a.findIndex(x=>x.role==="user");
+    let got=false,carrier:string|undefined;const expectedImage="data:image/png;base64,"+png.toString("base64");
+    for(let j=start;j<a.length;j++){const x=a[j]!;
+      if(i===0 && j<firstUser && (x.role==="system" || x.role==="developer"))continue;
+      phase="caption";need(x.role==="user" && (x.type===undefined || x.type==="message"));
+      const parts:Row[]=typeof x.content==="string"?[{type:"input_text",text:x.content}]:Array.isArray(x.content)?[...x.content]:[];
+      if(j===firstUser && parts.length>1 && parts.at(-1)?.type==="input_text" && relocation(parts.at(-1)!.text,turn.key))parts.pop();
+      need(parts.length && parts.every(p=>p.type==="input_image" || (p.type==="input_text" && typeof p.text==="string")));
+      const texts=parts.filter(p=>p.type==="input_text"),imgs=parts.filter(p=>p.type==="input_image");
+      need(texts.length===1);const t=texts[0]!.text;
+      if(t.startsWith("OpenClaw runtime context:\n") && t.endsWith("\nEnd OpenClaw runtime context.")){
+        phase="carrier";need(!carrier && !imgs.length);carrier=t;continue;
+      }
+      need(!got);phase="imageCount";checked(turn,phase,imgs.length===(i===1?1:0));
+      phase="imageBytes";checked(turn,phase,i!==1 || (sent.png && imgs[0]!.image_url===expectedImage));
+      const plain=authored(t);
+      if(!plain.startsWith("[media attached")){
+        diag.media="absent";turn.track("mediaNote",true);phase="caption";need(plain===sent.caption);
+      }
+      else {
+        phase="mediaNote";need(i===1 && imgs.length===1);
+        const note=await mediaProjection(turn,sent);
+        const prefix=note+"\n";need(plain.startsWith(prefix));
+        diag.media="matched";turn.track("mediaNote",true);phase="caption";
+        // Compare the entire projection. Framing can surround the stock note or the
+        // caption it prefixes; never strip an unverified line or normalize both twice.
+        const expected=prefix+sent.caption;
+        need(plain===expected || (t.startsWith(prefix) && prefix+authored(t.slice(prefix.length))===expected));
+      }
+      turn.track("caption",true);got=true;
+    }
+    phase="caption";need(got);
+    phase="carrier";
+    if(carrier!==undefined){
+      const events=await turn.read().catch(()=>{throw new Unobserved();});
+      if(events.length===turn.baseline.length)throw new Unobserved();
+      need(events.length>turn.baseline.length &&
+        eq(events.slice(0,turn.baseline.length).map(eventTag),turn.baseline));
+      const added=events.slice(turn.baseline.length);need(!added.some(v=>v.type==="message" && v.message?.role==="assistant"));
+      if(!added.some(v=>v.type==="custom_message" && v.customType==="openclaw.runtime-context" &&
+          v.display===false && v.details?.runtimeContextCarrier===true))throw new Unobserved();
+      const matches=added.filter(v=>{const d=v.details;
+        if(v.type!=="custom_message" || v.display!==false || v.customType!=="openclaw.runtime-context" ||
+          d?.runtimeContextCarrier!==true || d.source!=="openclaw-runtime-context" || typeof v.content!=="string")return false;
+        if(d.runId!==undefined && d.runId!==sent.source)return false;
+        const projected=Array.isArray(d.fragments) && d.fragments.length && d.fragments.every((x:Row)=>
+          ["runtime-instruction","conversation-data","heartbeat-outcome"].includes(x.kind) && typeof x.text==="string")
+          ?projectRuntimeContextFragments(d.fragments):v.content;
+        return labelRuntimeContextText(projected)===carrier;
+      });
+      need(matches.length===1);diag.runtime="matched";
+    }else diag.runtime="absent";
+    turn.track("carrier",true);
+  }catch(err){if(err instanceof Unobserved){turn.stop(phase);throw err;}if(phase==="carrier")diag.runtime="mismatch";if(phase==="mediaNote")diag.media="mismatch";
+    turn.track(phase,false);throw Error("unidentified current provider input");}
 }
 
 async function eventually<T>(fn: () => Promise<T>) {
@@ -144,19 +203,36 @@ it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
     const s = JSON.stringify(e); need(Buffer.byteLength(s) <= 6144);
     writeFileSync("/trial/case.tmp", s); renameSync("/trial/case.tmp", "/trial/case.json");
   };
+  const diagnostics=Array.from({length:3},newDiag);let frozen=false;
+  // Optional diagnostics are separate from case.json and never participate in grading.
+  const snapshot=()=>{try {
+    const s=JSON.stringify({validation:process.env.QA_VALIDATION,run:process.env.QA_RUN,turns:diagnostics});if(Buffer.byteLength(s)>3072)return;
+    writeFileSync("/trial/turns.tmp",s);renameSync("/trial/turns.tmp","/trial/turns.json");
+  } catch { /* Diagnostic I/O must not change the verdict. */ }};
+  const stopAt=(d:TurnDiag,k:Field)=>{if(!frozen){d.firstStop??=k;snapshot();}};
+  const track=(d:TurnDiag,k:Field,v:boolean)=>{if(frozen)return;
+    if(d.facts[k]===null || !v)d.facts[k]=v;if(!v)d.firstStop??=k;snapshot();};
+  const freeze=()=>{if(frozen)return;
+    for(const d of diagnostics)if(d.started && !d.firstStop){
+      d.firstStop=DIAG_FIELDS.find(k=>d.facts[k]!==true)??null;
+    }
+    frozen=true;snapshot();};
   const stage = (s: string) => { e.stage = s; write(); };
   let activeTurn:Turn|undefined;
   const provider = await listenChatProvider((req, res) => {
     const i = e.requests++; const cap = 1_000_000;
+    const turn=activeTurn;
+    if(turn){turn.track("arrival",true);}
+    let phase:Field="route";
     void (async () => {
-      need(i < 3 && i === allowed && req.method === "POST" && req.url === "/v1/responses");
+      need(turn);checked(turn,"route",i<3 && i===allowed && i===turn.i && req.method==="POST" && req.url==="/v1/responses");
       const chunks: Buffer[] = []; let len = 0;
       for await (const c of req) { const b = Buffer.from(c); len += b.length; need(len <= cap); chunks.push(b); }
-      const b = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      need(activeTurn && activeTurn.i===i);await identify(b,activeTurn);
-      res.once("finish", () => { e.finishes++; });
+      phase="model";const b = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      await identify(b,turn);phase="finish";
+      res.once("finish", () => { e.finishes++;turn.track("finish",true); });
       writeOpenAiResponsesText(res, { text: answers[i]!, messageId: "msg_rewind_"+i, responseId: "resp_rewind_"+i });
-    })().catch(() => { e.clean = false; res.statusCode = 422; res.end(); });
+    })().catch(() => { if(turn && !turn.diag.firstStop)stopAt(turn.diag,turn.sent()?phase:"send"); e.clean = false; res.statusCode = 422; res.end(); });
   });
   const server = await startChatGatewayServer(() => createChatGatewayInstance({
     name: "rewind-folio", provider: "fixture", model: "folios", identity: "Folio",
@@ -179,20 +255,25 @@ it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
         const q=JSON.parse(String(frame.payload)); if(q.type!=="req")return;
         if(q.method==="sessions.fork") {e.forks++;e.clean=false;}
         if(q.method==="chat.send" || q.method==="sessions.rewind"){
-          const wire=id(q.id);need(!reqs.has(wire)); reqs.set(wire,q);need(q.params.sessionKey===key);
-          if(q.method==="chat.send") {e.sends++;need(q.params.message===questions[sends.length] && sends.length===allowed);
-            const images=q.params.attachments??[];need(Array.isArray(images));
-            need(sends.length===1 ? images.length===1 && images[0]?.mimeType==="image/png" &&
+          const wire=id(q.id);need(!reqs.has(wire)); reqs.set(wire,q);if(q.method!=="chat.send")need(q.params.sessionKey===key);
+          if(q.method==="chat.send") {e.sends++;const turn=activeTurn;need(turn);
+            checked(turn,"send",q.params.sessionKey===key && (q.params.sessionId===undefined || q.params.sessionId===sid) &&
+              (q.params.expectedSessionId===undefined || q.params.expectedSessionId===sid) && q.params.message===questions[sends.length] && sends.length===allowed &&
+              turn.i===allowed && typeof q.params.idempotencyKey==="string" && /^[A-Za-z0-9._:-]{1,160}$/.test(q.params.idempotencyKey));
+            const images=q.params.attachments??[];if(!Array.isArray(images))checked(turn,"png",false);
+            checked(turn,"png",sends.length===1 ? images.length===1 && images[0]?.mimeType==="image/png" &&
               images[0]?.content===png.toString("base64") : images.length===0);
-            sends.push({id:wire,source:id(q.params.idempotencyKey),ack:false});}
+            sends.push({id:wire,key,source:id(q.params.idempotencyKey),ack:false,caption:q.params.message,png:images.length===1,fileName:images[0]?.fileName});}
           else {e.rewinds++;need(selected && q.params.entryId===selected);}
         }
       }catch{e.clean=false;}});
       ws.on("framereceived",frame=>{try{
         const x=JSON.parse(String(frame.payload));if(x.type!=="res" || !reqs.has(x.id))return;
-        const q=reqs.get(x.id)!;reqs.delete(x.id);need(x.ok===true);
-        if(q.method==="sessions.rewind"){need(!rewindAck);rewindAck=true;}
-        else{const send=sends.find(s=>s.id===x.id);need(send && x.payload?.runId===send.source && x.payload?.status==="started");send.ack=true;}
+        const q=reqs.get(x.id)!;reqs.delete(x.id);
+        if(q.method==="sessions.rewind"){need(x.ok===true && !rewindAck);rewindAck=true;}
+        else{const pos=sends.findIndex(s=>s.id===x.id),send=sends[pos];need(send);
+          const match=x.ok===true && x.payload?.runId===send.source && x.payload?.status==="started";
+          track(diagnostics[pos]!,"ack",match);need(match);send.ack=true;}
       }catch{e.clean=false;}});
       ws.on("socketerror",()=>{e.clean=false;});ws.on("close",()=>{if(ready)e.clean=false;});
     });
@@ -210,16 +291,24 @@ it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
     const branches=async()=>{const x=await rpc("sessions.branches.list",{sessionKey:key});need(Array.isArray(x.branches));return x.branches as Row[];};
     let ids:string[]=[];
     for(let i=0;i<3;i++){
-      stage(["anchor","selected","later"][i]!);allowed=i;activeTurn={i,key,sent:()=>sends[i],read:disk,baseline:(await disk()).map(eventTag)};
+      stage(["anchor","selected","later"][i]!);allowed=i;const d=diagnostics[i]!;d.started=true;snapshot();
+      activeTurn={i,key,sent:()=>sends[i],read:disk,baseline:(await disk()).map(eventTag),
+        submitted:source=>readSessionSubmittedInput({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env},source+":user"),
+        diag:d,track:(k,v)=>track(d,k,v),stop:k=>stopAt(d,k)};
       await composer.fill(questions[i]!);
       if(i===1){await pane.locator(".agent-chat__file-input").setInputFiles({name:"blue-sample.png",mimeType:"image/png",buffer:png});
         await expectBrowser(pane.locator(".chat-attachment-thumb img")).toBeVisible();}
       await send.click();
-      await eventually(async()=>{need(sends[i]?.ack);return true;});
-      need((await rpc("agent.wait",{runId:sends[i]!.source,timeoutMs:20000})).status==="ok");
-      ids=await eventually(async()=>{const h=await read();const found=project(h.messages,2*(i+1));
+      await eventually(async()=>{need(sends[i]?.ack);return true;}).catch(err=>{stopAt(d,sends[i]?"ack":"send");throw err;});
+      const settled=(await rpc("agent.wait",{runId:sends[i]!.source,timeoutMs:20000}).catch(err=>{stopAt(d,"settlement");throw err;})).status==="ok";
+      track(d,"settlement",settled);need(settled);
+      let hadMaterializedRead=false;
+      ids=await eventually(async()=>{const h=await read();hadMaterializedRead=true;const found=project(h.messages,2*(i+1));
         need(e.clean && e.finishes===i+1 && sends[i]?.ack && !await stop.isVisible() &&
-          eq(found.slice(0,ids.length),ids) && new Set(found).size===found.length);return found;});
+          eq(found.slice(0,ids.length),ids) && new Set(found).size===found.length);return found;}).catch(err=>{
+          if(hadMaterializedRead)track(d,"history",false);else stopAt(d,"history");throw err;
+        });
+      track(d,"history",true);
       await expectBrowser(pane.getByText(answers[i]!,{exact:true}).last()).toBeVisible();
     }
     activeTurn=undefined;allowed=-1; selected=ids[2]!;const before=await branches();const old=before.filter(b=>b.active===true);need(old.length===1);
@@ -264,9 +353,10 @@ it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
     need(eq(e.activeWireContents,e.beforeWireContents.slice(0,2)) && eq(project(finalHistory.messages,2),after) && await composer.inputValue()===questions[1] && sockets===opened &&
       e.clean && e.sends===3 && e.requests===3 && e.finishes===3 && sends.every(s=>s.ack) && e.rewinds===1 && e.forks===0);
     need(await pane.evaluate(el=>(el as unknown as {state:{sessionKey:string}}).state.sessionKey)===key);
-    e.sameSession=true;e.acks=sends.map(s=>tag(s.source));ready=false;await ctx.close();
+    e.sameSession=true;e.acks=sends.map(s=>tag(s.source));freeze();ready=false;await ctx.close();
     stage("closing");
   } finally {
+    freeze();
     try { try { await browser?.close(); } finally { await server.close(); } }
     finally { write(); }
   }

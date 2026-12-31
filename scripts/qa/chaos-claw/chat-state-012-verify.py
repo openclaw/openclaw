@@ -11,10 +11,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "chat-state-012"
-PARENT = "fe5c24b0ba2322d3dc5a11ef5d00deedbc0314f2"
+PARENT = "039059ebb043c6d035b2662de4ed9c02a279f273"
 PRODUCT = "d25cacf29b56846ae6f2ace0c219b95ee680a00c"
 TREE = "7312360ddb3e597eca7e9738e9862b476c0dd0aa"
-PRIOR = {"head":PARENT,"run":"52950893230","attempt":1,"auth":"163940016703","trial":"163940226876","artifact":"18324233055","zipSha256":"1e6a7acff6f38f50495aa16c29f94c2e8cf1deecc1e84b7c85ca39570464b8b0","outcome":"inconclusive"}
+PRIOR = {"head":"fe5c24b0ba2322d3dc5a11ef5d00deedbc0314f2","run":"52950893230","attempt":1,"auth":"163940016703","trial":"163940226876","artifact":"18324233055","zipSha256":"1e6a7acff6f38f50495aa16c29f94c2e8cf1deecc1e84b7c85ca39570464b8b0","outcome":"inconclusive"}
+FIRST_TRIAL = {"head":PARENT,"run":"52966920777","attempt":1,"auth":"163993198135","trial":"163993253663","artifact":"18329999418","zipSha256":"ab0a69a637a1fe32b9462238d7a629a2cb9a9e97c79103c546cd29dd052501f7","outcome":"inconclusive"}
 IMAGES = {
     "node": "docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d",
     "pw": "mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe",
@@ -192,6 +193,22 @@ PNG_HASH="5613ea92b32f3f12ea1327cceaed6c311fd3b070f156c210920b5b828fc19c7b"
 SUITE="ui/src/e2e/chat-state-012.real-gateway.e2e.test.ts"
 TITLE="rewinds a selected attachment turn while preserving its previous branch"
 STAGES=("start","anchor","selected","later","rewind","versions","composer","closing","complete")
+TURN_FIELDS = "send png ack arrival route model stream predecessors caption mediaNote imageCount imageBytes carrier finish settlement history".split()
+def optional_turns(path,build):
+    try:
+        raw=obj(path,3072)
+        if type(raw) is not dict or set(raw)!={"validation","run","turns"} or (raw["validation"],raw["run"])!=(build["harness"],build["run"]):return None
+        turns=raw["turns"]
+        if type(turns) is not list or len(turns)!=3:return None
+        for turn in turns:
+            if type(turn) is not dict or set(turn)!={"started","firstStop","media","runtime","facts"}:return None
+            if type(turn["started"]) is not bool or turn["firstStop"] not in [None,*TURN_FIELDS]:return None
+            if any(turn[k] not in ("unknown","absent","matched","mismatch") for k in ("media","runtime")):return None
+            facts=turn["facts"]
+            if type(facts) is not dict or set(facts)!=set(TURN_FIELDS) or not all(x is None or type(x) is bool for x in facts.values()):return None
+        return dict(zip(("anchor","selected","later"),turns))
+    except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):return None
+
 def trial(status):
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/PROFILE
     data=root/"trial"; build=obj(root/"build-receipt.json",8192)
@@ -199,7 +216,7 @@ def trial(status):
          build["product"]==PRODUCT and build["tree"]==TREE and build["run"]==os.environ["GITHUB_RUN_ID"] and
          build["attempt"]==1 and build["networkAtQualification"]=="none","build binding")
     result=dict(profile=PROFILE, suite=SUITE, title=TITLE, validation=build["harness"], parent=PARENT, product=PRODUCT,
-                tree=TREE, run=build["run"], attempt=1, outcome="inconclusive", prior=PRIOR,
+                tree=TREE, run=build["run"], attempt=1, outcome="inconclusive", prior=PRIOR,firstTrial=FIRST_TRIAL,
                 buildReceiptSha256=digest(root/"build-receipt.json",8192))
     boundary="selection"
     tag=lambda x:matches(r"[a-f0-9]{64}",x)
@@ -237,7 +254,13 @@ def trial(status):
     except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError): pass
     result["boundary"]=boundary
     need(int(os.environ["DEADLINE"])*1000-time.time_ns()//1_000_000>60_000 and time.monotonic_ns()//1_000_000<int(os.environ["STOP_MS"]),"expired")
-    payload=(json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+    # Only attach optional diagnostics AFTER grading. No diagnostic may change a verdict.
+    turns=optional_turns(data/"turns.json",build)
+    if turns is not None:result["turnDiagnostics"]=turns
+    def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+    payload=encode()
+    if len(payload)>8192 and "turnDiagnostics" in result:
+        del result["turnDiagnostics"];payload=encode()
     need(len(payload)<=8192,"receipt bound")
     with (root/"receipt.json").open("xb") as f:f.write(payload)
     if result["outcome"]!="pass":raise SystemExit(21)
