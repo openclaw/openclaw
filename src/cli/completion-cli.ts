@@ -376,19 +376,13 @@ Register-ArgumentCompleter -Native -CommandName ${rootCmd} -ScriptBlock {
     $commandWords = @($commandElements | ForEach-Object {
         if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $_.Value } else { $_.Extent.Text }
     })
-    $previousElement = if ($previousElementIndex -ge 1) { $commandWords[$previousElementIndex] } else { '' }
-    $choiceFlag = $previousElement
+    $choiceFlag = ''
     # PowerShell retains quotes in wordToComplete, even for an unfinished literal.
     if ($wordToComplete -ne '' -and $commandElements[-1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
         $wordToComplete = $commandElements[-1].Value
     }
     $choicePrefix = $wordToComplete
     $choiceCompletionPrefix = ''
-    if ($wordToComplete -match '^(--[^=]+)=(.*)$') {
-        $choiceFlag = $Matches[1]
-        $choicePrefix = $Matches[2]
-        $choiceCompletionPrefix = "$choiceFlag="
-    }
 
     for ($i = 1; $i -lt $commandElements.Count; $i++) {
         $element = $commandWords[$i]
@@ -410,12 +404,15 @@ Register-ArgumentCompleter -Native -CommandName ${rootCmd} -ScriptBlock {
                 }
             }
             $nextElement = if ($i + 1 -lt $commandWords.Count) { $commandWords[$i + 1] } else { '' }
-            if ($element -notlike '*=*' -and $valueOptions -contains $flag -and
-                ($requiredValueOptions -contains $flag -or $nextElement -notlike '-?*')) {
-                if ($i -eq $previousElementIndex -and $requiredValueOptions -contains $flag) {
-                    $pendingRequiredValue = $true
+            if ($element -notlike '*=*' -and $valueOptions -contains $flag) {
+                $required = $requiredValueOptions -contains $flag
+                if ($i -eq $previousElementIndex) {
+                    $choiceFlag = $flag
+                    $pendingRequiredValue = $required
                 }
-                $i++
+                if ($required -or $nextElement -notlike '-?*') {
+                    $i++
+                }
             }
             continue
         }
@@ -423,20 +420,11 @@ Register-ArgumentCompleter -Native -CommandName ${rootCmd} -ScriptBlock {
 ${commandPathUpdate}
     }
 
-    if ($previousElement -match '^-[^-].+$') {
-        $shortGroup = $previousElement.Substring(1)
-        for ($shortIndex = 0; $shortIndex -lt $shortGroup.Length; $shortIndex++) {
-            $shortFlag = "-$($shortGroup[$shortIndex])"
-            if ($valueOptions -contains $shortFlag) {
-                if ($shortIndex -eq $shortGroup.Length - 1) {
-                    $choiceFlag = $shortFlag
-                }
-                break
-            }
-        }
-    }
-
-    if ($wordToComplete -match '^-[^-].+$') {
+    if (-not $pendingRequiredValue -and $wordToComplete -match '^(--[^=]+)=(.*)$') {
+        $choiceFlag = $Matches[1]
+        $choicePrefix = $Matches[2]
+        $choiceCompletionPrefix = "$choiceFlag="
+    } elseif (-not $pendingRequiredValue -and $wordToComplete -match '^-[^-].+$') {
         $shortGroup = $wordToComplete.Substring(1)
         for ($shortIndex = 0; $shortIndex -lt $shortGroup.Length; $shortIndex++) {
             $shortFlag = "-$($shortGroup[$shortIndex])"

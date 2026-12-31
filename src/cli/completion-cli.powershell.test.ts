@@ -1,3 +1,4 @@
+import { Option } from "commander";
 import { afterAll, describe, expect } from "vitest";
 import { getCompletionScript } from "./completion-cli.js";
 import {
@@ -14,7 +15,13 @@ afterAll(async () => {
 
 describe("PowerShell completion option terminators", () => {
   const program = createDocumentedCompletionProgram();
-  program.command("cron").command("show").argument("<id>").option("--json");
+  const cron = program.command("cron");
+  cron.command("show").argument("<id>").option("--json");
+  cron
+    .command("runs")
+    .option("--query <query>")
+    .addOption(new Option("--status <status>").choices(["ok", "error"]))
+    .option("--limit <n>");
   program.command("infer").alias("capability").command("embedding");
   const gateway = program.commands.find((command) => command.name() === "gateway");
   if (!gateway) {
@@ -31,6 +38,11 @@ describe("PowerShell completion option terminators", () => {
 
   itWithPowerShell.each([
     ["openclaw cron show -- --j", []],
+    ["openclaw cron runs --query '--status' --li", ["--limit"]],
+    ["openclaw cron runs --query --status --li", ["--limit"]],
+    ["openclaw cron runs --query --status=er", []],
+    ["openclaw cron runs --status er", ["error"]],
+    ["openclaw cron runs --query '--status' --status=er", ["--status=error"]],
     ["openclaw -- g", ["gateway"]],
     ["openclaw cron -- sh", ["show"]],
     ["openclaw capability -- emb", ["embedding"]],
