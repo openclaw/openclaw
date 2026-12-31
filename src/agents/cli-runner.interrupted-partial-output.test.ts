@@ -167,7 +167,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
                 },
               ]
             : []),
-          claudeTextDelta("Interim."),
+          ...(!prefixRecord ? [claudeTextDelta("Interim.")] : []),
           claudeMessageStop(),
           {
             type: "result",

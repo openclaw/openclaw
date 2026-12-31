@@ -561,10 +561,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
+        const resultTail =
+          streamedText && result.text.trimEnd().startsWith(streamedText)
+            ? result.text.trimEnd().slice(streamedText.length)
+            : "";
+        const suffix = unrecordedTail + resultTail;
         const unrecordedText = !segmentRecorded
           ? completedInterim
-          : unrecordedTail && completedInterim.endsWith(unrecordedTail)
-            ? unrecordedTail
+          : suffix && completedInterim.endsWith(suffix)
+            ? suffix
             : "";
         if (
           unrecordedText &&
