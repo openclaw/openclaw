@@ -437,12 +437,15 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
       catalogMode: "static",
     });
     const startup = published.loadFullModelCatalog!({ changedOnly: true, wait: true });
-    expect(published.modelCatalog.pendingProviders ?? []).not.toContain("custom");
+    const startupProviders = published.modelCatalog.pendingProviders;
     await startup;
+    expect(startupProviders ?? []).not.toContain("custom");
     expect(requests).toBe(0);
     const refresh = published.loadFullModelCatalog!({ refresh: true, wait: true });
-    expect(published.modelCatalog.pendingProviders).toContain("custom");
-    expect((await refresh).pendingProviders).toBeUndefined();
+    const refreshProviders = published.modelCatalog.pendingProviders;
+    const refreshed = await refresh;
+    expect(refreshProviders).toContain("custom");
+    expect(refreshed.pendingProviders).toBeUndefined();
     expect(requests).toBe(1);
     const before = listings();
 

@@ -61,10 +61,9 @@ it.each(["merge", "replace"] as const)(
     retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
     for (const demand of [{ changedOnly: true }, { refresh: true }]) {
       const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
-      expect(build.snapshot.modelCatalog.pendingProviders).toEqual(
-        mode === "merge" ? [PROVIDER_ID] : undefined,
-      );
+      const pendingProviders = build.snapshot.modelCatalog.pendingProviders;
       const catalog = await discovery;
+      expect(pendingProviders).toEqual(mode === "merge" ? [PROVIDER_ID] : undefined);
       if (mode === "merge") {
         expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
       } else {

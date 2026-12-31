@@ -140,13 +140,13 @@ export function resolvePreparedProviderDiscoveryScope(params: {
   config: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
-  pluginMetadataSnapshot: PluginMetadataSnapshot;
+  pluginMetadataSnapshot: Pick<PluginMetadataSnapshot, "owners" | "manifestRegistry" | "pluginIds">;
   providerDiscoveryProviderIds: readonly string[];
   customTargets?: Map<string, CustomCatalogTarget>;
 }) {
   const discoveryScope = resolveImplicitProviderDiscoveryScope(params);
   const discoveryPluginIds = [...(discoveryScope?.keys() ?? [])].filter((id) =>
-    params.pluginMetadataSnapshot.byPluginId.has(id),
+    params.pluginMetadataSnapshot.manifestRegistry.plugins.some((plugin) => plugin.id === id),
   );
   const ownedProviderIds = new Set(
     discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
