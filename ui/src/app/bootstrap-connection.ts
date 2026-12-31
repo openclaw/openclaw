@@ -1,8 +1,10 @@
-import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { gatewayCredentialScope, gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
+import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { gatewayWebSocketTransportUrl } from "../dev-gateway.ts";
 import { openControlUiDatabase } from "../lib/chat/control-ui-database.runtime.ts";
 import {
   buildAgentMainSessionKey,
@@ -14,7 +16,7 @@ import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type { BootRecord } from "./boot-record.ts";
-import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
+import { createBrowserHistory, readDocumentBootstrap, resolveControlUiPaths } from "./browser.ts";
 import { readCredentialBootRecord } from "./gateway-store.credentials.ts";
 import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
@@ -122,6 +124,10 @@ export function prepareApplicationStartup() {
           password: startup.password ?? "",
         })
       : null;
+  const documentGatewayScope = gatewayCredentialScope(
+    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
+  );
+  const embedded = readDocumentBootstrap(resourceBasePath);
   let snapshotReadStarted = false;
   return {
     get bootRecord() {
@@ -140,6 +146,16 @@ export function prepareApplicationStartup() {
     history,
     basePath,
     resourceBasePath,
+    documentGatewayScope,
+    embedded,
+    chatTimeoutsFor(
+      url: string,
+      config: Pick<ControlUiBootstrapConfig, "chatTimeouts"> | null = embedded,
+    ) {
+      return gatewayCredentialScope(gatewayWebSocketTransportUrl(url)) === documentGatewayScope
+        ? config?.chatTimeouts
+        : undefined;
+    },
     documentMode,
     startup,
     settings,
