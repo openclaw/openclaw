@@ -142,7 +142,6 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
     const pageKiBPerRow = fullIndexes.length * 4;
     const minRows = Math.ceil((SNAPSHOT_CACHE_KIB * 1.5) / pageKiBPerRow);
     const maxRows = Math.floor(SNAPSHOT_INDEX_CACHE_KIB / pageKiBPerRow);
-    // An unqualified "id" can bind the result alias and sort the entire index before LIMIT.
     const keys = index.columns.map((column) => `${table}.${quoteSqliteIdentifier(column)}`);
     return (["ASC", "DESC"] as const).every((direction) => {
       const order = keys.map((key) => `${key} COLLATE BINARY ${direction}`).join(", ");
