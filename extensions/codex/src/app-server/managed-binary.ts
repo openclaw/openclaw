@@ -64,7 +64,6 @@ export type SkippedInstalledCodexAppServer = {
     | "different-major"
     | "managed-requirements"
     | "timed-out"
-    | "missing"
     | "unknown";
 };
 
@@ -180,7 +179,7 @@ async function resolveInstalledCodexAppServer(
 export function rejectInstalledCodexAppServer(
   command: string,
   error: unknown,
-  reason: "timed-out" | "missing" | "unknown" = "unknown",
+  reason: "timed-out" | "unknown" = "unknown",
 ): boolean {
   const selected = installedCodex.selected;
   if (selected?.command !== command) {
@@ -449,11 +448,7 @@ export async function resolveManagedCodexAppServerStartOptions(
     ) {
       commandPaths.push(commandPath);
     } else if (isInstalled) {
-      rejectInstalledCodexAppServer(
-        commandPath,
-        new Error("executable is no longer available"),
-        "missing",
-      );
+      rejectInstalledCodexAppServer(commandPath, new Error("executable is no longer available"));
     }
   }
   const [commandPath, ...managedFallbackCommandPaths] = commandPaths;

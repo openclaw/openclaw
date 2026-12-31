@@ -476,12 +476,12 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     );
   });
 
-  it("asks for a repair instead of the override when the installed Codex disappears", async () => {
+  it("gives neutral advice when the selected Codex is no longer executable", async () => {
     selectInstalled(path.join(root, "missing", "codex"));
     await writePackageLauncher(root);
 
     expect(updateRequiredMessage(await resolveStart())).toBe(
-      `${bundledNeedsNewer} OpenClaw couldn’t find your installed Codex ${NEWER} anymore. Repair or reinstall it, then restart the Gateway. Or choose another model.`,
+      `${bundledNeedsNewer} OpenClaw didn’t use your installed Codex ${NEWER}. Check the Gateway log for why. Or choose another model.`,
     );
   });
 
