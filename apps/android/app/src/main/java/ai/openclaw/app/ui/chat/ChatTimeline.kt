@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatSubagentCompletion
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
@@ -93,6 +94,13 @@ internal sealed class ChatTimelineItem {
     val messageId: String,
   ) : ChatTimelineItem()
 
+  /** Children that finished and brought the turn back. It stays visible above the reply. */
+  data class DelegationReceipt(
+    val key: String,
+    val children: List<ChatSubagentCompletion>,
+    val waitedMs: Long?,
+  ) : ChatTimelineItem()
+
   data class SystemNotice(
     val key: String,
     val label: String,
@@ -118,6 +126,7 @@ internal sealed class ChatTimelineItem {
 internal enum class SystemDividerKind {
   Compaction,
   Reset,
+  Resumed,
   ProjectMove,
   ModelChange,
 }
@@ -326,6 +335,21 @@ internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
     provenance?.kind == "internal_system" &&
     provenance.sourceTool == "cli_harness_context"
 
+/** Known only when children woke the turn and both ends of the wait carry a time. */
+private fun waitedForSubagents(
+  messages: List<ChatMessage>,
+  index: Int,
+): Long? {
+  val resumedAt = messages[index].takeIf { it.continuation == "subagent" }?.timestampMs ?: return null
+  val stoppedAt =
+    messages
+      .subList(0, index)
+      .takeLastWhile { it.role != "user" }
+      .lastOrNull { it.completedSubagents.isEmpty() }
+      ?.timestampMs ?: return null
+  return (resumedAt - stoppedAt).takeIf { it > 0 }
+}
+
 /** Build transcript rows in source order so hidden turn boundaries fence tool groups. */
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
@@ -367,6 +391,19 @@ private fun buildTranscriptTimeline(
       if (message.turnBoundary || message.isForwardedBoundary() || message.isHiddenHarnessContext()) {
         flushToolActivity()
         pendingTurnBoundary = true
+      }
+      if (message.completedSubagents.isNotEmpty()) {
+        flushToolActivity()
+        val earlier = lastOrNull() as? ChatTimelineItem.DelegationReceipt
+        if (earlier != null) removeLast()
+        add(
+          ChatTimelineItem.DelegationReceipt(
+            key = earlier?.key ?: message.entryId ?: message.id,
+            children = (earlier?.children.orEmpty() + message.completedSubagents).associateBy { it.sessionKey to it.runId }.values.toList(),
+            waitedMs = earlier?.waitedMs ?: waitedForSubagents(messages, index),
+          ),
+        )
+        return@forEachIndexed
       }
       val projection = toolsByMessage[index]
       val tools = projection.displayedTools
@@ -572,6 +609,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.CatalogLimit -> "catalog-limit:${item.messageId}"
+    is ChatTimelineItem.DelegationReceipt -> "delegation:${item.key}"
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
@@ -630,14 +668,13 @@ private fun classifyTranscriptMessage(
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
     if (message.isHiddenHarnessContext()) return null
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
+    if (provenance.sourceTool == "main_session_restart_recovery") {
+      return ChatTimelineItem.SystemDivider(key = "resumed:$keySuffix", kind = SystemDividerKind.Resumed, label = nativeString("Resumed after reconnecting"))
+    }
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
     val (label, body) =
       when (provenance.sourceTool) {
-        "main_session_restart_recovery" -> {
-          nativeString("System · restart recovery") to
-            nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
-        }
-
         "restart-sentinel" -> {
           nativeString("Gateway restarted") to rawBody
         }
@@ -647,7 +684,6 @@ private fun classifyTranscriptMessage(
         }
       }
     if (body.isBlank()) return null
-    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:$keySuffix",
       label = label,

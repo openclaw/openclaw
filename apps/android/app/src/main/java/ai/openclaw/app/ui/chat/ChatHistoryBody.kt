@@ -15,6 +15,7 @@ import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -95,6 +96,8 @@ internal fun ChatMessageList(
   reactionViewerId: String?,
   peers: Map<String, ChatPeer>,
   origins: ChatOriginNavigation,
+  subagents: List<ChatSubagent>,
+  onOpenSubagent: (ChatSubagent?) -> Unit,
   onReact: ((String, String, Boolean) -> Unit)?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
@@ -424,13 +427,12 @@ internal fun ChatMessageList(
                       }
                     }
 
+                    is ChatTimelineItem.DelegationReceipt -> {
+                      ChatDelegationReceipt(item, subagents, onOpenSubagent)
+                    }
+
                     ChatTimelineItem.SubagentWait -> {
-                      Text(
-                        text = nativeString("Waiting for subagents"),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = ClawTheme.type.caption,
-                        color = ClawTheme.colors.textMuted,
-                      )
+                      ChatSubagentWaitLine(subagents, onOpenSubagent)
                     }
 
                     ChatTimelineItem.Thinking -> {

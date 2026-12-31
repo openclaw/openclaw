@@ -28,6 +28,8 @@ data class ChatSwarmPhase(
   val title: String?,
   val dots: List<ChatSwarmDot>,
   val hidden: Int,
+  /** Every worker, including those past the dot limit. */
+  val workers: List<ChatSwarmDot> = dots,
 )
 
 data class ChatSwarmGroup(
@@ -238,6 +240,7 @@ internal fun buildChatSwarmGroups(
               title = bucket.first().phase,
               dots = dots.take(MAX_RENDERED_SWARM_DOTS_PER_PHASE),
               hidden = (dots.size - MAX_RENDERED_SWARM_DOTS_PER_PHASE).coerceAtLeast(0),
+              workers = phaseDots,
             )
           }.sortedWith(compareBy<ChatSwarmPhase> { phaseRanks.getValue(it.key) }.thenBy(ChatSwarmPhase::key))
       val dots = entries.map(Entry::dot)

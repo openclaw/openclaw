@@ -1,0 +1,346 @@
+package ai.openclaw.app.ui.chat
+
+import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatSubagent
+import ai.openclaw.app.chat.ChatSubagentState
+import ai.openclaw.app.chat.ChatSwarmDotStatus
+import ai.openclaw.app.chat.ChatSwarmGroup
+import ai.openclaw.app.chat.ChatSwarmPhase
+import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawLoadingState
+import ai.openclaw.app.ui.design.ClawPrimaryButton
+import ai.openclaw.app.ui.design.ClawSegmentedControl
+import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawTextButton
+import ai.openclaw.app.ui.design.ClawTheme
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+/** Where the delegated work sheet is. A child opened from a list goes back to that list. */
+internal data class ChatSubagentRoute(
+  val list: Boolean = false,
+  val groupId: String? = null,
+  val child: ChatSubagent? = null,
+)
+
+@Composable
+internal fun ChatSubagentsPill(
+  children: List<ChatSubagent>,
+  onOpen: () -> Unit,
+) {
+  val count = children.size
+  ChatActivityPill(onClick = onOpen, contentDescription = if (count == 1) nativeString("1 subagent working") else nativeString("\$count subagents working", count)) {
+    SubagentMarks(children.map { it.key })
+    ChatActivityPillLabel(nativeString("\$count working", count))
+  }
+}
+
+@Composable
+internal fun ChatSwarmPill(
+  group: ChatSwarmGroup,
+  onOpen: () -> Unit,
+) {
+  val summary = group.summary()
+  ChatActivityPill(onClick = onOpen, contentDescription = listOf(nativeString("Swarm"), group.label, summary).joinToString(", ")) {
+    SubagentGlyph(18.dp, ClawTheme.colors.textMuted)
+    ChatActivityPillLabel(group.label)
+    ChatActivityPillDetail(summary)
+  }
+}
+
+@Composable
+internal fun ChatSubagentsSheet(
+  route: ChatSubagentRoute,
+  onRoute: (ChatSubagentRoute?) -> Unit,
+  children: List<ChatSubagent>,
+  groups: List<ChatSwarmGroup>,
+  canStop: Boolean,
+  onStop: suspend (ChatSubagent) -> Unit,
+  readTranscript: suspend (String) -> List<ChatMessage>,
+) {
+  val group = route.groupId?.let { id -> groups.firstOrNull { it.groupId == id } }
+  val child = route.child?.let { opened -> children.firstOrNull { it.key == opened.key } ?: opened }
+  var confirming by rememberSaveable(child?.key) { mutableStateOf(false) }
+  var stopping by remember(child?.key) { mutableStateOf(false) }
+  var stopFailed by remember(child?.key) { mutableStateOf(false) }
+  val scope = rememberCoroutineScope()
+  val stoppable = child != null && canStop && !child.state.finished
+  // The group can finish and leave the list while its sheet is open.
+  if (route.groupId != null && group == null && child == null) {
+    LaunchedEffect(Unit) { onRoute(null) }
+    return
+  }
+  ChatTaskSheet(
+    title =
+      when {
+        child == null -> group?.label ?: nativeString("Subagents")
+        confirming && stoppable -> nativeString("Stop “\$name”?", child.name)
+        else -> child.name
+      },
+    subtitle = group?.takeIf { child == null }?.summary(),
+    onDismissRequest = { onRoute(null) },
+    onBack =
+      when {
+        confirming && stoppable -> ({ confirming = false })
+        child != null && (route.list || route.groupId != null) -> ({ onRoute(route.copy(child = null)) })
+        else -> null
+      },
+    actions =
+      if (!stoppable) {
+        null
+      } else if (confirming) {
+        {
+          ClawTextButton(nativeString("Cancel"), { confirming = false }, enabled = !stopping)
+          ClawPrimaryButton(nativeString("Stop subagent"), loading = stopping, enabled = !stopping, onClick = {
+            stopping = true
+            stopFailed = false
+            scope.launch {
+              try {
+                onStop(child)
+                confirming = false
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (_: Exception) {
+                stopFailed = true
+              } finally {
+                stopping = false
+              }
+            }
+          })
+        }
+      } else {
+        { ChatTaskSheetButton(nativeString("Stop subagent"), ImageVector.vectorResource(R.drawable.ic_symbol_stop), { confirming = true }) }
+      },
+  ) {
+    when {
+      confirming && stoppable -> {
+        SheetNote(nativeString("This won’t stop the other subagents."))
+        if (stopFailed) SheetNote(nativeString("Couldn’t stop this subagent. Try again."))
+      }
+
+      child != null -> {
+        SubagentDetail(child, readTranscript)
+      }
+
+      group != null -> {
+        SwarmPhases(group) { worker -> onRoute(route.copy(child = worker)) }
+      }
+
+      else -> {
+        SubagentList(children) { onRoute(route.copy(child = it)) }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SubagentList(
+  children: List<ChatSubagent>,
+  onOpen: (ChatSubagent) -> Unit,
+) {
+  var finished by rememberSaveable { mutableStateOf(false) }
+  val (done, live) = children.partition { it.state.finished }
+  ClawSegmentedControl(
+    options = listOf(false, true),
+    selected = finished,
+    onSelect = { finished = it },
+    modifier = Modifier.padding(top = 2.dp, bottom = 14.dp),
+    optionLabel = { if (it) nativeString("Finished \$count", done.size) else nativeString("Running \$count", live.size) },
+  )
+  val shown = if (finished) done else live
+  if (shown.isEmpty()) {
+    SheetNote(if (finished) nativeString("No finished subagents") else nativeString("No subagents running"))
+  } else {
+    ChatTaskCard {
+      shown.forEachIndexed { index, child ->
+        if (index > 0) ChatTaskCardDivider()
+        SubagentRow(child, { onOpen(child) }, PaddingValues(horizontal = 14.dp, vertical = 10.dp), spacing = 12.dp)
+      }
+    }
+  }
+}
+
+/** The task this child received and what it answered. Its chat stays unselected. */
+@Composable
+private fun SubagentDetail(
+  child: ChatSubagent,
+  readTranscript: suspend (String) -> List<ChatMessage>,
+) {
+  var attempt by remember(child.key) { mutableIntStateOf(0) }
+  var messages by remember(child.key) { mutableStateOf<List<ChatMessage>?>(null) }
+  var failed by remember(child.key) { mutableStateOf(false) }
+  LaunchedEffect(child.key, child.state, attempt) {
+    failed = false
+    try {
+      messages = readTranscript(child.key)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      failed = true
+    }
+  }
+  Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+    SubagentMark(child.key, 32.dp)
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(child.state.label(), style = ClawTheme.type.body, color = if (child.state.failed) ClawTheme.colors.danger else ClawTheme.colors.text)
+      SubagentFacts(child, showState = false)
+    }
+  }
+  val shown = messages?.filter { (it.role == "user" || it.role == "assistant") && it.phase != "commentary" && chatMessagePlainText(it.content).isNotBlank() }
+  Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    shown?.forEach { message ->
+      val user = message.role == "user"
+      ChatBubbleContainer(user = user, speaker = if (user) nativeString("Task") else child.name) {
+        ChatMarkdown(chatMessagePlainText(message.content), textColor = if (user) ClawTheme.colors.selectedText else ClawTheme.colors.text)
+      }
+    }
+    when {
+      failed -> {
+        SheetNote(nativeString("Couldn’t load this subagent."))
+        ClawTextButton(nativeString("Try again"), { attempt++ })
+      }
+
+      shown == null -> {
+        ClawLoadingState(nativeString("Loading messages"))
+      }
+
+      shown.isEmpty() -> {
+        SheetNote(nativeString("No messages yet"))
+      }
+    }
+  }
+}
+
+@Composable
+private fun SwarmPhases(
+  group: ChatSwarmGroup,
+  onOpen: (ChatSubagent) -> Unit,
+) {
+  var openPhase by rememberSaveable(group.groupId) { mutableStateOf(group.phases.firstOrNull { it.count(ChatSwarmDotStatus.Failed) > 0 }?.key) }
+  group.narrator?.let { SheetNote(it) }
+  val (unfinished, finished) = group.phases.partition { it.count(ChatSwarmDotStatus.Running) + it.count(ChatSwarmDotStatus.Queued) > 0 }
+  listOf(nativeString("Unfinished") to unfinished, nativeString("Finished") to finished).filter { it.second.isNotEmpty() }.forEachIndexed { section, (title, phases) ->
+    Text(
+      title,
+      Modifier.padding(start = 12.dp, top = if (section == 0) 8.dp else 20.dp, end = 12.dp, bottom = 6.dp).semantics { heading() },
+      style = ClawTheme.type.caption.copy(fontSize = 13.sp, lineHeight = 18.9.sp, fontWeight = FontWeight.SemiBold),
+      color = ClawTheme.colors.textMuted,
+    )
+    ChatTaskCard {
+      phases.forEachIndexed { index, phase ->
+        if (index > 0) ChatTaskCardDivider()
+        val expanded = openPhase == phase.key
+        SwarmPhaseRow(phase, expanded) { openPhase = if (expanded) null else phase.key }
+        if (expanded) {
+          phase.workers.forEach { worker ->
+            val child = ChatSubagent(worker.key, worker.label, worker.status.subagentState())
+            SubagentRow(child, { onOpen(child) }, PaddingValues(start = 46.dp, top = 6.dp, end = 14.dp, bottom = 6.dp), spacing = 12.dp)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SwarmPhaseRow(
+  phase: ChatSwarmPhase,
+  expanded: Boolean,
+  onClick: () -> Unit,
+) {
+  val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .clickable(role = Role.Button, onClick = onClick)
+      .semantics(mergeDescendants = true) { stateDescription = state }
+      .heightIn(min = 60.dp)
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    when {
+      phase.count(ChatSwarmDotStatus.Running) > 0 -> ClawSpinner(contentDescription = null)
+      phase.count(ChatSwarmDotStatus.Queued) > 0 -> PhaseIcon(R.drawable.ic_symbol_schedule)
+      phase.count(ChatSwarmDotStatus.Failed) > 0 -> PhaseIcon(R.drawable.ic_symbol_error_outline, failed = true)
+      else -> PhaseIcon(R.drawable.ic_symbol_check)
+    }
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      Text(phase.title ?: nativeString("Tasks"), style = ClawTheme.type.body)
+      Text(phase.summary(), style = ClawTheme.type.caption.copy(fontSize = 13.sp, lineHeight = 18.2.sp, fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted)
+    }
+    Icon(ImageVector.vectorResource(if (expanded) R.drawable.ic_symbol_expand_less else R.drawable.ic_symbol_expand_more), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted)
+  }
+}
+
+@Composable
+private fun PhaseIcon(
+  icon: Int,
+  failed: Boolean = false,
+) {
+  Icon(ImageVector.vectorResource(icon), contentDescription = null, modifier = Modifier.size(20.dp), tint = if (failed) ClawTheme.colors.danger else ClawTheme.colors.text)
+}
+
+@Composable
+private fun SheetNote(text: String) {
+  Text(text, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+}
+
+private fun ChatSwarmPhase.count(status: ChatSwarmDotStatus): Int = workers.count { it.status == status }
+
+private fun ChatSwarmPhase.summary(): String = swarmSummary(count(ChatSwarmDotStatus.Running), count(ChatSwarmDotStatus.Queued), count(ChatSwarmDotStatus.Failed), count(ChatSwarmDotStatus.Done))
+
+private fun ChatSwarmGroup.summary(): String = swarmSummary(running, if (running == 0) phases.sumOf { it.count(ChatSwarmDotStatus.Queued) } else 0, failed, 0)
+
+private fun swarmSummary(
+  running: Int,
+  queued: Int,
+  failed: Int,
+  done: Int,
+): String =
+  listOfNotNull(
+    if (running > 0) nativeString("\$count running", running) else null,
+    if (queued > 0) nativeString("\$count queued", queued) else null,
+    if (failed > 0) nativeString("\$count failed", failed) else null,
+    if (done > 0) nativeString("\$count done", done) else null,
+  ).joinToString(" · ")
+
+private fun ChatSwarmDotStatus.subagentState(): ChatSubagentState =
+  when (this) {
+    ChatSwarmDotStatus.Running -> ChatSubagentState.Working
+    ChatSwarmDotStatus.Queued -> ChatSubagentState.Queued
+    ChatSwarmDotStatus.Failed -> ChatSubagentState.Failed
+    ChatSwarmDotStatus.Done -> ChatSubagentState.Done
+  }

@@ -55,6 +55,10 @@ data class ChatMessage(
   val transcriptMarker: ChatTranscriptMarker? = null,
   val sender: ChatMessageSender? = null,
   val origin: ChatMessageOrigin? = null,
+  /** Children this receipt reports. Only the receipt itself carries them. */
+  val completedSubagents: List<ChatSubagentCompletion> = emptyList(),
+  /** What woke the turn again, such as "subagent". */
+  val continuation: String? = null,
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
