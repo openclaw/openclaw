@@ -28,7 +28,7 @@ file extension; a space after `.lobster` is rejected rather than trimmed.
 
 Because this tool can trigger side effects (via workflows), it is registered with `optional: true`.
 
-Enable it in an agent allowlist:
+Allow it for an agent:
 
 ```json
 {
@@ -37,7 +37,7 @@ Enable it in an agent allowlist:
       "main": {
         "default": true,
         "tools": {
-          "allow": [
+          "alsoAllow": [
             "lobster" // plugin id (enables all tools from this plugin)
           ]
         }
@@ -46,6 +46,14 @@ Enable it in an agent allowlist:
   }
 }
 ```
+
+`alsoAllow` adds `lobster` to the agent's tool profile. If the agent already has an `alsoAllow`
+list, add `lobster` to it instead. A new list replaces the global `tools.alsoAllow` for this agent,
+so repeat any tools you added there.
+
+If you use an `allow` list, global or for one agent, add `lobster` to it instead, unless your profile
+leaves `lobster` out. An `allow` list can only limit the profile's tools. See
+[tool policy](https://docs.openclaw.ai/gateway/config-tools/tool-policy).
 
 ## Using `openclaw.invoke` (Lobster → OpenClaw tools)
 
@@ -60,6 +68,9 @@ For this to work, the OpenClaw Gateway must expose the tool bridge endpoint and 
 ### Allowlisting recommended
 
 To avoid letting workflows call arbitrary tools, set a tight allowlist on the agent that will be used by `openclaw.invoke`.
+
+If you added `alsoAllow` in [Enable](#enable), replace it with this `allow` list. The config
+rejects both in the same place.
 
 Example (allow only a small set of tools):
 

@@ -20,20 +20,27 @@ Designed to be called from workflow engines (for example, Lobster via
 }
 ```
 
-2. Allowlist the tool (it is registered with `optional: true`):
+2. Allow the tool (it is registered with `optional: true`):
 
 ```json
 {
   "agents": {
-    "list": [
-      {
-        "id": "main",
-        "tools": { "allow": ["llm-task"] }
+    "entries": {
+      "main": {
+        "tools": { "alsoAllow": ["llm-task"] }
       }
-    ]
+    }
   }
 }
 ```
+
+`alsoAllow` adds `llm-task` to the agent's tool profile. If the agent already has an `alsoAllow`
+list, add `llm-task` to it instead. A new list replaces the global `tools.alsoAllow` for this agent,
+so repeat any tools you added there.
+
+If you use an `allow` list, global or for one agent, add `llm-task` to it instead, unless your profile
+leaves `llm-task` out. An `allow` list can only limit the profile's tools. See
+[tool policy](https://docs.openclaw.ai/gateway/config-tools/tool-policy).
 
 ## Config (optional)
 
