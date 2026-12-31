@@ -20,11 +20,7 @@ import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { sleep } from "../utils/sleep.js";
 import type { GatewayClient } from "./client.js";
-import {
-  coldMarker,
-  expectColdRecovery,
-  readColdHistory,
-} from "./cold-restart-history.test-support.js";
+import { coldMarker, expectColdRecovery } from "./cold-restart-history.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 
@@ -429,10 +425,8 @@ describeLive("quiet steering with real caller authority", () => {
         );
         await high.request("session.members.add", { sessionKey: key, identityId: user.id });
       }
-      for (const client of [low, third]) {
-        const read = () => client.request("chat.history", { sessionKey: key });
-        await (name === "cold" ? readColdHistory(read, signal) : read());
-      }
+      await low.request("chat.history", { sessionKey: key });
+      await third.request("chat.history", { sessionKey: key });
       return key;
     };
     const caseRun = async (name: string, body: () => Promise<unknown>) => {
@@ -869,8 +863,7 @@ describeLive("quiet steering with real caller authority", () => {
         await withinTest(gate.entered.promise, signal);
         const queued = await send(third, key, `Do not use tools. Reply ${coldMarker}.`);
         await waitQueued(queued.runId);
-        const read = () => readColdHistory(() => history(key, [queued.runId]), signal);
-        const before = await read();
+        const before = await history(key, [queued.runId]);
         expect(before.inputReceipts).toContainEqual(
           expect.objectContaining({ runId: queued.runId, state: "pending" }),
         );
@@ -886,7 +879,7 @@ describeLive("quiet steering with real caller authority", () => {
         high = await connect(0);
         low = await connect(1);
         third = await connect(2);
-        const recovered = await read();
+        const recovered = await history(key, [queued.runId]);
         console.error(
           "[quiet-live] cold-boundary " +
             JSON.stringify({
@@ -897,14 +890,21 @@ describeLive("quiet steering with real caller authority", () => {
             }),
         );
         await waitRun(queued.runId);
-        const after = await read();
+        const after = await history(key, [queued.runId]);
         expectColdRecovery(after, queued.runId);
         await sleep(1000, signal);
-        expectColdRecovery(await read(), queued.runId);
-        const calls = relay.requests.filter(
-          (call) => Array.isArray(call.tools) && JSON.stringify(call.input)?.includes(coldMarker),
+        expectColdRecovery(await history(key, [queued.runId]), queued.runId);
+        const completions = events.filter(
+          ({ event, payload }) =>
+            event === "chat" &&
+            payload &&
+            typeof payload === "object" &&
+            "runId" in payload &&
+            payload.runId === queued.runId &&
+            "state" in payload &&
+            payload.state === "final",
         );
-        expect(calls.length).toBe(1);
+        expect(completions.length).toBe(1);
         return {
           root: root.runId,
           oldPid,
