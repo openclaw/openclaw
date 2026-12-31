@@ -13,8 +13,10 @@ import {
 } from "../infra/exec-approvals.js";
 import type { ExecAuthorizationPlan } from "../infra/exec-authorization-plan.js";
 import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
+import { isCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
+  hasPosixShellStartupBeforeInlineCommand,
   normalizeExecutableToken,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
@@ -30,6 +32,18 @@ import type { RunResult } from "./invoke-types.js";
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
   allowlistAuthorizationSatisfied: boolean;
 };
+
+export function selectSystemRunShell(argv: string[]) {
+  const shell = resolveShellWrapperTransportArgv(argv);
+  if (!shell) {
+    return null;
+  }
+  const index = argv.length - shell.length;
+  if (index < 0 || !shell.every((token, offset) => argv[index + offset] === token)) {
+    return null;
+  }
+  return { shell, index, startup: hasPosixShellStartupBeforeInlineCommand(shell) };
+}
 
 export async function evaluateSystemRunAllowlist(params: {
   shellCommand: string | null;
@@ -60,7 +74,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
-      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      shellArgv: selectSystemRunShell(params.argv)?.shell ?? params.argv,
       transportArgv: params.argv,
       env: params.env,
       platform: process.platform,
@@ -82,6 +96,9 @@ export async function evaluateSystemRunAllowlist(params: {
       analysisOk: analysis.ok,
       segments: analysis.segments,
     };
+    if (evaluation.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern))) {
+      evaluation.cwdBoundSegments = new Set(analysis.segments);
+    }
   }
   return {
     ...evaluation,
@@ -116,7 +133,33 @@ export function resolvePlannedAllowlistArgv(params: {
   const plannedAllowlistArgv = resolvePlannedSegmentArgv(segment, {
     safeBin: params.segmentSatisfiedBy[0] === "safeBins",
   });
-  return plannedAllowlistArgv?.length ? plannedAllowlistArgv : null;
+  if (!plannedAllowlistArgv?.length) {
+    return null;
+  }
+  if (segment.resolution?.dispatch) {
+    return plannedAllowlistArgv;
+  }
+  const execution = segment.resolution?.execution;
+  if (
+    execution?.resolvedPath &&
+    selectSystemRunShell(segment.argv)?.startup &&
+    plannedAllowlistArgv.length === segment.argv.length
+  ) {
+    plannedAllowlistArgv[0] = execution.resolvedPath;
+  }
+  const launch = segment.resolution?.shellLaunch;
+  if (!launch?.retainPrefix) {
+    return plannedAllowlistArgv;
+  }
+  const prefix = segment.argv.slice(0, segment.argv.length - plannedAllowlistArgv.length);
+  for (const launcher of launch.launchers) {
+    const position = segment.argv.length - launcher.argv.length;
+    if (!launcher.resolvedRealPath || prefix[position] !== launcher.rawExecutable) {
+      return null;
+    }
+    prefix[position] = launcher.resolvedRealPath;
+  }
+  return [...prefix, ...plannedAllowlistArgv];
 }
 
 export async function resolveSystemRunExecArgv(params: {
@@ -155,7 +198,7 @@ export async function resolveSystemRunExecArgv(params: {
   ) {
     return execArgv;
   }
-  const transportArgv = resolveShellWrapperTransportArgv(params.argv);
+  const transportArgv = selectSystemRunShell(params.argv)?.shell;
   const executable = normalizeExecutableToken(transportArgv?.[0] ?? "");
   const parseableTransport =
     transportArgv && POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable) ? transportArgv : null;
@@ -186,42 +229,27 @@ export async function resolveSystemRunExecArgv(params: {
   }
   return replacePosixShellInlineCommand({
     argv: params.argv,
-    transportArgv: parseableTransport,
     oldCommand: params.shellCommand,
     nextCommand: rebuilt.command,
   });
 }
 
-function findSubsequence(haystack: readonly string[], needle: readonly string[]): number {
-  if (needle.length === 0 || needle.length > haystack.length) {
-    return -1;
-  }
-  for (let start = 0; start <= haystack.length - needle.length; start += 1) {
-    if (needle.every((value, offset) => haystack[start + offset] === value)) {
-      return start;
-    }
-  }
-  return -1;
-}
-
 export function replacePosixShellInlineCommand(params: {
   argv: string[];
-  transportArgv: string[];
   oldCommand: string;
   nextCommand: string;
 }): string[] | null {
-  const { transportArgv } = params;
-  const transportStart = findSubsequence(params.argv, transportArgv);
-  if (transportStart < 0) {
+  const selection = selectSystemRunShell(params.argv);
+  if (!selection) {
     return null;
   }
-  const match = resolveInlineCommandMatch(transportArgv, POSIX_INLINE_COMMAND_FLAGS, {
+  const match = resolveInlineCommandMatch(selection.shell, POSIX_INLINE_COMMAND_FLAGS, {
     allowCombinedC: true,
   });
-  if (match.valueTokenIndex === null) {
+  if (match.valueTokenIndex === null || match.command !== params.oldCommand) {
     return null;
   }
-  const absoluteValueIndex = transportStart + match.valueTokenIndex;
+  const absoluteValueIndex = selection.index + match.valueTokenIndex;
   const token = params.argv[absoluteValueIndex]?.trimEnd();
   if (token === undefined) {
     return null;

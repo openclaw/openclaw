@@ -326,14 +326,17 @@ export function resolveOptionCarrier(argv: string[]) {
   }
   const [standaloneOptions, optionsWithValue, nonExecutingOptions] = profile;
   let clearsEnvironment = false;
+  let login = false;
+  let argv0: string | undefined;
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       const commandArgv = argv.slice(token === "--" ? index + 1 : index);
       if (executable !== "sudo") {
-        return executable === "exec" || commandArgv.length > 0
-          ? { argv: commandArgv, clearsEnvironment }
-          : null;
+        if (executable === "exec") {
+          return { argv: commandArgv, clearsEnvironment, login, argv0 };
+        }
+        return commandArgv.length > 0 ? { argv: commandArgv, clearsEnvironment } : null;
       }
       let assignmentIndex = 0;
       while (
@@ -355,7 +358,15 @@ export function resolveOptionCarrier(argv: string[]) {
     if (!option) {
       return null;
     }
-    clearsEnvironment ||= executable === "exec" && option.some((entry) => entry.name === "-c");
+    if (executable === "exec") {
+      for (const entry of option) {
+        clearsEnvironment ||= entry.name === "-c";
+        login ||= entry.name === "-l";
+        if (entry.name === "-a") {
+          argv0 = entry.inlineValue ?? argv[index + 1];
+        }
+      }
+    }
     if (option.some((entry) => optionsWithValue.has(entry.name) && !entry.hasInlineValue)) {
       index += 1;
     }

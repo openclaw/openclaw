@@ -1490,6 +1490,107 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "keeps a direct login grant in its approved directory without raw text",
+    async () => {
+      const home = fixtureDir("direct-home-");
+      const cwd = fixtureDir("direct-work-");
+      const command = ["/bin/sh", "-lc", "/bin/cat note.txt"];
+      const rule = {
+        pattern: fs.realpathSync("/bin/sh"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
+      );
+      fs.writeFileSync(path.join(cwd, "note.txt"), "work");
+      fs.writeFileSync(path.join(home, "note.txt"), "home");
+      const invoke = async () => {
+        const run = await runLocal({
+          command,
+          cwd,
+          security: "allowlist",
+          runCommand: (argv, dir, env, ...rest) =>
+            runLocalProcess(argv, dir, { ...env, HOME: home }, ...rest),
+        });
+        return await run.runCommand.mock.results[0]?.value;
+      };
+      expect(await invoke()).toMatchObject({ success: true, stdout: "work" });
+      fs.writeFileSync(path.join(home, ".profile"), 'cd "$HOME" || exit 1\n');
+      expect(await invoke()).toMatchObject({ success: false, exitCode: 126, stdout: "" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retains the cleared search path through exec and nested shells",
+    async () => {
+      const cwd = fixtureDir("clear-path-");
+      const bin = fixtureDir("clear-bin-");
+      executable(bin, "cat");
+      vi.stubEnv("PATH", bin + ":/usr/bin:/bin");
+      const prepare = (op: string) => prepareCwd(["/bin/bash", "-c", op], cwd);
+      for (const child of ["/usr/bin/env cat /dev/null", "/bin/sh -c 'cat /dev/null'"]) {
+        expect(await prepare(`exec -c ${child}`)).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("shell launcher"),
+        });
+      }
+      requireApprovalPlan(await prepare("exec -c cat /dev/null"));
+      requireApprovalPlan(await prepare("exec /bin/sh -c 'cat /dev/null'"));
+      requireApprovalPlan(await prepare("exec -c /bin/sh -c '/bin/cat /dev/null'"));
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "applies login startup selected by exec to the owning shell",
+    async () => {
+      const cwd = fixtureDir("exec-login-");
+      const invoke = (flags: string, file: string) =>
+        runLocal({
+          command: ["/bin/bash", "-c", `exec ${flags} /bin/sh -c '/bin/cat ${file}'`],
+          cwd,
+          approved: true,
+        });
+      for (const flags of ["-l", "-a -sh", "-la sh", "-a-sh"]) {
+        expect((await invoke(flags, "note.txt")).runCommand).not.toHaveBeenCalled();
+      }
+      expect((await invoke("-a sh", "note.txt")).runCommand).toHaveBeenCalledOnce();
+      expect((await invoke("-l", "/dev/null")).runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "distinguishes shell modifiers before binding external names on Mac",
+    async () => {
+      const cwd = fixtureDir("shell-modifiers-");
+      const bin = fixtureDir("shell-names-");
+      executable(bin, "builtin");
+      const echo = executable(bin, "echo");
+      executable(bin, "printf");
+      vi.stubEnv("PATH", bin + ":/usr/bin:/bin");
+      const invoke = async (shell: string, payload: string) => {
+        const run = await runMac({
+          command: [shell, "-c", payload],
+          rawCommand: payload,
+          cwd,
+          approved: true,
+          runViaResponse: macSuccess(),
+        });
+        return readMacCall(run.requestExecHost).request.command[2];
+      };
+      expect(await invoke("/bin/bash", "builtin printf OK")).toBe("builtin printf OK");
+      expect(await invoke("/bin/bash", "command echo OK")).toBe("command echo OK");
+      expect(await invoke("/bin/bash", "exec echo OK")).toBe(`exec ${echo} OK`);
+      if (process.platform === "darwin") {
+        expect(await invoke("/bin/zsh", "command echo OK")).toBe(`command ${echo} OK`);
+        expect(await invoke("/bin/zsh", "exec echo OK")).toBe("exec echo OK");
+        expect(await invoke("/bin/bash", "/bin/zsh -c 'command echo OK'")).toBe(
+          `/bin/zsh -c 'command ${echo} OK'`,
+        );
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps a changed search path through absolute launchers",
     async () => {
       const cwd = fixtureDir("nested-env-");

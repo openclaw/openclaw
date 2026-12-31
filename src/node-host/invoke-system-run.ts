@@ -103,6 +103,7 @@ import {
   type SystemRunReceiver,
   matchSystemRunLaunchers,
   resolveSystemRunFiles,
+  shellIdentitySegments,
   revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
 import type { ExecEventPayload, RunResult, SystemRunParams } from "./invoke-types.js";
@@ -501,7 +502,9 @@ async function evaluateSystemRunPolicyPhase(
           env: parsed.env,
         })
       : await prepareSystemRunExecutableIdentityBinding({
-          segments: inspectionSegments,
+          segments: parsed.shellPayload
+            ? shellIdentitySegments(inspectionSegments, parsed.argv)
+            : inspectionSegments,
           cwd: parsed.cwd,
           env: parsed.env,
           shellCommand: parsed.shellPayload !== null,
