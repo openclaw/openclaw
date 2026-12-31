@@ -255,7 +255,7 @@ internal fun ChatModelSheetContent(
   ) {
     BackHandler(enabled = menuOpen || page != ChatModelPage.Models) { if (menuOpen) menuOpen = false else back() }
     val title = if (shown == ChatModelPage.All) nativeString("All models") else nativeString("Model")
-    Box(Modifier.weight(1f, fill = shown == ChatModelPage.All).semantics { paneTitle = title }) {
+    Box(Modifier.weight(1f, fill = shown == ChatModelPage.All)) {
       Column(if (menuOpen) Modifier.clearAndSetSemantics {} else Modifier) {
         ChatModelSheetHeader(
           title = title,

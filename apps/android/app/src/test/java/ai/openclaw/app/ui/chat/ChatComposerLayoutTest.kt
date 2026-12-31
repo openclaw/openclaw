@@ -2439,7 +2439,7 @@ class ChatComposerLayoutTest {
         }
         action.performClick()
         composeRule.onNode(isDialog()).assertIsDisplayed()
-        composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString(if (page == "Context") "Context window" else "Permissions"))).assertIsDisplayed()
+        sheetTitle(if (page == "Context") "Context" else "Chat permissions").assertIsDisplayed()
         composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { assertTrue(it()) }
         composeRule.onNode(isDialog()).assertDoesNotExist()
         editor.assertTextEquals(edited)
@@ -4214,7 +4214,7 @@ class ChatComposerLayoutTest {
   private fun openEffortSheet(): ComponentDialog {
     modelButton().performClick()
     composeRule.waitForIdle()
-    composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Model"))).assertIsDisplayed()
+    sheetTitle("Model").assertIsDisplayed()
     return checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
   }
 
@@ -4341,8 +4341,9 @@ class ChatComposerLayoutTest {
     val sheet = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).getUnclippedBoundsInRoot()
     assertTrue("Small window must actually constrain the dialog: $window", window.bottom - window.top < 600.dp)
     assertTrue("Context stays inside the native window: $sheet in $window", sheet.left >= window.left && sheet.right <= window.right && sheet.top >= window.top && sheet.bottom <= window.bottom)
-    listOf("18.4k", "840", "\$0.023", "\$0.0030", "\$0.0040", "\$0.0015").forEach { value ->
-      composeRule.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+    openLastRun()
+    listOf("18.4K input · 840 output", "\$0.023", "\$0.0030", "\$0.0040", "\$0.0015").forEach { value ->
+      composeRule.onNodeWithText(value, substring = true).performScrollTo().assertIsDisplayed()
     }
     composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { assertTrue(it()) }
     openPermissionPicker()
@@ -4380,14 +4381,14 @@ class ChatComposerLayoutTest {
     context.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "24k / 200k · 12%"))
     assertEquals("Usage updates retain the open session menu", menuId, composeRule.onNode(isPopup()).fetchSemanticsNode().id)
     context.assertIsEnabled().performClick()
-    composeRule.onNodeWithText("24k / 200k · 12%").assertIsDisplayed()
+    composeRule.onNodeWithText("12% used").assertIsDisplayed()
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
         "sessions.changed",
         """{"session":{"key":"${controller.sessionKey.value}","totalTokens":null,"contextTokens":0}}""",
       )
     }
-    composeRule.onNodeWithText(nativeString("Unknown")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Usage unavailable")).assertIsDisplayed()
     composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertDoesNotExist()
     for (percent in listOf(74, 85, 90, 95, 40)) {
       composeRule.runOnIdle {
@@ -4396,9 +4397,8 @@ class ChatComposerLayoutTest {
           """{"session":{"key":"${controller.sessionKey.value}","totalTokens":${percent * 1000},"totalTokensFresh":true,"contextTokens":100000}}""",
         )
       }
-      val summary = "${percent}k / 100k · $percent%"
-      composeRule.onNodeWithText(summary).assertIsDisplayed()
-      composeRule.onNodeWithContentDescription("${nativeString("Context window")}: $summary").assert(
+      composeRule.onNodeWithText("$percent% used").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("${percent}K of 100K tokens · ${100 - percent}K free").assert(
         SemanticsMatcher("context progress follows the current usage") { node ->
           node.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current == percent / 100f
         },
@@ -4411,7 +4411,7 @@ class ChatComposerLayoutTest {
     openContextMenu().assertIsNotEnabled()
     composeRule.runOnIdle { scopes.value = listOf("operator.read") }
     composeRule.onNodeWithText(nativeString("Context")).assertIsEnabled().performClick()
-    composeRule.onNodeWithText("40k / 100k · 40%").assertIsDisplayed()
+    composeRule.onNodeWithText("40% used").assertIsDisplayed()
   }
 
   @Test
@@ -4495,10 +4495,11 @@ class ChatComposerLayoutTest {
     composeRule.onNode(isDialog()).assertDoesNotExist()
 
     openContextPicker()
-    composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Context window"))).assertIsDisplayed()
-    composeRule.onNodeWithText("24k / 200k · 12%").assertIsDisplayed()
-    listOf(nativeString("Latest run tokens").uppercase(), "18.4k", "840", "\$0.023", nativeString("Cost by type").uppercase(), "\$0.0030", "\$0.0040", nativeString("Cache read"), "\$0.0015").forEach { label ->
-      composeRule.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+    sheetTitle("Context").assertIsDisplayed()
+    composeRule.onNodeWithText("12% used").assertIsDisplayed()
+    openLastRun()
+    listOf("18.4K input · 840 output", "\$0.023", "\$0.0030", "\$0.0040", "\$0.0015").forEach { label ->
+      composeRule.onNodeWithText(label, substring = true).performScrollTo().assertIsDisplayed()
     }
     composeRule.runOnIdle {
       val messages = controllerFlow<List<ChatMessage>>("_messages")
@@ -4520,30 +4521,13 @@ class ChatComposerLayoutTest {
       )
     }
     composeRule.onNodeWithText("\$0.012").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Latest model call").uppercase()).performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Est. cost")).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Cost by type").uppercase()).assertDoesNotExist()
-    composeRule.onNodeWithText("\$0.023").assertDoesNotExist()
-    composeRule.onNodeWithContentDescription(nativeString("Search models")).assertDoesNotExist()
-    for (cost in listOf(ChatMessageCost(input = 0.0, output = 0.0, cacheRead = 0.0, cacheWrite = 0.0), null)) {
-      composeRule.runOnIdle {
-        val messages = controllerFlow<List<ChatMessage>>("_messages")
-        val latestAssistant = messages.value.indexOfLast { it.role == "assistant" }
-        messages.value = messages.value.mapIndexed { index, message -> if (index == latestAssistant) message.copy(cost = cost) else message }
-      }
-      if (cost != null) {
-        composeRule.onNodeWithText(nativeString("Cost by type").uppercase()).performScrollTo().assertIsDisplayed()
-        composeRule.onAllNodesWithText("\$0.00").assertCountEquals(4)
-        listOf(nativeString("Cache read"), nativeString("Cache write")).forEach { label ->
-          composeRule.onNodeWithText(label).performScrollTo().assertIsDisplayed()
-        }
-      } else {
-        composeRule.onNodeWithText(nativeString("Cost by type").uppercase()).assertDoesNotExist()
-        composeRule.onAllNodesWithText("\$0.00").assertCountEquals(0)
-      }
-      composeRule.onNodeWithText(nativeString("Est. cost")).assertDoesNotExist()
-      composeRule.onNodeWithText(nativeString("Latest model call").uppercase()).assertDoesNotExist()
+    composeRule.onNodeWithText("\$0.023", substring = true).assertDoesNotExist()
+    composeRule.runOnIdle {
+      val messages = controllerFlow<List<ChatMessage>>("_messages")
+      val latestAssistant = messages.value.indexOfLast { it.role == "assistant" }
+      messages.value = messages.value.mapIndexed { index, message -> if (index == latestAssistant) message.copy(cost = null) else message }
     }
+    composeRule.onNodeWithText("\$0.0", substring = true).assertDoesNotExist()
     composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> assertTrue(dismiss()) }
     composeRule.onNode(isDialog()).assertDoesNotExist()
     assertEquals("Dismissing composer settings must preserve the draft", editorBounds, editor.getUnclippedBoundsInRoot())
@@ -4780,12 +4764,11 @@ class ChatComposerLayoutTest {
         }
 
         "Context" -> {
-          composeRule.onNodeWithText("24k / 200k · 12%").assertIsDisplayed()
-          composeRule.onNodeWithText(nativeString("Latest run tokens").uppercase()).assertIsDisplayed()
+          composeRule.onNodeWithText("12% used").assertIsDisplayed()
         }
 
         "Attachments" -> {
-          composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Permissions"))).assertDoesNotExist()
+          sheetTitle("Chat permissions").assertDoesNotExist()
           composeRule.onNode(hasText(nativeString("Photos and videos")) and hasClickAction()).assertIsDisplayed()
         }
 
@@ -5055,7 +5038,7 @@ class ChatComposerLayoutTest {
     val editorId = editor.fetchSemanticsNode().id
     applyChatImeInsets()
     openContextPicker()
-    composeRule.onNodeWithText(nativeString("Latest run tokens").uppercase()).performScrollTo().assertIsDisplayed()
+    openLastRun()
     val dialog = checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
     composeRule.runOnIdle {
       ViewCompat.dispatchApplyWindowInsets(
@@ -5067,7 +5050,7 @@ class ChatComposerLayoutTest {
           .build(),
       )
     }
-    composeRule.onNodeWithText("\$0.0015").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("\$0.0015", substring = true).performScrollTo().assertIsDisplayed()
     composeRule.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
     composeRule.onNode(isDialog()).assertDoesNotExist()
     editor.assertTextEquals("IME before selector")
@@ -5163,7 +5146,7 @@ class ChatComposerLayoutTest {
       composeRule.onNode(accessButton).assertIsEnabled().performClick()
       composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
       openContextPicker()
-      composeRule.onNodeWithText(nativeString("Latest run tokens").uppercase()).assertIsDisplayed()
+      composeRule.onNode(hasText(nativeString("Last run")) and hasClickAction()).performScrollTo().assertIsDisplayed()
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { assertTrue(it()) }
       modelButton().assertIsEnabled()
 
@@ -5619,7 +5602,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithContentDescription(nativeString("Context")).assertDoesNotExist()
       openContextPicker()
-      composeRule.onNodeWithText("24k / 200k · 12%").assertIsDisplayed()
+      composeRule.onNodeWithText("12% used").assertIsDisplayed()
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { assertTrue(it()) }
       expandComposer()
       val longName = "A very long model display name for a narrow screen"
@@ -7339,6 +7322,10 @@ class ChatComposerLayoutTest {
     expandComposer()
     return composeRule.onNodeWithTag("chat-composer-model")
   }
+
+  private fun sheetTitle(title: String) = composeRule.onNode(hasAnyAncestor(isDialog()) and hasText(nativeString(title)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+
+  private fun openLastRun() = composeRule.onNode(hasText(nativeString("Last run")) and hasClickAction()).performScrollTo().performClick()
 
   private fun modelRow(name: String) = composeRule.onNode(hasAnyAncestor(isDialog()) and hasContentDescription(name, substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
 
