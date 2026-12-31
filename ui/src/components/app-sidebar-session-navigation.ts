@@ -45,6 +45,7 @@ import {
   personalSidebarOwnerProjection,
   personalSidebarOwnerFilterId,
   projectUnpinnedSessionRows,
+  selectAdjacentSidebarSession,
   sidebarVisibleRowsInOrder,
 } from "./app-sidebar-personal-navigation.ts";
 import { sidebarPresenceScope } from "./app-sidebar-presence.ts";
@@ -620,6 +621,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   protected visibleSessionTreeInOrder(): SidebarRecentSession[] {
     return this.sessionProjection.visibleTree(this.visibleSessionRowsInOrder(), this);
   }
+
+  selectAdjacentSession = (direction: -1 | 1): boolean =>
+    selectAdjacentSidebarSession(this, direction, () => this.visibleSessionTreeInOrder());
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
     handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>

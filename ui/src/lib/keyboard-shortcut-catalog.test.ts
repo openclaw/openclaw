@@ -127,4 +127,28 @@ describe("keyboard shortcut catalog presentation", () => {
   ] as const)("matches %s on a non-Latin keyboard", (id, code) => {
     expect(matches(id, { key: "¨", code, metaKey: true, altKey: true, shiftKey: true })).toBe(true);
   });
+
+  it.each(["MacIntel", "Win32"])(
+    "matches bracket characters without capturing other layout keys on %s",
+    (platform) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const modifier = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
+      for (const combo of [combos.previousSession, combos.nextSession]) {
+        const init = { key: combo.key, code: "BracketLeft", ...modifier };
+        expect(matchesShortcutCombo(combo, keydown(init))).toBe(true);
+        for (const change of [
+          { key: "ü" },
+          { key: "Dead" },
+          { isComposing: true },
+          { keyCode: 229 },
+          { altKey: true },
+          { shiftKey: true },
+          { ctrlKey: true, metaKey: true },
+          { ctrlKey: platform === "MacIntel", metaKey: platform !== "MacIntel" },
+        ]) {
+          expect(matchesShortcutCombo(combo, keydown({ ...init, ...change }))).toBe(false);
+        }
+      }
+    },
+  );
 });

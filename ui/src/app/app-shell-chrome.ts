@@ -84,6 +84,7 @@ import {
 import {
   NAVIGATION_RAIL_WIDTH,
   dismissNavigationTransientSurfaces,
+  dispatchNativeSessionShortcut,
   handleNavDrawerKeydown,
   setToastInNavDrawer,
   visibleNavDrawerToggle,
@@ -129,6 +130,7 @@ export class ShellChromeOwner {
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
   private navDrawerFocusFrame: number | undefined;
+  private claimedSessionKey: string | null = null;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
       request: (event) => this.requestShellComponent("palette", event),
@@ -151,6 +153,14 @@ export class ShellChromeOwner {
       listen(host.element, COMMAND_PALETTE_TARGET_EVENT, this.handleCommandPaletteTarget),
       listen(document, "keydown", this.handleDocumentKeydown, { capture: true }),
       listen(document, "keydown", this.handleDocumentKeydownBubble),
+      listen(document, "keyup", this.releaseSessionShortcut, { capture: true }),
+      listen(window, "blur", this.releaseSessionShortcut),
+      listen(window, "openclaw:native-previous-session", () =>
+        dispatchNativeSessionShortcut(host.element, "["),
+      ),
+      listen(window, "openclaw:native-next-session", () =>
+        dispatchNativeSessionShortcut(host.element, "]"),
+      ),
       listen(window, "dragover", this.handleUnhandledFileDrag),
       listen(window, "drop", this.handleUnhandledFileDrag),
       observeNavigationLayout(this.handleWindowResize),
@@ -506,6 +516,30 @@ export class ShellChromeOwner {
 
   private readonly handleDocumentKeydownBubble = (event: KeyboardEvent): void => {
     const host = this.host;
+    const previous = event.key === "[";
+    if (
+      matchesShortcutCombo(
+        previous ? KEYBOARD_SHORTCUT_COMBOS.previousSession : KEYBOARD_SHORTCUT_COMBOS.nextSession,
+        event,
+      )
+    ) {
+      // Navigation can autofocus the composer; held keys must not fall through to history.
+      if (event.repeat && this.claimedSessionKey === event.key) {
+        event.preventDefault();
+      } else if (
+        !event.defaultPrevented &&
+        !event.repeat &&
+        !host.onboardingMode &&
+        isSessionRouteId(host.routeState.routeId) &&
+        !this.ignoreNavigationKey(event) &&
+        host.element.contains(host.navigationSidebar) &&
+        host.navigationSidebar.selectAdjacentSession?.(previous ? -1 : 1)
+      ) {
+        this.claimedSessionKey = event.key;
+        event.preventDefault();
+      }
+      return;
+    }
     if (event.defaultPrevented || !matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.escape, event)) {
       return;
     }
@@ -721,6 +755,41 @@ export class ShellChromeOwner {
         : null;
     return control !== null && control !== host.navDrawerElement;
   }
+
+  /**
+   * Connected overlays, dialogs and editable controls own navigation keys
+   * before the shell. Composed paths keep editable descendants inside open
+   * shadow roots in view.
+   */
+  ignoreNavigationKey(event: KeyboardEvent): boolean {
+    const host = this.host;
+    const overlaySnapshot = host.context?.overlays.snapshot;
+    if (
+      (host.elements.commandPalette?.isConnected && host.elements.commandPalette.isOpen) ||
+      (host.elements.keyboardShortcuts?.isConnected && host.elements.keyboardShortcuts.isOpen) ||
+      overlaySnapshot?.devicePairSetupOpen ||
+      (host.elements.approvalOverlay?.isConnected &&
+        host.elements.approvalOverlay.dialogOpen === true) ||
+      document.openClawModalLayers?.size ||
+      registryFor(document).stack.at(-1)?.open
+    ) {
+      return true;
+    }
+    return event
+      .composedPath()
+      .some(
+        (target) =>
+          target instanceof Element &&
+          target !== host.navDrawerElement &&
+          target.matches(
+            "input, textarea, select, [contenteditable], dialog, [role='dialog'], [role='menu'], [role='listbox']",
+          ),
+      );
+  }
+
+  private readonly releaseSessionShortcut = (): void => {
+    this.claimedSessionKey = null;
+  };
 
   get commandPaletteLoading() {
     return this.palette.loading;

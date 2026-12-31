@@ -1,5 +1,6 @@
 import { parseSidebarSessionReference } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import type { SidebarNavigationView } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
@@ -17,6 +18,7 @@ import {
 } from "./app-sidebar-agent-session-rows.ts";
 import {
   buildReconciledSidebarZone,
+  distinctSidebarSessionRows,
   findSidebarSessionRow,
 } from "./app-sidebar-session-navigation-logic.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
@@ -35,6 +37,7 @@ import {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOwnerFilter } from "./session-owner-filter.ts";
+import type { ContextualSidebar } from "./sidebar-context-state.ts";
 import { sidebarInitialChildLoading, SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
@@ -606,4 +609,36 @@ export function sidebarVisibleRowsInOrder(
         host.gatewayPinTime,
       );
   return [...pins, ...visibleRows];
+}
+
+/**
+ * Move selection to the neighboring session in the loaded tree, wrapping at
+ * the ends. Filters, collapsed sections and ordering stay owned by the
+ * sidebar: the walker only sees the rows the tree currently shows.
+ */
+export function selectAdjacentSidebarSession(
+  host: {
+    readonly navigationView: SidebarNavigationView;
+    readonly contextualSidebar: ContextualSidebar | undefined;
+    readonly sidebarSnapshot: SidebarSnapshotModel | null;
+    readonly sessionKey: string;
+    selectSession(key: string, agentId?: string, row?: SidebarRecentSession): void;
+  },
+  direction: -1 | 1,
+  visibleTree: () => SidebarRecentSession[],
+): boolean {
+  if (host.navigationView !== "sessions" || host.contextualSidebar || host.sidebarSnapshot) {
+    return false;
+  }
+  const rows = distinctSidebarSessionRows(visibleTree());
+  const index = rows.findIndex((row) => row.key === host.sessionKey);
+  if (index < 0 || rows.length < 2) {
+    return false;
+  }
+  const row = rows[(index + direction + rows.length) % rows.length];
+  if (!row) {
+    return false;
+  }
+  host.selectSession(row.key, undefined, row);
+  return true;
 }
