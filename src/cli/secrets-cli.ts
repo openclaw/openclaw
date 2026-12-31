@@ -121,7 +121,7 @@ export function registerSecretsCli(program: Command): void {
             (typeof warnings === "number" && Number.isSafeInteger(warnings) && warnings >= 0)
             ? reply
             : throwExpectedCliError(
-                "OpenClaw couldn't verify the secrets reload result. Check the Gateway logs before retrying.",
+                "OpenClaw couldn't verify the secrets reload result. Check the affected integration on the target Gateway or ask its administrator to confirm the rotation before retrying.",
               );
         }),
       (err) => {

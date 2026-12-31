@@ -246,7 +246,7 @@ describe("secrets CLI", () => {
     ...badCounts.map((warningCount) => ({ reply: { ok: true, warningCount } })),
   ])("rejects malformed secrets.reload reply $reply", async ({ reply }) => {
     const msg =
-      "OpenClaw couldn't verify the secrets reload result. Check the Gateway logs before retrying.";
+      "OpenClaw couldn't verify the secrets reload result. Check the affected integration on the target Gateway or ask its administrator to confirm the rotation before retrying.";
     callGatewayFromCli.mockResolvedValue(reply);
     await expect(runSecrets(["secrets", "reload"])).rejects.toStrictEqual(expectedCliError(msg));
     expect([...runtimeLogs, ...runtimeErrors]).toEqual([]);
