@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { slackSetupPlugin } from "./channel.setup.js";
+import { setSlackChannelAllowlist } from "./setup-shared.js";
 import { slackPluginBase as plugin, slackConfigAdapter } from "./shared.js";
 type SlackConfig = NonNullable<OpenClawConfig["channels"]>["slack"];
 const config = (slack: SlackConfig): OpenClawConfig => ({ channels: { slack } });
@@ -13,6 +14,45 @@ it("owns Slack native command name overrides", () => {
     "tts",
     "login",
   ]);
+});
+
+it("keeps saved channel rules and hidden disables when adding a channel", () => {
+  const channels = {
+    "#main": {
+      requireMention: false,
+      users: ["TEST_USER"],
+      systemPrompt: "CHANNEL-RULE: answer in one sentence.",
+    },
+    "#staff": { users: ["SOMEONE_ELSE"] },
+    "#quiet": { enabled: false, systemPrompt: "Keep these instructions." },
+  };
+  const cfg = config({ channels });
+  const added = setSlackChannelAllowlist(
+    cfg,
+    "default",
+    ["#main", "#staff", "CNEW00001"],
+    channels,
+  );
+  expect(added.channels?.slack?.channels).toEqual({
+    "#main": {
+      requireMention: false,
+      users: ["TEST_USER"],
+      systemPrompt: "CHANNEL-RULE: answer in one sentence.",
+    },
+    "#staff": { users: ["SOMEONE_ELSE"] },
+    "#quiet": { enabled: false, systemPrompt: "Keep these instructions." },
+    CNEW00001: { enabled: true },
+  });
+  const reenabled = setSlackChannelAllowlist(
+    cfg,
+    "default",
+    ["#main", "#staff", "#quiet"],
+    channels,
+  );
+  expect(reenabled.channels?.slack?.channels?.["#quiet"]).toEqual({
+    enabled: true,
+    systemPrompt: "Keep these instructions.",
+  });
 });
 
 describe("slackConfigAdapter", () => {

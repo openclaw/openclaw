@@ -8,26 +8,9 @@ import {
   runSetupWizardPrepare,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMonitorTestContext } from "./monitor/monitor-context.test-support.js";
-import { resolveSlackMonitorPolicy } from "./monitor/runtime-policy.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSlackSetupWizardBase, slackSetupContract } from "./setup-core.js";
 import { buildSlackSetupLines } from "./setup-shared.js";
-import { slackSetupWizard as channelSetupWizard } from "./setup-surface.js";
-
-const { setupAuth } = vi.hoisted(() => ({
-  setupAuth: vi.fn<(token: string) => Promise<{ team_id: string }>>(),
-}));
-beforeEach(() => {
-  setupAuth.mockReset().mockResolvedValue({ team_id: "T11111111" });
-});
-
-vi.mock("./client.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./client.js")>()),
-  createSlackLookupClient: (token: string) => ({
-    auth: { test: () => setupAuth(token) },
-  }),
-}));
 
 function slackConfig(slack: NonNullable<OpenClawConfig["channels"]>["slack"]): OpenClawConfig {
   return { channels: { slack } };
@@ -41,7 +24,7 @@ const slackSetupWizard = createSlackSetupWizardBase({
       resolved: false,
       id: null,
     })),
-  resolveGroupAllowlist: async () => undefined,
+  resolveGroupAllowlist: async ({ entries }) => entries,
 });
 
 const credentialOnlySlackSetupWizard = {
@@ -52,10 +35,7 @@ const credentialOnlySlackSetupWizard = {
   finalize: undefined,
 };
 
-function createConfigure(
-  accountId = "default",
-  wizard: Parameters<typeof createSetupWizardAdapter>[0]["wizard"] = credentialOnlySlackSetupWizard,
-) {
+function createConfigure(accountId = "default") {
   return createSetupWizardAdapter({
     plugin: {
       id: "slack",
@@ -66,7 +46,7 @@ function createConfigure(
       },
       setupContract: slackSetupContract,
     } as never,
-    wizard,
+    wizard: credentialOnlySlackSetupWizard,
   }).configure;
 }
 
@@ -77,208 +57,6 @@ afterEach(() => {
 const baseCfg = slackConfig({
   botToken: "xoxb-test",
   appToken: "xapp-test",
-});
-
-it.each([false, true])(
-  "preserves shared policy ownership with account-local rules: %s",
-  async (ownsPolicy) => {
-    const defaultCredentials = { botToken: "xoxb-default", appToken: "xapp-default" };
-    const cfg = slackConfig({
-      defaultAccount: "work",
-      groupPolicy: ownsPolicy ? "disabled" : "allowlist",
-      channels: {
-        CMAIN0001: {
-          users: ["UOWNER001"],
-          requireMention: false,
-          systemPrompt: "Keep the shared instructions.",
-          tools: { deny: ["exec"] },
-        },
-        CREMOVE01: { users: ["UREMOVE01"] },
-      },
-      accounts: {
-        default: {
-          ...defaultCredentials,
-          ...(ownsPolicy
-            ? {
-                groupPolicy: "allowlist" as const,
-                channels: { CMAIN0001: { users: ["UOWNER001"] } },
-              }
-            : {}),
-        },
-        work: { botToken: "xoxb-work", appToken: "xapp-work" },
-        sibling: { botToken: "xoxb-sibling", appToken: "xapp-sibling" },
-      },
-    });
-    const before = structuredClone(cfg);
-    const observe = (current: OpenClawConfig, accountId = "sibling") => {
-      const context = createMonitorTestContext({
-        cfg: current,
-        accountId,
-        ...resolveSlackMonitorPolicy(current, accountId),
-      });
-      return {
-        policy: context.groupPolicy,
-        admitted: ["CMAIN0001", "CREMOVE01", "CNEW00001", "COUTSIDE1"].filter((channelId) =>
-          context.isChannelAllowed({ channelId, channelType: "channel" }),
-        ),
-      };
-    };
-    expect(observe(cfg)).toEqual({
-      policy: ownsPolicy ? "disabled" : "allowlist",
-      admitted: ownsPolicy ? [] : ["CMAIN0001", "CREMOVE01"],
-    });
-    const queued = createQueuedWizardPrompter({
-      confirmValues: [true, true, true],
-      selectValues: ["allowlist"],
-      textValues: ["CMAIN0001, CNEW00001"],
-    });
-    const result = await runSetupWizardConfigure({
-      configure: createConfigure("default", {
-        ...credentialOnlySlackSetupWizard,
-        groupAccess: channelSetupWizard.groupAccess,
-      }),
-      cfg,
-      prompter: queued.prompter,
-      options: { secretInputMode: "plaintext" as const },
-    });
-    const after = observe(result.cfg);
-    expect(after.policy).toBe(ownsPolicy ? "disabled" : "allowlist");
-    expect(after.admitted).toEqual(ownsPolicy ? [] : ["CMAIN0001", "CNEW00001"]);
-    expect(result.cfg.channels?.slack?.groupPolicy).toBe(ownsPolicy ? "disabled" : "allowlist");
-    expect(result.cfg.channels?.slack?.defaultAccount).toBe("work");
-    expect(result.cfg.channels?.slack?.channels).toEqual(
-      ownsPolicy
-        ? before.channels?.slack?.channels
-        : {
-            CMAIN0001: before.channels?.slack?.channels?.CMAIN0001,
-            CNEW00001: { enabled: true },
-          },
-    );
-    expect(result.cfg.channels?.slack?.accounts?.default?.channels).toEqual(
-      ownsPolicy
-        ? {
-            CMAIN0001: { users: ["UOWNER001"] },
-            CNEW00001: { enabled: true },
-          }
-        : undefined,
-    );
-    expect(result.cfg.channels?.slack?.accounts?.default).toMatchObject(defaultCredentials);
-    expect(result.cfg.channels?.slack?.accounts?.sibling).toEqual(
-      before.channels?.slack?.accounts?.sibling,
-    );
-    expect(cfg).toEqual(before);
-    const disabled = structuredClone(result.cfg);
-    disabled.channels!.slack!.groupPolicy = "disabled";
-    expect(observe(disabled, "default").admitted).toEqual(
-      ownsPolicy ? ["CMAIN0001", "CNEW00001"] : [],
-    );
-    expect(observe(disabled).admitted).toEqual([]);
-  },
-);
-
-it.each([true, false])(
-  "saves a rotated bot credential at its existing owner: account-owned %s",
-  async (ownsToken) => {
-    setupAuth.mockImplementation(async (token) => {
-      if (token !== "xoxb-rotated") {
-        throw new Error("invalid_auth");
-      }
-      return { team_id: "T11111111" };
-    });
-    const rule = { users: ["UOWNER001"], systemPrompt: "Keep the instructions." };
-    const cfg = slackConfig({
-      defaultAccount: "work",
-      ...(ownsToken ? {} : { botToken: "xoxb-revoked" }),
-      accounts: {
-        default: {
-          enabled: true,
-          ...(ownsToken ? { botToken: "xoxb-revoked" } : {}),
-          appToken: "xapp-test",
-          channels: { CMAIN0001: rule },
-        },
-        work: { botToken: "xoxb-work", appToken: "xapp-work" },
-      },
-    });
-    const queued = createQueuedWizardPrompter({
-      confirmValues: [false, true, true],
-      selectValues: ["allowlist"],
-      textValues: ["xoxb-rotated", "CMAIN0001, CNEW00001"],
-    });
-    const result = await runSetupWizardConfigure({
-      configure: createConfigure("default", {
-        ...credentialOnlySlackSetupWizard,
-        groupAccess: channelSetupWizard.groupAccess,
-      }),
-      cfg,
-      prompter: queued.prompter,
-      options: { secretInputMode: "plaintext" as const },
-    });
-    expect(result.cfg.channels?.slack?.accounts?.default?.channels).toEqual({
-      CMAIN0001: rule,
-      CNEW00001: { enabled: true },
-    });
-    expect(result.cfg.channels?.slack?.accounts?.default?.botToken).toBe(
-      ownsToken ? "xoxb-rotated" : undefined,
-    );
-    expect(result.cfg.channels?.slack?.botToken).toBe(ownsToken ? undefined : "xoxb-rotated");
-    expect(result.cfg.channels?.slack?.accounts?.work).toEqual(cfg.channels?.slack?.accounts?.work);
-    expect(
-      ownsToken ? cfg.channels?.slack?.accounts?.default?.botToken : cfg.channels?.slack?.botToken,
-    ).toBe("xoxb-revoked");
-  },
-);
-
-it("refuses transferring a saved rule through a staged workspace change", async () => {
-  setupAuth.mockImplementation(async (token) => ({
-    team_id: token === "xoxb-new-workspace" ? "T22222222" : "T11111111",
-  }));
-  const cfg = slackConfig({
-    accounts: {
-      default: {
-        botToken: "xoxb-original",
-        appToken: "xapp-test",
-        channels: { CMAIN0001: { users: ["UOWNER001"], systemPrompt: "Workspace A only." } },
-      },
-    },
-  });
-  const before = structuredClone(cfg);
-  const queued = createQueuedWizardPrompter({
-    confirmValues: [false, true, true],
-    selectValues: ["allowlist"],
-    textValues: ["xoxb-new-workspace", "team:T22222222:channel:CMAIN0001"],
-  });
-  await expect(
-    runSetupWizardConfigure({
-      configure: createConfigure("default", {
-        ...credentialOnlySlackSetupWizard,
-        groupAccess: channelSetupWizard.groupAccess,
-      }),
-      cfg,
-      prompter: queued.prompter,
-      options: { secretInputMode: "plaintext" as const },
-    }),
-  ).rejects.toThrow(/different workspace.*Channel access changes were not saved/);
-  expect(cfg).toEqual(before);
-
-  const sameWorkspace = createQueuedWizardPrompter({
-    confirmValues: [false, true, true],
-    selectValues: ["allowlist"],
-    textValues: ["xoxb-rotated", "team:T11111111:channel:CMAIN0001"],
-  });
-  const rotated = await runSetupWizardConfigure({
-    configure: createConfigure("default", {
-      ...credentialOnlySlackSetupWizard,
-      groupAccess: channelSetupWizard.groupAccess,
-    }),
-    cfg,
-    prompter: sameWorkspace.prompter,
-    options: { secretInputMode: "plaintext" as const },
-  });
-  expect(rotated.cfg.channels?.slack?.accounts?.default?.channels).toEqual({
-    "team:T11111111:channel:CMAIN0001":
-      before.channels?.slack?.accounts?.default?.channels?.CMAIN0001,
-  });
-  expect(cfg).toEqual(before);
 });
 
 function requireFirstStringArg(mock: ReturnType<typeof vi.fn>, label: string): string {
@@ -532,18 +310,13 @@ describe("slackSetupWizard.prepare", () => {
     ).toEqual(["Enter Slack signing secret"]);
   });
 
-  it("adds a channel while preserving a kept user-token SecretRef and existing rules", async () => {
-    vi.stubEnv("TEST_SLACK_USER_TOKEN", "xoxp-test");
+  it("continues user setup after preserving a user-token SecretRef", async () => {
     const queued = createQueuedWizardPrompter({
-      selectValues: ["user", "allowlist"],
-      confirmValues: [true, true],
-      textValues: ["test-app-token", "CMAIN0001, CNEW00001"],
+      selectValues: ["user"],
+      confirmValues: [true],
+      textValues: ["test-app-token"],
     });
-    const configure = createConfigure("work", {
-      ...credentialOnlySlackSetupWizard,
-      groupAccess: channelSetupWizard.groupAccess,
-    });
-    const rule = { users: ["UOWNER001"], systemPrompt: "Keep these instructions." };
+    const configure = createConfigure("work");
     const userTokenRef = {
       source: "env" as const,
       provider: "default",
@@ -554,7 +327,7 @@ describe("slackSetupWizard.prepare", () => {
       configure,
       cfg: slackConfig({
         accounts: {
-          work: { postAs: "user", userToken: userTokenRef, channels: { CMAIN0001: rule } },
+          work: { postAs: "user", userToken: userTokenRef },
         },
       }),
       prompter: queued.prompter,
@@ -565,10 +338,6 @@ describe("slackSetupWizard.prepare", () => {
       postAs: "user",
       userToken: userTokenRef,
       appToken: "test-app-token",
-    });
-    expect(result.cfg.channels?.slack?.accounts?.work?.channels).toEqual({
-      CMAIN0001: rule,
-      CNEW00001: { enabled: true },
     });
   });
 

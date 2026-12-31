@@ -7,6 +7,7 @@ import { normalizeSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import {
   createAccountScopedAllowFromSection,
+  createAccountScopedGroupAccessSection,
   createAllowlistSetupWizardProxy,
   createPatchedAccountSetupAdapter,
   createStandardChannelSetupStatus,
@@ -28,9 +29,7 @@ import {
   buildSlackAllowFromPrompt,
   buildSlackSetupLines,
   SLACK_CHANNEL as channel,
-  slackSetupError,
-  patchSlackSetupAccount,
-  type SlackSetupChannelAllowlist,
+  setSlackChannelAllowlist,
 } from "./setup-shared.js";
 
 const t = createSetupTranslator();
@@ -139,7 +138,12 @@ function createSlackTokenCredential(params: {
     patchAccount: ({ cfg, accountId, mode, patch }) =>
       mode === "env"
         ? enableSlackAccount(cfg, accountId)
-        : patchSlackSetupAccount(cfg, accountId, { enabled: true, ...patch }),
+        : patchChannelConfigForAccount({
+            cfg,
+            channel,
+            accountId,
+            patch: { enabled: true, ...patch },
+          }),
     useEnv: { clearFields: [] },
     set: {},
     shouldPrompt: params.shouldPrompt,
@@ -209,7 +213,6 @@ const slackSetupAdapterBase = createPatchedAccountSetupAdapter({
 const slackSetupAdapter: ChannelSetupAdapter = {
   ...slackSetupAdapterBase,
   singleAccountKeysToMove: ["appToken"],
-  namedAccountPromotionKeys: [],
   applyAccountConfig: ({ cfg, accountId, input }) => {
     const setupInput = input as SlackSetupInput;
     const identity = setupInput.identity ?? inspectSlackAccount({ cfg, accountId }).config.postAs;
@@ -416,7 +419,8 @@ export function createSlackSetupWizardBase(handlers: {
       ...buildSlackAllowFromPrompt(),
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
-    groupAccess: {
+    groupAccess: createAccountScopedGroupAccessSection({
+      channel,
       label: t("wizard.slack.channelsLabel"),
       placeholder: "#general, #private, C123",
       currentPolicy: ({ cfg, accountId }) =>
@@ -427,25 +431,25 @@ export function createSlackSetupWizardBase(handlers: {
           .map(([key]) => key),
       updatePrompt: ({ cfg, accountId }) =>
         Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
-      applyAllowlist: ({ cfg, accountId, resolved }) => {
-        if (!resolved) {
-          throw slackSetupError("Slack channel setup is unavailable. Try again.");
-        }
-        return patchSlackSetupAccount(cfg, accountId, { channels: resolved });
-      },
       resolveAllowlist: handlers.resolveGroupAllowlist,
-      setPolicy: ({ cfg, accountId, policy }) =>
-        patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy }),
-    },
+      fallbackResolved: (entries) => entries,
+      applyAllowlist: ({ cfg, accountId, resolved }) =>
+        setSlackChannelAllowlist(
+          cfg,
+          accountId,
+          resolved,
+          inspectSlackAccount({ cfg, accountId }).config.channels,
+        ),
+    }),
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;
 }
 export function createSlackSetupWizardProxy(
   loadWizard: () => Promise<{ slackSetupWizard: ChannelSetupWizard }>,
 ) {
-  return createAllowlistSetupWizardProxy<SlackSetupChannelAllowlist | undefined>({
+  return createAllowlistSetupWizardProxy({
     loadWizard: async () => (await loadWizard()).slackSetupWizard,
     createBase: createSlackSetupWizardBase,
-    fallbackResolvedGroupAllowlist: () => undefined,
+    fallbackResolvedGroupAllowlist: (entries) => entries,
   });
 }
