@@ -82,8 +82,11 @@ extension OpenClawChatViewModel {
     }
 
     public func canReact(to message: OpenClawChatMessage) -> Bool {
-        guard self.savedReactionMessageID(message) != nil,
-              self.hasCurrentSessionMetadata,
+        self.savedReactionMessageID(message) != nil && self.canOfferMessageReactions
+    }
+
+    var canOfferMessageReactions: Bool {
+        guard self.hasCurrentSessionMetadata,
               let target = self.reactionState.target,
               self.isCurrentReactionTarget(target)
         else { return false }

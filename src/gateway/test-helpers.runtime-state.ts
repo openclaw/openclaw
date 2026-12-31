@@ -87,6 +87,7 @@ const gatewayTestHoisted = resolveGatewayTestFileFixture(
     },
     testTailscaleWhois: {
       ...mutableValue<TailscaleWhoisIdentity | null>(null),
+      gate: undefined as Promise<void> | undefined,
       calls: new Array<{
         ip: string;
         opts?: { timeoutMs?: number; cacheTtlMs?: number; errorTtlMs?: number };

@@ -84,6 +84,7 @@ struct ChatMessageBubbleEquatableTests {
         func bubble(_ phase: ChatUserSendPresentation.Phase?) -> ChatMessageBubble {
             Self.bubble(message: message) {
                 $0.userBubbleAccessories = ChatUserBubbleAccessories(
+                    message: message,
                     confirmRewind: {},
                     menu: { _ in AnyView(EmptyView()) },
                     reactions: { AnyView(EmptyView()) },

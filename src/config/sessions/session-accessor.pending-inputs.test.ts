@@ -3,6 +3,7 @@ import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "v
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
@@ -155,6 +156,14 @@ const createRelocation = (receipt: SessionPendingInputReceipt) => {
     );
   return { copy, move: (source: string, id: string) => receipt.run(() => copy(source, id)) };
 };
+
+function markSessionIndependent() {
+  database()
+    .db.prepare(
+      "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.createdIndependently', json('true')) WHERE session_key = ?",
+    )
+    .run(scope().sessionKey);
+}
 
 beforeEach(async () => {
   setRuntimeConfigSnapshot({ session: { store: fixture.storePath() } });
@@ -362,6 +371,9 @@ it.each([
     kind: "channel-owner",
     sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
   } as const;
+  if (sourceTool === "sessions_send") {
+    markSessionIndependent();
+  }
   await upsertSessionEntryCore(scope(), {
     sessionId,
     updatedAt: 1,
@@ -408,7 +420,25 @@ it.each([
   expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
 });
 
+it("does not mark a person's chat for restart when it starts another session's message", async () => {
+  const runId = "follow-up";
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Do the work"),
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    },
+    recoverySource: {
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+    },
+  });
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+});
+
 it("replaces a late commit of the previous run with the newer writer's own recovery", async () => {
+  markSessionIndependent();
   await upsertSessionEntryCore(scope(), {
     sessionId,
     updatedAt: 1,
@@ -524,6 +554,53 @@ it.each(["stopped", "dismissed"] as const)(
         .db.prepare("SELECT run_id, state FROM session_pending_inputs WHERE input_id = ?")
         .get(first.inputId),
     ).toEqual({ run_id: `${retirement}-attempt-1`, state: "cancelled" });
+  },
+);
+
+it.each([
+  { stopReason: "restart", currentSession: sessionId, recovers: true },
+  { stopReason: "rpc", currentSession: sessionId, recovers: false },
+  { stopReason: "restart", currentSession: "replacement-session", recovers: false },
+])(
+  "recovers a waiting input after a $stopReason stop in $currentSession: $recovers",
+  async (testCase) => {
+    const runId = `waiting-${testCase.stopReason}`;
+    const waiting = await stage(runId, { trackCompletion: true });
+    const row = database()
+      .db.prepare(
+        "SELECT input_id, request_hash, message_json FROM session_pending_inputs WHERE input_id = ?",
+      )
+      .get(waiting.inputId) as { input_id: string; request_hash: string; message_json: string };
+    await waiting.completeAsync!(
+      buildAgentRunTerminalOutcome({ status: "error", stopReason: testCase.stopReason }),
+    );
+    waiting.relinquish();
+    rotateAgentEventLifecycleGeneration();
+
+    await upsertSessionEntryCore(scope(), { sessionId: testCase.currentSession, updatedAt: 2 });
+    const recovered = await stageSessionPendingInput(
+      { ...scope(), sessionId: testCase.currentSession },
+      {
+        runId,
+        message: message(runId),
+        assertCurrent: () => {},
+        trackCompletion: true,
+        recoverQueuedInput: row,
+      },
+    );
+    if (recovered) {
+      receipts.push(recovered);
+    }
+
+    expect(recovered?.inputId).toBe(testCase.recovers ? waiting.inputId : undefined);
+    if (recovered) {
+      await promote(recovered);
+      expect(await readTranscript()).toContainEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "Continue the task" }),
+        }),
+      );
+    }
   },
 );
 

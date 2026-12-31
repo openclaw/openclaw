@@ -327,6 +327,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
         _ agentID: String?,
+        _ cursor: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
     public typealias PrepareVideo = @Sendable (
@@ -437,9 +438,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public func requestHistory(
         sessionKey: String,
         agentID: String? = nil,
+        cursor: String? = nil,
         inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, cursor, inputRunIDs)
     }
 }
 
@@ -1263,8 +1265,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistoryWithReceipts: { sessionKey, _, runIDs in
-                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+            requestHistoryWithReceipts: { sessionKey, _, cursor, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: runIDs)
             }))
     }
 

@@ -33,6 +33,7 @@ import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
+import { fileWriteObserver } from "./sessions/tools/file-write-verification.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { assertNoGitPathSegment, resolveHostRootAsync } from "./workspace-write-scope.js";
 
@@ -581,6 +582,12 @@ async function commitPatchHunks(
     deleted: new Set<string>(),
   };
   const noOpPaths = new Set<string>();
+  const remove = async (filePath: string) => {
+    const observer = fileWriteObserver.getStore()?.(filePath);
+    const before = observer && (await observer.readBefore());
+    await fileOps.remove(filePath);
+    observer?.record(before, "");
+  };
 
   for (const entry of hunks) {
     throwIfPatchAborted(options.signal);
@@ -595,12 +602,13 @@ async function commitPatchHunks(
         ops: fileOps,
         operation: "add",
       });
+      fileWriteObserver.getStore()?.(target.resolved)?.record("", hunk.contents);
       changedPaths.added.add(target.display);
       continue;
     }
 
     if (hunk.kind === "delete") {
-      await fileOps.remove(target.resolved);
+      await remove(target.resolved);
       changedPaths.deleted.add(target.display);
       continue;
     }
@@ -617,16 +625,19 @@ async function commitPatchHunks(
         ops: fileOps,
         operation: "move",
       });
-      await fileOps.remove(target.resolved);
+      await remove(target.resolved);
+      fileWriteObserver.getStore()?.(moveTarget.resolved)?.record("", applied);
       changedPaths.modified.add(moveTarget.display);
       continue;
     }
     const existing = await fileOps.readFile(target.resolved);
     if (normalizeUpdateComparison(existing) === normalizeUpdateComparison(applied)) {
+      fileWriteObserver.getStore()?.(target.resolved)?.record(existing, existing);
       noOpPaths.add(target.display);
     } else {
       noOpPaths.delete(target.display);
       await fileOps.writeFile(target.resolved, applied);
+      fileWriteObserver.getStore()?.(target.resolved)?.record(existing, applied);
       changedPaths.modified.add(target.display);
     }
   }

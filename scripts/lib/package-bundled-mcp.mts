@@ -124,7 +124,7 @@ export function collectPatchedMcpArtifactErrors({
   }
   if (
     declaredVersion === "1.12.0" &&
-    (rootVersion === "2026.11.34" || rootVersion === "2026.11.35")
+    (rootVersion === "2026.11.34" || rootVersion === "2026.11.35" || rootVersion === "2026.11.36")
   ) {
     const pins = {
       "build/src/third_party/index.js":

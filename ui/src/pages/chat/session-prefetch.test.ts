@@ -110,6 +110,8 @@ describe("saved chat refresh", () => {
   it.each([
     "session removal before a list revision",
     "session replacement on a new revision",
+    "archiving",
+    "a new turn",
     "client replacement",
     "same-client reconnect",
     "session invalidation",
@@ -136,6 +138,10 @@ describe("saved chat refresh", () => {
         ...snapshot,
         rows: [{ ...original, sessionId: "replacement" }],
       });
+    } else if (change === "archiving") {
+      updatePrefetch({ ...snapshot, rows: [{ ...original, archived: true }] });
+    } else if (change === "a new turn") {
+      updatePrefetch({ ...snapshot, rows: [{ ...original, hasActiveRun: true }] });
     } else if (change === "client replacement") {
       updatePrefetch({ ...snapshot, client: createTestGatewayClient(request) });
     } else if (change === "same-client reconnect") {
@@ -205,6 +211,8 @@ describe("saved chat refresh", () => {
       row(keys[0], NOW),
       { ...row("agent:main:running", NOW), hasActiveRun: true },
       { ...row("agent:main:archived", NOW), archived: true },
+      row("agent:main:cron:nightly", NOW),
+      row("agent:main:subagent:helper", NOW),
       row("agent:main:dashboard:incognito-private", NOW),
       { ...row("agent:main:marked-private", NOW), incognito: true as const },
     ];
@@ -227,22 +235,57 @@ describe("saved chat refresh", () => {
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([...keys, "agent:main:running"]);
   });
 
-  it("limits refreshes to the 20 most recent chats, open ones included", async () => {
+  it("refreshes only the five other chats the user opened last", async () => {
     const request = historyRequest();
-    const rows = Array.from({ length: 25 }, (_, index) =>
-      row(`agent:main:recent-${index}`, NOW - index),
-    );
-    updatePrefetch(prefetchState(request, rows));
-    const refreshed = rows.slice(0, 19).map(({ key }) => key);
-    for (const key of refreshed) {
-      await advancePrefetch();
-      expect(request.mock.calls.map(sessionKeyFromCall).at(-1)).toBe(key);
+    const busy = "agent:main:busy";
+    const snoozed = "agent:main:snoozed";
+    const neverOpened = "agent:main:never-opened";
+    const opened = Array.from({ length: 6 }, (_, index) => `agent:main:opened-${index}`);
+    const current = opened.at(-1)!;
+    for (const sessionKey of [busy, ...opened.slice(0, 5), snoozed, current]) {
+      updatePrefetch(prefetchState(request, null, { openSessionKeys: [sessionKey] }));
+      cacheChatSessionSnapshot(cache, snapshotHost, { sessionKey }, historySnapshot(sessionKey));
+      await vi.advanceTimersByTimeAsync(1);
     }
-    await advancePrefetch();
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(refreshed);
+    appendChatMessageToCache(
+      cache,
+      snapshotHost,
+      { sessionKey: busy },
+      { role: "assistant", content: "Another reply" },
+    );
+    await store.flush();
+
+    updatePrefetch(
+      prefetchState(
+        request,
+        [
+          row(neverOpened, NOW + 100),
+          row(busy, NOW + 100),
+          { ...row(snoozed, NOW + 100), snoozedUntil: NOW + 3_600_000 },
+          ...opened.map((key) => row(key, NOW + 50)),
+        ],
+        { openSessionKeys: [current], neverOpenedSessionKeys: [neverOpened] },
+      ),
+    );
+    for (let index = 0; index < 8; index += 1) {
+      await advancePrefetch();
+    }
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(opened.slice(0, 5).toReversed());
   });
 
-  it.each(["presented alias", "fresh snapshot", "full presented cache"])(
+  it("pauses while another page covers the chat page", async () => {
+    const request = historyRequest();
+    const state = prefetchState(request, [row("agent:main:recent", NOW)]);
+    updatePrefetch({ ...state, pagePresented: false });
+    await advancePrefetch(10_000);
+    expect(request).not.toHaveBeenCalled();
+
+    updatePrefetch(state);
+    await advancePrefetch();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["presented alias", "fresh snapshot"])(
     "does not refresh a chat covered by %s",
     async (owner) => {
       const sessionKey = "agent:main:main";
@@ -257,15 +300,7 @@ describe("saved chat refresh", () => {
       }
       updatePrefetch(
         prefetchState(request, [row(sessionKey, NOW - 1)], {
-          openSessionKeys:
-            owner === "presented alias"
-              ? ["main"]
-              : owner === "full presented cache"
-                ? Array.from(
-                    { length: MAX_CACHED_CHAT_SESSIONS },
-                    (_, index) => `agent:main:presented-${index}`,
-                  )
-                : ["agent:main:foreground"],
+          openSessionKeys: [owner === "presented alias" ? "main" : "agent:main:foreground"],
         }),
       );
       await advancePrefetch();
@@ -346,12 +381,7 @@ describe("saved chat refresh", () => {
 
   it("preserves presented snapshots while refreshing background sessions", async () => {
     const presentedSessionKey = "agent:main:presented";
-    cacheChatSessionSnapshot(
-      cache,
-      snapshotHost,
-      { sessionKey: presentedSessionKey },
-      historySnapshot("presented"),
-    );
+    vi.setSystemTime(NOW - 100);
     for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
       cacheChatSessionSnapshot(
         cache,
@@ -360,6 +390,13 @@ describe("saved chat refresh", () => {
         historySnapshot(`stale-${index}`),
       );
     }
+    vi.setSystemTime(NOW);
+    cacheChatSessionSnapshot(
+      cache,
+      snapshotHost,
+      { sessionKey: presentedSessionKey },
+      historySnapshot("presented"),
+    );
     await store.flush();
 
     const request = historyRequest();
@@ -373,7 +410,9 @@ describe("saved chat refresh", () => {
     for (const { key } of backgroundRows) {
       await advancePrefetch(1_000);
       await store.flush();
-      expect(store.readSavedAt(cacheKey(key))).not.toBeNull();
+      expect(await store.read(cacheKey(key))).toMatchObject({
+        messages: historySnapshot(key).messages,
+      });
     }
 
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
@@ -382,13 +421,13 @@ describe("saved chat refresh", () => {
     expect(
       readChatSessionSnapshot(cache, snapshotHost, { sessionKey: presentedSessionKey }),
     ).toEqual(historySnapshot("presented"));
-    expect(store.readSavedAt(cacheKey(presentedSessionKey))).not.toBeNull();
+    expect(await store.read(cacheKey(presentedSessionKey))).toEqual(historySnapshot("presented"));
 
     updatePrefetch({ client, openSessionKeys: [presentedSessionKey], rows });
     await advancePrefetch(31_000);
     await store.flush();
     expect(request).toHaveBeenCalledTimes(backgroundRows.length);
-    expect(store.readSavedAt(cacheKey("agent:main:background-0"))).not.toBeNull();
+    expect(await store.read(cacheKey("agent:main:background-0"))).not.toBeNull();
   });
 
   it("rewarms complete stored history after an interleaved append miss", async () => {
@@ -458,7 +497,7 @@ describe("saved chat refresh", () => {
       sessionId: "session-delta",
     };
     expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })).toEqual(expected);
-    expect(store.readSavedAt(cacheKey(sessionKey))).toBeGreaterThan(previousSavedAt ?? 0);
+    expect(store.readSavedAt(cacheKey(sessionKey))).toBe(previousSavedAt);
     await store.flush();
     expect(await new SessionSnapshotStore().read(cacheKey(sessionKey))).toEqual(expected);
   });

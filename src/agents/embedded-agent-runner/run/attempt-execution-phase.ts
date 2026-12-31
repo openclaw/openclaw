@@ -21,6 +21,7 @@ import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
+import { orderBlockReplies } from "./attempt-block-reply-order.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import {
   createEmbeddedAttemptIdleInterruption,
@@ -161,8 +162,9 @@ export async function runEmbeddedAttemptExecutionPhase(
     callback
       ? bindOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, callback)
       : undefined;
-  const onBlockReply = bindTranscriptCallback(attempt.onBlockReply);
-  const onBlockReplyFlush = bindTranscriptCallback(attempt.onBlockReplyFlush);
+  const blockReplies = orderBlockReplies(attempt, input.setup.sandbox);
+  const onBlockReply = bindTranscriptCallback(blockReplies.onBlockReply);
+  const onBlockReplyFlush = bindTranscriptCallback(blockReplies.onBlockReplyFlush);
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,

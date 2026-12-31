@@ -12,7 +12,6 @@ import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { mutateSqliteSessionAtMessageInTransaction } from "./session-accessor.sqlite-message-cut.js";
@@ -28,6 +27,8 @@ import {
   hasTranscriptV2Storage,
   isTranscriptV2,
 } from "./transcript-v2-read.js";
+
+const EXPECTED_V2_READER_FLOOR = 50;
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL shared transcript storage", () => {
   useMixedAgentPair("postgres", "postgres");
@@ -68,16 +69,16 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL shared transcript storage", (
     const database = admit(() => openOpenClawAgentDatabase(options));
     expect(isPostgresSqlConnection(database.db)).toBe(true);
     write("plain");
-    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBeLessThan(EXPECTED_V2_READER_FLOOR);
     expect(admit(() => hasTranscriptV2Storage(database.db))).toBe(false);
     write("first", "v2");
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     expect(admit(() => isTranscriptV2(database.db, "first"))).toBe(true);
     expect(admit(() => isTranscriptV2(database.db, "plain"))).toBe(false);
     expect(admit(() => loadTranscriptEventsFromDatabase(database, "first"))).toEqual(events);
     await closeOpenClawAgentDatabasesAsync();
     const reopened = admit(() => openOpenClawAgentDatabase(options));
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     expect(admit(() => isTranscriptV2(reopened.db, "first"))).toBe(true);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "first"))).toEqual(events);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "plain"))).toHaveLength(3);
