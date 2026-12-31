@@ -164,15 +164,16 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
   async (count) => {
     await withPagingHistory("cli-format-restart", async (fixture) => {
       const mirrored = typeof count === "string";
-      const labels = ["Details", count === "plain tail" ? "Done." : "Schedule"].slice(
+      const tail = "Build passed.\n\nTests passed.";
+      const labels = ["Details", count === "plain tail" ? tail : "Schedule"].slice(
         0,
         mirrored ? 2 : count,
       );
       const result =
         count === "mixed"
-          ? "**Details** and [Schedule](https://example.test/time)"
+          ? "Earlier.\n\nChecks passed.\n\n**Details** and [Schedule](https://example.test/time)"
           : count === "plain tail"
-            ? "[Details](https://example.test/info)\n\nDone."
+            ? "[Details](https://example.test/info)\n\n" + tail
             : labels.map((label) => `[${label}](https://example.test/${label})`).join(" and ");
       const frames = labels.map((text, i) => ({
         type: "assistant",
@@ -189,6 +190,7 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
       await fs.writeFile(
         fixture.filePath,
         [
+          ...(mirrored ? [native("earlier", "Earlier.", 500)] : []),
           ...frames.map((frame) => JSON.stringify(frame)),
           native("later", "Details", Date.now() + 1000),
         ].join("\n"),
@@ -243,7 +245,7 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
         );
       }
       expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual(
-        [result, "Details"],
+        [...(mirrored ? ["Earlier."] : []), result, "Details"],
       );
       expect(page.messages.map(readChatHistoryMessageId).at(-1)).toBe("later");
     });

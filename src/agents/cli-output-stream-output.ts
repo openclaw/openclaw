@@ -73,7 +73,7 @@ export function claudeReplyParagraphs(
         (span, i, all) => !i || span.start !== all[i - 1]!.start || span.end !== all[i - 1]!.end,
       )
       .map((span) => ir.text.slice(span.start, span.end));
-    return { end, labels, text: ir.text, source: paragraph };
+    return { start: offset, end, labels, text: ir.text, source: paragraph };
   });
 }
 
