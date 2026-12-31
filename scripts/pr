@@ -27,20 +27,27 @@ pr_time_phase() {
   local phase="$1"
   shift
   local timing_file timing_result
-  # A caller can close stderr before starting the wrapper.
+  # Leave inherited descriptors alone. The supervisor uses its own fd 3.
   if [ "${OPENCLAW_PR_PHASE_TIMINGS:-}" = 1 ] &&
-    true 5>&2 &&
-    timing_file=$(mktemp "${TMPDIR:-/tmp}/openclaw-pr-timing.XXXXXX"); then
-    local TIMEFORMAT=$'\n'"openclaw-pr-timing phase=$phase seconds=%3R"
-    # Bash 3.2 writes time output from the calling shell. Spool it without touching supervisor fd 3.
-    {
-      if rm -f -- "$timing_file"; then
-        { time "$@" 2>&5; } 5>&2 2>&4
-        timing_result=$?
-        (cat <&6 >&2) || true
-        return "$timing_result"
-      fi
-    } 6<"$timing_file" 4>"$timing_file"
+    ! { true 2>/dev/null >&4 || true 2>/dev/null >&5 || true 2>/dev/null >&6; }; then
+    # Test only spool setup so the requested operation keeps normal errexit.
+    # Bash 3.2 writes time output from the calling shell, so spool it separately.
+    if exec 5>&2 &&
+      timing_file=$(mktemp "${TMPDIR:-/tmp}/openclaw-pr-timing.XXXXXX") &&
+      { exec 6<"$timing_file" 4>|"$timing_file"; } 2>/dev/null &&
+      rm -f -- "$timing_file"; then
+      local TIMEFORMAT=$'\n'"openclaw-pr-timing phase=$phase seconds=%3R"
+      { time "$@" 2>&5 4>&- 5>&- 6<&-; } 2>&4
+      timing_result=$?
+      (cat <&6 >&2) || true
+    fi
+    exec 4>&- 5>&- 6<&-
+    if [ -n "${timing_result:-}" ]; then
+      return "$timing_result"
+    fi
+    if [ -n "${timing_file:-}" ]; then
+      rm -f -- "$timing_file" 2>/dev/null || true
+    fi
   fi
   "$@"
 }

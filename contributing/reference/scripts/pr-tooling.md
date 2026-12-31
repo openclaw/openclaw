@@ -448,9 +448,10 @@ command, for example `OPENCLAW_PR_PHASE_TIMINGS=1 scripts/pr review-init <PR>`.
 Look for `openclaw-pr-timing` lines on stderr. They report elapsed seconds for
 workflow selection, wrapper bootstrap, inventory verification, export,
 dependency setup, PR locking, GitHub authentication, workflow qualification,
-and review steps that ran. A phase can repeat across wrapper reentry. A
-retained workflow without timing support or a shell that exits during a phase
-can emit fewer lines. Use the command exit status to determine the result.
+and review steps that ran. A phase can repeat across wrapper reentry. Records
+can be absent when a retained workflow lacks timing support, timing output is
+unavailable, or the shell exits during a phase. Use the command exit status to
+determine the result.
 
 Before the first `review-init`, run:
 
