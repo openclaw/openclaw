@@ -847,14 +847,19 @@ export function registerMcpCli(program: Command) {
     .description("Set one OpenClaw-managed MCP server from a JSON object")
     .argument("<name>", "MCP server name")
     .argument("<value>", 'JSON object, for example {"command":"uvx","args":["context7-mcp"]}')
-    .action(async (name: string, rawValue: string) => {
+    .option("--json", "Print JSON", false)
+    .action(async (name: string, rawValue: string, opts: { json?: boolean }) => {
       const parsed = parseConfigValue(rawValue);
       if (parsed.error) {
-        fail(parsed.error);
+        fail(parsed.error, opts.json);
       }
       const result = await setMcpServer({ name, server: parsed.value });
       if (!result.ok) {
-        fail(result.error);
+        fail(result.error, opts.json);
+      }
+      if (opts.json) {
+        defaultRuntime.writeJson({ ok: true, name: name.trim(), path: result.path });
+        return;
       }
       defaultRuntime.log(terminalText`Saved MCP server "${name}" to ${result.path}.`);
     });
@@ -870,13 +875,18 @@ export function registerMcpCli(program: Command) {
       if (!opts.clear && opts.include === undefined && opts.exclude === undefined) {
         fail("Specify --include, --exclude, or --clear.");
       }
+      const include = parseCsvList(opts.include);
+      const exclude = parseCsvList(opts.exclude);
+      if ((opts.include !== undefined && !include) || (opts.exclude !== undefined && !exclude)) {
+        const label = opts.include !== undefined && !include ? "--include" : "--exclude";
+        fail(
+          `${label} must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.`,
+        );
+      }
       const result = await updateMcpTools({
         name,
         replace: opts.clear,
-        tools: {
-          include: parseCsvList(opts.include),
-          exclude: parseCsvList(opts.exclude),
-        },
+        tools: { include, exclude },
       });
       if (!result.ok) {
         fail(result.error);

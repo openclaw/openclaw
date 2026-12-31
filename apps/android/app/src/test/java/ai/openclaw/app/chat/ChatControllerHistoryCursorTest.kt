@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.gateway.GatewayHelloSummary
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CompletableDeferred
@@ -823,25 +824,56 @@ class ChatControllerHistoryCursorTest {
   @Test
   fun stalePageCannotCrossSessionResetReconnectOrBranchSelection() =
     runTest {
-      for (change in listOf("load", "session", "reset", "reconnect", "branch", "agent", "gateway")) {
+      val hello =
+        GatewayHelloSummary(
+          serverName = null,
+          remoteAddress = null,
+          serverVersion = "1",
+          mainSessionKey = null,
+          updateAvailable = null,
+          authRole = "operator",
+          authScopes = listOf("operator.admin"),
+          authRoleAllowsAdmin = true,
+          bootId = "boot",
+          recoveryScope = "operator",
+          appliedConfigHash = "config",
+        )
+      for (change in listOf("load", "session", "reset", "reconnect", "branch", "agent", "gateway", "resume", "config", "denied", "unconfirmed", "noDefault", "boot", "operator", "scopes", "legacy")) {
         var gateway = ChatCacheScope("gateway-test", 1L)
         var agent = "main"
         val delayed = CompletableDeferred<String>()
+        val resume = CompletableDeferred<String>()
+        var resumedReads = 0
+        var sentThinking: String? = null
         var tails = 0
         val controller =
           backgroundScope.createChatController(cacheScope = { gateway }, currentDefaultAgentId = { agent }) { method, params ->
-            if (method != "chat.history") {
+            if (method == "chat.send") {
+              val payload = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+              sentThinking = payload.getValue("thinking").jsonPrimitive.content
+              """{"runId":${payload["idempotencyKey"]},"status":"ok"}"""
+            } else if (method != "chat.history") {
               emptyChatGatewayResponse(method)
             } else {
               val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
               if (request["cursor"] == JsonPrimitive("o1")) {
                 delayed.await()
+              } else if (request["cursor"] == JsonPrimitive("d1")) {
+                resumedReads++
+                when (change) {
+                  "denied" -> throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "access denied"))
+                  "unconfirmed" -> """{"kind":"delta","messages":[],"deltaCursor":"d2"}"""
+                  "noDefault" -> delta("")
+                  else -> resume.await()
+                }
               } else {
                 tails++
-                page(row(if (tails == 1) "old" else "current"), """, "olderCursor":"o1", "deltaCursor":"d1"""")
+                val level = if (tails == 1) "high" else "medium"
+                page(row(if (tails == 1) "old" else "current"), """, "thinkingLevel":"$level", "sessionInfo":{"sessionId":"physical"}, "olderCursor":"o1", "deltaCursor":"d1"""")
               }
             }
           }
+        controller.onOperatorHello(hello)
         val selected = if (change == "agent") "global" else key
         controller.load(selected)
         runCurrent()
@@ -877,16 +909,54 @@ class ChatControllerHistoryCursorTest {
           }
 
           else -> {
+            if (change == "resume") assertEquals("high", controller.thinkingLevel.value)
             controller.onDisconnected("test")
-            gateway = gateway.copy(connectionGeneration = 2)
+            controller.onDisconnected("Reconnecting…")
+            if (change == "reconnect") gateway = gateway.copy(connectionGeneration = 2)
+            controller.onOperatorHello(
+              when (change) {
+                "config" -> hello.copy(appliedConfigHash = "changed")
+                "boot" -> hello.copy(bootId = "restarted")
+                "operator" -> hello.copy(recoveryScope = "other")
+                "scopes" -> hello.copy(authScopes = listOf("operator.read"))
+                "legacy" -> hello.copy(recoveryScope = null)
+                else -> hello
+              },
+            )
+            if (change == "resume") {
+              controller.handleGatewayEvent("tick", null)
+              runCurrent()
+            }
             controller.onGatewayConnected()
+            runCurrent()
+            if (change == "denied") {
+              assertEquals(ChatHistoryAccess.Refused, controller.historyAccess.value)
+              controller.onGatewayConnected()
+              runCurrent()
+            }
+            if (change == "resume") {
+              controller.handleGatewayEvent("tick", null)
+              controller.handleGatewayEvent("health", null)
+              runCurrent()
+            }
+            resume.complete(
+              """{"kind":"delta","messages":[${event(row("current"))}],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical","thinkingDefault":"medium"}}""",
+            )
           }
         }
         runCurrent()
         delayed.complete(page(row("stale")))
         runCurrent()
-        assertEquals(change, listOf("current"), controller.messages.value.map { it.entryId })
+        if (change in listOf("resume", "denied", "unconfirmed", "noDefault")) assertEquals(change, 1, resumedReads)
+        val expected = if (change == "resume") listOf("old", "current") else listOf("current")
+        assertEquals(change, expected, controller.messages.value.map { it.entryId })
         assertFalse(change, controller.historyPaging.value.loading)
+        if (change == "resume" || change == "noDefault") {
+          assertEquals("medium", controller.thinkingLevel.value)
+          assertTrue(controller.sendMessageAwaitAcceptance("next", controller.thinkingLevel.value, emptyList()))
+          runCurrent()
+          assertEquals("medium", sentThinking)
+        }
       }
     }
 

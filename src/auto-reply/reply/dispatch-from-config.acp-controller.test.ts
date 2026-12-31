@@ -59,8 +59,11 @@ function createGatedRuntime() {
   const started: string[] = [];
   const turns = new Map<string, ReturnType<typeof createDispatchGate<void>>>();
   const gate = (text: string) => {
-    const turn = turns.get(text) ?? createDispatchGate();
-    turns.set(text, turn);
+    let turn = turns.get(text);
+    if (!turn) {
+      turn = createDispatchGate();
+      turns.set(text, turn);
+    }
     return turn;
   };
   const runtime = createAcpRuntime([]);
@@ -120,6 +123,22 @@ async function dispatchTo(
     dispatcher,
     replyOptions: source.options,
   });
+}
+
+function dispatchWatchdogTurn(body: string, runtime: ReturnType<typeof createAcpRuntime>) {
+  mockAcpSession(acpKey);
+  acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+  const dispatcher = createDispatcher();
+  let source: SessionControllerInput | undefined;
+  const turn = dispatchTo(
+    acpKey,
+    body,
+    (input) => {
+      source = input;
+    },
+    dispatcher,
+  );
+  return { turn, dispatcher, getOperation: () => source?.claim?.operation };
 }
 
 type ToolStep = Omit<Extract<AcpRuntimeEvent, { type: "tool_call" }>, "type" | "text"> & {
@@ -401,15 +420,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         await observed.wait();
         yield { type: "done" };
       });
-      mockAcpSession(acpKey);
-      acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
-      let source: SessionControllerInput | undefined;
-      const turn = dispatchTo(acpKey, activity, (input) => {
-        source = input;
-      });
+      const { turn, getOperation } = dispatchWatchdogTurn(activity, runtime);
       try {
         await awaitGateBeforeSettlement(observed.started, turn, "ACP output was not consumed");
-        const watchdog = source?.claim?.operation?.watchdog;
+        const watchdog = getOperation()?.watchdog;
         expect(watchdog?.snapshot().semanticProgressAtMs).toBe(
           start + (activity === "noise" ? 60_000 : 300_000),
         );
@@ -459,21 +473,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       yield { type: "text_delta", text: "Build succeeded." };
       yield { type: "done" };
     });
-    mockAcpSession(acpKey);
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
-    const dispatcher = createDispatcher();
-    let source: SessionControllerInput | undefined;
-    const turn = dispatchTo(
-      acpKey,
-      "run long build",
-      (input) => {
-        source = input;
-      },
-      dispatcher,
-    );
+    const { turn, dispatcher, getOperation } = dispatchWatchdogTurn("run long build", runtime);
     try {
       await awaitGateBeforeSettlement(toolStarted.started, turn, "ACP tool start was not consumed");
-      const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      const operation = expectDefined(getOperation(), "ACP reply operation");
       const watchdog = operation.watchdog;
       expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 30_000);
       expect(watchdog.snapshot().tools).toEqual([
@@ -532,55 +535,39 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         kind: "fetch",
         text: "Starting hung tool",
       };
-      vi.setSystemTime(start + 300_000);
-      yield {
-        type: "tool_call",
-        tag: "tool_call_update",
-        toolCallId: "hung-tool",
-        status: "in_progress",
-        kind: "fetch",
-        text: "Still running",
-      };
-      vi.setSystemTime(start + 600_000);
-      yield {
-        type: "tool_call",
-        tag: "tool_call_update",
-        toolCallId: "hung-tool",
-        status: "in_progress",
-        kind: "fetch",
-        text: "Still running",
-      };
+      for (const elapsedMs of [300_000, 600_000]) {
+        vi.setSystemTime(start + elapsedMs);
+        yield {
+          type: "tool_call",
+          tag: "tool_call_update",
+          toolCallId: "hung-tool",
+          status: "in_progress",
+          kind: "fetch",
+          text: "Still running",
+        };
+      }
       await updatesConsumed.wait();
       await new Promise<void>((resolve) => {
-        if (input.signal?.aborted) {
+        const onAbort = () => {
           runtimeSignalAborted = true;
           resolve();
-          return;
+        };
+        if (input.signal?.aborted) {
+          onAbort();
+        } else {
+          input.signal?.addEventListener("abort", onAbort, { once: true });
         }
-        input.signal?.addEventListener(
-          "abort",
-          () => {
-            runtimeSignalAborted = true;
-            resolve();
-          },
-          { once: true },
-        );
       });
       yield { type: "done", status: "cancelled", stopReason: "cancel" };
     });
-    mockAcpSession(acpKey);
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
-    let source: SessionControllerInput | undefined;
-    const turn = dispatchTo(acpKey, "run hung tool", (input) => {
-      source = input;
-    });
+    const { turn, getOperation } = dispatchWatchdogTurn("run hung tool", runtime);
     try {
       await awaitGateBeforeSettlement(
         updatesConsumed.started,
         turn,
         "ACP tool updates were not consumed",
       );
-      const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      const operation = expectDefined(getOperation(), "ACP reply operation");
       const watchdog = operation.watchdog;
       const expectedDeadline = start + 300_000 + SESSION_WATCHDOG_QUIET_TOOL_MS;
       expect(watchdog.snapshot().semanticProgressAtMs).toBe(start);
@@ -683,16 +670,11 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       }
       yield { type: "done", status: "cancelled", stopReason: "cancel" };
     });
-    mockAcpSession(acpKey);
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
-    let source: SessionControllerInput | undefined;
-    const turn = dispatchTo(acpKey, "run tools", (input) => {
-      source = input;
-    });
+    const { turn, getOperation } = dispatchWatchdogTurn("run tools", runtime);
     let operation: NonNullable<SessionControllerInput["claim"]>["operation"] | undefined;
     try {
       await awaitGateBeforeSettlement(consumed.started, turn, "ACP tools were not consumed");
-      operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      operation = expectDefined(getOperation(), "ACP reply operation");
       vi.setSystemTime(start + observedAtMs);
       expect(await operation.watchdog.tick()).toMatchObject({ action: "observe" });
       const { stoppedAtMs } = expected;
@@ -757,9 +739,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         if (first === "agent") {
           await vi.waitFor(() => expect(input?.phase).toBe("waiting"), { timeout: 10_000 });
         } else {
-          await new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          });
+          await nextEventLoopTurn();
         }
         expect(replyDispatchEntries).toEqual(first === "agent" ? [] : [acpKey]);
         gated.release(first);

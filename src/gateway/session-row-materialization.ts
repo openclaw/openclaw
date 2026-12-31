@@ -83,6 +83,8 @@ function sessionRowMaterializationMatches(
     equal(source.thinkingProjection.acpMeta, thinking.acpMeta) &&
     equal(source.thinkingProjection.agentRuntime, thinking.agentRuntime) &&
     row.thinkingLevel === thinking.thinkingLevel &&
+    (row.effectiveThinkingLevel ?? row.thinkingLevel ?? row.thinkingDefault) ===
+      thinking.effectiveThinkingLevel &&
     equal(row.thinkingLevels, thinking.thinkingLevels) &&
     equal(row.thinkingOptions, thinking.thinkingOptions) &&
     row.thinkingDefault === thinking.thinkingDefault &&

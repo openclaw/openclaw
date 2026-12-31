@@ -23,20 +23,26 @@ import {
 import { deleteExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import * as approvalsStore from "../infra/exec-approvals-store.test-support.js";
 import * as execApprovals from "../infra/exec-approvals.js";
-import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type {
+  ExecAllowlistEntry,
+  ExecAsk,
+  ExecSecurity,
+  SystemRunApprovalPlan,
+} from "../infra/exec-approvals.js";
 import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as commandResolution from "../infra/exec-command-resolution.js";
 import { requestExecHostViaSocket, type ExecHostResponse } from "../infra/exec-host.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as windowsInstallRoots from "../infra/windows-install-roots.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { withRestoredMocks } from "../test-utils/vitest-spies.js";
+import { withMockedPlatform, withRestoredMocks } from "../test-utils/vitest-spies.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke } from "./invoke-system-run.js";
 import {
@@ -1520,6 +1526,174 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect(restored.runCommand).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "renews ambiguous PowerShell script approvals only for the reviewed invocation",
+    async () => {
+      const cwd = fixtureDir("pwsh-renew-");
+      const receiver = executable(cwd, "pwsh");
+      using installed = vi.spyOn(commandResolution, "isInstalledPowerShell");
+      installed.mockResolvedValue(true);
+      const script = path.join(cwd, "report.ps1");
+      fs.writeFileSync(script, "original");
+      const empty = [receiver, "-NoProfile", "-File", script];
+      const saved = [...empty, "report"];
+      const rule = (argv: string[], pattern = script) => ({
+        pattern,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+      });
+      const ambiguous = { ...rule([script]), source: "allow-always" as const };
+      const reset = (...allowlist: ExecAllowlistEntry[]) =>
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+      const run = (command: string[], approvalDecision?: "allow-always" | "allow-once") =>
+        runLocal({ command, cwd, security: "allowlist", ask: "off", approvalDecision });
+      const deny = async (command: string[]) => {
+        const denied = await run(command);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "Check the job definition");
+      };
+      for (const [command, other] of [
+        [empty, saved],
+        [saved, empty],
+      ] as const) {
+        reset(ambiguous);
+        await deny(command);
+        expectOk((await run(command, "allow-once")).sendInvokeResult);
+        await deny(command);
+        expectOk((await run(command, "allow-always")).sendInvokeResult);
+        expect(loadExecApprovals().agents?.main?.allowlist).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining(ambiguous),
+            expect.objectContaining({ ...rule(command, receiver), source: "allow-always" }),
+          ]),
+        );
+        expectOk((await run(command)).sendInvokeResult);
+        await deny(other);
+      }
+      reset(ambiguous, rule([script]), { ...rule([script, "report"]), source: "allow-always" });
+      expectOk((await run(empty)).sendInvokeResult);
+      expectOk((await run(saved)).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps an authorized PowerShell prefix and rechecks the file at direct dispatch",
+    async () => {
+      const cwd = fixtureDir("pwsh-direct-");
+      const prefix = executable(cwd, "nice");
+      const receiver = executable(cwd, "pwsh");
+      const script = path.join(cwd, "report.ps1");
+      fs.writeFileSync(script, "original");
+      const child = [receiver, "-NoProfile", "-File", script, ""];
+      const command = [prefix, "-n", "7", ...child];
+      const request = { security: "allowlist", ask: "off", cwd, command } as const;
+      const prefixRule = {
+        pattern: prefix,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
+      const receiverRule = {
+        pattern: receiver,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(child, cwd),
+      };
+      for (const allowlist of [[prefixRule, { pattern: script }], [receiverRule]]) {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const denied = await runLocal(request);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "allowlist miss");
+      }
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [prefixRule, receiverRule] } }),
+      );
+      const unchanged = await runLocal(request);
+      expectOk(unchanged.sendInvokeResult);
+      expect(runArgv(unchanged.runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(script, "changed");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "script operand changed before execution");
+    },
+  );
+
+  it("rechecks the Windows PowerShell console file and script before launch", async () => {
+    await withMockedPlatform("win32", async () => {
+      const cwd = fixtureDir("powershell-console-");
+      const receiver = executable(cwd, "powershell");
+      const launcher = executable(cwd, "env");
+      const script = path.join(cwd, "report.ps1");
+      const consoleFile = path.join(cwd, "weekly report.psc1");
+      fs.writeFileSync(script, "report");
+      fs.writeFileSync(consoleFile, "weekly");
+      using installed = vi.spyOn(windowsInstallRoots, "getWindowsPowerShellExePath");
+      installed.mockReturnValue(receiver);
+      const command = [
+        launcher,
+        "--",
+        receiver,
+        "-PSConsoleFile",
+        consoleFile,
+        "-NoProfile",
+        "-File",
+        script,
+        "",
+      ];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.mutableFileOperand).toMatchObject({ argvIndex: 7, path: script });
+      for (const option of ["-PSConsoleFile", "-SettingsFile", "-ConfigurationFile"]) {
+        const duplicate = [receiver, option, consoleFile, ...command.slice(3)];
+        expect((await prepareCwd(duplicate, cwd)).ok, option).toBe(false);
+      }
+      const request = { cwd, security: "allowlist", ask: "on-miss" } as const;
+      const approved = { ...request, preparedPlan: prepared.plan, approved: true };
+      expect(runArgv((await runLocal(approved)).runCommand)).toEqual(command);
+      const stale = await runLocal({
+        ...approved,
+        preparedPlan: { ...prepared.plan, mutableFileOperand: undefined },
+      });
+      expect(stale.runCommand).not.toHaveBeenCalled();
+      expectError(stale.sendInvokeResult, "missing script operand binding");
+      for (const file of [script, consoleFile, receiver, launcher]) {
+        const saved = fs.readFileSync(file);
+        fs.writeFileSync(file, "updated");
+        const changed = await runLocal(approved);
+        expect(changed.runCommand, file).not.toHaveBeenCalled();
+        expectError(changed.sendInvokeResult, "script operand changed");
+        fs.writeFileSync(file, saved);
+      }
+      const pattern = createExactCommandPattern(prepared.plan.commandText);
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({
+          agents: {
+            main: { allowlist: [{ pattern, source: "allow-always" }] },
+          },
+        }),
+      );
+      expect(runArgv((await runLocal({ ...request, command })).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        command,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(consoleFile, "updated");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "script operand changed");
+      installed.mockReturnValue(path.join(cwd, "other", "powershell.exe"));
+      expect((await prepareCwd(command, cwd)).ok).toBe(false);
+    });
+  });
 
   it("revalidates approved script operands after authorization commit", async () => {
     const tmp = fixtureDir("openclaw-approval-script-post-commit-drift-");

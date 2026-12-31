@@ -90,6 +90,7 @@ type PresentationOptions = Readonly<
     personalPins?: PersonalPinOrder;
     rowMode?: SessionsListParams["rowMode"];
     omitSentinelChildren?: boolean;
+    deferRuntimeSample?: boolean;
     childArchiveFilter?: SessionsListParams["archived"];
   }
 >;
@@ -116,6 +117,7 @@ export function shareSidebarSessionRows(
   rows: GatewaySessionRow[],
   ifRowsRevision?: string,
   rowHistory?: SessionRowGeneration[],
+  sampleRows?: (rows: GatewaySessionRow[]) => GatewaySessionRow[],
 ): Pick<
   SessionsListResult,
   "sessions" | "sharedFacts" | "rowsRevision" | "rowsUnchanged" | "rowsDelta"
@@ -141,7 +143,7 @@ export function shareSidebarSessionRows(
         previous.get(sessionRowId(row)) ?? previousGeneration.ids.length + changed.push(row) - 1,
     );
     if (changed.length < rows.length) {
-      const delta = shareSessionRowFacts(changed);
+      const delta = shareSessionRowFacts(sampleRows ? sampleRows(changed) : changed);
       registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
@@ -150,11 +152,12 @@ export function shareSidebarSessionRows(
       };
     }
   }
-  let shared = sharedLists.get(rows);
+  const sampled = sampleRows ? sampleRows(rows) : rows;
+  let shared = sharedLists.get(sampled);
   if (!shared) {
-    shared = { ...shareSessionRowFacts(rows), rowsRevision };
+    shared = { ...shareSessionRowFacts(sampled), rowsRevision };
     registerSerializedSessionRowArray(shared.sessions);
-    sharedLists.set(rows, shared);
+    sharedLists.set(sampled, shared);
   }
   if (ifRowsRevision !== undefined) {
     const result = { ...shared };
@@ -525,6 +528,19 @@ export function prepareProjectedSessionPresentation(
     }
     return key;
   };
+  let deferredRuntime = false;
+  const sampleRuntimes = (rows: GatewaySessionRow[]) =>
+    rows.map((row) => {
+      if (
+        row.subagentRunState !== "active" ||
+        row.runtimeMs === undefined ||
+        row.snapshotAt === now
+      ) {
+        return row;
+      }
+      const runtimeMs = subagentRuns.getSessionDisplayFacts(row.key, now)?.runtimeMs;
+      return runtimeMs === row.runtimeMs ? row : { ...row, runtimeMs, snapshotAt: now };
+    });
   let facts: unknown[] = [];
   let recipientFacts: unknown[] = [];
   const present = (
@@ -649,7 +665,9 @@ export function prepareProjectedSessionPresentation(
       facts[11] = temporal.fields.hasActiveSubagentRun;
       facts[12] = temporal.fields.startedAt;
       facts[13] = temporal.fields.endedAt;
-      facts[14] = temporal.fields.runtimeMs;
+      facts[14] = temporal.subagent?.active
+        ? temporal.subagent.identity
+        : temporal.fields.runtimeMs;
       facts[15] = run?.active;
       facts[16] = run?.status;
       facts[17] = preparedFacts;
@@ -814,7 +832,14 @@ export function prepareProjectedSessionPresentation(
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
-      return projectModels(current.row, current);
+      const row = projectModels(current.row, current);
+      if (row.runtimeMs !== undefined && row.runtimeMs !== temporal.fields.runtimeMs) {
+        if (!options.deferRuntimeSample) {
+          return Object.freeze({ ...row, runtimeMs: temporal.fields.runtimeMs, snapshotAt: now });
+        }
+        deferredRuntime = true;
+      }
+      return row;
     }
     const previous =
       signature === undefined
@@ -1028,7 +1053,10 @@ export function prepareProjectedSessionPresentation(
           : undefined;
       const current = unchanged ?? rows;
       const bootstrap = opts.rowMode === "sidebar" && opts.ifRowsRevision === undefined;
-      const full = bootstrap ? shareSidebarSessionRows(current) : undefined;
+      const sample = deferredRuntime ? sampleRuntimes : undefined;
+      const full = bootstrap
+        ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory, sample)
+        : undefined;
       const encodePlain = !conditional && serializedJsonArrayBytes(current) === 0;
       if (encodePlain) {
         registerSerializedSessionRowArray(current);
@@ -1047,7 +1075,7 @@ export function prepareProjectedSessionPresentation(
       const wireRows: ReturnType<typeof shareSidebarSessionRows> =
         full ??
         (conditional
-          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory)
+          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory, sample)
           : { sessions: current });
       if (
         conditional &&

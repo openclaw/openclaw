@@ -7,6 +7,10 @@ export function normalizeToLF(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
+export function normalizeNewFileLineEndings(filePath: string, content: string): string {
+  return /\.(?:cmd|bat)$/i.test(filePath) ? normalizeToLF(content).replace(/\n/g, "\r\n") : content;
+}
+
 export function countNewlines(text: string): number {
   let count = 0;
   for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {

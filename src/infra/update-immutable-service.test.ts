@@ -14,6 +14,7 @@ import type { ImmutableInstallDescriptor } from "./update-immutable-install-sche
 import {
   assertImmutableServiceProcessCurrent,
   assertImmutableServiceStoppedCurrent,
+  type ImmutableServiceObservation,
   inspectImmutableActivationService,
   controlImmutableService,
   readImmutableService,
@@ -50,6 +51,10 @@ beforeEach(async () => {
     configPath: "/etc/example/openclaw.json",
     profile: null,
   };
+});
+afterEach(() => vi.restoreAllMocks());
+
+function mockDirectEntryService() {
   const command = {
     programArguments: [node, path.join(root, "current", "dist", "index.js"), "gateway"],
     sourcePath: "/etc/systemd/system/example.service",
@@ -70,12 +75,12 @@ beforeEach(async () => {
       "Id=example.service\nLoadState=loaded\nActiveState=active\nDynamicUser=no\nRootDirectory=\nRootImage=\n",
     stderr: "",
   });
-});
-afterEach(() => vi.restoreAllMocks());
+}
 
 it.each(["stateDir", "configPath", "profile"] as const)(
   "refuses adoption when the supplied %s does not match the effective service",
   async (key) => {
+    mockDirectEntryService();
     service[key] = key === "profile" ? "other" : "/unrelated";
     await expect(readImmutableService(service, root, generation, node)).rejects.toThrow(
       "effective environment",
@@ -84,6 +89,7 @@ it.each(["stateDir", "configPath", "profile"] as const)(
 );
 
 it("refuses a current symlink redirected to another generation", async () => {
+  mockDirectEntryService();
   const other = path.join(root, "releases", "b".repeat(40));
   await fs.mkdir(path.join(other, "dist"), { recursive: true });
   await fs.writeFile(path.join(other, "dist", "index.js"), "");
@@ -127,6 +133,21 @@ describe("immutable activation service", () => {
       assertCurrent,
     });
 
+  const inspectStarting = () =>
+    inspectImmutableActivationService({
+      descriptor,
+      generationPath: generation,
+      allowStarting: true,
+      assertCurrent,
+    });
+  const control = (action: "start" | "stop", expected: ImmutableServiceObservation) =>
+    controlImmutableService(action, {
+      descriptor,
+      expected,
+      assertCurrent,
+      stdout: new PassThrough(),
+    });
+
   beforeEach(async () => {
     mockProcessPlatform("linux");
     vi.spyOn(process, "geteuid").mockReturnValue(0);
@@ -155,12 +176,12 @@ describe("immutable activation service", () => {
         OPENCLAW_CONFIG_PATH: service.configPath,
       },
     };
-    vi.mocked(systemd.readSystemdServiceCommandLocation).mockImplementation(async () => ({
+    vi.spyOn(systemd, "readSystemdServiceCommandLocation").mockImplementation(async () => ({
       kind: "command",
       command,
     }));
-    vi.mocked(systemd.readSystemdServiceExecStartAsRoot).mockImplementation(async () => command);
-    vi.mocked(systemctl.execSystemctl).mockImplementation(async () => ({
+    vi.spyOn(systemd, "readSystemdServiceExecStartAsRoot").mockImplementation(async () => command);
+    vi.spyOn(systemctl, "execSystemctl").mockImplementation(async () => ({
       code: 0,
       termination: "exit",
       stderr: "",
@@ -302,14 +323,7 @@ describe("immutable activation service", () => {
       populated = false;
       throw failure;
     });
-    await expect(
-      controlImmutableService("stop", {
-        descriptor,
-        expected,
-        assertCurrent,
-        stdout: new PassThrough(),
-      }),
-    ).rejects.toBe(failure);
+    await expect(control("stop", expected)).rejects.toBe(failure);
   });
 
   it("permits physical direct-entry adoption but refuses activation before effects", async () => {
@@ -327,12 +341,7 @@ describe("immutable activation service", () => {
     alive = false;
     activating = true;
     populated = false;
-    const observed = await inspectImmutableActivationService({
-      descriptor,
-      generationPath: generation,
-      allowStarting: true,
-      assertCurrent,
-    });
+    const observed = await inspectStarting();
     expect(observed).toMatchObject({
       phase: "starting",
       pid: null,
@@ -340,14 +349,7 @@ describe("immutable activation service", () => {
     });
     await expect(inspect(true)).rejects.toThrow("running systemd service");
     for (const action of ["start", "stop"] as const) {
-      await expect(
-        controlImmutableService(action, {
-          descriptor,
-          expected: observed,
-          assertCurrent,
-          stdout: new PassThrough(),
-        }),
-      ).rejects.toThrow("start requires a stopped service");
+      await expect(control(action, observed)).rejects.toThrow("start requires a stopped service");
     }
     expect(lifecycle.startSystemdService).not.toHaveBeenCalled();
     expect(lifecycle.stopSystemdService).not.toHaveBeenCalled();
@@ -357,23 +359,11 @@ describe("immutable activation service", () => {
     activating = true;
     processGeneration = root;
     launcherPending = true;
-    const observed = await inspectImmutableActivationService({
-      descriptor,
-      generationPath: generation,
-      allowStarting: true,
-      assertCurrent,
-    });
+    const observed = await inspectStarting();
     expect(observed).toMatchObject({ phase: "starting", pid, state: { running: false } });
     expect(() => assertImmutableServiceProcessCurrent(observed)).toThrow("not running");
     launcherPending = false;
-    await expect(
-      inspectImmutableActivationService({
-        descriptor,
-        generationPath: generation,
-        allowStarting: true,
-        assertCurrent,
-      }),
-    ).rejects.toThrow("physical generation");
+    await expect(inspectStarting()).rejects.toThrow("physical generation");
     processGeneration = generation;
     activating = false;
     await expect(inspect()).resolves.toMatchObject({ phase: "running", pid });
@@ -410,12 +400,7 @@ describe("immutable activation service", () => {
       service.account,
       { managerUid: 0, assertCurrent },
     );
-    await controlImmutableService("start", {
-      descriptor,
-      expected: observed,
-      assertCurrent,
-      stdout: new PassThrough(),
-    });
+    await control("start", observed);
     expect(alive).toBe(true);
   });
 
@@ -438,14 +423,9 @@ describe("immutable activation service", () => {
       if (changed === "pid") {
         currentPid++;
       }
-      await expect(
-        controlImmutableService("stop", {
-          descriptor,
-          expected: observed,
-          assertCurrent,
-          stdout: new PassThrough(),
-        }),
-      ).rejects.toThrow("changed before the native operation");
+      await expect(control("stop", observed)).rejects.toThrow(
+        "changed before the native operation",
+      );
       expect(alive).toBe(true);
     },
   );
@@ -455,14 +435,7 @@ describe("immutable activation service", () => {
     stopEffect = () => {
       ticks++;
     };
-    await expect(
-      controlImmutableService("stop", {
-        descriptor,
-        expected: observed,
-        assertCurrent,
-        stdout: new PassThrough(),
-      }),
-    ).rejects.toThrow("changed after inspection");
+    await expect(control("stop", observed)).rejects.toThrow("changed after inspection");
     expect(alive).toBe(true);
   });
 
@@ -470,14 +443,7 @@ describe("immutable activation service", () => {
     const observed = await inspect();
     descriptor.version = 1;
     delete descriptor.activationEnabled;
-    await expect(
-      controlImmutableService("stop", {
-        descriptor,
-        expected: observed,
-        assertCurrent,
-        stdout: new PassThrough(),
-      }),
-    ).rejects.toThrow("explicitly enabled adoption");
+    await expect(control("stop", observed)).rejects.toThrow("explicitly enabled adoption");
     expect(lifecycle.stopSystemdService).not.toHaveBeenCalled();
     expect(alive).toBe(true);
   });
@@ -485,12 +451,7 @@ describe("immutable activation service", () => {
   it("rechecks cgroup descendants synchronously immediately before pointer publication", async () => {
     const observed = await inspect();
     const initialReads = cgroupReads;
-    await controlImmutableService("stop", {
-      descriptor,
-      expected: observed,
-      assertCurrent,
-      stdout: new PassThrough(),
-    });
+    await control("stop", observed);
     expect(alive).toBe(false);
     expect(cgroupReads).toBeGreaterThan(initialReads);
     await expect(inspect(true)).resolves.toMatchObject({ pid: null, state: { running: false } });
