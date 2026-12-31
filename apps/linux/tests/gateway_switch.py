@@ -894,6 +894,21 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         package_binary.unlink()
         package_binary.symlink_to("/usr/bin/echo")
+        # Tauri did not record Exec. Only the original, absent package
+        # path identifies a native backup before its first upgrade.
+        packaged = Path("/usr/bin") / binary.name
+        if not os.path.lexists(packaged):
+            generated.write_text(legacy_entry.replace(str(previous), str(packaged)))
+            ordered = f"[Default Applications]\n{mime}={remaining.name};{generated.name};\n".encode()
+            preferences.write_bytes(ordered)
+            cache.unlink(missing_ok=True)
+            app = restart_for_registration()
+            expect_handler(remaining.name)
+            if cache.exists() or preferences.read_bytes() != ordered:
+                raise RuntimeError("The first native upgrade took over a saved route")
+            inactive = remaining.rename(remaining.with_suffix(".offline"))
+            expect_current_handler(declaration=mime)
+            inactive.rename(remaining)
         for primary, prefix, cached in ((remaining, "router ", True), (launcher, "", True), (launcher, "", False)):
             launcher.write_bytes(link_package)
             generated.write_text(old_entry)
@@ -1712,13 +1727,26 @@ class GatewaySwitchFixture(GatewayFixture):
                 # Without the saved default, GIO needs the image's slot.
                 # XDG must still follow the lower index in its own menu.
                 preferences.write_bytes(package_removal)
-                cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+                extra = ""
+                if prefix:
+                    # Only generic XDG appends the URL to a bare command.
+                    # Both generic choices work, but GIO needs the image.
+                    direct = system_router.read_text()
+                    system_router.write_text(direct.replace("router %u", "router"))
+                    bare.write_text(direct.replace("router %u", "local"))
+                    extra = f"{bare.name};"
+                cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};{extra}\n")
                 app = restart_for_registration(inner)
                 expect_current_handler(outer)
                 if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                     raise RuntimeError("The lower index stranded the only GIO command")
                 if system_router.name in cache.read_text() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("The menu router moved or stopped receiving links")
+                if prefix:
+                    if bare.name not in cache.read_text():
+                        raise RuntimeError("The split route discarded the local fallback")
+                    bare.unlink()
+                    system_router.write_text(direct)
                 preferences.write_bytes(single_default + package_removal)
                 index.unlink()
             if saved_prefix is None:

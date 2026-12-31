@@ -2226,7 +2226,7 @@ fn register_handler(
     let route = |skip: usize, exclude_generated: bool| {
         // Prefer a URI field (GIO and both generic openers), then an
         // implicit argument (both openers), then a file field (1.1.3).
-        // Retain the first ID on ties. Never copy a lower menu ID here.
+        // Never copy a lower menu ID here.
         let mut leader = None;
         let mut best = UriDelivery::ProgramOnly;
         for i in skip..=prior_order.len() {
@@ -2237,7 +2237,13 @@ fn register_handler(
                 continue;
             }
             if let Ok(support) = generic_route(id) {
-                if support > best {
+                // A local file or bare command would take over GIO but
+                // drop the URI. An equivalent lower route serves generic
+                // XDG without displacing the working GIO launcher.
+                let split = i == prior_order.len()
+                    && leader.is_some_and(|index| index > skip)
+                    && best == support;
+                if support > best || split {
                     leader = Some(i);
                     best = support;
                     if best == UriDelivery::Explicit {
@@ -2248,6 +2254,34 @@ fn register_handler(
         }
         leader
     };
+    // A shared selection reaches the quoted launcher through the saved
+    // list. Other sessions still need its slot when GIO is the only route.
+    let shared_selection = matches!(
+        action,
+        Registration::Selected {
+            desktop_only: false,
+            ..
+        }
+    );
+    let arrange = |skip, i: usize, expose| {
+        let leader = prior_order.get(i).map(String::as_str);
+        CacheAdjustment::Route {
+            order: &prior_order,
+            skip: if leader.is_none() && shared_selection {
+                stale_prefix(true).len()
+            } else {
+                skip
+            },
+            leader,
+            key: if leader.is_none() {
+                CacheKey::GioOnly
+            } else if expose {
+                CacheKey::Generic
+            } else {
+                CacheKey::Preserve
+            },
+        }
+    };
     let withdraw = |include_generated| {
         let missing = stale_prefix(include_generated);
         let skip = missing.len();
@@ -2256,24 +2290,12 @@ fn register_handler(
             if let Some(i) = route(skip, omit) {
                 // A hidden row may otherwise fall through to the very
                 // package being removed. Keep any independent choice.
-                let key = if i == prior_order.len() {
-                    CacheKey::GioOnly
-                } else if default
+                let expose = default
                     .as_ref()
                     .ok()
                     .or_else(|| lower.as_ref())
-                    .is_none_or(|id| id.is_empty() || excluded(id, omit))
-                {
-                    CacheKey::Generic
-                } else {
-                    CacheKey::Preserve
-                };
-                return CacheAdjustment::Route {
-                    order: &prior_order,
-                    skip,
-                    leader: prior_order.get(i).map(String::as_str),
-                    key,
-                };
+                    .is_none_or(|id| id.is_empty() || excluded(id, omit));
+                return arrange(skip, i, expose);
             }
         }
         CacheAdjustment::Repair {
@@ -2296,32 +2318,8 @@ fn register_handler(
         if !prior_order[..skip].contains(&generated) {
             return Ok(false);
         }
-        // Keep a backup for other GIO sessions unless a shared selection
-        // already reaches it without this cache row.
-        let shared = matches!(
-            action,
-            Registration::Selected {
-                desktop_only: false,
-                ..
-            }
-        );
-        let leader = prior_order.get(i).map(String::as_str);
-        let keep = leader.is_some() || advertises && !shared;
-        update(
-            &generated,
-            keep.then_some(1),
-            Some(CacheAdjustment::Route {
-                order: &prior_order,
-                skip,
-                leader,
-                key: if leader.is_none() {
-                    CacheKey::GioOnly
-                } else {
-                    CacheKey::Preserve
-                },
-            }),
-        )
-        .map(|()| true)
+        let keep = i < prior_order.len() || advertises && !shared_selection;
+        update(&generated, keep.then_some(1), Some(arrange(skip, i, false))).map(|()| true)
     };
     let update_package = || {
         if matches!(action, Registration::IndexPackage) {
@@ -2587,11 +2585,10 @@ fn register_handler(
             let track = !inactive || defer || (preserve_discovery && withdrawn && types.is_empty());
             // Neither resolver has to select a backup during its upgrade.
             // Record a verified in-place launch without rewriting its Exec.
+            let backup = matches!(action, Registration::RepairCommand);
             let repair = track
                 && stock
-                && (!preserve_discovery
-                    || appimage.is_some()
-                    || (registered.is_some() && matches!(action, Registration::RepairCommand)))
+                && (!preserve_discovery || appimage.is_some() || backup)
                 && !custom_launch(&entry)?
                 && command.as_deref().is_some_and(|command| {
                     let Some(previous) =
@@ -2614,6 +2611,11 @@ fn register_handler(
                     record_only = previous == target && (preserve_discovery || inactive);
                     if keep {
                         let eligible = match registered.as_deref() {
+                            // The fixed package path is the only unrecorded
+                            // native backup whose origin we can establish.
+                            None if backup && appimage.is_none() => {
+                                previous == Path::new(PACKAGED_EXECUTABLE)
+                            }
                             None => previous == target,
                             Some(saved) if matches_record(command, &previous, saved) => {
                                 // A live backup still needs the version checks below.
