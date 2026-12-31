@@ -24,7 +24,10 @@ import {
   listExecSessionsForCancellation,
   listRunningSessions,
   listRunningYieldedCommands,
+  listUnreadExitSummaries,
+  settleUnreadExitOwnership,
   type ProcessSession,
+  type TaskCommandOwner,
 } from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
@@ -321,6 +324,7 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
             session.startedByTaskRunId = taskRunId;
           }
           delete session.pendingSubagentTask;
+          settleUnreadExitOwnership(sessionKey, pendingTask, taskRunId);
           for (const member of listExecSessionsForCancellation()) {
             if (member.pendingSubagentTask === pendingTask) {
               member.startedByTaskRunId = taskRunId;
@@ -365,7 +369,7 @@ function taskIsLive(taskRunId: string, sessionKey: string, agentId?: string) {
 }
 
 function belongsToTask(
-  session: ProcessSession,
+  session: TaskCommandOwner,
   taskRunId: string,
   scopes: ReadonlySet<string>,
   startedByTaskRunId = session.startedByTaskRunId,
@@ -422,7 +426,7 @@ function taskCommands(entry: SubagentRunRecord, replyEndedAt?: number) {
       legacyScopes.add(run.childSessionIdentity.sessionId);
     }
   }
-  const matches = (session: ProcessSession) => {
+  const matches = (session: TaskCommandOwner) => {
     const task = session.startedByTaskRunId ?? session.pendingSubagentTask?.taskRunId;
     if (task) {
       return belongsToTask(session, taskRunId, scopes, task);
@@ -534,7 +538,10 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     }
     boundAtCompletion.set(key, "unresolved");
     const scopes = new Set([run.childSessionKey]);
-    for (const session of listExecSessionsForCancellation()) {
+    for (const session of [
+      ...listExecSessionsForCancellation(),
+      ...listUnreadExitSummaries(run.childSessionKey),
+    ]) {
       const pending = session.pendingSubagentTask;
       if (
         pending &&
@@ -577,7 +584,7 @@ export function describeReadyEndedSubagentCommands(
 ) {
   const task = entry && taskCommands(entry, replyEndedAt);
   return task && task.bound !== true
-    ? describeEndedTaskCommands(task.matches, task.endedAt)
+    ? describeEndedTaskCommands(task.matches, task.endedAt, entry.childSessionKey)
     : undefined;
 }
 
