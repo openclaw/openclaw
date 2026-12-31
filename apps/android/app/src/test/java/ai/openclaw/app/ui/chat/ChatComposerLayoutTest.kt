@@ -775,7 +775,15 @@ class ChatComposerLayoutTest {
 
   @Test
   fun overflowingLoadedHistoryStartsAtLatestAndManualReadingOffersJump() {
-    withReaderHistory(assistantCount = 24) {
+    val releaseHistory = CompletableDeferred<Unit>()
+    var refreshing = false
+    withReaderHistory(
+      assistantCount = 24,
+      historyReply = { history ->
+        if (refreshing) releaseHistory.await()
+        history
+      },
+    ) { model ->
       val transcript = readerTranscript()
       val before = transcript.getUnclippedBoundsInRoot()
       val initialRange = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
@@ -801,6 +809,22 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
       val after = transcript.getUnclippedBoundsInRoot()
       assertEquals("Using Jump does not change the transcript viewport", before, after)
+
+      transcript.performTouchInput { swipeDown() }
+      assertReaderControl("Jump to latest")
+      readerControl("Chat actions").performClick()
+      val refresh = composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction())
+      refresh.assertIsDisplayed()
+      try {
+        composeRule.runOnIdle {
+          refreshing = true
+          controller.handleGatewayEvent("seqGap", "{}")
+        }
+        composeRule.waitUntil { model.chatHistoryLoading.value }
+        refresh.assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
     }
   }
 
