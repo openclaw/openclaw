@@ -109,10 +109,7 @@ export function resolveCliRestartRows(
         let candidate = range.text;
         for (let j = i + 1; j < ranges.length && candidate.trim().length <= maxLength; j++) {
           const next = ranges[j]!;
-          if (ranges[j - 1]!.end !== next.start) {
-            break;
-          }
-          candidate += next.text;
+          candidate = segment.text.slice(range.start, next.end);
           if (consume(applyPluginTextReplacements(candidate, replacements))) {
             through = j;
             break;
@@ -123,10 +120,10 @@ export function resolveCliRestartRows(
         i = through;
         continue;
       }
-      if (range.kind === "native") {
+      if (range.kind === "native" || (range.kind === "commentary" && range.externalId)) {
         const reply = range.externalId && replies.get(range.externalId);
         if (reply && !written.has(reply.externalId) && !consume(reply.text)) {
-          rows.push(reply);
+          rows.push(range.kind === "commentary" ? { ...reply, phase: "commentary" } : reply);
           written.add(reply.externalId);
         }
         continue;

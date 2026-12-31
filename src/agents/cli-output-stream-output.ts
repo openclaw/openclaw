@@ -1,3 +1,4 @@
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import type {
   CliJsonlStreamingParserOptions,
@@ -33,8 +34,9 @@ type StreamOutputState = {
 type ParsedOutput = CliOutput & { partialOutputRejected?: true };
 
 function interruptedProtocolStart(text: string): number | undefined {
-  const codeRegions = findCodeRegions(text);
+  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
+    codeRegions ??= findCodeRegions(text);
     if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
       return match.index;
     }
@@ -42,7 +44,33 @@ function interruptedProtocolStart(text: string): number | undefined {
   return undefined;
 }
 
-type ObservedRange = CliReplyRange & { nativeOnly?: true };
+type ObservedRange = CliReplyRange & { detached?: true; noteMessageId?: string };
+
+function acceptedRanges(text: string, ranges: ObservedRange[]): ObservedRange[] {
+  const cut = interruptedProtocolStart(text);
+  if (cut === undefined) {
+    return ranges;
+  }
+  const accepted: ObservedRange[] = [];
+  for (const range of ranges) {
+    if (range.detached || range.end <= cut) {
+      accepted.push(range);
+      continue;
+    }
+    const prefix = text.slice(range.start, cut).trimEnd();
+    if (prefix) {
+      accepted.push({
+        ...range,
+        kind: "pending",
+        externalId: undefined,
+        text: prefix,
+        end: range.start + prefix.length,
+      });
+    }
+    break;
+  }
+  return accepted;
+}
 
 function heldSegments(
   ranges: ObservedRange[],
@@ -61,6 +89,22 @@ function heldSegments(
   for (const separator of result.matchAll(/\n{2,}/gu)) {
     boundaries.push(separator.index + separator[0].length);
   }
+  let formatted: { end: number; labels: Set<string> }[] | undefined;
+  const formattedEnd = (text: string) => {
+    formatted ??= boundaries.map((offset, index) => {
+      const end = boundaries[index + 1] ?? result.length;
+      const paragraph = result.slice(offset, end).trimEnd();
+      const ir = markdownToIR(paragraph);
+      const labels = new Set(
+        [...ir.links, ...ir.styles].map((span) => ir.text.slice(span.start, span.end)),
+      );
+      if (ir.text !== paragraph) {
+        labels.add(ir.text);
+      }
+      return { end, labels };
+    });
+    return formatted.find(({ end, labels }) => end > cursor && labels.has(text))?.end;
+  };
   let cursor = 0;
   const gap = (end: number) => {
     const raw = result.slice(cursor, end);
@@ -83,8 +127,8 @@ function heldSegments(
     let last = i + 1;
     while (
       last < ranges.length &&
-      !ranges[last - 1]!.nativeOnly &&
-      !ranges[last]!.nativeOnly &&
+      !ranges[last - 1]!.detached &&
+      !ranges[last]!.detached &&
       ranges[last - 1]!.end === ranges[last]!.start &&
       ranges[last]!.kind !== "commentary" &&
       first.kind !== "commentary"
@@ -95,7 +139,7 @@ function heldSegments(
     i = last;
     const text = group.map((range) => range.text).join("");
     const aligned =
-      !first.nativeOnly &&
+      !first.detached &&
       first.start >= cursor &&
       result.slice(first.start, first.start + text.length) === text;
     const start = aligned
@@ -109,6 +153,12 @@ function heldSegments(
           );
         });
     if (start === undefined) {
+      const end = first.kind !== "commentary" ? formattedEnd(text) : undefined;
+      if (end !== undefined) {
+        gap(end);
+        cursor = end;
+        continue;
+      }
       emitAnswer();
       for (const range of group) {
         segments.push({
@@ -142,10 +192,9 @@ export function createClaudeReplyRanges() {
       return undefined;
     }
     const raw = stream.slice(cursor);
-    const valid = raw.slice(0, interruptedProtocolStart(raw));
-    const trimmed = valid.replace(/^\n+/u, "");
+    const trimmed = raw.replace(/^\n+/u, "");
     const text = trimmed.trimEnd();
-    const start = cursor - origin + valid.length - trimmed.length;
+    const start = cursor - origin + raw.length - trimmed.length;
     return text.trim()
       ? { kind, start, end: start + text.length, text, timestamp: Date.now(), tainted }
       : undefined;
@@ -158,11 +207,33 @@ export function createClaudeReplyRanges() {
     cursor = stream.length;
   };
   return {
+    commentary(stream: string, buffer: string, messageId?: string, tainted?: boolean) {
+      flush(stream + buffer, "commentary", tainted);
+      ranges = acceptedRanges(stream.slice(origin) + buffer, ranges);
+      for (let i = ranges.length - 1; i >= 0; i--) {
+        const range = ranges[i]!;
+        if (range.detached || range.end <= stream.length - origin) {
+          break;
+        }
+        range.detached = true;
+        range.kind = "commentary";
+        range.noteMessageId = messageId;
+        range.start = 0;
+        range.end = range.text.length;
+      }
+      cursor = stream.length;
+    },
     boundary(stream: string, kind: "commentary" | "pending", tainted?: boolean) {
       flush(stream, kind, tainted);
       rejectedSuffix = false;
     },
-    record(stream: string, text: string, externalId: string, tainted?: boolean) {
+    record(
+      stream: string,
+      text: string,
+      externalId: string,
+      messageId?: string,
+      tainted?: boolean,
+    ) {
       const end = stream.trimEnd().length;
       const start = end - text.length;
       const covered = start >= cursor && stream.slice(start, end) === text;
@@ -171,7 +242,18 @@ export function createClaudeReplyRanges() {
       if (rejectedSuffix) {
         return;
       }
-      const cut = interruptedProtocolStart(text);
+      const previous = ranges.at(-1);
+      if (
+        !covered &&
+        messageId &&
+        previous?.noteMessageId === messageId &&
+        !previous.externalId &&
+        previous.text === text
+      ) {
+        previous.externalId = externalId;
+        return;
+      }
+      const cut = covered ? undefined : interruptedProtocolStart(text);
       rejectedSuffix = cut !== undefined;
       const valid = text.slice(0, cut).trimEnd();
       if (!valid.trim()) {
@@ -186,26 +268,26 @@ export function createClaudeReplyRanges() {
         externalId,
         timestamp: Date.now(),
         tainted,
-        ...(!covered && { nativeOnly: true as const }),
+        ...(!covered && { detached: true as const }),
       });
     },
     discard(externalId: string) {
       ranges = ranges.filter((range) => range.externalId !== externalId);
     },
     reject(end: number) {
-      ranges = ranges.filter((range) => range.nativeOnly || range.end <= end - origin);
+      ranges = ranges.filter((range) => range.detached || range.end <= end - origin);
       cursor = Math.min(cursor, end);
     },
     hold(stream: string, result: string, tainted?: boolean) {
       flush(stream, "pending", tainted);
-      settled.push(...heldSegments(ranges, result, tainted));
+      settled.push(...heldSegments(acceptedRanges(stream.slice(origin), ranges), result, tainted));
       ranges = [];
       origin = stream.length;
       rejectedSuffix = false;
     },
     snapshot(stream: string, tainted?: boolean): CliReplySegment[] {
       const tail = pending(stream, "pending", tainted);
-      const current = tail ? [...ranges, tail] : ranges;
+      const current = acceptedRanges(stream.slice(origin), tail ? [...ranges, tail] : ranges);
       const segments = [...settled];
       let group: CliReplyRange[] = [];
       const emit = () => {
@@ -216,7 +298,7 @@ export function createClaudeReplyRanges() {
         }
       };
       for (const range of current) {
-        if ("nativeOnly" in range && range.nativeOnly) {
+        if (range.detached) {
           emit();
           segments.push({ text: range.text, ranges: [range] });
         } else {

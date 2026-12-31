@@ -15,6 +15,7 @@ import {
 } from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
+import { attachCliMessagingDeliveryEvidence } from "./cli-runner/delivery-evidence.js";
 import { createCliStreamRefusalError } from "./cli-runner/exit-error.js";
 import * as cliPreparation from "./cli-runner/prepare.runtime.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
@@ -81,7 +82,125 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     { ...record(" More.", "first"), uuid: "more" },
   ];
   const protocol = 'Safe.\n<invoke name="Read">';
+  const paragraphs = [
+    ...start,
+    claudeMessageStart("second"),
+    claudeTextDelta("Second."),
+    record("Second.", "second"),
+  ];
+  const nativeNote = {
+    ...record(note, "note"),
+    message: {
+      id: "note",
+      content: [
+        { type: "text", text: note },
+        { type: "tool_use", id: "read", name: "Read", input: {} },
+      ],
+    },
+  };
+  const link = [claudeMessageStart("link"), claudeTextDelta("Details"), record("Details", "link")];
+  const formatted = "Opening.\n\n[Details](https://example.test)";
+  const inline = "Opening. [Details](https://example.test)";
+  const fence = "```xml";
+  const example = "<invoke>example</invoke>\n```";
+  const code = [
+    claudeMessageStart("code"),
+    claudeTextDelta(fence),
+    record(fence, "code"),
+    claudeTextDelta("\n" + example),
+  ];
   it.each([
+    {
+      name: "a late native record for the same live note",
+      frames: [...narration, nativeNote, ...done],
+      live: note,
+      commentary: true,
+      expected: [note, "Done."],
+    },
+    {
+      name: "a clipped live note without the rejected protocol",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta(protocol),
+        record(protocol, "note"),
+        ...tool,
+        ...done,
+      ],
+      live: protocol,
+      expected: ["Safe.", "Done."],
+    },
+    {
+      name: "an inline link label in a held answer",
+      frames: [...link, held(inline)],
+      expected: [inline],
+    },
+    {
+      name: "a rejected tag split across a native record and a delta",
+      frames: [
+        claudeMessageStart("split"),
+        claudeTextDelta("Safe.\n<inv"),
+        record("Safe.\n<inv", "split"),
+        claudeTextDelta('oke name="Read">'),
+      ],
+      expected: ["Safe."],
+    },
+    {
+      name: "a literal example before a real protocol suffix",
+      frames: [...code, claudeTextDelta('\n<invoke name="Read">')],
+      expected: [fence, example],
+    },
+    {
+      name: "a receipt attached to a refused partial output",
+      frames: [
+        ...start,
+        ...done,
+        record("Done.", "done"),
+        claudeMessageStart(),
+        claudeTextDelta('<invoke name="Read">'),
+      ],
+      receipt: "Done.",
+      expected: ["First."],
+    },
+    {
+      name: "a delivered prefix across paragraph separators",
+      frames: [...paragraphs, claudeTextDelta(" Tail.")],
+      receipt: "First.\n\nSecond.",
+      expected: [" Tail."],
+    },
+    {
+      name: "a streamed live preamble before a tool",
+      frames: [...narration, ...done],
+      live: note,
+      expected: [note, "Done."],
+    },
+    {
+      name: "a native live preamble only once",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta(note),
+        record(note, "note"),
+        ...tool,
+        ...done,
+      ],
+      live: note,
+      commentary: true,
+      expected: [note, "Done."],
+    },
+    {
+      name: "a link label in a formatted held answer",
+      frames: [...link, held(formatted)],
+      expected: [formatted],
+    },
+    {
+      name: "a pending example in an open Markdown fence",
+      frames: code,
+      expected: [fence, example],
+    },
+    {
+      name: "a recorded example in an open Markdown fence",
+      frames: [...code, { ...record(example, "code"), uuid: "example" }],
+      expected: [fence, example],
+    },
     {
       name: "no protocol continuation after a rejected native suffix",
       frames: [
@@ -274,25 +393,11 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     },
     {
       name: "native commentary remains commentary",
-      frames: [
-        claudeMessageStart("note"),
-        claudeTextDelta(note),
-        {
-          ...record(note, "note"),
-          message: {
-            id: "note",
-            content: [
-              { type: "text", text: note },
-              { type: "tool_use", id: "read", name: "Read", input: {} },
-            ],
-          },
-        },
-        ...done,
-      ],
+      frames: [claudeMessageStart("note"), claudeTextDelta(note), nativeNote, ...done],
       expected: [note, "Done."],
       commentary: true,
     },
-  ])("restarts with $name", async ({ frames, receipt, expected, commentary, rendered }) => {
+  ])("restarts with $name", async ({ frames, receipt, expected, commentary, rendered, live }) => {
     const target = {
       agentId: "main",
       sessionKey: "agent:main:restart",
@@ -317,32 +422,38 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
       .mockResolvedValue({ ok: true, target, messageId: "reply" });
     executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+      const onCommentaryText = vi.fn();
       const parser = createClaudeParser({
+        onCommentaryText: live ? onCommentaryText : undefined,
         onNativeReply: options?.onNativeReply,
         onNativeReplyRejected: options?.onNativeReplyRejected,
         onNativeReplyPhase: options?.onNativeReplyPhase,
       });
       finishCliFrames(parser, { type: "init", session_id: sessionId }, ...frames);
+      if (live) {
+        expect(onCommentaryText.mock.calls).toEqual([[live]]);
+      }
       const output = parser.getOutput();
       assert(output);
+      const delivery = receipt
+        ? {
+            didSendViaMessagingTool: true,
+            didDeliverSourceReplyViaMessageTool: true,
+            messagingToolSourceReplyPayloads: [{ text: receipt, sourceReplyFinal: true as const }],
+          }
+        : {};
       stop.abort(reason);
       if (output.partialOutputRejected && output.errorText) {
-        throw createCliStreamRefusalError(
+        const error = createCliStreamRefusalError(
           output.errorText,
           { provider: "claude-cli", model: "sonnet", sessionId },
           output,
           { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
         );
+        throw attachCliMessagingDeliveryEvidence(error, delivery);
       }
       assert(!output.errorText);
-      return {
-        ...output,
-        terminalInterruption: { reason: "aborted" },
-        ...(receipt && {
-          didDeliverSourceReplyViaMessageTool: true,
-          messagingToolSourceReplyPayloads: [{ text: receipt, sourceReplyFinal: true }],
-        }),
-      };
+      return { ...output, ...delivery, terminalInterruption: { reason: "aborted" } };
     });
     await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
     const calls = append.mock.calls.map(([row]) => row);

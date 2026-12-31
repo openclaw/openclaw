@@ -540,7 +540,10 @@ async function runPreparedCliAgentOwned(
         if (
           refused.restartSegments &&
           isCliPartialOutputRejected(error) &&
-          (await persistRestart(refused, params.abortSignal?.reason))
+          (await persistRestart(
+            { ...refused, ...getCliMessagingDeliveryEvidence(error) },
+            params.abortSignal?.reason,
+          ))
         ) {
           throw params.abortSignal?.reason;
         }

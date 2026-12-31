@@ -139,6 +139,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
     const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
+    if (kind === "commentary") {
+      restart?.commentary(
+        assistantText,
+        pendingClaudeText,
+        currentClaudeMessageId,
+        params.turnTaint?.observed,
+      );
+    }
     pendingClaudeText = "";
     if (kind === "assistant") {
       if (pendingMessageSeparator || sawToolUseSinceText) {
@@ -633,6 +641,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         assistantText + pendingClaudeText,
         claudeVisibleText(nativeSource),
         nativeId,
+        currentClaudeMessageId,
         params.turnTaint?.observed,
       );
     }
