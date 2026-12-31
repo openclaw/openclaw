@@ -524,6 +524,8 @@ data class ChatSessionEntry(
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
   val hasActiveSubagentRun: Boolean? = null,
+  val goal: ChatGoal? = null,
+  val hasGoalMetadata: Boolean = goal != null,
   val subagentRunState: String? = null,
   val swarmGroupId: String? = null,
   val swarmPhase: String? = null,

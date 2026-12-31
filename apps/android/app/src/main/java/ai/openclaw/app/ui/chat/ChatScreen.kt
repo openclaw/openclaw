@@ -276,6 +276,7 @@ internal fun ChatScreen(
   val snackbar = remember { SnackbarHostState() }
   val workRunning = selectedActiveRun.count > 0 || activeSession?.hasActiveSubagentRun == true
   val taskProgress = rememberChatTaskProgress(viewModel, workRunning, writable = canWriteSessionSettings, snackbar)
+  val goal = rememberChatGoal(viewModel, activeSession, gatewayConnectionDisplay.isConnected, workRunning, writable = canWriteSessionSettings)
   val fastMode = (activeSession?.effectiveFastMode ?: activeSession?.fastMode ?: selectedCatalogModel?.effectiveFastMode ?: ChatFastMode.Off).isEnabled
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
@@ -1026,7 +1027,7 @@ internal fun ChatScreen(
           }
         }
       },
-      activityPills = { ChatActivityPills(progress = taskProgress) },
+      activityPills = { ChatActivityPills(goal = goal, progress = taskProgress) },
       snackbar = snackbar,
       focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
       onFocusHandled = { composerFocus = null },

@@ -8276,6 +8276,52 @@ class ChatController internal constructor(
     return json.parseToJsonElement(response).jsonObject
   }
 
+  internal val goalChanges =
+    ChatGoalChanges(
+      scope = scope,
+      request = { target, method, params ->
+        val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+        val response =
+          lease.request(method, params.toString()) { enqueue ->
+            synchronized(gatewayScopeApplyLock) {
+              if (selectedSessionTarget() != target) throw GatewayRequestNotEnqueued("chat changed")
+              enqueue()
+            }
+          }
+        json.parseToJsonElement(response).jsonObject
+      },
+      readGoal = { target ->
+        val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+        val session = fetchSessionDescription(target.sessionKey, target.agentId) { method, params -> lease.request(method, params) }
+        check(session.nonBlankString("sessionId") == target.sessionId) { "Goal belongs to another session" }
+        parseChatGoal(session?.get("goal"))
+      },
+      publish = { target, goal, goalId ->
+        synchronized(gatewayScopeApplyLock) {
+          val row = _sessions.value.firstOrNull { it.key == target.sessionKey && it.sessionId == target.sessionId }
+          val current = row?.goal
+          val stale = if (goal == null) current?.id != goalId else current?.id == goal.id && current.updatedAtMs > goal.updatedAtMs
+          if (row != null && target.gatewayScope == currentCacheScope() && !stale) upsertSessionEntry(row.copy(goal = goal, hasGoalMetadata = true))
+        }
+      },
+    )
+
+  private fun selectedSessionTarget(): ChatSessionTarget? {
+    val row = _sessions.value.firstOrNull { sameOutboxSession(it.key, _sessionKey.value) } ?: return null
+    return ChatSessionTarget(row.key, row.sessionId ?: return null, resolveAgentIdForSessionKey(row.key), currentCacheScope())
+  }
+
+  fun changeGoal(
+    goalId: String,
+    action: ChatGoalAction,
+  ) {
+    selectedSessionTarget()?.let { goalChanges.submit(it, goalId, action) }
+  }
+
+  fun checkGoalChange() {
+    selectedSessionTarget()?.let(goalChanges::check)
+  }
+
   fun advertises(method: String): Boolean = gatewayAdvertisesMethod(method) == true
 
   /** Asks the agent to update the plan. The new card arrives as a change event. */
@@ -9265,6 +9311,8 @@ class ChatController internal constructor(
       pinned = obj["pinned"].asBooleanOrNull(),
       archived = obj["archived"].asBooleanOrNull(),
       sharingRole = obj.nonBlankString("sharingRole"),
+      goal = parseChatGoal(obj["goal"]),
+      hasGoalMetadata = "goal" in obj,
       visibility = obj.nonBlankString("visibility"),
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
@@ -10727,6 +10775,8 @@ internal fun mergeChatSessionEntry(
     pinned = next.pinned ?: existing.pinned,
     archived = next.archived ?: existing.archived,
     sharingRole = if (next.hasSharingRoleMetadata) next.sharingRole else existing.sharingRole,
+    goal = if (next.hasGoalMetadata) next.goal else existing.goal,
+    hasGoalMetadata = existing.hasGoalMetadata || next.hasGoalMetadata,
     visibility = if (next.hasVisibilityMetadata) next.visibility else existing.visibility,
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,

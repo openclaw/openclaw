@@ -5,6 +5,8 @@ import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatGoalAction
+import ai.openclaw.app.chat.ChatGoalChange
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
@@ -752,6 +754,7 @@ class MainViewModel internal constructor(
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }
   val chatProgressCard: StateFlow<ChatProgressCard?> = runtimeState(initial = null) { it.chat.progressCard }
   val chatProgressCardRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.progressCardRefreshing }
+  val chatGoalChanges: StateFlow<Map<String, ChatGoalChange>> = runtimeState(initial = emptyMap()) { it.chat.goalChanges.bySession }
   internal val chatTaskProgress = ChatTaskProgressVisibility(prefs.chatTaskProgressVisible, prefs::setChatTaskProgressVisible)
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
   val chatSwarmGroups: StateFlow<List<ChatSwarmGroup>> = runtimeState(initial = emptyList()) { it.chat.swarmGroups }
@@ -2172,6 +2175,17 @@ class MainViewModel internal constructor(
     prompt: ChatQuestionPrompt,
     answers: Map<String, List<String>>,
   ): Unit = ensureRuntime().chat.resolveQuestion(prompt, answers)
+
+  fun canChangeChatGoal(delete: Boolean): Boolean = runtimeRef.value?.chat?.advertises(if (delete) "sessions.goal.clear" else "sessions.goal.update") == true
+
+  fun changeChatGoal(
+    goalId: String,
+    action: ChatGoalAction,
+  ): Unit = ensureRuntime().chat.changeGoal(goalId, action)
+
+  fun checkChatGoalChange(): Unit = ensureRuntime().chat.checkGoalChange()
+
+  fun dismissChatGoalChange(sessionId: String): Unit = ensureRuntime().chat.goalChanges.dismiss(sessionId)
 
   fun canChangeChatProgressCard(method: String): Boolean = runtimeRef.value?.chat?.advertises(method) == true
 
