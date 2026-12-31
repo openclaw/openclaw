@@ -2308,6 +2308,36 @@ describe("cron method validation", () => {
     },
   );
 
+  it.each(["add", "update"] as const)(
+    "rejects an unselected failure channel on %s when defaults replace the primary last selector",
+    async (method) => {
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        cron: {
+          delivery: { channel: "telegram", to: "123" },
+          failureAlert: { to: "456" },
+        },
+      });
+      const delivery = { mode: "announce", channel: "last" } as const;
+      const { context, respond } =
+        method === "add"
+          ? await invokeCronAdd(
+              agentTurnCronParams({
+                delivery: { ...delivery, failureDestination: nestedAnnouncement },
+              }),
+            )
+          : await invokeCronUpdate(
+              { id: "cron-1", patch: { delivery: { failureDestination: nestedAnnouncement } } },
+              createCronJob({ delivery }),
+            );
+      expect(context.cron[method]).not.toHaveBeenCalled();
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes: "delivery.failureDestination.channel",
+      });
+    },
+  );
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

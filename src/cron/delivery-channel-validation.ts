@@ -9,6 +9,7 @@ import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
 import {
   resolveCronDeliveryDefaultsScope,
+  resolveCronDeliveryFields,
   resolveCronFailureAlertDefaults,
 } from "./delivery-defaults.js";
 import { resolveFailureAlert, resolveFailureAlertRoute } from "./service/failure-alerts.js";
@@ -144,15 +145,20 @@ function inheritedFailureRoute(params: CronDeliveryValidation) {
   if (route?.mode !== "announce" || route.channel !== "last") {
     return route;
   }
-  const defaults = resolveCronFailureAlertDefaults(
-    resolveCronDeliveryDefaultsScope(params.cfg.cron, params.owner ?? {}, params.defaultAgentId),
+  const scope = resolveCronDeliveryDefaultsScope(
+    params.cfg.cron,
+    params.owner ?? {},
+    params.defaultAgentId,
   );
+  const defaults = resolveCronFailureAlertDefaults(scope);
+  const primary = resolveCronDeliveryFields({ delivery: params.delivery }, scope);
   const selectedLast =
     resolveCronDeliverySessionKey(params.owner ?? {}) ||
     (params.failureAlert && normalizeMessageChannel(params.failureAlert.channel) === "last") ||
-    (params.delivery?.mode === "announce" &&
-      normalizeMessageChannel(params.delivery.channel) === "last") ||
-    (defaults?.mode !== "webhook" && normalizeMessageChannel(defaults?.channel) === "last");
+    (primary.mode === "announce" && resolveAnnounceValidationChannel(primary) === "last") ||
+    (defaults?.mode !== "webhook" &&
+      normalizeMessageChannel(defaults?.channel) === "last" &&
+      !Object.hasOwn(params.delivery?.failureDestination ?? {}, "channel"));
   return { ...route, channel: selectedLast ? "last" : undefined };
 }
 
