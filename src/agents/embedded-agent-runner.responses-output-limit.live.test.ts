@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   decodeResponsesSseEvents,
   ignoredResponsesFrame,
-} from "../../packages/ai/src/transports/openai-responses-replay-internal.js";
+} from "../../packages/ai/src/transports/openai-responses-sse-internal.js";
 import { adaptResponsesStreamEvent } from "../../packages/ai/src/transports/openai-responses-stream-observer-internal.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
