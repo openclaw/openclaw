@@ -27,6 +27,7 @@ const nested = { ...primary, failureDestination: { threadId: 41 } };
 const notify = "https://example.test/notify";
 const nestedWebhook = { ...primary, failureDestination: { mode: "webhook", to: notify } } as const;
 const nestedChat = { mode: "announce", to: b, threadId: 55 } as const;
+const nestedSlack = { ...primary, failureDestination: { ...slack, ...account } };
 const inheritedWebhook = {
   agentId: "old",
   delivery: { ...primary, failureDestination: { to: notify } },
@@ -51,6 +52,7 @@ type TopicCase = {
   followUp?: { mode: "none" | "announce" | "webhook"; threadId?: number; patch: CronJobPatch };
   config?: CronConfig;
   expected: { to: string; threadId?: number; accountId?: string } | "repair";
+  destination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
   marker?: boolean;
 };
 
@@ -258,6 +260,66 @@ const cases: TopicCase[] = [
     config: failureRoutes,
     patch: { agentId: "next", delivery: { failureDestination: { mode: "announce" } } },
     expected: { to: b, threadId: 55 },
+    destination: { mode: "announce" },
+  },
+  {
+    name: "inherit the failure chat when only the agent changes transport",
+    initial: inheritedWebhook,
+    config: failureRoutes,
+    patch: { agentId: "next" },
+    expected: { to: b, threadId: 55 },
+    destination: {},
+  },
+  {
+    name: "inherit the failure chat when only the session agent changes transport",
+    initial: { delivery: inheritedWebhook.delivery, sessionKey: "agent:old:report" },
+    config: failureRoutes,
+    patch: { sessionKey: "agent:next:report" },
+    expected: { to: b, threadId: 55 },
+    destination: {},
+  },
+  {
+    name: "keep an explicit failure mode during an agent-only move",
+    initial: { agentId: "old", delivery: nestedWebhook },
+    config: failureRoutes,
+    patch: { agentId: "next" },
+    expected: { to: notify },
+    destination: nestedWebhook.failureDestination,
+  },
+  {
+    name: "return to the report chat after a Slack failure route takes a webhook detour",
+    initial: { delivery: nestedSlack },
+    patch: { delivery: { failureDestination: nestedWebhook.failureDestination } },
+    followUp: {
+      mode: "announce",
+      patch: { delivery: { failureDestination: { mode: "announce" } } },
+    },
+    expected: primary,
+    destination: { mode: "announce" },
+  },
+  {
+    name: "replace a webhook with a prefixed chat despite the old Slack channel",
+    initial: { delivery: nestedSlack },
+    patch: { delivery: { failureDestination: nestedWebhook.failureDestination } },
+    followUp: {
+      mode: "announce",
+      patch: {
+        delivery: { failureDestination: { mode: "announce", to: "telegram:-1003333333333" } },
+      },
+    },
+    expected: { to: "telegram:-1003333333333" },
+    destination: { mode: "announce", to: "telegram:-1003333333333" },
+  },
+  {
+    name: "keep explicitly selected Slack fields on the return from a webhook",
+    initial: { delivery: nestedSlack },
+    patch: { delivery: { failureDestination: nestedWebhook.failureDestination } },
+    followUp: {
+      mode: "announce",
+      patch: { delivery: { failureDestination: { ...slack, ...account } } },
+    },
+    expected: { to: "channel:C123", ...account },
+    destination: { ...slack, ...account },
   },
   {
     name: "clear the recipient instead of inheriting the new agent's failure chat",
@@ -450,6 +512,11 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
   try {
     await resumed.start();
     const job = expectDefined(await resumed.readJob(stored.id), "reloaded job");
+    if (scenario.destination) {
+      for (const entry of [stored, job]) {
+        expect.soft(entry.delivery?.failureDestination).toStrictEqual(scenario.destination);
+      }
+    }
     expect
       .soft(resolveCronRequesterExecutionRevision(job))
       .toBe(resolveCronRequesterExecutionRevision(stored));

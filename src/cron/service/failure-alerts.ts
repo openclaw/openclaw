@@ -523,17 +523,29 @@ export function retargetFailureDelivery(
     resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
       ?.mode;
   if (
-    nested &&
-    ("mode" in nested || "channel" in nested) &&
-    !("to" in nested) &&
+    ((nested && ("mode" in nested || "channel" in nested)) ||
+      "agentId" in requested ||
+      "sessionKey" in requested) &&
     prior &&
-    destination &&
-    (destination.to || destination.threadId != null) &&
-    (prior.mode ?? nestedMode(previous)) !== (destination.mode ?? nestedMode(next))
+    destination
   ) {
-    delete destination.to;
-    if (!("threadId" in nested)) {
-      delete destination.threadId;
+    const before = prior.mode ?? nestedMode(previous);
+    const after = destination.mode ?? nestedMode(next);
+    if (before !== after) {
+      if (!nested || !("to" in nested)) {
+        delete destination.to;
+      }
+      if (!nested || !("threadId" in nested)) {
+        delete destination.threadId;
+      }
+      if (before === "webhook") {
+        if (!nested || !("channel" in nested)) {
+          delete destination.channel;
+        }
+        if (!nested || !("accountId" in nested)) {
+          delete destination.accountId;
+        }
+      }
     }
   }
   const direct =

@@ -189,6 +189,10 @@ export function mergeCronDelivery(
           if (existingFd?.mode && nextFd.mode && existingFd.mode !== nextFd.mode) {
             delete nextFd.to;
           }
+          if (existingFd?.mode === "webhook" && nextFd.mode !== "webhook") {
+            delete nextFd.channel;
+            delete nextFd.accountId;
+          }
         }
         for (const field of ["channel", "to", "accountId"] as const) {
           if (field in patchFd) {
