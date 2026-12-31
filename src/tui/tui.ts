@@ -631,6 +631,7 @@ async function runConfiguredTui(
     value: number;
     lifetime: AbortController;
     identity?: { sessionId: string; lifecycleRevision?: string; fromSnapshot: boolean };
+    replacement?: "observed" | "reset";
   };
   const sessionGenerations = new Map<string, SessionGeneration>();
   function generationForSession(key = generationKey()): SessionGeneration {
@@ -660,7 +661,9 @@ async function runConfiguredTui(
       busyQueue.pause();
       state.sessionGeneration += 1;
       invalidateSessionRunOwnership();
-      const replacement = generationForSession(key).lifetime.signal;
+      const current = generationForSession(key);
+      current.replacement = "observed";
+      const replacement = current.lifetime.signal;
       queueMicrotask(() => {
         if (
           !exitRequested &&
@@ -733,6 +736,7 @@ async function runConfiguredTui(
         current.lifetime = new AbortController();
         current.value = value;
         delete current.identity;
+        delete current.replacement;
         if (this.historyLoaded) {
           resetReloadConnection = connectionGeneration;
         }
@@ -1038,10 +1042,13 @@ async function runConfiguredTui(
       to.insertTextAtCursor((separate && to.getExpandedText() ? "\n" : "") + text);
       restoreDraftMetadata(to, editorDrafts.get(from));
     }
-    for (const draft of recoverableDrafts.get(from) ?? []) {
-      rememberDraft(to, draft);
-    }
-    recoverableDrafts.delete(from);
+    const transferRecoverable = () => {
+      for (const draft of recoverableDrafts.get(from) ?? []) {
+        rememberDraft(to, draft);
+      }
+      recoverableDrafts.delete(from);
+    };
+    transferRecoverable();
     const transferImages = () => {
       appendPendingImages(to, getPendingImages(from), separate);
       setPendingImages(from, []);
@@ -1058,6 +1065,8 @@ async function runConfiguredTui(
         async (generation) => {
           await settled;
           if (!exitRequested && getEditorClearGeneration(to) === generation) {
+            // A rolled-back editor may have saved a submission here while its image was loading.
+            transferRecoverable();
             transferImages();
             tui.requestRender();
           }
@@ -1690,6 +1699,13 @@ async function runConfiguredTui(
       } else {
         historyPhase = phase;
       }
+      if (phase === "ready" || phase === "unavailable") {
+        const current = generationForSession();
+        if (current.replacement === "reset") {
+          delete current.replacement;
+          chatLog.addSystem(`session ${state.currentSessionKey} reset`);
+        }
+      }
       if (state.isConnected && (wasBlocked || historyPhase)) {
         setConnectionStatus(connectedStatus());
       }
@@ -1799,6 +1815,14 @@ async function runConfiguredTui(
     pendingHistoryRecovery: sessionActions.pendingHistoryRecovery,
     invalidateOpeningHistory: sessionActions.invalidateOpeningHistory,
     onSessionSnapshot: observeSession,
+    confirmSnapshotReset: () => {
+      // Metadata can rotate the transcript first. Report the matching reset after
+      // that history renders, without repeating a local or event-driven reset.
+      const current = generationForSession();
+      if (current.replacement === "observed") {
+        current.replacement = "reset";
+      }
+    },
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
@@ -1806,7 +1830,12 @@ async function runConfiguredTui(
     isLocalBtwRunId: btw.isRunId,
     forgetLocalBtwRunId: btw.forgetRunId,
     clearLocalBtwRunIds: btw.clearRunIds,
-    pauseMessageQueue: (scope) => busyQueue.pause(scope),
+    pauseMessageQueue: (scope) => {
+      busyQueue.pause(scope);
+      if (scope) {
+        retireParkedLaunch(scope);
+      }
+    },
   });
   let localCliInstance:
     | ReturnType<typeof import("./tui-local-cli.js").createTuiLocalCliRunner>
@@ -2324,6 +2353,7 @@ async function runConfiguredTui(
     prepareInitialMessage,
     sendInitialMessage,
     syncLaunchRetryNotice,
+    retireParkedLaunch,
     recallInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,

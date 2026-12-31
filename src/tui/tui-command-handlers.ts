@@ -1294,6 +1294,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     prepareInitialMessage,
     sendInitialMessage,
     syncLaunchRetryNotice,
+    retireParkedLaunch: (scope: SessionSelection) => {
+      // A reset can replace this chat before its first successful history can bind an ID.
+      if (pendingLaunch?.noticeId && isSameTuiQueueScope(scope, pendingLaunch.target)) {
+        chatLog.dismissPendingSystem(pendingLaunch.noticeId);
+        pendingLaunch = undefined;
+      }
+    },
     recallInitialMessage: () =>
       pendingLaunch?.noticeId &&
       autoMessage &&

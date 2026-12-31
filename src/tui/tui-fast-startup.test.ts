@@ -442,7 +442,7 @@ describe("runTui progressive non-blocking startup", () => {
     },
   );
 
-  it.each(["early switch", "pending switch", "return", "reopen"] as const)(
+  it.each(["early switch", "pending switch", "return", "parked reset", "reopen"] as const)(
     "keeps an explicit launch in the original chat during a %s",
     async (step) => {
       const first = createDeferredCore<unknown>();
@@ -483,9 +483,33 @@ describe("runTui progressive non-blocking startup", () => {
         }
         await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
         expect(ctrl.sendChat).not.toHaveBeenCalled();
-        if (step === "return") {
+        if (step === "return" || step === "parked reset") {
+          ctrl.backend.onEvent?.({
+            event: "sessions.changed",
+            payload: {
+              reason: "reset",
+              sessionKey: step === "parked reset" ? session : "agent:main:unrelated",
+              sessionId: "replacement",
+            },
+          });
           select(session);
           await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(3));
+        }
+        if (step === "parked reset") {
+          const offset = term.writes.length;
+          replacement.resolve({
+            sessionId: "replacement",
+            messages: [{ role: "assistant", content: "after parked reset" }],
+          });
+          const reopened = () => stripVTControlCharacters(term.writes.slice(offset).join(""));
+          await vi.waitFor(() => expect(reopened()).toContain("after parked reset"));
+          expect(reopened()).not.toContain("initial message not sent");
+          term.emitInput("\u001b[A");
+          term.emitInput("!");
+          await vi.waitFor(() => expect(reopened()).toContain("!"));
+          expect(reopened()).not.toContain(message);
+          expect(ctrl.sendChat).not.toHaveBeenCalled();
+          return;
         }
         replacement.resolve({ messages: [] });
         if (step === "reopen") {
@@ -2773,7 +2797,7 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it.each(["metadata", "notification", "new with active run"] as const)(
+  it.each(["metadata", "metadata failure", "notification", "new with active run"] as const)(
     "protects the replacement history read after a reset via %s",
     async (source) => {
       const key = "agent:main:main";
@@ -2794,7 +2818,7 @@ describe("runTui progressive non-blocking startup", () => {
         await vi.waitFor(() => expect(term.renderedText()).toContain("previous transcript"));
         const before = term.writes.length;
         const change = { sessionKey: key, sessionId, updatedAt: next.updatedAt, session: next };
-        if (source === "metadata") {
+        if (source === "metadata" || source === "metadata failure") {
           ctrl.backend.onEvent?.({
             event: "session.message",
             payload: {
@@ -2808,6 +2832,12 @@ describe("runTui progressive non-blocking startup", () => {
             expect(output).toContain("loading session history");
             expect(output).not.toContain("previous transcript");
           });
+          await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
+          ctrl.backend.onEvent?.({
+            event: "sessions.changed",
+            payload: { ...change, reason: "reset" },
+          });
+          expect(loadHistory.mock.calls[1]![0].signal?.aborted).toBe(false);
         } else {
           term.emitInput("/usage full");
           term.emitInput("\r");
@@ -2832,11 +2862,23 @@ describe("runTui progressive non-blocking startup", () => {
           });
           expect(signal?.aborted).toBe(false);
         }
+        if (source === "metadata failure") {
+          ctrl.historyGate.reject(new Error("replacement unavailable"));
+          await vi.waitFor(() =>
+            expect(term.renderedText()).toContain("history failed: replacement unavailable"),
+          );
+          expect(term.renderedText()).toContain(`session ${key} reset`);
+          expect(loadHistory).toHaveBeenCalledTimes(2);
+          return;
+        }
         ctrl.historyGate.resolve({
           sessionInfo: next,
           messages: [{ role: "assistant", content: "fresh transcript" }],
         });
         await vi.waitFor(() => expect(term.renderedText()).toContain("fresh transcript"));
+        if (source === "metadata") {
+          await vi.waitFor(() => expect(term.renderedText()).toContain(`session ${key} reset`));
+        }
         expect(loadHistory).toHaveBeenCalledTimes(2);
       } finally {
         await close();
@@ -3280,6 +3322,60 @@ describe("runTui progressive non-blocking startup", () => {
       expect(ctrl.sendChat.mock.calls[0]![0]).toMatchObject({ message: "/new", sessionKey: home });
       expect(ctrl.backend.createSession).not.toHaveBeenCalled();
     } finally {
+      await close();
+    }
+  });
+
+  it("carries a submitted image through /new rollback and a return to a parked Home", async () => {
+    const { image, content, pending, read } = await deferClipboardImage();
+    const home = "agent:main:main";
+    const globalKey = "agent:main:global";
+    const creating = createDeferredCore<{ ok: true; key: string }>();
+    const reply = (key: string, text: string) => ({
+      sessionInfo: { key, sessionId: key },
+      messages: [{ role: "assistant", content: text }],
+    });
+    const loadHistory = vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockResolvedValueOnce(reply(home, "first Home visit"))
+      .mockResolvedValueOnce(reply(globalKey, "global ready"))
+      .mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValue(reply(home, "returned Home"));
+    const ctrl = createControlledBackend({ loadHistory });
+    vi.mocked(ctrl.backend.createSession).mockReturnValueOnce(creating.promise);
+    const { term, close } = await startGatewayTui(ctrl, { session: home });
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => expect(term.renderedText()).toContain("first Home visit"));
+      term.emitInput(`/session ${globalKey}`);
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("global ready"));
+      term.emitInput("/new");
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(ctrl.backend.createSession).toHaveBeenCalledOnce());
+      term.emitInput("\x16");
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      term.emitInput("before rollback");
+      term.emitInput("\r");
+      creating.reject(new Error("creation failed"));
+      await vi.waitFor(() => expect(term.renderedText()).toContain("new session failed"));
+      term.emitInput("\x14");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("returned Home"));
+      pending.resolve(image);
+      await vi.waitFor(() => expect(term.renderedText()).toContain("Message not sent. Press ↑"));
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+      term.emitInput("\u001b[A");
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(ctrl.sendChat).toHaveBeenCalledOnce());
+      expect(ctrl.sendChat.mock.calls[0]![0]).toMatchObject({
+        sessionKey: home,
+        message: "before rollback",
+        attachments: [{ content }],
+      });
+    } finally {
+      creating.resolve({ ok: true, key: "agent:main:child" });
+      pending.resolve({ ok: false, reason: "no-image" });
       await close();
     }
   });
