@@ -112,6 +112,7 @@ export function createAgentHarnessHostCapabilities(params: {
     : undefined;
   const githubPublicationAvailable = attempt.githubPublicationAvailable;
   const workSignal = getAsyncWorkSignal();
+  const computerInventory = { current: undefined };
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
   const { sessionKey, onAgentEvent } = attempt;
@@ -542,6 +543,7 @@ export function createAgentHarnessHostCapabilities(params: {
           undefined,
           undefined,
           {
+            computerInventory,
             assertCurrent: library?.assertCurrent ?? assertActive,
             signal: bindAbortSignal(attemptSignal),
           },

@@ -82,7 +82,7 @@ function narrowActions(
   };
 }
 
-function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
+export function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
   return policy.allow.some((entry) => normalizeToolPolicyName(entry) === name);
 }
 

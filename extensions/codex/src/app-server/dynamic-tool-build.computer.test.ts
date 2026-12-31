@@ -21,9 +21,11 @@ const hostCapabilityClosers: Array<() => void> = [];
 let server: WebSocketServer;
 let port: number;
 let nodes: unknown[];
+let gateway: unknown;
 const discovery: string[] = [];
 beforeEach(async () => {
   nodes = [];
+  gateway = { configured: false, available: false };
   discovery.length = 0;
   server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   server.on("connection", (socket) => {
@@ -35,9 +37,11 @@ beforeEach(async () => {
       }),
     );
     socket.on("message", (data) => {
-      const request: { id: string; method: string; params: { maxProtocol: number } } = JSON.parse(
-        rawDataToText(data),
-      );
+      const request: {
+        id: string;
+        method: string;
+        params: { maxProtocol: number; probe?: boolean };
+      } = JSON.parse(rawDataToText(data));
       let payload: unknown;
       if (request.method === "connect") {
         payload = {
@@ -49,9 +53,12 @@ beforeEach(async () => {
           policy: { maxPayload: 1_000_000, maxBufferedBytes: 1_000_000, tickIntervalMs: 60_000 },
         };
       } else {
-        discovery.push(request.method);
-        payload =
-          request.method === "node.list" ? { nodes } : { configured: false, available: false };
+        discovery.push(
+          request.method === "computer.status" && request.params.probe !== false
+            ? "probe"
+            : request.method,
+        );
+        payload = request.method === "node.list" ? { nodes } : gateway;
       }
       socket.send(JSON.stringify({ type: "res", id: request.id, ok: true, payload }));
     });
@@ -85,43 +92,36 @@ afterEach(async () => {
   });
   await cleanupDynamicToolBuildFixture(tempDir, hostCapabilityClosers);
 });
-function buildTools(options: Parameters<typeof buildDynamicToolsForTest>[2]) {
-  return buildDynamicToolsForTest(params, workspaceDir, options);
-}
+const v2Actions = [
+  "list_windows",
+  "get_accessibility_tree",
+  "get_window_state",
+  "bring_to_front",
+  "set_value",
+];
+const computerUse = {
+  contractVersion: 2,
+  provider: { id: "fixture", label: "Fixture", generation: "1" },
+  actions: ["screenshot", ...v2Actions],
+  targets: ["screen", "window"],
+  deliveryModes: ["foreground"],
+  observations: ["image", "accessibility"],
+  features: { recording: false, agentCursor: false, multiDisplay: false },
+};
 
-it.each(["v2", "v1", "missing", "denied", "scoped", "text"])(
-  "serializes the initial paired computer schema through the Codex host: %s",
+it.each(["paired", "gateway", "v1", "missing", "denied", "scoped", "text", "excluded"])(
+  "publishes the initial computer action enum through the Codex host: %s",
   async (kind) => {
-    const v2Actions = [
-      "list_windows",
-      "get_window_state",
-      "bring_to_front",
-      "set_value",
-      "get_accessibility_tree",
-    ];
-    nodes =
-      kind === "missing"
-        ? []
-        : [
-            {
-              nodeId: "synthetic-windows-node",
-              connected: true,
-              commands: ["computer.act", "screen.snapshot"],
-              ...(kind === "v2"
-                ? {
-                    computerUse: {
-                      contractVersion: 2,
-                      provider: { id: "fixture", label: "Fixture", generation: "1" },
-                      actions: ["screenshot", ...v2Actions],
-                      targets: ["screen", "window"],
-                      deliveryModes: ["foreground"],
-                      observations: ["image", "accessibility"],
-                      features: { recording: false, agentCursor: false, multiDisplay: false },
-                    },
-                  }
-                : {}),
-            },
-          ];
+    if (kind === "gateway") {
+      gateway = { configured: true, available: false, computerUse };
+    } else if (kind !== "missing") {
+      nodes.push({
+        nodeId: "synthetic-desktop",
+        connected: true,
+        commands: ["computer.act", "screen.snapshot"],
+        ...(kind === "v1" ? {} : { computerUse }),
+      });
+    }
     params.model = createCodexTestModel("codex", kind === "text" ? ["text"] : ["text", "image"]);
     if (kind === "scoped") {
       params.toolsAllow = ["message"];
@@ -135,23 +135,48 @@ it.each(["v2", "v1", "missing", "denied", "scoped", "text"])(
       },
     };
     await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
-    const tools = await buildTools({ sandbox: null });
-    const specs = createBridge(tools, { loading: "direct" }).specs;
-    const first = JSON.stringify(
-      flattenCodexDynamicToolFunctions(specs).filter((tool) => tool.name === "computer"),
+    const options = {
+      sandbox: null,
+      pluginConfig: kind === "excluded" ? { codexDynamicToolsExclude: ["computer"] } : {},
+    };
+    const tools = await buildDynamicToolsForTest(params, workspaceDir, options);
+    const registeredTools = await buildDynamicToolsForTest(params, workspaceDir, {
+      ...options,
+      ignoreDisableMessageTool: true,
+      ignoreRuntimePlan: true,
+    });
+    const { specs } = createBridge(tools, { registeredTools, loading: "direct" });
+    const registered = flattenCodexDynamicToolFunctions(specs).find(
+      (tool) => tool.name === "computer",
     );
-    if (["denied", "scoped", "text"].includes(kind)) {
-      expect(tools.some((tool) => tool.name === "computer")).toBe(false);
+    const runtime = tools.find((tool) => tool.name === "computer");
+    if (["denied", "scoped", "text", "excluded"].includes(kind)) {
+      expect(runtime).toBeUndefined();
+      expect(registered).toBeUndefined();
       expect(discovery).toEqual([]);
       return;
     }
-    expect(first).toContain('"computer"');
-    for (const action of v2Actions) {
-      if (kind === "v2") {
-        expect(first).toContain(`"${action}"`);
-      } else {
-        expect(first).not.toContain(`"${action}"`);
-      }
+    const expected = [
+      "screenshot",
+      "left_click",
+      "right_click",
+      "middle_click",
+      "double_click",
+      "triple_click",
+      "mouse_move",
+      "left_click_drag",
+      "left_mouse_down",
+      "left_mouse_up",
+      "scroll",
+      "type",
+      "key",
+      "hold_key",
+      "wait",
+      ...(kind === "paired" || kind === "gateway" ? v2Actions : []),
+      "take_control",
+    ];
+    for (const schema of [runtime?.parameters, registered?.inputSchema]) {
+      expect(schema).toHaveProperty("properties.action.enum", expected);
     }
     expect(discovery.toSorted()).toEqual(["computer.status", "node.list"]);
   },

@@ -1,6 +1,6 @@
-import { isEmbeddedMode } from "../infra/embedded-mode.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
+import { type HarnessComputerInventory, prepareHarnessComputer } from "./agent-tools.computer.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
 import type {
   InternalCodingToolsOptions,
@@ -9,11 +9,8 @@ import type {
 import { prepareCodingToolAssemblyAsync } from "./agent-tools.preparation.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
-import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
-import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveSessionToolListingClientCaps } from "./openclaw-tools.client-caps.js";
 import type { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import {
   withPreparedToolConstruction,
@@ -27,7 +24,9 @@ export async function createOpenClawCodingToolsInternalAsync(
   skillReadResources?: SkillSnapshot["resolvedSkills"],
   onPolicyFilter?: (event: ToolPolicyFilterEvent) => void,
   preparedSurface?: { tools: AnyAgentTool[]; policy: ReturnType<typeof prepareCoreToolPolicy> },
-  preparation: ToolConstructionPreparationOptions = {},
+  preparation: ToolConstructionPreparationOptions & {
+    computerInventory?: HarnessComputerInventory;
+  } = {},
 ): Promise<AnyAgentTool[]> {
   const assertLoopbackConfigCurrent = captureLocalBrowserLoopbackConfig(options?.config);
   const signal =
@@ -47,31 +46,6 @@ export async function createOpenClawCodingToolsInternalAsync(
           sandboxToolPolicy: options?.sandbox?.enabled ? options.sandbox.tools : undefined,
           pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
         }));
-      const computerTransport =
-        options?.computerTransport !== undefined
-          ? options.computerTransport
-          : resolveSessionPlacementComputer(options?.operationalRunInstance);
-      // Keep optional computer discovery outside the cold tool-construction import graph.
-      const { loadPairedComputerUseAvailabilityForSurface } =
-        await import("./computer-use-node-capabilities.js");
-      shared.assertCurrent();
-      const pairedNodeComputerUse =
-        options?.pairedNodeComputerUse ??
-        (
-          await loadPairedComputerUseAvailabilityForSurface({
-            computerAllowed:
-              options?.includeCoreTools !== false &&
-              options?.toolConstructionPlan?.includeOpenClawTools !== false &&
-              isConversationToolAllowed(conversationCapabilityProfile, "computer") &&
-              applyEmbeddedAttemptToolsAllow([{ name: "computer" }], options?.runtimeToolAllowlist)
-                .length === 1,
-            modelHasVision: options?.modelHasVision,
-            computerTransport,
-            embeddedMode: isEmbeddedMode(),
-            signal,
-          })
-        )?.prepared;
-      shared.assertCurrent();
       const listingClientCaps =
         options?.listingClientCaps ??
         (await withPreparedSessionCapabilityRead(() =>
@@ -83,14 +57,21 @@ export async function createOpenClawCodingToolsInternalAsync(
           config: shared.config,
           conversationCapabilityProfile,
           listingClientCaps,
-          computerTransport,
-          pairedNodeComputerUse,
+          ...(options && preparation.computerInventory
+            ? await prepareHarnessComputer(
+                preparation.computerInventory,
+                options,
+                conversationCapabilityProfile,
+                signal,
+              )
+            : undefined),
         },
         skillReadResources,
         onPolicyFilter,
         preparedSurface,
         assertLoopbackConfigCurrent,
       );
+      shared.assertCurrent();
       return prepareCodingToolAssemblyAsync(assembly, shared);
     },
   );
