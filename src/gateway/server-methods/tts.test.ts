@@ -4,6 +4,7 @@ import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { SpeechProviderPlugin } from "../../plugins/types.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import type { TtsSynthesisResult } from "../../tts/tts-runtime-types.js";
+import { resolveTtsConfig } from "../../tts/tts-settings.js";
 import { expectGatewayErrorResponse } from "./gateway-response.test-helpers.js";
 import { ttsHandlers } from "./tts.js";
 
@@ -91,12 +92,7 @@ async function callTts(method: string, params: Record<string, unknown> = {}) {
 function settings(provider = "openai") {
   return {
     autoMode: "off",
-    config: {
-      maxTextLength: 4096,
-      provider,
-      providerSource: provider ? "config" : "default",
-      sourceConfig: {},
-    },
+    config: resolveTtsConfig(provider ? { tts: { provider } } : {}),
     prefs: {},
     prefsPath: "/tmp/tts.json",
     ...(provider ? { preferredProvider: provider } : {}),

@@ -196,7 +196,7 @@ describe("speech with a saved ElevenLabs key", () => {
             isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "elevenlabs", cfg, undefined, {
               prefs: {},
             }),
-          ).resolves.toBe(false);
+          ).resolves.toBe(true);
         }
         await expect(
           synthesizeSpeech({

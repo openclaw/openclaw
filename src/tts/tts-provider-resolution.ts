@@ -485,46 +485,16 @@ export function resolveChosenTtsProvider(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs | undefined,
   registry: TtsProviderRegistry,
-  includeConfiguredFallbacks = false,
 ): TtsProvider | undefined {
   const choice = prefs && ttsProviderChoices(config, prefs, registry).next().value;
   const chosen = choice
     ? "chosen" in choice
       ? choice.chosen
-      : includeConfiguredFallbacks
-        ? resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, undefined, registry)[0]
-            ?.provider
-        : undefined
+      : resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, undefined, registry)[0]?.provider
     : config.providerSource === "config" && config.provider;
   return chosen
     ? (registry.canonicalizeSpeechProviderId(chosen, config.sourceConfig) ?? chosen)
     : undefined;
-}
-
-export async function resolvePreparedTtsProvider(params: {
-  config: ResolvedTtsConfig;
-  prefs: TtsUserPrefs;
-  configuredByProvider: ReadonlyMap<string, boolean>;
-}): Promise<TtsProvider> {
-  for (const choice of ttsProviderChoices(params.config, params.prefs)) {
-    if ("chosen" in choice) {
-      return choice.chosen;
-    }
-    if (
-      choice.persona
-        ? await isSpeechProviderConfiguredAsync(
-            params.config,
-            choice.candidate,
-            params.config.sourceConfig,
-            defaultProviderRegistry,
-            choice.persona,
-          )
-        : params.configuredByProvider.get(choice.candidate.id) === true
-    ) {
-      return choice.candidate.id;
-    }
-  }
-  return params.config.provider;
 }
 
 export function resolveTtsProviderOrder(
