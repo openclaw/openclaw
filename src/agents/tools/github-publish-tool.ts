@@ -232,6 +232,7 @@ export function createGitHubPublishTool(
             method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
+          toolCallId,
           operation,
           requestOwners,
           onYield: options.onYield,

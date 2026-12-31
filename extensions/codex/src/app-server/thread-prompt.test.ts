@@ -379,6 +379,14 @@ describe("buildDeveloperInstructions delegation guidance", () => {
       );
       expect(instructions).not.toContain("## Delegation");
       expect(renderCreation(false)).not.toContain("`openclaw.sessions_create`");
+      const qualified = render(
+        { sessionKey: "agent:main:dashboard:task" },
+        { dynamicTools: [namespace([{ ...spawnTool, deferLoading }, tool("sessions_create")])] },
+      );
+      expect(qualified).toContain(
+        "Sidebar if allowed: `openclaw.sessions_spawn` visible, no group.",
+      );
+      expect(qualified).not.toContain("`sessions_spawn`");
     },
   );
 
@@ -390,6 +398,37 @@ describe("buildDeveloperInstructions delegation guidance", () => {
 describe("buildDeveloperInstructions UI presentation guidance", () => {
   const uiTools = ["screen", "show_widget", "dashboard", "portal", "message"].map((name) =>
     tool(name, name === "message" ? { clawhub: {} } : {}, true),
+  );
+
+  it.each(["direct", "searchable"] as const)(
+    "uses the placed spawn contract after %s projection",
+    (loading) => {
+      const entries = projectCodexDynamicTools([
+        {
+          name: "sessions_spawn",
+          description: "Spawn a placed child",
+          parameters: {
+            type: "object",
+            properties: { task: { type: "string" }, label: { type: "string" } },
+            required: ["task"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "sessions_create",
+          description: "Create a session",
+          parameters: { type: "object", properties: {} },
+        },
+      ]).tools;
+      const instructions = render(
+        {},
+        { dynamicTools: createCodexDynamicToolSpecs({ entries, loading }) },
+      );
+      expect(instructions).toContain("visible `sessions_spawn` children");
+      expect(instructions).not.toContain("Sidebar if allowed:");
+      expect(instructions).not.toContain("hidden `sessions_spawn` children");
+      expect(instructions).not.toContain("visible=true");
+    },
   );
 
   it("explains the actual namespaced deferred presentation routes", () => {

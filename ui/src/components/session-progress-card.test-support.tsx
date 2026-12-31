@@ -1,13 +1,9 @@
 import type { ProgressCard } from "@openclaw/gateway-protocol";
-import { Virtualizer } from "@tanstack/virtual-core";
 import { flush, Show } from "solid-js";
 import { afterEach, beforeEach, vi } from "vitest";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
-import { TranscriptEndAnchor } from "../pages/chat/components/chat-transcript-end-anchor.ts";
-import {
-  observeTranscriptOffset,
-  TranscriptOffsetState,
-} from "../pages/chat/components/chat-transcript-offset-observer.ts";
+import { observeTranscriptInput } from "../pages/chat/components/chat-transcript-input.ts";
+import { publishTranscriptScroll } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import {
   SessionProgressCard,
@@ -21,48 +17,43 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     clientHeight: { value: 200, configurable: true },
     scrollHeight: { value: 20_000, configurable: true },
   });
-  const state = new TranscriptOffsetState();
-  const owner = {
-    state,
-    getScrollElement: () => (thread.isConnected ? thread : null),
-    hasPrepend: () => false,
-    readerMoved() {},
-    releaseAnchor() {},
-    motionSettled() {},
-    endAnchor: new TranscriptEndAnchor(() => {}),
-    canFollowEnd: () => true,
-    followEnd() {},
-    isProgrammaticScroll: () => false,
-    cancelScroll() {
-      state.scrollCommand = null;
-      state.pendingScrollOffset = null;
-    },
-    onLayoutCorrection() {},
-    invalidate() {},
-    onOffset() {
-      return false;
-    },
-    onReaderScroll() {},
-    onComposerLayout() {},
+  let offset = thread.scrollTop;
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  const publish = (delta: number, scrolling: boolean) =>
+    publishTranscriptScroll(thread, {
+      type: "offset",
+      delta,
+      scrolling,
+      touching: owner.touching,
+      programmatic: false,
+    });
+  const settle = () => {
+    clearTimeout(quiet);
+    quiet = setTimeout(() => {
+      quiet = undefined;
+      if (!owner.touching) {
+        publish(0, false);
+      }
+    }, 150);
   };
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 200,
-    estimateSize: () => 100,
-    initialOffset: thread.scrollTop,
-    getScrollElement: owner.getScrollElement,
-    observeElementRect: (_, callback) => callback({ width: 800, height: 200 }),
-    observeElementOffset: (instance, callback) =>
-      observeTranscriptOffset(owner, instance, callback),
-    scrollToFn: (offset, { adjustments = 0 }) => {
-      thread.scrollTop = offset + adjustments;
+  const owner = {
+    touching: false,
+    onInput() {},
+    onReaderScroll() {},
+    onRequestStart() {},
+    onTouchEnd() {
+      if (quiet === undefined) {
+        publish(0, false);
+      }
     },
-    onChange() {},
-  });
-  // eslint-disable-next-line no-underscore-dangle
-  const cleanup = virtualizer._didMount();
-  // eslint-disable-next-line no-underscore-dangle
-  virtualizer._willUpdate();
-  cleanups.push(cleanup);
+    onScroll() {
+      const delta = thread.scrollTop - offset;
+      offset = thread.scrollTop;
+      publish(delta, true);
+      settle();
+    },
+  };
+  cleanups.push(observeTranscriptInput(thread, owner), () => clearTimeout(quiet));
   const scroll = (distance: number) => {
     thread.scrollTop -= distance;
     thread.dispatchEvent(new Event("scroll"));

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   GatewayOperatorAccessUnavailableError,
   isPendingChatRecovery,
@@ -242,6 +243,7 @@ it("moves the native continuation itself, preserving custody and target backlog"
   const { mailbox: previous, instance, custody, settlement } = input;
   const older = reserve();
   retargetReplySourceForExecution({
+    cfg: {},
     ctx: nativeContext(key, slash),
     options: source.options,
     sessionKey: key,
@@ -263,6 +265,31 @@ it("moves the native continuation itself, preserving custody and target backlog"
   releaseSessionControllerClaim(claim);
 });
 
+it("moves a native command into its own agent's global chat", async () => {
+  const cfg: OpenClawConfig = {
+    session: { scope: "global", store: target.storeScope },
+    agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+  };
+  const ctx = nativeContext("agent:work:main", "agent:work:slack:slash:u7");
+  const source = await prepareReplySourceInput(ctx, cfg, undefined);
+  const retarget = (agentId: string) =>
+    retargetReplySourceForExecution({
+      cfg,
+      ctx,
+      options: source.options,
+      sessionKey: "global",
+      storePath: "/test/work.sqlite",
+      agentId,
+    });
+  expect(() => retarget("main")).toThrow("Reply execution target differs from its captured source");
+  retarget("work");
+  expect(source.input?.mailbox.owner.target).toMatchObject({
+    sessionKey: "global",
+    storeScope: "/test/work.sqlite",
+  });
+  retireUnadoptedReplySource(source.input);
+});
+
 it.each([
   ["Agent:Main:Main:Thread:$MixedCaseEvent", "agent:main:main:thread:$MixedCaseEvent"],
   [
@@ -277,6 +304,7 @@ it.each([
   expect(source.input?.mailbox.owner.target?.sessionKey).toBe(expectedKey);
   expect(() =>
     retargetReplySourceForExecution({
+      cfg: {},
       ctx,
       options: source.options,
       sessionKey,
@@ -286,6 +314,7 @@ it.each([
   ).not.toThrow();
   expect(() =>
     retargetReplySourceForExecution({
+      cfg: {},
       ctx,
       options: source.options,
       sessionKey: "agent:main:unrelated",

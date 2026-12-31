@@ -69,6 +69,7 @@ export function mutateCronExternalStateInWorker(
                   {
                     status: "error",
                     error: change.error,
+                    failureNotificationDetail: change.detail,
                     errorReason: undefined,
                     executionStarted: false,
                     startedAt: nowMs,

@@ -403,10 +403,8 @@ src/agents/sessions/session-manager-maintenance.worker.ts	1
 src/agents/sessions/session-manager-memory.ts	2
 src/agents/sessions/session-manager-metadata.ts	1
 src/agents/sessions/session-manager-native-persistence.ts	4
-src/agents/sessions/session-manager-persistence-entry.ts	2
 src/agents/sessions/session-manager-persistence.ts	2
 src/agents/sessions/session-manager-publication.ts	3
-src/agents/sessions/session-manager-suffix-persistence.ts	2
 src/agents/sessions/session-manager-write-admission.ts	5
 src/agents/sessions/session-manager.ts	3
 src/agents/sessions/transcript-turn-error.ts	2
@@ -1172,7 +1170,7 @@ src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
-src/infra/exec-approvals-authorization.kernel.ts	10
+src/infra/exec-approvals-authorization.kernel.ts	9
 src/infra/exec-approvals-cron-policy.ts	1
 src/infra/exec-request-context.ts	20
 src/infra/gateway-lock-recovery-postgres.ts	1

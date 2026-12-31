@@ -558,6 +558,8 @@ export class ChatPageRetainedSessions {
       this.releaseSwitch();
     }
     source.toggleAttribute("data-outgoing", true);
+    const cache = source.parentElement;
+    cache?.toggleAttribute("data-switching", true);
     const until = performance.now() + SWITCH_HOLD_TIMEOUT_MS;
     const check = (input?: Event) => {
       if (this.switchHold !== hold) {
@@ -592,12 +594,13 @@ export class ChatPageRetainedSessions {
       },
       true,
     );
-    const stopClicks = listen(source.parentElement ?? source, "click", check, true);
+    const stopClicks = listen(cache ?? source, "click", check, true);
     const hold = {
       source,
       stop: () => {
         stopKeys();
         stopClicks();
+        cache?.removeAttribute("data-switching");
       },
     };
     this.switchHold = hold;

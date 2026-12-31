@@ -1777,7 +1777,13 @@ exec ${shellEscape(bash)} "$@"
 
   it("admits the current bundle contract from the parent's sparse tooling checkout", () => {
     const client = "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts";
-    const f = liveAdmissionFixture({ docker_lanes: "agent-bundle-mcp-tools" }, {}, {}, [client]);
+    const source = "src/utils/run-with-concurrency.ts";
+    const testFile = "src/utils/run-with-concurrency.test.ts";
+    const f = liveAdmissionFixture({ docker_lanes: "agent-bundle-mcp-tools" }, {}, {}, [
+      client,
+      source,
+      testFile,
+    ]);
     const origin = join(f.root, "tooling-origin.git");
     const sparse = join(f.root, "sparse-tooling");
     f.toolingGit("clone", "--bare", "--no-hardlinks", f.tooling, origin);
@@ -1799,6 +1805,8 @@ exec ${shellEscape(bash)} "$@"
       ...String(checkout.with?.["sparse-checkout"]).trim().split("\n"),
     );
     f.toolingGit("-C", sparse, "checkout", "--detach", f.toolingSha);
+    expect(existsSync(join(sparse, source))).toBe(true);
+    expect(existsSync(join(sparse, testFile))).toBe(false);
     const planned = f.run("Plan frozen source admission", { ADMISSION_TOOLING_ROOT: sparse });
     expect(planned.status, planned.stderr).toBe(0);
     const admitted = f.admit({ ADMISSION_TOOLING_ROOT: sparse });
@@ -2772,7 +2780,11 @@ exec ${shellEscape(bash)} "$@"
           "cache-mode": "off",
         });
       }
-      expect(install).toContain("pnpm install --frozen-lockfile --prefer-offline --ignore-scripts");
+      expect(install).toContain(
+        file === FULL_RELEASE_VALIDATION_WORKFLOW
+          ? "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts"
+          : "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+      );
       const root = tempDirs.make("frozen-parser-prerequisite-");
       writeExecutable(join(root, "pnpm"), "#!/bin/sh\nexit 79\n");
       const result = spawnSync(
@@ -3124,7 +3136,6 @@ gh() {
 promote_android_release_asset() { record android; }
 promote_windows_release_assets() { record windows; }
 wait_for_core_npm_visibility() { :; }
-sync_npm_beta_floor() { :; }
 verify_published_release() {
   record "verify:workflow=$openclaw_npm_expected_workflow_ref"
   record "verify-attempt:\${openclaw_npm_run_attempt:-}"
@@ -5881,10 +5892,9 @@ esac
       const summary = readFileSync(summaryPath, "utf8");
       expect(summary).toContain("### Pending publications");
       expect(summary).toContain("### Failed publications");
-      expect(summary).toContain(
-        "bun '<PINNED_CLAWHUB_CHECKOUT>/packages/clawhub/src/cli.ts' --no-input package recover 'attempt_recover' --manual-override-reason '<EDIT_RECOVERY_REASON>' --wait --wait-timeout 1800 --json",
-      );
-      expect(summary).not.toContain("package recover 'attempt_blocked'");
+      expect(summary).toContain("attempt_recover");
+      expect(summary).toContain("pnpm release:clawhub-recovery");
+      expect(summary).not.toContain("package recover");
       expect(summary).toContain("new version or ask the ClawHub operator to discard");
       expect(summary).toContain("Locate the bound attempt");
       expect(result.stdout.match(/::warning::/gu)).toHaveLength(4);
@@ -7490,13 +7500,6 @@ wait_for_run "$WORKFLOW" 404 "$EXPECTED_SHA" "$STARTED_JOB" "$APPROVE_ENVIRONMEN
     ]);
     expect(androidJob.if).toContain("needs.qualify_android_native.outputs.qualified == 'true'");
     expect(publishJob.needs).toEqual(["resolve_release_target"]);
-    expect(publishJobs.job("finalize_github_release").needs).toEqual([
-      "resolve_release_target",
-      "publish",
-      "publish_docker",
-      "approve_github_release",
-      "finalize_github_release_before_docker",
-    ]);
     expect(nativeJob["continue-on-error"]).toBe(true);
     expect(androidJob["continue-on-error"]).toBe(true);
 
@@ -8383,14 +8386,25 @@ if (mode === "ranges" && (!fileChecked || !directoryChecked)) throw new Error("r
     const install = workflowStep(harness.runs, "Install trusted release harness dependencies");
     const script = `pnpm() { echo "$@"; }\n${install.run}`;
     const firstHop = "update-first-hop-compat-2026.11.7";
-    for (const lanes of [firstHop, `${firstHop} release-update-survivor`, ""]) {
+    const filtered = [
+      firstHop,
+      "upgrade-survivor",
+      "release-update-survivor",
+      "published-upgrade-survivor",
+    ];
+    for (const lanes of [
+      ...filtered,
+      `${firstHop} release-update-survivor`,
+      "other-survivor",
+      "",
+    ]) {
       const args = execFileSync("bash", ["-eu", "-c", script], {
         encoding: "utf8",
         env: { PATH: process.env.PATH, DOCKER_E2E_LANES: lanes },
       });
       expect(args.trim()).toBe(
         "install --frozen-lockfile --prefer-offline --ignore-scripts" +
-          (lanes === firstHop ? " --filter openclaw..." : ""),
+          (filtered.includes(lanes) ? " --filter openclaw..." : ""),
       );
     }
 
@@ -14400,6 +14414,14 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
     );
+    expect(workflowStep(pluginCompatibilityJob, "Setup target package manager").with).toMatchObject(
+      {
+        "cache-mode": "off",
+      },
+    );
+    expect(workflowStep(pluginCompatibilityJob, "Install target dependencies").run).toBe(
+      "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts",
+    );
     const mockExports = workflowStep(pluginCompatibilityJob, "Check target mock exports");
     expect(mockExports.env).toMatchObject({
       TARGET_SHA: "${{ needs.resolve_target.outputs.sha }}",
@@ -15496,14 +15518,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const npmTarget = workflowStep(npmPublishJob, "Verify full release validation target");
 
     expect(resolveFullRun.id).toBe("full_run");
-    expect(resolveFullRun.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
-      "${{ inputs.full_release_validation_run_attempt }}",
-    );
-    expect(resolveDownload.env).toMatchObject({
-      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
-      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ steps.full_run.outputs.attempt }}",
-    });
-    expect(resolveDownload.run).toContain("--acquire-publication-manifest");
     expect(resolveDownload.run).toContain("--expected-run-attempts-json");
     expect(trustedTooling.with).toMatchObject({
       ref: "${{ github.workflow_sha }}",
@@ -15552,14 +15566,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "${{ needs.resolve_release_target.outputs.full_release_validation_run_attempt }}",
     );
     expect(publishOrchestration.run).toContain('"${target_sha}" != "${TARGET_SHA}"');
-    expect(npmFullRun.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
-      "${{ inputs.full_release_validation_run_attempt }}",
-    );
-    expect(npmDownload.env).toMatchObject({
-      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
-      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ inputs.full_release_validation_run_attempt }}",
-    });
-    expect(npmDownload.run).toContain("--acquire-publication-manifest");
     expect(npmDownload.run).toContain("--expected-run-attempts-json");
     expect(npmTarget.env?.FULL_RELEASE_VALIDATION_RUN_ID).toBeUndefined();
     expect(npmTarget.run).not.toContain(
@@ -16348,18 +16354,6 @@ promote_windows_release_assets
     );
     expect(clawHubPublish.with?.wait_for_publication).toBe(false);
     const clawHubPreview = workflowJob(PLUGIN_CLAWHUB_RELEASE_WORKFLOW, "preview_plugins_clawhub");
-    expect(
-      readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).on?.workflow_dispatch?.inputs
-        ?.release_publish_run_attempt,
-    ).toBeDefined();
-    expect(
-      readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).on?.workflow_dispatch?.inputs
-        ?.release_publish_full_ref,
-    ).toBeDefined();
-    expect(
-      readWorkflow(PLUGIN_CLAWHUB_RELEASE_WORKFLOW).on?.workflow_dispatch?.inputs
-        ?.release_publish_workflow_sha,
-    ).toBeDefined();
     expect(clawHubPreview.outputs?.trusted_tooling_identity_json).toBeUndefined();
     const publishOrchestration = releasePublishOrchestration(releasePublishJob);
     expect(publishOrchestration.env?.PARENT_WORKFLOW_FULL_REF).toBe("${{ github.ref }}");

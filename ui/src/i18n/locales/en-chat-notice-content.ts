@@ -16,7 +16,6 @@ const catalog = {
         unknownRisk: "unknown",
         noRationale: "No rationale was provided.",
       },
-      readWithoutResponse: "Read · no response written",
       modelSignIn: "OpenClaw couldn’t sign in. Check your account in Models.",
       managedRules:
         "OpenClaw couldn’t apply one of your organization’s rules. Ask your admin to review it.",
@@ -55,7 +54,6 @@ const catalog = {
       resendImages: "Send the missing images again.",
       helperResult: "A helper’s result couldn’t reach this chat",
       openHelper: "Open the helper’s chat in Codex to see the result.",
-      taskSaved: "Task update saved.",
       viewTaskUpdate: "View update",
       backgroundResult: "OpenClaw couldn’t deliver a background task’s result",
       restoreAccess:

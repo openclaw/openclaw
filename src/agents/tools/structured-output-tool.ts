@@ -4,23 +4,15 @@ import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
+import {
+  peekSwarmStructuredOutput,
+  seedSwarmStructuredOutput,
+  setSwarmStructuredOutput,
+} from "../subagents/swarm/swarm-structured-output.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
 
-const states = new Map<string, SwarmStructuredOutputState>();
 const pendingExecutions = new KeyedAsyncQueue();
-
-export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
-  return states.get(runId);
-}
-
-export function consumeSwarmStructuredOutput(
-  runId: string,
-): SwarmStructuredOutputState | undefined {
-  const state = peekSwarmStructuredOutput(runId);
-  states.delete(runId);
-  return state;
-}
 
 export function createStructuredOutputTool(params: {
   runId: string;
@@ -29,8 +21,8 @@ export function createStructuredOutputTool(params: {
   onStateChange?: (state: SwarmStructuredOutputState) => void | Promise<void>;
 }): AnyAgentTool {
   const requestedSchema = JSON.stringify(params.schema);
-  if (params.initialState && !states.has(params.runId)) {
-    states.set(params.runId, params.initialState);
+  if (params.initialState) {
+    seedSwarmStructuredOutput(params.runId, params.initialState);
   }
   const commitState = async (next: SwarmStructuredOutputState) => {
     try {
@@ -40,7 +32,7 @@ export function createStructuredOutputTool(params: {
         `Failed to persist structured_output: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    states.set(params.runId, next);
+    setSwarmStructuredOutput(params.runId, next);
   };
   return {
     label: "Structured Output",
@@ -58,7 +50,7 @@ export function createStructuredOutputTool(params: {
     ),
     execute: async (_toolCallId, args) => {
       return await pendingExecutions.enqueue(params.runId, async () => {
-        const prior = states.get(params.runId);
+        const prior = peekSwarmStructuredOutput(params.runId);
         if (prior?.structured !== undefined) {
           throw new ToolInputError("structured_output already recorded for this run");
         }

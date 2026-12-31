@@ -10,7 +10,10 @@ import {
   resolveExistingSqliteFileUri,
   resolveImmutableSqliteFileUri,
 } from "./node-sqlite.js";
-import { revokeSqliteDatabaseAdmissionsForPath } from "./sqlite-database-admission.js";
+import {
+  retireSqliteDatabaseAdmissionForPath,
+  revokeSqliteDatabaseAdmissionsForPath,
+} from "./sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
 import { foldSqliteIdentifierCase, quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
@@ -361,6 +364,7 @@ export function createScopedMigrationSnapshotSync(
       assertSqliteIntegrity(archive, params.targetPath);
     } finally {
       archive.close();
+      retireSqliteDatabaseAdmissionForPath(params.targetPath);
     }
     const descriptor = fs.openSync(params.targetPath, "r+");
     try {
@@ -375,6 +379,7 @@ export function createScopedMigrationSnapshotSync(
     params.assertCurrent();
     return { path: params.targetPath, generation };
   } catch (error) {
+    retireSqliteDatabaseAdmissionForPath(params.targetPath);
     fs.unlinkSync(params.targetPath);
     throw error;
   }
@@ -424,6 +429,7 @@ export async function createScopedMigrationSnapshot(params: {
         assertSqliteIntegrity(archive, stagedPath);
       } finally {
         archive.close();
+        retireSqliteDatabaseAdmissionForPath(stagedPath);
       }
     } finally {
       source.close();
@@ -443,6 +449,7 @@ export async function createScopedMigrationSnapshot(params: {
     });
     return { path: params.targetPath, userVersion: inspection.userVersion };
   } finally {
+    retireSqliteDatabaseAdmissionForPath(stagedPath);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }

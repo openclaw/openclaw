@@ -65,6 +65,14 @@ export function getSteeringAtCheckpoint(
   return getInternalSyncSteeringGetter(callback)?.() ?? callback.call(config);
 }
 
+/** Between the tools of one batch, only input that may skip the remaining calls is taken. */
+export function getSteeringBetweenTools(
+  config: AgentLoopConfig,
+): AgentMessage[] | Promise<AgentMessage[]> {
+  const queue = getInternalSteeringQueueObserver(config.getSteeringMessages);
+  return queue?.interruptsStep?.() === false ? [] : getSteeringAtCheckpoint(config);
+}
+
 export function createStreamedSteeringConfig(config: AgentLoopConfig) {
   let streamedSteering: Promise<AgentMessage[]> | undefined;
   const streamedConfig: AgentLoopConfig = {
@@ -73,7 +81,7 @@ export function createStreamedSteeringConfig(config: AgentLoopConfig) {
       if (streamedSteering) {
         return streamedSteering;
       }
-      const steering = getSteeringAtCheckpoint(config);
+      const steering = getSteeringBetweenTools(config);
       if (Array.isArray(steering)) {
         if (steering.length > 0) {
           streamedSteering = Promise.resolve(steering);

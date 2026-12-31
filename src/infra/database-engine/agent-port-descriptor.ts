@@ -103,6 +103,7 @@ import {
   AGENT_PORT_PROJECTION_TABLES,
   rebuildAgentPortProjections,
 } from "./agent-port-projections.js";
+import { agentTranscriptPortFragment } from "./agent-port-transcript-fragment.js";
 import { withDatabaseEngineSelection } from "./context.js";
 import type { SearchSchema } from "./contract.js";
 import {
@@ -362,6 +363,7 @@ export async function loadAgentPortDescriptor(
         .replace("IF NOT EXISTS ", "")
         .replace(/;$/, ""),
     })),
+    fragments: [agentTranscriptPortFragment],
     preData:
       portSql(agentPostgresRuntime.sql.slice(...metadata.preData)) + agentSearchPostgresRuntime.sql,
     sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },

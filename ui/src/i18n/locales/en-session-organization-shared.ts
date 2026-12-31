@@ -10,6 +10,7 @@ const enSessionOrganizationShared = {
     title: "Sessions",
     subtitle: "Browse sessions and manage per-session overrides.",
     archivedOnlyTooltip: "Show only archived sessions.",
+    viaChannel: "via {channel}",
     transcriptSearchArchivedExcluded:
       "{count} archived chats excluded; open a session to restore its searchable history.",
     archiveReasonManual: "Archived manually",

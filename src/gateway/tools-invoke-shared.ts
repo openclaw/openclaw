@@ -31,6 +31,7 @@ import {
 import { isMessageToolSendActionName } from "../channels/plugins/message-action-names.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -91,6 +92,7 @@ import {
   assertGatewayUploadsEnabled,
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "./upload-policy.js";
+import { formatPeerTextForLog } from "./ws-log.js";
 
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
@@ -196,6 +198,10 @@ function resolveToolInputErrorStatus(err: unknown): number | null {
     return status;
   }
   return name === "ToolAuthorizationError" ? 403 : 400;
+}
+
+function quoteMcpNameForLog(name: string): string {
+  return JSON.stringify(formatPeerTextForLog(name));
 }
 
 function resolveToolSource(tool: AnyAgentTool): "core" | "plugin" | "mcp" | "channel" {
@@ -519,7 +525,7 @@ async function invokeGatewayToolWithSignal(
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
-        spawnedBy: nativeSearch ? sessionEntry?.spawnedBy : undefined,
+        spawnedBy: nativeSearch ? resolveSessionLimitSource(sessionEntry).sessionKey : undefined,
         nativeWebSearch: nativeSearch
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,
@@ -705,7 +711,11 @@ async function invokeGatewayToolWithSignal(
       );
     }
     if (!params.signal?.aborted) {
-      logWarn(`tools-invoke: tool execution failed: ${String(err)}`);
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      const source = mcp
+        ? ` (MCP server ${quoteMcpNameForLog(mcp.serverName)}, tool ${quoteMcpNameForLog(mcp.toolName)})`
+        : "";
+      logWarn(`tools-invoke: tool execution failed${source}: ${String(err)}`);
     }
     return failure(500, "tool_error", "tool execution failed");
   }

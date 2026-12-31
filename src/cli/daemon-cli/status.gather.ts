@@ -167,12 +167,9 @@ async function checkStatusStateSchema(
   );
   if (unreadableStateDatabase) {
     const cause = getOpenClawDatabaseReadinessFailure(unreadableStateDatabase);
-    if (
-      startupPid &&
-      cause instanceof StateDatabaseOfflineMaintenanceError &&
-      cause.localHolder &&
-      cause.holderPid === startupPid
-    ) {
+    const holder =
+      cause instanceof StateDatabaseOfflineMaintenanceError && cause.localHolder && cause.holderPid;
+    if (startupPid && holder === startupPid) {
       throw cause;
     }
     const { problem, recovery } = describeUnreadableStateDatabase(
@@ -180,7 +177,11 @@ async function checkStatusStateSchema(
       unreadableStateDatabase.reason,
       { cause },
     );
-    throw new Error(`${problem}. ${recovery}`);
+    const error = new Error(`${problem}. ${recovery}`);
+    if (holder) {
+      Object.assign(error, { code: "STATE_DATABASE_OFFLINE_MAINTENANCE" });
+    }
+    throw error;
   }
 }
 
@@ -290,12 +291,23 @@ async function gatherDaemonStatusImpl(
     dashboardTarget?.port === daemonPort &&
     selectedUrl.protocol === (summary.gateway.tlsEnabled ? "wss:" : "ws:") &&
     (selectedUrl.hostname === "127.0.0.1" || selectedUrl.hostname === summary.gateway.bindHost);
+  const tlsEnabled = daemonCfg.gateway?.tls?.enabled === true;
+  const localCertificate =
+    opts.probe &&
+    !summary.probeUrlOverride &&
+    tlsEnabled &&
+    (!dashboardTarget || dashboardMatchesNative)
+      ? await import("../../infra/tls/gateway.js").then(({ inspectGatewayTlsCertificate }) =>
+          inspectGatewayTlsCertificate(daemonCfg.gateway?.tls),
+        )
+      : undefined;
+  const dashboardUsesNative =
+    dashboardMatchesNative &&
+    (dashboardTarget?.probeUrl === summary.probeUrl || localCertificate?.ok === true);
   const probeUrlOverride =
     summary.probeUrlOverride ??
-    (dashboardTarget && !(dashboardMatchesNative && dashboardTarget.probeUrl === summary.probeUrl)
-      ? dashboardTarget.probeUrl
-      : null);
-  const probeUrl = probeUrlOverride ?? summary.probeUrl;
+    (dashboardTarget && !dashboardUsesNative ? dashboardTarget.probeUrl : null);
+  const probeUrl = probeUrlOverride ?? dashboardTarget?.probeUrl ?? summary.probeUrl;
   const gateway = dashboardTarget
     ? { ...summary.gateway, probeUrl: projectGatewayUrlForDiagnostics(probeUrl) }
     : summary.gateway;
@@ -371,13 +383,6 @@ async function gatherDaemonStatusImpl(
         )
       : {};
 
-  const tlsEnabled = daemonCfg.gateway?.tls?.enabled === true;
-  const localCertificate =
-    opts.probe && !probeUrlOverride && tlsEnabled
-      ? await import("../../infra/tls/gateway.js").then(({ inspectGatewayTlsCertificate }) =>
-          inspectGatewayTlsCertificate(daemonCfg.gateway?.tls),
-        )
-      : undefined;
   let daemonProbeAuth: { token?: string; password?: string } | undefined;
   let rpcAuthWarning: string | undefined;
   let redactedProbeCredential = false;

@@ -12,6 +12,7 @@ import {
   resolveExecApprovalAllowedDecisions,
   buildEnforcedShellCommand,
   evaluateShellAllowlistWithAuthorization,
+  execApprovalRenewalHint,
   hasDurableExecApproval,
   hasExactCommandDurableExecApproval,
   minSecurity,
@@ -54,6 +55,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
 } from "./bash-tools.exec-approval-output.js";
@@ -349,12 +351,17 @@ export async function processGatewayAllowlist(
     requiresHeredocApproval ||
     requiresInlineEvalApproval ||
     requiresOpaqueProgramApproval;
+  const renewalHint = () => (hasAllowlistMiss ? execApprovalRenewalHint(approvals.allowlist) : "");
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
-      : `Exec denied (approval_required): ${params.command}`;
+      : buildNonInteractiveApprovalDeniedText(params.command);
     return {
-      deniedResult: buildExecApprovalDeniedToolResult(text, params.workdir, "approval_required"),
+      deniedResult: buildExecApprovalDeniedToolResult(
+        text + renewalHint(),
+        params.workdir,
+        "approval_required",
+      ),
     };
   };
   if (requiresHeredocApproval) {
@@ -1150,7 +1157,7 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
+    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval) + renewalHint());
   }
 
   await commitExecutionAuthorization({
