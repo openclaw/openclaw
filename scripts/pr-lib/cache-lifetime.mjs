@@ -828,11 +828,17 @@ export function recoverDependencyCache(planPath, planSha256) {
       return { state: result, installations: plan.before.installations.length, planSha256 };
     },
     false,
-    "recovery",
+    false,
+    true,
   );
 }
 
-function withCacheOwner(cache, operation, initialize, mode = "write") {
+function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
+  const mode = recovery ? "recovery" : readOnly ? "read" : "write";
+  return withMetadataOwner(cache, operation, initialize, mode);
+}
+
+function withMetadataOwner(cache, operation, initialize, mode, inspectionWait) {
   let created = false;
   if (initialize) {
     mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
@@ -849,6 +855,7 @@ function withCacheOwner(cache, operation, initialize, mode = "write") {
   const path = join(cache, ".metadata-lock");
   const deadline = performance.now() + 1_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
+  const inspectionDeadline = inspectionWait ? performance.now() + inspectionWait.waitMs : 0;
   const assertCache = () => {
     try {
       if (same(directory(cache), cacheIdentity)) {
@@ -876,9 +883,18 @@ function withCacheOwner(cache, operation, initialize, mode = "write") {
         }
       }
     }
+    if (mode === "inspect") {
+      if (!admissible || !inspectionWait || performance.now() >= inspectionDeadline) {
+        const reason = admissible ? "metadata is busy" : "ledger is missing";
+        throw new Error(`PR dependency cache ${reason}; retain ${path}`);
+      }
+      Atomics.wait(pause, 0, 0, Math.max(0, Math.min(10, inspectionDeadline - performance.now())));
+      inspectionWait.assertStable();
+      continue;
+    }
     // Validation or a completed retirement may consume the wait budget without
     // contention. Bound failed acquisition, not the first admissible attempt.
-    if (mode === "inspect" || performance.now() >= deadline) {
+    if (performance.now() >= deadline) {
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
         ? "metadata is busy"
         : "ledger is missing";
@@ -1125,7 +1141,7 @@ function assertDependencyTargets(targets, destination) {
       }
     },
     false,
-    "read",
+    true,
   );
 }
 
@@ -1606,7 +1622,7 @@ function settleRetirement(context, anchor, snapshot) {
   });
 }
 
-function inspectAnchor(path, dev, ino) {
+function inspectAnchor(path, dev, ino, waitMs, waitForPresent) {
   const decimal = /^(?:0|[1-9][0-9]{0,19})$/;
   if (
     !path ||
@@ -1618,9 +1634,9 @@ function inspectAnchor(path, dev, ino) {
     throw new Error("Expected a normalized absolute anchor path and decimal device/inode");
   }
   const cache = dependencyCacheRoot();
-  const cacheDirectories = [dirname(cache), cache].map((path) => ({
-    path,
-    identity: lstatSync(path, { bigint: true }),
+  const cacheDirectories = [dirname(cache), cache].map((cachePath) => ({
+    path: cachePath,
+    identity: lstatSync(cachePath, { bigint: true }),
   }));
   const lexicalParent = dirname(path);
   const parentPath = realpathSync.native(lexicalParent);
@@ -1647,8 +1663,8 @@ function inspectAnchor(path, dev, ino) {
       ) {
         throw new Error("PR anchor inspection parent identity changed");
       }
-      for (const { path, identity } of cacheDirectories) {
-        if (!same(lstatSync(path, { bigint: true }), identity)) {
+      for (const { path: cachePath, identity } of cacheDirectories) {
+        if (!same(lstatSync(cachePath, { bigint: true }), identity)) {
           throw new Error("PR anchor inspection cache identity changed");
         }
       }
@@ -1669,15 +1685,25 @@ function inspectAnchor(path, dev, ino) {
       return present;
     };
     const before = readAnchor();
+    if (waitMs && Boolean(before) !== waitForPresent) {
+      throw new Error(
+        waitForPresent
+          ? "PR anchor inspection with --wait-present-ms requires a present anchor"
+          : "PR anchor inspection with --wait-ms requires an absent anchor",
+      );
+    }
     const assertAnchorStable = () => {
       const after = readAnchor();
       if (before ? !after || !same(before, after) : after) {
         throw new Error("PR anchor inspection directory identity changed");
       }
     };
-    const receipt = withCacheOwner(
+    const receipt = withMetadataOwner(
       cache,
       (lock) => {
+        if (waitMs) {
+          assertAnchorStable();
+        }
         const context = ledger(lock);
         if (!ledgerSchemaMatches(context.db, true)) {
           throw new Error("PR anchor inspection ledger schema differs");
@@ -1700,6 +1726,7 @@ function inspectAnchor(path, dev, ino) {
       },
       false,
       "inspect",
+      waitMs ? { waitMs, assertStable: assertAnchorStable } : undefined,
     );
     assertAnchorStable();
     return receipt;
@@ -1738,7 +1765,7 @@ export function readDependencyHolds() {
       return [...anchors.values()];
     },
     false,
-    "read",
+    true,
   );
   return { cache, holds };
 }
@@ -1891,6 +1918,8 @@ export function sweepDependencyCaches() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const inspectUsage =
+    "inspect-anchor <path> <dev> <ino> [--wait-ms <ms> | --wait-present-ms <ms>]";
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
     process.stdout.write(
@@ -1898,9 +1927,22 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     );
   } else if (process.argv[2] === "register-lifetime") {
     registerDependencyLifetime(claimCreatedAnchor(process.argv[3], Number(process.argv[4])));
-  } else if (process.argv[2] === "inspect-anchor" && process.argv.length === 6) {
-    const [, , , path, dev, ino] = process.argv;
-    process.stdout.write(`${JSON.stringify(inspectAnchor(path, dev, ino))}\n`);
+  } else if (process.argv[2] === "inspect-anchor") {
+    const [path, dev, ino, flag, value] = process.argv.slice(3);
+    const waitMs = value === undefined ? undefined : Number(value);
+    const waitForPresent = flag === "--wait-present-ms";
+    if (
+      process.argv.length !== 6 &&
+      (process.argv.length !== 8 ||
+        (flag !== "--wait-ms" && !waitForPresent) ||
+        !/^[1-9][0-9]{0,4}$/.test(value) ||
+        waitMs > 10_000)
+    ) {
+      throw new Error(`Expected ${inspectUsage} with a wait of 1–10000 ms`);
+    }
+    process.stdout.write(
+      `${JSON.stringify(inspectAnchor(path, dev, ino, waitMs, waitForPresent))}\n`,
+    );
   } else if (process.argv[2] === "collect") {
     try {
       sweepDependencyCaches();
@@ -1908,8 +1950,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.error(`Warning: retaining PR dependency cache entries: ${error.message}`);
     }
   } else {
-    throw new Error(
-      "Expected create-lifetime, register-lifetime, inspect-anchor <path> <dev> <ino>, or collect",
-    );
+    throw new Error(`Expected create-lifetime, register-lifetime, ${inspectUsage}, or collect`);
   }
 }
