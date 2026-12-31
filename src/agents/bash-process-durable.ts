@@ -708,9 +708,13 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    const fullyRead = record.readFlushed === true && record.readOffset === offset;
-    appendOutput(session, "stdout", sanitize(decoder.end()), fullyRead);
-    if (fullyRead && session.durable?.restoredResult) {
+    const cursorAtExit = record.readFlushed === true && record.readOffset === offset;
+    appendOutput(session, "stdout", sanitize(decoder.end()), cursorAtExit);
+    if (
+      cursorAtExit &&
+      session.durable?.restoredResult &&
+      (session.polledOutputChars ?? 0) === session.totalOutputChars
+    ) {
       session.outputDelivered = true;
     }
     terminal = true;

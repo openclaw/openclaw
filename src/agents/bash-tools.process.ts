@@ -662,7 +662,7 @@ export function createProcessTool(
             return failText(`Session ${sessionId} is not backgrounded.`);
           }
           const window = resolveLogSliceWindow(params.offset, params.limit);
-          const { slice, totalLines, totalChars } = sliceLogLines(
+          const { slice, totalLines, totalChars, completeOutput } = sliceLogLines(
             record.aggregated,
             window.effectiveOffset,
             window.effectiveLimit,
@@ -699,9 +699,6 @@ export function createProcessTool(
           if (!ended) {
             return result;
           }
-          const completeOutput =
-            (window.effectiveOffset ?? 0) <= 0 &&
-            (window.effectiveLimit ?? totalLines) >= totalLines;
           const acknowledged = attachInternalToolResultAcknowledgement(result, () =>
             acknowledgeNotifyOnExitFrom(record, defaults, completeOutput),
           );

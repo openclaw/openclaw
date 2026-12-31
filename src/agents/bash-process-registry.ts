@@ -45,6 +45,7 @@ const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000;
 const MIN_JOB_TTL_MS = 60 * 1000;
 const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
+export const MIN_PENDING_OUTPUT_CHARS = 1_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
 
@@ -670,7 +671,12 @@ export function appendOutput(
       "utf16le",
     ),
   };
-  if (!alreadyRead) {
+  if (alreadyRead) {
+    const prefix = session.totalOutputChars + chunk.length;
+    if (prefix <= Math.min(MIN_PENDING_OUTPUT_CHARS, pendingStreamCap(session))) {
+      session.polledOutputChars = prefix;
+    }
+  } else {
     const pending = session.pendingOutput[stream];
     pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
     const pendingChars = pending.length;
