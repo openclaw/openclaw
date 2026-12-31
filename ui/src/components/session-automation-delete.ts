@@ -173,15 +173,12 @@ export async function confirmAutomationDelete(
     });
   const pauseReviewed = async () => {
     for (const job of pause) {
-      if (!reviewCurrent()) {
-        return false;
-      }
-      if (canPause(job) && (await pauseAutomation(scope.client, job))) {
+      if (canPause(job) && (await pauseAutomation(scope.client, job, reviewCurrent))) {
         continue;
       }
       const name = job.displayName ?? job.name;
       return (
-        current() &&
+        reviewCurrent() &&
         (await showConfirmDialog({
           title: t("sessionsView.deleteAutomationStopped"),
           message: t("sessionsView.deleteAutomationUnpaused", { name }),

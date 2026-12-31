@@ -1057,6 +1057,29 @@ describe("sessions page lifecycle", () => {
     },
   );
 
+  it.each(["deselects the chat", "leaves the page"] as const)(
+    "sends no second pause once the person %s",
+    async (ending) => {
+      const read = createDeferred<unknown>();
+      const { page, sessions, job, calls } = await pausingDelete((method) =>
+        method === "cron.get" ? read.promise : Promise.reject(new Error("unavailable")),
+      );
+      const deleting = page.deleteSelected();
+      await waitForFast(() => expect(calls).toEqual(["cron.update", "cron.get"]));
+      if (ending === "deselects the chat") {
+        selectRows(page);
+      } else {
+        page.remove();
+      }
+      read.resolve({ ...job });
+      await deleting;
+      expect(calls).toEqual(["cron.update", "cron.get"]);
+      expect(showConfirmDialog).not.toHaveBeenCalled();
+      expect(showToast).not.toHaveBeenCalled();
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+    },
+  );
+
   it("publishes unrelated roster updates while an optimistic deletion is pending", async () => {
     const target = sessionRow("before");
     const arrived = sessionRow("arrived", { updatedAt: 2 });

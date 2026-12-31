@@ -161,6 +161,16 @@ suite.define(() => {
     payload: { kind: "command", argv: ["echo", "synthetic backup"] },
     state: {},
   };
+  const cronList = (job: CronJob) =>
+    cronListResponseFixture({
+      jobs: [job],
+      snapshotRevision: "delete-automation-1",
+      total: 1,
+      limit: 10,
+      offset: 0,
+      nextOffset: null,
+      hasMore: false,
+    });
   const offline = { __mockError: { code: "UNAVAILABLE", message: "offline" } };
 
   async function confirmDelete(
@@ -178,15 +188,7 @@ suite.define(() => {
       ...(unanswered ? { methodDelays: { [unanswered]: "forever" as const } } : {}),
       methodResponses: {
         "cron.get": backup,
-        "cron.list": cronListResponseFixture({
-          jobs: [backup],
-          snapshotRevision: "delete-automation-1",
-          total: 1,
-          limit: 10,
-          offset: 0,
-          nextOffset: null,
-          hasMore: false,
-        }),
+        "cron.list": cronList(backup),
         "sessions.delete": { ok: true, deleted: true },
         ...methodResponses,
       },
@@ -263,8 +265,12 @@ suite.define(() => {
 
   it("reports a temporary automation the Gateway could not end", () =>
     suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      await confirmDelete(page, {
-        "cron.update": { ...backup, enabled: false },
+      const { gateway, text } = await confirmDelete(page, {
+        "cron.list": cronList({
+          ...backup,
+          lifetime: "temporary",
+          retirementRetentionMs: 7 * 86_400_000,
+        }),
         "sessions.delete": {
           ok: true,
           deleted: true,
@@ -277,6 +283,10 @@ suite.define(() => {
           },
         },
       });
+      expect(text).toContain("Stopping (1)");
+      expect(text).not.toContain("Pausing (");
+      await gateway.waitForRequest("sessions.delete");
+      await ui.expectNoRequests(gateway, "cron.update");
       await page.locator(".app-toast").first().waitFor();
       await support.captureUiProof(suite, page, "delete-automation-temporary.png");
       await ui.visible(

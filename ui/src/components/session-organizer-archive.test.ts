@@ -15,6 +15,7 @@ import {
 } from "../test-helpers/modal-dialog.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { isArchiveHeld } from "./session-archive-hold.ts";
+import { reportArchivedAutomations } from "./session-automation-outcome.ts";
 import {
   archiveConfirmedSessionsWithUndo,
   archiveSessionGroupWithUndo,
@@ -669,6 +670,51 @@ function restoreFixture() {
 }
 
 describe("confirmed automation outcomes", () => {
+  it.each([
+    { during: "cron.list", writes: [] },
+    { during: "cron.get", writes: ["first"] },
+  ])("stops pausing silently when someone else signs in during $during", async (row) => {
+    const { request, scope } = createHarness();
+    const jobs = ["first", "second"].map((id) =>
+      Object.assign(createCronJob(id, id), { canManage: true, configRevision: "reviewed" }),
+    );
+    const target = sessionTarget(sessionRow(0));
+    const writes: string[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (method === row.during) {
+        Object.assign(scope.gateway, { connectionRevision: 2 });
+      }
+      if (method === "sessions.describe") {
+        return { session: { archived: true, sessionId: sessionRow(0).sessionId } };
+      }
+      if (method === "cron.list") {
+        return { jobs, total: jobs.length };
+      }
+      assert(params && typeof params === "object" && "id" in params);
+      if (method === "cron.update") {
+        writes.push(String(params.id));
+        throw new Error("unavailable");
+      }
+      return jobs.find((job) => job.id === params.id);
+    });
+    vi.mocked(showToast).mockClear();
+    await reportArchivedAutomations(
+      scope,
+      [{ key: target.key, sessionId: sessionRow(0).sessionId, hasAutomation: true }],
+      {
+        status: "failed",
+        reason: "update",
+        paused: 0,
+        skipped: 0,
+        failures: { enabled: 2, disabled: 0, unknown: 0 },
+      },
+      undefined,
+      new Set(["first", "second"]),
+    );
+    expect(writes).toEqual(row.writes);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
   it.each([1, 2])("retries the review after a restore when %i reads fail", async (failures) => {
     const { request, review } = restoreFixture();
     const job = Object.assign(createCronJob("report", "Weekly report", { enabled: false }), {

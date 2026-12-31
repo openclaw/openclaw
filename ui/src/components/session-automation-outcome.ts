@@ -24,9 +24,13 @@ function liveClient(
     : null;
 }
 
-export async function pauseAutomation(client: GatewayBrowserClient, job: CronJob) {
+export async function pauseAutomation(
+  client: GatewayBrowserClient,
+  job: CronJob,
+  current: () => boolean,
+) {
   const within = (timeoutMs: number) => ({ background: true, timeoutMs }) as const;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 2 && current(); attempt++) {
     const saved = await patchCronJobDefinition(client, job, { enabled: false }, within(10_000))
       .catch(() => client.request<CronJob>("cron.get", { id: job.id }, within(5_000)))
       .catch(() => null);
@@ -90,6 +94,16 @@ export async function reportArchivedAutomations(
     );
   };
   const jobs = await read().catch(() => null);
+  const reviewed = (jobs ?? []).filter((job) => !chosen || chosen.has(job.id));
+  const left: CronJob[] = [];
+  for (const job of reviewed.filter(({ enabled }) => enabled)) {
+    if (!chosen || !client || !(await pauseAutomation(client, job, current))) {
+      left.push(job);
+    }
+  }
+  if (gatewayPresentationScope(scope.gateway) !== presentation) {
+    return;
+  }
   if (!jobs) {
     if (result?.reason !== "requires-admin") {
       warnWithRetry(t("sessionsView.automationsUnchecked"), again(chosen));
@@ -97,13 +111,6 @@ export async function reportArchivedAutomations(
       warnWithRetry(t("sessionsView.archiveAutomationSkipped"));
     }
     return;
-  }
-  const reviewed = jobs.filter((job) => !chosen || chosen.has(job.id));
-  const left: CronJob[] = [];
-  for (const job of reviewed.filter(({ enabled }) => enabled)) {
-    if (!chosen || !client || !(await pauseAutomation(client, job))) {
-      left.push(job);
-    }
   }
   for (const own of [false, true]) {
     const group = left.filter((job) => canManageCronJob(scope.gateway, job) === own);
