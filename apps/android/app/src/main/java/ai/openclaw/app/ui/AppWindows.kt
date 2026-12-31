@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
@@ -136,6 +137,7 @@ internal fun AppModalBottomSheet(
     modifier = modifier,
     shape = shape,
     dragHandle = dragHandle,
+    scrimColor = MaterialTheme.colorScheme.scrim,
     properties = properties,
   ) {
     CompositionLocalProvider(LocalDensity provides density) { content() }

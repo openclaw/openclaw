@@ -1039,7 +1039,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       assertEquals(hinge.left, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(Rect(300, 0, 300, view.height))))
-      assertEquals("Use the actual plane even below the modal drawer's maximum width", 300, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
+      assertEquals("Use the actual plane, less half the hinge gap, even below the modal drawer's maximum width", 294, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(hinge, separating = false, state = FoldingFeature.State.FLAT)))
       composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-open-settings").assertIsDisplayed()
