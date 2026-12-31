@@ -1423,6 +1423,13 @@ it("emits one JSON failure for an unknown server in show", async () => {
   expect(mockError).not.toHaveBeenCalled();
 });
 
+it("rejects an empty server name instead of probing all servers", async () => {
+  expect(await readJsonFailure("probe", "")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("MCP server name must not be blank") },
+  });
+});
+
 it("emits one JSON failure for invalid config in probe", async () => {
   await fs.writeFile(path.join(home, ".openclaw", "openclaw.json"), "{ invalid");
   expect(await readJsonFailure("probe")).toEqual({
