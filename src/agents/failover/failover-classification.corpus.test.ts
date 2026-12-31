@@ -22,6 +22,24 @@ function expectRequest(message: string, facet: string | null, code: string, stat
   expect(classifyReplyRequest(signal)).toMatchObject({ code });
 }
 
+it.each([
+  [
+    "invalid_request_error",
+    "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
+  ],
+  [
+    "server_error",
+    "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+  ],
+])("routes compatible provider %s input overflow to recovery", (type, message) => {
+  expect(
+    classifyFailoverSignal({
+      status: 400,
+      message: JSON.stringify({ error: { type, param: null, code: null, message } }),
+    }),
+  ).toEqual({ kind: "context_overflow" });
+});
+
 const representativeCorpusIds = new Set([
   "patterns-context-tgi-input",
   "patterns-context-tgi-total",
@@ -29,6 +47,13 @@ const representativeCorpusIds = new Set([
   "patterns-context-lmstudio-loaded-length-400",
   "billing-together-payment-required",
   "billing-proxy-subscription",
+  "billing-google-depleted-prepayment-402",
+  "billing-payment-required-plain-402",
+  "billing-payment-required-bare-402",
+  "billing-payment-required-code-rate-limit",
+  "billing-payment-required-type-periodic-limit",
+  "billing-payment-required-org-period",
+  "billing-payment-required-bare-rate-limit",
   "http-structured-insufficient-quota",
   "xai-403-spending-limit",
   "billing-periodic-limit-402",
@@ -136,6 +161,15 @@ it("preserves model-unavailable guidance from the canonical reason", () => {
     userMessage: expect.stringContaining("Choose another model in the OpenClaw app"),
   });
 });
+
+it("recognizes Copilot's monthly quota without an HTTP status", () =>
+  expectClassification(
+    {
+      provider: "github-copilot",
+      message: "You have exceeded your monthly quota (Request ID: example)",
+    },
+    "rate_limit",
+  ));
 
 it("preserves quota guidance for generic provider text with HTTP 429 evidence", () =>
   expectRequest(

@@ -23,6 +23,7 @@ export async function prepareChatSendQuestionReplacement(
   if (
     !grant?.questionReplace ||
     !runId ||
+    request.goalStart ||
     isChatSendTextCommand(request) ||
     (request.p.queueMode !== undefined && request.p.queueMode !== "steer") ||
     !request.rawMessage.trim()

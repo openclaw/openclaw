@@ -16,6 +16,7 @@ import {
 import { resolveModelDisplayName, resolveModelDisplayRef } from "../../model-selection-display.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
+import { resolveSubagentDeliveryStatus } from "./subagent-delivery-state.js";
 import {
   observeSubagentExecution,
   resolveYieldedLeafPausedForMs,
@@ -479,6 +480,7 @@ export function buildSubagentList(params: {
     const pausedForMs = resolveYieldedLeafPausedForMs(entry, execution, now);
     const pausedAge =
       pausedForMs === undefined ? undefined : formatDurationCompact(pausedForMs, { spaced: true });
+    const deliveryStatus = resolveSubagentDeliveryStatus(entry);
     const line = `${index}. ${taskNamePrefix}${label} (${resolveModelDisplayName(modelSelection)}, ${runtime}${usageText ? `, ${usageText}` : ""}) ${status}${pausedAge ? `, paused ${pausedAge}` : ""}${normalizeLowercaseStringOrEmpty(task) !== normalizeLowercaseStringOrEmpty(label) ? ` - ${task}` : ""}${sharedCwdSuffix}`;
     const view = {
       index,
@@ -490,7 +492,7 @@ export function buildSubagentList(params: {
       task,
       status,
       execution,
-      ...(entry.delivery ? { deliveryStatus: entry.delivery.status } : {}),
+      ...(deliveryStatus ? { deliveryStatus } : {}),
       pendingDescendants,
       runtime,
       runtimeMs,

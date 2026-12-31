@@ -369,25 +369,11 @@ pub fn open_dashboard(app: &AppHandle) {
             if state.is_quitting() {
                 return;
             }
-            let presented = state
-                .return_from_connection_settings(&current_app)
-                .and_then(|returned| {
-                    if returned {
-                        Ok(true)
-                    } else {
-                        state.present_remote_dashboard(&current_app)
-                    }
-                });
+            let presented = state.present_dashboard(&current_app, None);
             show_window(&current_app);
-            match presented {
-                Ok(true) => {}
-                Ok(false) => current_app
-                    .state::<GatewayOperationQueue>()
-                    .submit_connect(),
-                Err(error) => {
-                    eprintln!("{error}");
-                    crate::notify::notify(&current_app, "OpenClaw", &error);
-                }
+            if let Err(error) = presented {
+                eprintln!("{error}");
+                crate::notify::notify(&current_app, "OpenClaw", &error);
             }
         }) {
             eprintln!("Could not open the dashboard: {error}");

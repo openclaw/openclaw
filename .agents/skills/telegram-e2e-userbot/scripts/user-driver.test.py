@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import itertools
+import json
 import sys
 import tempfile
 import unittest
@@ -869,6 +870,77 @@ class OwnedGroupTest(unittest.TestCase):
                 driver.cleanup_owned_group(instance, manifest)
             self.assertEqual(driver.read_json(manifest)["status"], "created")
             self.assertEqual(instance.client.members, {123, 42})
+
+
+class TdlibCacheTest(unittest.TestCase):
+    def test_confined_host_cache_still_allows_the_configured_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            configured = Path(directory) / "configured"
+            configured.touch()
+            with patch.dict(driver.os.environ, {
+                "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": str(Path(directory) / "host"),
+                "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
+            }), patch.object(driver, "ensure_prebuilt_tdjson", side_effect=PermissionError) as probe:
+                self.assertEqual(driver.find_tdjson({"tdlibPath": str(configured)}), configured)
+            probe.assert_called_once_with(read_only_cache=Path(directory) / "host")
+
+    def test_explicit_then_interpreter_cache_then_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = Path(directory) / "host"
+            configured = Path(directory) / "configured"
+            configured.touch()
+            config = {"tdlibPath": str(configured)}
+            with patch.dict(driver.os.environ, {
+                "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": str(host),
+                "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
+            }):
+                for (system, machine), (package, library) in driver.TDLIB_PLATFORMS.items():
+                    with self.subTest(system=system, machine=machine), \
+                            patch.object(driver.platform, "system", return_value=system), \
+                            patch.object(driver.platform, "machine", return_value=machine):
+                        locked = json.loads(driver.TDLIB_LOCK_PATH.read_text())["packages"][
+                            f"node_modules/@prebuilt-tdlib/{package}"
+                        ]
+                        url, name, digest = driver.pinned_tdlib_archive()
+                        self.assertEqual((url, name), (locked["resolved"], library))
+                        self.assertEqual("sha512-" + driver.base64.b64encode(bytes.fromhex(digest)).decode(),
+                                         locked["integrity"])
+                        lib = host / digest[:16] / "package" / library
+                        self.assertEqual(driver.find_tdjson(config), configured)
+                        lib.parent.mkdir(parents=True)
+                        lib.touch()
+                        self.assertEqual(driver.find_tdjson(config), lib)
+                        explicit = Path(directory) / "explicit"
+                        explicit.touch()
+                        with patch.dict(driver.os.environ, {"TELEGRAM_USER_DRIVER_TDLIB_PATH": str(explicit)}):
+                            self.assertEqual(driver.find_tdjson(config), explicit)
+                with patch.object(driver.platform, "machine", return_value="unsupported"):
+                    self.assertEqual(driver.find_tdjson(config), configured)
+
+    def test_host_cache_miss_installs_only_in_the_private_cache(self):
+        archive = io.BytesIO()
+        with driver.tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            data = b"offline TDLib fixture"
+            item = driver.tarfile.TarInfo("package/libtdjson.so")
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+        digest = driver.hashlib.sha512(archive.getvalue()).hexdigest()
+        archive.seek(0)
+        with tempfile.TemporaryDirectory() as directory:
+            host = Path(directory) / "host"
+            private = Path(directory) / "private"
+            pin = ("https://example.invalid/fixture.tgz", "libtdjson.so", digest)
+            with patch.dict(driver.os.environ, {
+                "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
+                "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": str(host),
+            }), patch.object(driver, "TDLIB_CACHE_ROOT", private), \
+                    patch.object(driver, "pinned_tdlib_archive", return_value=pin), \
+                    patch.object(driver.urllib.request, "urlopen", return_value=archive) as download:
+                lib = driver.find_tdjson({})
+            download.assert_called_once_with(pin[0], timeout=120)
+            self.assertEqual(lib, private / digest[:16] / "package" / "libtdjson.so")
+            self.assertEqual(lib.read_bytes(), data)
+            self.assertFalse(host.exists())
 
 
 class PrivateStateTest(unittest.TestCase):

@@ -336,6 +336,14 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
+  get transcriptSettled(): boolean {
+    return this.transcript.messageElements?.elements.size
+      ? this.transcript.isFramePlaced
+      : this.transcriptReady &&
+          !this.state?.chatMessages.length &&
+          !this.state?.chatStream &&
+          !this.history.catalogLoading;
+  }
   protected readonly synchronizeForegroundTranscript = () => {
     const state = this.state;
     if (state) {

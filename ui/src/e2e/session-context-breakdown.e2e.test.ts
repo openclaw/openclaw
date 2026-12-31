@@ -96,6 +96,11 @@ suite.define(() => {
           },
         },
       });
+      const breakdown = Promise.withResolvers<void>();
+      await page.route(/\/chat-context-breakdown(?:-[^/]+\.js|\.tsx)(?:\?.*)?$/, async (route) => {
+        await breakdown.promise;
+        await route.continue();
+      });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await gateway.waitForRequest("sessions.messages.subscribe");
       const draft = page
@@ -121,6 +126,10 @@ suite.define(() => {
       await compacting.waitFor();
       expect(await compacting.isDisabled()).toBe(true);
       expect(await draft.inputValue()).toBe("Keep this unsent draft");
+      breakdown.resolve();
+      await summary.getByText("Messages & other", { exact: true }).waitFor();
+      expect(await compactButton.getAttribute("aria-busy")).toBe("true");
+      expect(await compactButton.isDisabled()).toBe(true);
 
       const compacted = { ...session, totalTokens: 21000, updatedAt: 2 };
       await gateway.setSessionsListResponse({ sessions: [compacted] });

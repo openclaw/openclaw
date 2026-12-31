@@ -14,6 +14,8 @@ type ViewportRectOwner = {
   measureConnectedRows(): boolean;
   queueRowMeasure(): void;
   onViewportResize(): void;
+  onHide(): void;
+  onReveal(): void;
   layout: TranscriptLayoutOwner;
   invalidate(): void;
 };
@@ -52,9 +54,14 @@ export class TranscriptViewportRect {
   ): (() => void) => {
     let delivered = false;
     const deliverRect = (rect: Rect) => {
-      if (instance.scrollElement !== this.owner.getScrollElement() || !rect.width || !rect.height) {
+      if (instance.scrollElement !== this.owner.getScrollElement()) {
         return;
       }
+      if (!rect.width || !rect.height) {
+        this.owner.onHide();
+        return;
+      }
+      this.owner.onReveal();
       const scrollMargin = resolveTranscriptScrollMargin(
         instance.scrollElement,
         this.owner.getHeaderHeight(),
