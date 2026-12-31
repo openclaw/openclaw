@@ -526,6 +526,7 @@ exit 99
         writeFileSync(join(runtimeDir, "index.js"), "export {};\n");
       }
       const attemptsPath = join(repoDir, "publish-attempts");
+      const receiptPath = join(repoDir, "receipt.json");
       const sleepsPath = join(repoDir, "sleeps");
       writeFileSync(sleepsPath, "");
       writeFileSync(
@@ -558,6 +559,8 @@ if ((attempts <= TEST_FAILURES)); then
   printf '%s\\n' "$TEST_ERROR" >&2
   exit "$TEST_EXIT_CODE"
 fi
+echo "submitted" >&2
+if [[ " $* " == *" --json "* ]]; then printf '{"attemptId":"attempt_demo"}\\n'; fi
 `,
         { mode: 0o755 },
       );
@@ -572,6 +575,7 @@ fi
           ...env,
           OPENCLAW_CLAWHUB_PACKAGE_FAMILY: "code-plugin",
           OPENCLAW_CLAWHUB_PUBLISH_ATTEMPTS: "8",
+          OPENCLAW_CLAWHUB_PUBLISH_RECEIPT: receiptPath,
           OPENCLAW_CLAWHUB_PUBLISH_RETRY_DELAY_SECONDS: "60",
           OPENCLAW_PLUGIN_NPM_RUNTIME_BUILD: "0",
           TEST_ATTEMPTS: attemptsPath,
@@ -591,6 +595,9 @@ fi
       expect(readFileSync(attemptsPath, "utf8"), publishOutput).toBe(String(attempts));
       expect(readFileSync(sleepsPath, "utf8")).toBe(sleeps.map((delay) => `${delay}\n`).join(""));
       expect(result.status === 0).toBe(attempts > 1 && !mutate);
+      expect(readFileSync(receiptPath, "utf8")).toBe(
+        result.status === 0 ? '{"attemptId":"attempt_demo"}\n' : "",
+      );
       if (sourceMode) {
         expect(result.stderr).toContain("no caller-bound artifact identity");
       }

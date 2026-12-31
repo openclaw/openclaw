@@ -102,6 +102,7 @@ export function projectTranscriptEntryMessage(
       ...(typeof compactionIdentity?.itemId === "string"
         ? { itemId: compactionIdentity.itemId }
         : {}),
+      ...(compactionIdentity?.idle === true ? { idle: true } : {}),
       ...(kind === "compaction" &&
       typeof record.tokensBefore === "number" &&
       Number.isFinite(record.tokensBefore)

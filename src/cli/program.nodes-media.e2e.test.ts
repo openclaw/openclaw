@@ -130,6 +130,20 @@ describe("cli program (nodes media)", () => {
     expect(output).toMatch(/frontcam\s.*back\s.*dev-1/u);
   });
 
+  it.each(["snap", "clip"])(
+    "rejects a blank %s camera device before node lookup",
+    async (command) => {
+      mockNodeGateway();
+      await expect(runNodesCommand(cameraArgs(command, "--device-id", "  "))).rejects.toThrow(
+        /exit/i,
+      );
+      expect(runtime.error).toHaveBeenCalledWith(
+        `nodes camera ${command} failed: --device-id must not be blank`,
+      );
+      expect(gatewayRequests()).toEqual([]);
+    },
+  );
+
   it.each([
     ["--facing", "   ", "invalid facing:     (expected front|back|both)"],
     ["--quality", "1.5", "--quality must be at most 1."],

@@ -309,7 +309,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           addPanelAction("companion", {
             id: "session-companion",
             label: t("chat.rail.show"),
-            icon: "spark",
+            icon: "sideChat",
             onActivate: callbacks.companion,
           });
         }
@@ -511,9 +511,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
             lastError: sharingSnapshot.lastError,
             onRetry: this.context.gateway.connect,
           }),
-      savedConversation: Boolean(
-        this.state && !this.state.connected && this.state.chatMessages.length,
-      ),
       title,
       titlePending: !catalog && !title ? true : undefined,
       agent:

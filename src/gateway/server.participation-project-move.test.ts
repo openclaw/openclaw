@@ -320,7 +320,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
             .filter((message) => message.role === "assistant")
             .flatMap((message) => message.content ?? [])
             .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []));
-        await sender.request(
+        const { runId } = await sender.request<{ runId: string }>(
           "chat.send",
           { ...target, message: prompt, idempotencyKey: `project-notice-${outcome}` },
           { signal },
@@ -350,8 +350,10 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         }
         expect(continuation).toHaveBeenCalledTimes(1);
         const [resumeText, resume] = continuation.mock.calls[0]!;
+        expect(runId).toBeTruthy();
         expect(resume).toMatchObject({
           source: "tool_handoff",
+          sourceRunId: runId,
           sessionKey,
           replyExpectation: "optional",
         });
@@ -457,7 +459,14 @@ it("explains an active-run capacity refusal in saved chat without moving the con
       );
       const target = { agentId: "main", sessionKey };
       const owner = { agentId: "main", sessionKey: ownerKey };
-      const ownerWorktreeId = loadSessionEntryReadOnly(owner)!.worktree!.id;
+      const ownerWorktreeId = await vi.waitFor(
+        () => {
+          const id = loadSessionEntryReadOnly(owner)?.worktree?.id;
+          expect(id).toBeTruthy();
+          return id!;
+        },
+        { timeout: 10_000 },
+      );
       const send = (scope: typeof target, message: string, idempotencyKey: string) =>
         sender.request("chat.send", { ...scope, message, idempotencyKey }, { signal });
       const readHistory = () =>

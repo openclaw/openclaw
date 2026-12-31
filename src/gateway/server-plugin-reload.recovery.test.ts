@@ -2,18 +2,22 @@ import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
 import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
+import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { bindPluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-binding.js";
+import type { PluginToolRegistration } from "../plugins/registry-types.js";
 import { clearActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
+import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../plugins/types.js";
 import {
   markGatewayRestartDraining,
@@ -339,6 +343,60 @@ it("flushes failed candidate services before closing their shared resources", ()
   verifyCandidateResourceCleanup(createRecoveryFixture));
 
 registerPluginRetainedWorkReloadTests(createRecoveryFixture);
+
+it("serves retained tools during quiescence and restores fresh calls after drain cancellation", async () => {
+  const controller = new AbortController();
+  const fixture = await createRecoveryFixture({
+    abortOnCandidateStart: false,
+    waitForDrain: true,
+    drainSignal: controller.signal,
+  });
+  const instance = fixture.instance();
+  const record = fixture.previousRegistry.plugins.find((candidate) => candidate.id === "first");
+  assert(record);
+  const scope = new PluginInvocationScope(fixture.previousRegistry, [instance], {
+    retained: true,
+  });
+  const raw: AnyAgentTool = {
+    name: "probe",
+    label: "Probe",
+    description: "probe",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({
+      content: [{ type: "text", text: instance.wrap(() => "served")() }],
+      details: undefined,
+    }),
+  };
+  const entry: PluginToolRegistration = {
+    pluginId: record.id,
+    source: record.source,
+    names: ["probe"],
+    optional: false,
+    factory: () => raw,
+  };
+  const tool = bindPluginToolCallbacks(entry, fixture.previousRegistry, raw);
+  const reloading = fixture.reload().catch((error: unknown) => error);
+  try {
+    await vi.waitFor(() => expect(instance.acceptingCalls).toBe(false), { timeout: 10_000 });
+    await expect(tool.execute("fresh", {})).rejects.toThrow("no longer active");
+    await expect(scope.run(() => tool.execute("held", {}))).resolves.toMatchObject({
+      content: [{ type: "text", text: "served" }],
+    });
+    controller.abort(new Error("operator cancelled after held call"));
+    expect(await reloading).toMatchObject({
+      message: expect.stringContaining("operator cancelled"),
+    });
+    expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+    expect(instance.acceptingCalls).toBe(true);
+    await expect(tool.execute("fresh-after-rollback", {})).resolves.toMatchObject({
+      content: [{ type: "text", text: "served" }],
+    });
+  } finally {
+    controller.abort();
+    scope.release();
+    await reloading;
+  }
+});
 
 it("settles captured rollback custody but cancels before draining the live plugin", async () => {
   const controller = new AbortController();

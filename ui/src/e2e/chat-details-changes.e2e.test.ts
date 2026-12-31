@@ -163,8 +163,6 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
-      const notice = page.locator(".agent-chat__workspace-removed");
-      await notice.waitFor();
       await openChatDetails(page);
       await activateChatHeaderPanelAction(page, "Show session changes");
       await page
@@ -183,7 +181,6 @@ suite.define(() => {
         session: ready,
         updatedAt: ready.updatedAt,
       });
-      await notice.waitFor({ state: "detached" });
       await page.locator(".session-diff").waitFor();
       await openChatDetails(page);
       await gateway.waitForRequest("sessions.diff", {

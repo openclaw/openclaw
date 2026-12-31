@@ -126,6 +126,17 @@ function renderPreview(
 }
 
 describe.runIf(browserMode)("agent file preview", () => {
+  it("shows three lines in Preview for an edited CR-only draft", async () => {
+    const { page } = await import("vitest/browser");
+    await page.viewport(1024, 768);
+    renderPreview("xalpha\rbeta\rgamma");
+    const { dialog } = await getRenderedModalDialog(container);
+    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect
+      .element(page.elementLocator(dialog).getByText("3 lines", { exact: true }))
+      .toBeVisible();
+  });
+
   it.each([
     [false, null, "Saved", "Update time unknown"],
     [true, null, "Will create on save", "Not created yet"],

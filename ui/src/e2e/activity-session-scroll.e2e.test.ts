@@ -2,8 +2,13 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { chatSessionListResponse, installMockGateway } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  closeDrawerWithBrowserBack,
+  returnThroughDrawerWithBrowserBack,
+} from "./drawer-history.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Activity reading position" });
 
@@ -415,4 +420,82 @@ suite.define(() => {
       },
     );
   });
+
+  it.each(["settled", "successive"] as const)(
+    "keeps Activity position and focus after %s Back through the mobile chat menu",
+    async (timing) => {
+      await suite.withPage(
+        { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: "en-US" },
+        async ({ page }) => {
+          const { transcript } = await installActivityChatFixture(page);
+          const filtered = suite.server.baseUrl + "activity?time=15d";
+          await page.goto(filtered);
+          const link = page.getByRole("link", { name: /South rehearsal/ });
+          await link.waitFor();
+          await page
+            .locator(
+              '[data-activity-session="agent:main:activity-back-14"] a.activity-feed__session-title',
+            )
+            .press("Tab");
+          await expect
+            .poll(() => link.evaluate((element) => element === document.activeElement))
+            .toBe(true);
+          const scroller = page.locator("main#control-ui-main");
+          const top = () => scroller.evaluate((element) => element.scrollTop);
+          const original = await top();
+          expect(original).toBeGreaterThan(0);
+
+          await page.keyboard.press("Enter");
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: "/chat/main/activity-back-15",
+          });
+          await page.getByText(transcript, { exact: true }).waitFor();
+
+          await navigationDrawerToggle(page).tap();
+          await page.locator(".shell--nav-drawer-open").waitFor({ state: "visible" });
+
+          const returned = async () => {
+            await waitForControlUiRoute(page, {
+              routeId: "activity",
+              pathname: "/activity",
+              search: "?time=15d",
+            });
+            await link.waitFor();
+            await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(0);
+            await expect.poll(top).toBe(original);
+            await expect
+              .poll(() => link.evaluate((element) => element === document.activeElement))
+              .toBe(true);
+            await page.evaluate(
+              () =>
+                new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                }),
+            );
+            await expect.poll(top).toBe(original);
+            await expect
+              .poll(() => link.evaluate((element) => element === document.activeElement))
+              .toBe(true);
+            await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(0);
+          };
+          if (timing === "successive") {
+            await returnThroughDrawerWithBrowserBack(page, returned);
+          } else {
+            await closeDrawerWithBrowserBack(page);
+            await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(0);
+            await page
+              .locator(".agent-chat__composer-combobox textarea")
+              .waitFor({ state: "visible" });
+            await waitForControlUiRoute(page, {
+              routeId: "chat",
+              pathname: "/chat/main/activity-back-15",
+            });
+            await page.goBack();
+            await returned();
+          }
+        },
+      );
+    },
+  );
 });

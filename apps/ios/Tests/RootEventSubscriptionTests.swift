@@ -1,12 +1,89 @@
 import Foundation
 import OpenClawChatUI
 import OpenClawProtocol
+import os
 import Testing
 @testable import OpenClaw
 @testable import OpenClawKit
 
 @MainActor
 struct RootEventSubscriptionTests {
+    @Test(.timeLimit(.minutes(1)), arguments: ["operator", "node"])
+    func `reconnect keeps only matching feature lists`(role: String) async throws {
+        let attempt = OSAllocatedUnfairLock(initialState: 0)
+        let sockets = GatewayTestWebSocketSession {
+            let i = attempt.withLock { value in
+                defer { value += 1 }
+                return value
+            }
+            return GatewayTestWebSocketTask(sendHook: { _, message, _ in
+                guard case let .data(data) = message else { throw URLError(.badServerResponse) }
+                let request = try JSONDecoder().decode(RequestFrame.self, from: data)
+                let caps = request.params?.dictionaryValue?["caps"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                if role == "node" {
+                    #expect(caps == ["camera"])
+                    return
+                }
+                let name = "hello-feature-catalog-v1"
+                #expect(caps.contains(name) == (i < 5))
+                #expect(caps.contains(name + ":one") == (i == 2 || i == 3))
+                #expect(caps.contains(name + ":two") == (i == 4))
+            }, receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                let data = GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "",
+                    tickIntervalMs: 30000 + i,
+                    mainSessionKey: "main-\(i)",
+                    methods: ["method-\(i)"],
+                    scopes: ["scope-\(i)"])
+                guard role == "operator", (1...4).contains(i) else { return .data(data) }
+                var frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                var payload = try #require(frame["payload"] as? [String: Any])
+                payload["features"] = [
+                    "catalogRevision": i == 3 ? "two" : "one",
+                    "catalogUnchanged": i.isMultiple(of: 2),
+                    "methods": i.isMultiple(of: 2) ? [] : ["method-\(i)"],
+                    "events": i.isMultiple(of: 2) ? [] : ["event-\(i)"],
+                    "capabilities": i.isMultiple(of: 2) ? [] : ["cap-\(i)"],
+                ] as [String: Any]
+                frame["payload"] = payload
+                return try .data(JSONSerialization.data(withJSONObject: frame))
+            })
+        }
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.clientId = "openclaw-ios"
+        options.role = role
+        if role == "node" {
+            options.caps = ["camera"]
+            options.clientMode = "node"
+            options.scopes = []
+        }
+        let updates = AsyncStream<HelloOk>.makeStream()
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://gateway.invalid")),
+            token: nil,
+            session: WebSocketSessionBox(session: sockets),
+            connectSnapshotAdmissionHandler: { hello, _ in updates.continuation.yield(hello) },
+            connectOptions: options)
+        try await channel.connect()
+        var iterator = updates.stream.makeAsyncIterator()
+        let accepted = role == "node" ? [0, 1] : [0, 1, 2, 3, 5]
+        for i in accepted {
+            let hello = try #require(await iterator.next())
+            #expect(hello.features["methods"]?.arrayValue?.first?.stringValue == "method-\(i == 2 ? 1 : i)")
+            if i == 2 {
+                #expect(hello.features["events"]?.arrayValue?.first?.stringValue == "event-1")
+                #expect(hello.features["capabilities"]?.arrayValue?.first?.stringValue == "cap-1")
+            }
+            #expect(hello.auth["scopes"]?.arrayValue?.first?.stringValue == "scope-\(i)")
+            #expect(hello.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue == "main-\(i)")
+            #expect(hello.policy["tickIntervalMs"]?.intValue == 30000 + i)
+            if i != accepted.last { sockets.latestTask()?.emitReceiveFailure() }
+        }
+        await channel.shutdown()
+        #expect(sockets.snapshotMakeCount() == (role == "node" ? 2 : 6))
+    }
+
     @Test func `log verbosity changes keep model catalogs`() throws {
         let cases: [(String, Bool)] = [
             (#"{"changedPaths":["logging.level"]}"#, false),

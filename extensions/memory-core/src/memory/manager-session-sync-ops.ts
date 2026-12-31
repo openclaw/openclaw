@@ -26,6 +26,7 @@ import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
+  selectRetainedChatWindows,
   type MemorySessionStartupFileState,
 } from "./manager-session-sync-state.js";
 import { inspectMemorySourceState } from "./manager-source-state.js";
@@ -91,15 +92,17 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
   ): Promise<SessionTranscriptCorpusEntry[]> {
     this.cliSignal?.throwIfAborted();
-    let entries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
+    const corpusEntries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
       config: this.cfg,
       includeContentRevision: false,
+      includeRetainedSqlite: true,
       readOnly: this.database.readOnly,
     });
+    let entries = selectRetainedChatWindows(corpusEntries);
     this.cliSignal?.throwIfAborted();
     entries = entries.filter((entry) => {
       const archivedSessionKey =
-        entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined;
+        entry.artifactKind === "active-session" ? undefined : entry.sessionKey;
       return isMemorySessionIndexable(entry, archivedSessionKey);
     });
     if (targets) {
@@ -424,6 +427,20 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     this.scheduleSessionIndexPass();
   }
 
+  protected requestIndexRecovery(): void {
+    if (this.sessionBackgroundIndexing) {
+      return;
+    }
+    if (this.sessionRetryAt === Infinity) {
+      this.sessionRetryAt = this.fullReindexRetryBackoff.retryAt;
+    }
+    this.sessionRecoveryAt = Math.min(
+      this.sessionRecoveryAt,
+      Math.max(performance.now(), this.fullReindexRetryBackoff.retryAt),
+    );
+    this.runInBackgroundContext(() => this.scheduleSessionIndexPass());
+  }
+
   private scheduleSessionIndexPass(): void {
     if (this.sessionWatchTimer) {
       clearTimeout(this.sessionWatchTimer);
@@ -485,16 +502,21 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       this.sessionPendingFiles.size === 0 &&
       this.sessionPendingTargets.size === 0
     ) {
+      this.sessionPendingSince = undefined;
+      this.scheduleSessionIndexPass();
       return;
     }
     const fullSync = recovery || this.sessionFullSyncPending;
     this.sessionFullSyncPending = false;
     const pending = Array.from(this.sessionPendingFiles);
-    const pendingTargets = Array.from(this.sessionPendingTargets.values());
+    const deferTargets = fullSync && !recovery && this.sessionPendingTargets.size > 0;
+    const pendingTargets = deferTargets ? [] : Array.from(this.sessionPendingTargets.values());
     const pendingSince = this.sessionPendingSince;
     this.sessionPendingFiles.clear();
-    this.sessionPendingTargets.clear();
-    this.sessionPendingSince = undefined;
+    if (!deferTargets) {
+      this.sessionPendingTargets.clear();
+      this.sessionPendingSince = undefined;
+    }
     for (const sessionFile of pending) {
       this.sessionsDirtyFiles.add(sessionFile);
     }

@@ -5,9 +5,10 @@ import type { ChatMessageGetResult } from "../../packages/gateway-protocol/src/s
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import {
-  projectChatDisplayMessage,
+  createCurrentUserProfileMessageProjector,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
+import { projectForwardedMessages } from "./chat-display-projection.history.js";
 import type { SessionTranscriptPageReader } from "./session-transcript-read.types.js";
 
 export async function projectChatHistoryWithReplies(
@@ -63,65 +64,76 @@ export async function attachChatHistoryReplyMessages(
   > & {
     readers: Pick<
       SessionTranscriptPageReader,
-      "readSessionMessageByIdAsync" | "subagentCoordination"
+      "readSessionMessagesByIdsAsync" | "subagentCoordination"
     >;
     deferProfileDisplay?: boolean;
   },
 ): Promise<unknown[]> {
-  const replies = new Map<string, ChatMessageGetResult>();
-  const result: unknown[] = [];
-  for (const message of messages) {
-    const record = asOptionalRecord(message);
-    const metadata = asOptionalRecord(record?.["__openclaw"]);
+  if (!params.sessionId) {
+    return messages;
+  }
+  const targets = new Set<string>();
+  const references: Array<{ index: number; messageId: string }> = [];
+  for (const [index, message] of messages.entries()) {
     const messageId = readChatHistoryReplyMessageId(message);
-    if (!record || !messageId || !params.sessionId) {
-      result.push(message);
-      continue;
+    if (messageId) {
+      references.push({ index, messageId });
+      if (!messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
+        targets.add(messageId);
+      }
     }
-    let reply = replies.get(messageId);
-    if (!reply && messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
-      reply = { ok: false, unavailableReason: "not_found" };
-    }
-    if (!reply) {
-      const original = await options.readers.readSessionMessageByIdAsync(
-        {
-          agentId: params.sessionAgentId,
-          sessionId: params.sessionId,
-          sessionKey: params.canonicalKey,
-          storePath: params.storePath,
-          sessionEntry: params.entry,
-        },
-        messageId,
-        {
+  }
+  if (!references.length) {
+    return messages;
+  }
+  const replies = new Map<string, ChatMessageGetResult>();
+  if (targets.size) {
+    const messageIds = [...targets];
+    const originals = await options.readers.readSessionMessagesByIdsAsync(
+      {
+        agentId: params.sessionAgentId,
+        sessionId: params.sessionId,
+        sessionKey: params.canonicalKey,
+        storePath: params.storePath,
+        sessionEntry: params.entry,
+      },
+      {
+        messageIds,
+        replyPreview: { includePluginSteering: params.includePluginSteering },
+        options: {
           allowResetArchiveFallback: true,
           historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
         },
-      );
-      const projected = original.message
-        ? projectChatDisplayMessage(original.message, {
-            maxChars: 500,
-            includePluginSteering: params.includePluginSteering,
-            subagentCoordination: options.readers.subagentCoordination,
-            resolveCronJobName: options.resolveCronJobName,
-            ...(options.deferProfileDisplay
-              ? {}
-              : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
-          })
+      },
+    );
+    const profile =
+      !options.deferProfileDisplay && options.resolveCurrentUserProfileDisplay
+        ? createCurrentUserProfileMessageProjector(options.resolveCurrentUserProfileDisplay)
         : undefined;
-      const preview = projected ? { ...projected } : undefined;
-      if (preview) {
-        delete preview.provider;
-        delete preview.model;
+    for (const [index, original] of originals.entries()) {
+      const message = asOptionalRecord(original.message);
+      let preview = message;
+      if (preview && options.resolveCronJobName) {
+        preview = projectForwardedMessages([preview], options.resolveCronJobName)[0];
       }
-      reply =
-        original.oversized || (preview && jsonUtf8Bytes(preview) > 8 * 1024)
+      if (preview && profile) {
+        preview = profile(preview);
+      }
+      const reply: ChatMessageGetResult =
+        original.oversized || (preview && preview !== message && jsonUtf8Bytes(preview) > 8 * 1024)
           ? { ok: false, unavailableReason: "oversized" }
           : preview
             ? { ok: true, message: preview }
             : { ok: false, unavailableReason: original.found ? "not_visible" : "not_found" };
-      replies.set(messageId, reply);
+      replies.set(messageIds[index]!, reply);
     }
-    result.push({ ...record, __openclaw: { ...metadata, replyToMessage: reply } });
+  }
+  const result = messages.slice();
+  for (const { index, messageId } of references) {
+    const record = asOptionalRecord(messages[index])!;
+    const metadata = asOptionalRecord(record["__openclaw"]);
+    const reply = replies.get(messageId) ?? { ok: false, unavailableReason: "not_found" };
+    result[index] = { ...record, __openclaw: { ...metadata, replyToMessage: reply } };
   }
   return result;
 }

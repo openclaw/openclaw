@@ -6,7 +6,7 @@ import {
 } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { getSubagentRunRuntimeKey } from "../../agents/subagents/registry/subagent-run-generation.js";
 import { isSwarmRunWaitingForCapacity } from "../../agents/subagents/swarm/swarm-scheduler.js";
-import { isAgentRunWaitingForCapacity } from "../../infra/agent-run-capacity-wait.js";
+import { isAgentRunPendingAdmission } from "../../infra/agent-run-capacity-wait.js";
 import {
   resolveProjectedAgentRunProgressState,
   buildProjectedAgentRunIndex,
@@ -29,6 +29,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntries,
+  hasReplyOperationExecutionStarted,
   type SessionControllerEntry,
 } from "../../sessions/session-controller.state.js";
 import { chatRunBelongsToAgent, resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
@@ -223,7 +224,7 @@ export function resolveVisibleActiveSessionRunState(
     } else {
       runIds.push(active.runId);
     }
-    trackedRunning ||= active.progress === "running" && !isAgentRunWaitingForCapacity(active.runId);
+    trackedRunning ||= active.progress === "running" && !isAgentRunPendingAdmission(active.runId);
     trackedQueued ||= active.progress === "queued";
   }
   const directSubagent = getLatestLiveSubagentRunByChildSessionKey(
@@ -252,7 +253,7 @@ export function resolveVisibleActiveSessionRunState(
   const subagentCapacityWait =
     (hasLiveSubagent || hasQueuedSubagent) &&
     directSubagent &&
-    (isAgentRunWaitingForCapacity(directSubagent.runId) ||
+    (isAgentRunPendingAdmission(directSubagent.runId) ||
       isSwarmRunWaitingForCapacity(
         directSubagent.schedulerSlotId ?? directSubagent.runId,
         getSubagentRunRuntimeKey(directSubagent),
@@ -287,7 +288,18 @@ export function resolveVisibleActiveSessionRunState(
       : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
         ? "queued"
         : "running";
+  const quietOwnerRunning =
+    trackedQueued &&
+    owners.some(
+      (entry) =>
+        entry.active &&
+        !entry.active.result &&
+        matchesGateway(entry.active) &&
+        entry.attachment?.projectSessionActive === false &&
+        hasReplyOperationExecutionStarted(entry.active),
+    );
   const running =
+    quietOwnerRunning ||
     ((hasLiveSubagent || hasQueuedSubagent) && !subagentCapacityWait) ||
     trackedRunning ||
     projectedRunState === "running" ||

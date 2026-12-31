@@ -10,6 +10,7 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { isSessionWorking } from "../shared/session-run-state.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -89,6 +90,7 @@ type PresentationOptions = Readonly<
     personalPins?: PersonalPinOrder;
     rowMode?: SessionsListParams["rowMode"];
     omitSentinelChildren?: boolean;
+    deferRuntimeSample?: boolean;
     childArchiveFilter?: SessionsListParams["archived"];
   }
 >;
@@ -115,6 +117,7 @@ export function shareSidebarSessionRows(
   rows: GatewaySessionRow[],
   ifRowsRevision?: string,
   rowHistory?: SessionRowGeneration[],
+  sampleRows?: (rows: GatewaySessionRow[]) => GatewaySessionRow[],
 ): Pick<
   SessionsListResult,
   "sessions" | "sharedFacts" | "rowsRevision" | "rowsUnchanged" | "rowsDelta"
@@ -140,7 +143,7 @@ export function shareSidebarSessionRows(
         previous.get(sessionRowId(row)) ?? previousGeneration.ids.length + changed.push(row) - 1,
     );
     if (changed.length < rows.length) {
-      const delta = shareSessionRowFacts(changed);
+      const delta = shareSessionRowFacts(sampleRows ? sampleRows(changed) : changed);
       registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
@@ -149,11 +152,12 @@ export function shareSidebarSessionRows(
       };
     }
   }
-  let shared = sharedLists.get(rows);
+  const sampled = sampleRows ? sampleRows(rows) : rows;
+  let shared = sharedLists.get(sampled);
   if (!shared) {
-    shared = { ...shareSessionRowFacts(rows), rowsRevision };
+    shared = { ...shareSessionRowFacts(sampled), rowsRevision };
     registerSerializedSessionRowArray(shared.sessions);
-    sharedLists.set(rows, shared);
+    sharedLists.set(sampled, shared);
   }
   if (ifRowsRevision !== undefined) {
     const result = { ...shared };
@@ -357,7 +361,7 @@ export function prepareProjectedSessionPresentation(
     (executingCandidates ??= projectRun?.candidateSessionIdsOrKeys?.());
   const isExecutionCandidate = (row: { key: string; entry: { sessionId: string } }) => {
     const candidates = executionCandidates();
-    return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
+    return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId.trim());
   };
   let sidebarAncestors: ReadonlySet<string> | undefined;
   let executionAncestors: ReadonlySet<string> | undefined;
@@ -524,6 +528,19 @@ export function prepareProjectedSessionPresentation(
     }
     return key;
   };
+  let deferredRuntime = false;
+  const sampleRuntimes = (rows: GatewaySessionRow[]) =>
+    rows.map((row) => {
+      if (
+        row.subagentRunState !== "active" ||
+        row.runtimeMs === undefined ||
+        row.snapshotAt === now
+      ) {
+        return row;
+      }
+      const runtimeMs = subagentRuns.getSessionDisplayFacts(row.key, now)?.runtimeMs;
+      return runtimeMs === row.runtimeMs ? row : { ...row, runtimeMs, snapshotAt: now };
+    });
   let facts: unknown[] = [];
   let recipientFacts: unknown[] = [];
   const present = (
@@ -535,11 +552,15 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
+    const run = active(record);
+    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
+      now,
+      run?.active,
+      fullRow && options.rowMode !== "compact",
     );
-    const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
@@ -548,7 +569,6 @@ export function prepareProjectedSessionPresentation(
       now,
       subagentRuns,
     });
-    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
     const sourceSwarm = fullRow ? record.materialized.row.swarm : undefined;
     const visibility =
       !options.excludedChildKeys && entryFilter
@@ -610,7 +630,12 @@ export function prepareProjectedSessionPresentation(
               entryFilter ? canReadLinkedEntry : undefined,
               admitted,
               activeChild,
-              true,
+              (link, id) =>
+                !executionAncestors ||
+                !link.agentId ||
+                !link.storePath ||
+                executionAncestors.has(id) ||
+                isExecutionCandidate(link),
             ).active
           : subagentDescendants(record, Boolean(links?.length), admitted).active;
         temporal = runState(record.key, record.materialized.source, visible);
@@ -640,7 +665,9 @@ export function prepareProjectedSessionPresentation(
       facts[11] = temporal.fields.hasActiveSubagentRun;
       facts[12] = temporal.fields.startedAt;
       facts[13] = temporal.fields.endedAt;
-      facts[14] = temporal.fields.runtimeMs;
+      facts[14] = temporal.subagent?.active
+        ? temporal.subagent.identity
+        : temporal.fields.runtimeMs;
       facts[15] = run?.active;
       facts[16] = run?.status;
       facts[17] = preparedFacts;
@@ -655,7 +682,8 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts.length = 26;
+      facts[26] = yieldWait.goalRunState;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -799,11 +827,19 @@ export function prepareProjectedSessionPresentation(
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
     recipientFacts[12] = hideParent;
     recipientFacts[13] = moves && JSON.stringify(moves);
-    recipientFacts.length = 14;
+    recipientFacts[14] = yieldWait.goalWaitingChildren;
+    recipientFacts.length = 15;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
-      return projectModels(current.row, current);
+      const row = projectModels(current.row, current);
+      if (row.runtimeMs !== undefined && row.runtimeMs !== temporal.fields.runtimeMs) {
+        if (!options.deferRuntimeSample) {
+          return Object.freeze({ ...row, runtimeMs: temporal.fields.runtimeMs, snapshotAt: now });
+        }
+        deferredRuntime = true;
+      }
+      return row;
     }
     const previous =
       signature === undefined
@@ -905,7 +941,7 @@ export function prepareProjectedSessionPresentation(
       const waiting = readBackgroundActivity.candidateSessionIdsOrKeys();
       return candidates && (waiting.size ? new Set([...candidates, ...waiting]) : candidates);
     },
-    activeCandidate(record: Parameters<typeof active>[0]) {
+    activeCandidate(this: void, record: Parameters<typeof active>[0]) {
       return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },
     sharing,
@@ -927,7 +963,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
-      partitionsAvailable?: boolean,
+      sharePartitions?: boolean,
       // Computed only once the request can use the cache: it may build the model vocabulary.
       readSearchIdentity?: () => string | undefined,
     ) {
@@ -951,14 +987,16 @@ export function prepareProjectedSessionPresentation(
         : undefined;
       if (
         !view.selection ||
+        (view.selection.offset > 0 &&
+          !view.selection.hasMore &&
+          sessionToolInventoryPages.has(opts)) ||
         view.activityFacetRevision !== activityFacetRevision ||
         view.rosterFactsRevision !== rosterFactsRevision
       ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const sharedPartitions =
-          partitionsAvailable &&
-          !opts.search &&
+          sharePartitions &&
           !activityFacetRevision &&
           !opts.includeOwnerSessionCounts &&
           publicationState !== undefined;
@@ -1015,7 +1053,10 @@ export function prepareProjectedSessionPresentation(
           : undefined;
       const current = unchanged ?? rows;
       const bootstrap = opts.rowMode === "sidebar" && opts.ifRowsRevision === undefined;
-      const full = bootstrap ? shareSidebarSessionRows(current) : undefined;
+      const sample = deferredRuntime ? sampleRuntimes : undefined;
+      const full = bootstrap
+        ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory, sample)
+        : undefined;
       const encodePlain = !conditional && serializedJsonArrayBytes(current) === 0;
       if (encodePlain) {
         registerSerializedSessionRowArray(current);
@@ -1034,7 +1075,7 @@ export function prepareProjectedSessionPresentation(
       const wireRows: ReturnType<typeof shareSidebarSessionRows> =
         full ??
         (conditional
-          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory)
+          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory, sample)
           : { sessions: current });
       if (
         conditional &&

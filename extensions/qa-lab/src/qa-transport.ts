@@ -14,6 +14,7 @@ import type {
   QaBusWaitForInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
+import type { QaBusState } from "./bus-state.js";
 import { QaSuiteInfraError } from "./errors.js";
 import { extractQaFailureReplyText } from "./reply-failure.js";
 
@@ -113,6 +114,7 @@ export type QaTransportPolicy = NonNullable<
 export type QaTransportState = {
   reset: () => void | Promise<void>;
   getSnapshot: () => QaBusStateSnapshot;
+  waitForMatch?: QaBusState["waitForMatch"];
   addInboundMessage: (input: QaBusInboundMessageInput) => QaBusMessage | Promise<QaBusMessage>;
   addOutboundMessage: (input: QaBusOutboundMessageInput) => QaBusMessage | Promise<QaBusMessage>;
   editMessage?: (input: QaBusEditMessageInput) => QaBusMessage | Promise<QaBusMessage>;
@@ -182,13 +184,19 @@ export function findFailureOutboundMessage(
   state: QaTransportState,
   options?: QaTransportFailureAssertionOptions,
 ) {
+  return findFailureInSnapshot(state.getSnapshot(), options);
+}
+
+function findFailureInSnapshot(
+  snapshot: QaBusStateSnapshot,
+  options?: QaTransportFailureAssertionOptions,
+) {
   const cursorSpace = options?.cursorSpace ?? "outbound";
   const observedMessages =
     cursorSpace === "all"
-      ? state.getSnapshot().messages.slice(options?.sinceIndex ?? 0)
-      : state
-          .getSnapshot()
-          .messages.filter((message) => message.direction === "outbound")
+      ? snapshot.messages.slice(options?.sinceIndex ?? 0)
+      : snapshot.messages
+          .filter((message) => message.direction === "outbound")
           .slice(options?.sinceIndex ?? 0);
   return observedMessages.find(
     (message) =>
@@ -199,10 +207,10 @@ export function findFailureOutboundMessage(
 }
 
 function assertNoFailureReplies(
-  state: QaTransportState,
+  snapshot: QaBusStateSnapshot,
   options?: QaTransportFailureAssertionOptions,
 ) {
-  const failureMessage = findFailureOutboundMessage(state, options);
+  const failureMessage = findFailureInSnapshot(snapshot, options);
   if (failureMessage) {
     throw new Error(extractQaFailureReplyText(failureMessage) ?? failureMessage.text);
   }
@@ -284,10 +292,9 @@ export function createQaTransportStateMethods(params: {
   const { state, accountId } = params;
   const assertTransportHealthy = params.assertTransportHealthy ?? (() => undefined);
   const describeTimeout = () => describeQaTransportTimeout(params);
-  const outboundSince = (sinceIndex = 0) =>
-    state
-      .getSnapshot()
-      .messages.filter((message) => message.direction === "outbound")
+  const outboundSince = (sinceIndex = 0, snapshot = state.getSnapshot()) =>
+    snapshot.messages
+      .filter((message) => message.direction === "outbound")
       .slice(sinceIndex)
       .filter((message) => message.accountId === accountId);
   return {
@@ -311,10 +318,10 @@ export function createQaTransportStateMethods(params: {
       };
       return await waitForQaTransportCondition(
         async () => {
-          assertNoFailureReplies(state, failureOptions);
+          assertNoFailureReplies(state.getSnapshot(), failureOptions);
           assertTransportHealthy();
           const value = await check();
-          assertNoFailureReplies(state, failureOptions);
+          assertNoFailureReplies(state.getSnapshot(), failureOptions);
           return value;
         },
         timeoutMs,
@@ -327,7 +334,7 @@ export function createQaTransportStateMethods(params: {
       const quietMs = resolveTimerTimeoutMs(input.quietMs, 1_200, 0);
       await sleep(quietMs);
       assertTransportHealthy();
-      assertNoFailureReplies(state, {
+      assertNoFailureReplies(state.getSnapshot(), {
         accountId,
         sinceIndex: input.sinceIndex,
         cursorSpace: "outbound",
@@ -339,15 +346,15 @@ export function createQaTransportStateMethods(params: {
       }
     },
     waitForOutbound: async (input: QaTransportOutboundMatch) => {
-      return await waitForQaTransportCondition(
-        () => {
-          assertTransportHealthy();
-          assertNoFailureReplies(state, {
-            accountId,
-            sinceIndex: input.sinceIndex,
-            cursorSpace: "outbound",
-          });
-          return outboundSince(input.sinceIndex).find(
+      const check = (snapshot: QaBusStateSnapshot) => {
+        assertTransportHealthy();
+        assertNoFailureReplies(snapshot, {
+          accountId,
+          sinceIndex: input.sinceIndex,
+          cursorSpace: "outbound",
+        });
+        return (
+          outboundSince(input.sinceIndex, snapshot).find(
             (message) =>
               !message.deleted &&
               (!input.conversation ||
@@ -356,8 +363,17 @@ export function createQaTransportStateMethods(params: {
               (!input.senderId || message.senderId === input.senderId) &&
               (!input.threadId || message.threadId === input.threadId) &&
               (!input.textIncludes || message.text.includes(input.textIncludes)),
-          );
-        },
+          ) ?? null
+        );
+      };
+      if (state.waitForMatch) {
+        return await state.waitForMatch(check, input.timeoutMs ?? 15_000, {
+          assertHealthy: assertTransportHealthy,
+          describeTimeout,
+        });
+      }
+      return await waitForQaTransportCondition(
+        () => check(state.getSnapshot()),
         input.timeoutMs,
         undefined,
         describeTimeout,

@@ -3,6 +3,8 @@
   "categories": ["models"],
   "name": "Baseten",
   "description": "OpenClaw Baseten provider plugin.",
+  "homepage": "https://www.baseten.co/products/model-apis/",
+  "termsOfServiceUrl": "https://www.baseten.co/terms-and-conditions/",
   "activation": {
     "onStartup": false
   },

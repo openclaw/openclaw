@@ -152,12 +152,11 @@ openclaw directory groups members \
   --group-id buzz:<ROOM_UUID>
 ```
 
-Archived rooms are omitted. One account can configure up to 1,020 rooms; near
-that limit, some members show as public keys instead of names and need an
-explicit `nostr:npub...` mention.
+Archived rooms are omitted. One account can configure up to 1,020 rooms. Near that
+limit, some members show as public keys; mention them with `nostr:npub...`.
 
-Unique current room names resolve as outbound targets. Use `buzz:<ROOM_UUID>`
-for automation and for rooms with duplicate names.
+Unique room names work as targets. Use `buzz:<ROOM_UUID>` for automation and for
+rooms with duplicate names.
 
 ### Route rooms to different agents
 
@@ -222,14 +221,11 @@ someone else's thread does not make it bot-started.
 }
 ```
 
-Membership follows Buzz's room roster live. Removing a member drops their queued
-messages but does not cancel a running turn. Losing the bot's own Bot role stops
-output.
+Removing a member from the room drops their queued messages but does not cancel a
+running turn. If the bot loses its Bot role, it stops replying.
 
-After a restart or reconnect, OpenClaw recovers eligible messages from the last
-24 hours, but never from before the room's first activation. Completed messages
-never run twice. If a relay rate limit persists, OpenClaw warns that history
-recovery is incomplete and keeps live delivery running.
+After a restart or reconnect, OpenClaw picks up messages from the last 24 hours, but
+never from before the room's first activation.
 
 These controls decide who can start a run, not what the agent can do. Treat room
 messages as untrusted input and configure the agent's

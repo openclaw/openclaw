@@ -493,6 +493,8 @@ export async function resolveIMessageInboundDecision(params: {
       return { kind: "drop", reason: "dmPolicy disabled" };
     }
     if (senderAccess.decision === "pairing") {
+      // Shared ingress reads a failed store as empty, which is not the same as an unpaired sender.
+      await storeAllowFrom;
       return { kind: "pairing", senderId: senderNormalized };
     }
     logVerbose(`Blocked iMessage sender ${sender} (dmPolicy=${params.dmPolicy})`);
@@ -671,10 +673,10 @@ export async function resolveIMessageInboundDecision(params: {
       isGroup,
       message: params.message,
       requireMentionOverride: params.opts?.requireMention,
+      route: { agentId: route.agentId, sessionKey: route.sessionKey },
     });
   const canDetectMention = mentionRegexes.length > 0 || enforceMentionRequirement;
 
-  const commandAuthorized = commandAccess.authorized;
   if (commandAccess.shouldBlockControlCommand) {
     logInboundDrop({
       log: logVerbose,
@@ -697,7 +699,7 @@ export async function resolveIMessageInboundDecision(params: {
       requireMention,
       allowTextCommands: true,
       hasControlCommand: hasControlCommandInMessage,
-      commandAuthorized,
+      commandAuthorized: commandAccess.authorized,
     },
   });
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
@@ -746,7 +748,7 @@ export async function resolveIMessageInboundDecision(params: {
     replyContext: filteredReplyContext,
     effectiveWasMentioned,
     groupRequireMention: requireMention,
-    commandAuthorized,
+    commandAuthorized: commandAccess.authorized,
     hasControlCommand: hasControlCommandInMessage,
     groupSystemPrompt,
   };

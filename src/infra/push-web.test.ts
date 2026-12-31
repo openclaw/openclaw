@@ -33,19 +33,19 @@ import {
   withBoundWebPushSubscriptions,
   listTerminalWebPushApprovalDeliveryIds,
   listWebPushApprovalDeliveryTargets,
-  listWebPushSubscriptions,
   prepareWebPushApprovalDeliveries,
   readPersistedVapidKeyPair,
   setWebPushSubscriptionPreferences,
   upsertWebPushSubscription,
 } from "./push-web-store.js";
 import { WEB_PUSH_VAPID_STATE_KEY } from "./push-web-store.records.js";
+import { listWebPushSubscriptions } from "./push-web-store.test-support.js";
 import {
-  broadcastWebPush,
   clearBoundWebPushSubscription,
   prepareWebPushNotificationSender,
   registerWebPushSubscription,
   resolveVapidKeys,
+  deleteWebPushSubscriptionsOfPeers,
 } from "./push-web.js";
 import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
@@ -84,9 +84,13 @@ const deviceBinding = (deviceId: string, userProfileId: string | null = null): B
 const databaseOptions = () => ({ env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir } });
 const stateDatabase = () => openOpenClawStateDatabase(databaseOptions());
 const listSubscriptions = () => listWebPushSubscriptions(tmpDir);
-const broadcastTitle = (title: string) => broadcastWebPush({ title }, tmpDir);
 const pushUrl = (name: string) => `https://push.example.com/${name}`;
 const ownerBinding = deviceBinding("owner-device", "owner-profile");
+
+async function broadcastTitle(title: string) {
+  const send = await prepareWebPushNotificationSender(tmpDir);
+  return send({ subscriptions: await listSubscriptions(), payload: { title } });
+}
 
 function clearSubscription(endpoint: string, binding: Binding) {
   return clearBoundWebPushSubscription({
@@ -241,10 +245,7 @@ afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
-function startExpiredWebPushBroadcast(
-  payload: Parameters<typeof broadcastWebPush>[0],
-  signal: AbortSignal,
-) {
+function startExpiredWebPushBroadcast(title: string, signal: AbortSignal) {
   const started = createDeferred();
   const release = createDeferred();
   sendNotification.mockImplementationOnce(async () => {
@@ -252,7 +253,7 @@ function startExpiredWebPushBroadcast(
     await release.promise;
     throw Object.assign(new Error("gone"), { statusCode: 410 });
   });
-  const broadcast = broadcastWebPush(payload, tmpDir);
+  const broadcast = broadcastTitle(title);
   const finish = () => {
     release.resolve();
     return broadcast;
@@ -554,6 +555,25 @@ describe("subscription CRUD", () => {
     expect(await findBound(endpoint)).not.toHaveProperty("openclawIdPrincipal");
   });
 
+  it("deletes only the subscriptions of the OpenClaw ID devices that ended", async () => {
+    const principalOf = (key: string) => ({
+      kind: "owner" as const,
+      peerKey: `iroh:${key.repeat(32)}`,
+      authority: { v: 2 as const, clawId: "studio", generation: "g1", grantId: "owner-1" },
+    });
+    const register = (name: string, key?: string) =>
+      registerSubscription(pushUrl(name), {
+        binding: { ...browserBinding, ...(key ? { openclawIdPrincipal: principalOf(key) } : {}) },
+      });
+    await register("ended", "ab");
+    await register("kept", "cd");
+    await register("local");
+    await deleteWebPushSubscriptionsOfPeers([principalOf("ab").peerKey], tmpDir);
+    expect((await listSubscriptions()).map((entry) => entry.endpoint).toSorted()).toEqual(
+      ["kept", "local"].map(pushUrl).toSorted(),
+    );
+  });
+
   it("preserves unrelated concurrent registrations", async () => {
     const endpoints = ["a", "b", "c"].map(pushUrl);
     await Promise.all(endpoints.map((url) => registerSubscription(url)));
@@ -795,6 +815,19 @@ describe("sending", () => {
     }
   });
 
+  it("closes idle pooled push connections instead of replaying a failed send", async () => {
+    const selected = await registerSubscription("https://push.example.com/idle");
+    const send = await prepareWebPushNotificationSender(tmpDir);
+    sendNotification.mockRejectedValueOnce(
+      Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+    );
+    const [result] = await send({ subscriptions: [selected], payload: { title: "Idle" } });
+    expect(result).toMatchObject({ ok: false, subscriptionId: selected.subscriptionId });
+    expect(sendNotification).toHaveBeenCalledOnce();
+    const options = sendNotification.mock.calls[0]?.[2] as { agent?: https.Agent } | undefined;
+    expect(options?.agent?.options).toMatchObject({ keepAlive: true, timeout: 15_000 });
+  });
+
   it("sends a bounded high-urgency notification only to selected subscriptions", async () => {
     const selected = await registerSubscription("https://push.example.com/selected");
     await registerSubscription("https://push.example.com/not-selected");
@@ -951,7 +984,7 @@ describe("sending", () => {
   it("does not delete a subscription re-registered during an expired send", async ({ signal }) => {
     const endpoint = "https://push.example.com/reregistered";
     await registerSubscription(endpoint);
-    await using broadcast = startExpiredWebPushBroadcast({ title: "Race" }, signal);
+    await using broadcast = startExpiredWebPushBroadcast("Race", signal);
     await broadcast.started;
     const replacement = await registerSubscription(endpoint, {
       keys: { p256dh: "replacement-p256dh", auth: "replacement-auth" },
@@ -974,7 +1007,7 @@ describe("sending", () => {
   it("does not delete an expired subscription after a legacy claim appears", async ({ signal }) => {
     const endpoint = "https://push.example.com/pending-claim";
     const subscription = await registerSubscription(endpoint);
-    await using broadcast = startExpiredWebPushBroadcast({ title: "Race" }, signal);
+    await using broadcast = startExpiredWebPushBroadcast("Race", signal);
     await broadcast.started;
     await writeLegacy("web-push-subscriptions.json.doctor-importing");
 
@@ -999,7 +1032,7 @@ describe("sending", () => {
     const endpoint = "https://push.example.com/expired";
     await registerSubscription(endpoint);
     await resolveVapidKeys(tmpDir);
-    await using broadcast = startExpiredWebPushBroadcast({ title: "Expired" }, signal);
+    await using broadcast = startExpiredWebPushBroadcast("Expired", signal);
     await broadcast.started;
     await closeOpenClawStateDatabaseAsync();
     const databasePath = path.join(tmpDir, "state", "openclaw.sqlite");

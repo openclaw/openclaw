@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { sqliteReaderDatabasePathKey } from "./sqlite-reader-lifecycle.js";
 import { onSqliteWalCheckpoint } from "./sqlite-wal-checkpoint.js";
 import { observeSqliteWalPeriodicWork } from "./sqlite-wal-scheduler.test-support.js";
 import * as walAdmission from "./sqlite-wal-write-admission.js";
@@ -107,24 +108,52 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
   });
 });
 
-it.each(["keep", "close", "replace"] as const)(
-  "admits one bounded periodic pass on the published agent handle (%s)",
-  async (retirement) => {
+it.each([
+  { retirement: "keep", defer: false },
+  { retirement: "keep", defer: true },
+  { retirement: "close", defer: false },
+  { retirement: "replace", defer: false },
+] as const)(
+  "admits one bounded periodic pass on the published agent handle ($retirement, deferred: $defer)",
+  async ({ retirement, defer }) => {
     const root = tempDirs.make("openclaw-agent-wal-admission-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
       openOpenClawStateDatabase();
       const scheduled = observeSqliteWalPeriodicWork();
       const queued = createDeferredCore();
+      let completedRequests = 0;
+      let reclamationChunks = 0;
+      let needsContinuation = false;
+      let stoppedEarly = false;
       const register = walAdmission.registerSqliteWalWorkerMaintenance;
       const registration = vi
         .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
         .mockImplementation((database, execute, cancel) =>
           register(
             database,
-            (request) => {
+            async (request) => {
               const work = execute(request);
               queued.resolve();
-              return work;
+              const result = await work;
+              completedRequests += 1;
+              // Add an early yield without clearing a real worker's backoff signal.
+              const reported =
+                defer && result && result.reclaimedPages > 0
+                  ? { ...result, deferred: true }
+                  : result;
+              stoppedEarly =
+                reported === undefined ||
+                reported.deferred === true ||
+                reported.reclaimedPages <= 0;
+              if (reported && reported.reclaimedPages > 0) {
+                reclamationChunks += 1;
+              }
+              needsContinuation =
+                reported !== undefined &&
+                !reported.deferred &&
+                reported.reclaimedPages > 0 &&
+                reported.reclaimedPages < request.maxPages;
+              return reported;
             },
             cancel,
           ),
@@ -148,7 +177,6 @@ it.each(["keep", "close", "replace"] as const)(
         Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count);
       const before = freePages();
       expect(before).toBeGreaterThan(512);
-      const tickReclaimed = createDeferredCore();
       let foreground: Promise<void> | undefined;
       let foregroundFreePages = 0;
       const exec = vi.spyOn(database.db, "exec");
@@ -158,20 +186,16 @@ it.each(["keep", "close", "replace"] as const)(
       const checkpointCalls = () =>
         prepare.mock.calls.filter(([sql]) => sql.startsWith("PRAGMA wal_checkpoint("));
       const options = { agentId: "main", path: database.path };
+      const checkpointPath = sqliteReaderDatabasePathKey(database.path);
       const unobserve = onSqliteWalCheckpoint((observation) => {
-        if (observation.databasePath !== database.path || retirement !== "keep") {
+        if (observation.databasePath !== checkpointPath || retirement !== "keep") {
           return;
         }
         if (observation.health.state === "error") {
-          tickReclaimed.reject(
-            new Error(observation.health.error ?? "Periodic WAL maintenance failed"),
-          );
           return;
         }
         const remaining = freePages();
-        if (remaining <= before - 512) {
-          tickReclaimed.resolve();
-        } else if (remaining < before && !foreground) {
+        if (remaining < before && !foreground) {
           foreground = runOpenClawAgentWriteAdmission(options, () => {
             foregroundFreePages = freePages();
           });
@@ -204,9 +228,8 @@ it.each(["keep", "close", "replace"] as const)(
           release.resolve();
           try {
             await reservation;
-            if (retirement === "keep") {
-              await tickReclaimed.promise;
-            }
+            // Settlement can precede the page limit when maintenance defers.
+            await initialPeriodicWork;
             await runOpenClawAgentWriteAdmission(options, () => undefined);
             await foreground;
           } finally {
@@ -220,10 +243,26 @@ it.each(["keep", "close", "replace"] as const)(
             state: "complete",
             warning: false,
           });
+          expect(completedRequests).toBeGreaterThan(0);
+          expect(needsContinuation).toBe(false);
+          if (defer) {
+            expect(completedRequests).toBe(1);
+          }
           const reclaimed = before - freePages();
-          expect(reclaimed).toBe(512);
+          expect(reclaimed).toBeGreaterThan(0);
+          expect(reclaimed).toBeLessThanOrEqual(512);
+          if (!stoppedEarly) {
+            expect(reclaimed).toBe(512);
+          }
+          if (defer) {
+            expect(reclaimed).toBeLessThan(512);
+          }
+          expect(foreground).toBeDefined();
           expect(foregroundFreePages).toBeGreaterThan(before - 512);
           expect(foregroundFreePages).toBeLessThan(before);
+          if (reclamationChunks > 1) {
+            expect(foregroundFreePages).toBeGreaterThan(freePages());
+          }
           const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
           try {
             reader.exec("BEGIN");
@@ -238,16 +277,17 @@ it.each(["keep", "close", "replace"] as const)(
               if (expectedState === "complete") {
                 reader.exec("ROLLBACK");
               }
-              const observed = createDeferredCore();
+              let observed = false;
               const stop = onSqliteWalCheckpoint((event) => {
-                if (event.databasePath === database.path) {
-                  observed.resolve();
+                if (event.databasePath === checkpointPath) {
+                  observed = true;
                 }
               });
               let periodicWork: Promise<unknown> | undefined;
               try {
                 periodicWork = Promise.resolve(periodic());
-                await observed.promise;
+                await periodicWork;
+                expect(observed).toBe(true);
                 expect(database.walMaintenance.health?.state).toBe(expectedState);
                 if (expectedState === "blocked") {
                   expect(freePages()).toBe(heldFreePages);

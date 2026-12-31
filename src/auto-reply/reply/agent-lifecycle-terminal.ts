@@ -21,6 +21,7 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
@@ -46,6 +47,7 @@ export type AgentLifecycleTerminalBackstop = {
     extraData?: Record<string, unknown>,
   ) => void;
   getDeferredError: () => string | undefined;
+  hasDeferredErrorObservation: () => boolean;
   getDeferredErrorObservation: (
     metadata?: Record<string, unknown>,
   ) => ReturnType<typeof projectChatErrorDetail>;
@@ -77,7 +79,7 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "assistantTranscriptIdempotencyKey",
 ] as const;
 
-export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<string, unknown> {
+function pickLifecycleTerminalMetadata(meta: unknown): Record<string, unknown> {
   const metadata: Record<string, unknown> = {};
   if (!meta || typeof meta !== "object") {
     return metadata;
@@ -91,25 +93,68 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
   return metadata;
 }
 
+export function resolveAgentLifecycleTerminalMetadata(
+  meta: EmbeddedAgentRunResult["meta"],
+  terminal?: Pick<AgentLifecycleTerminalBackstop, "hasDeferredErrorObservation">,
+  metadata = pickLifecycleTerminalMetadata(meta),
+): Record<string, unknown> {
+  const { error, agentMeta } = meta;
+  if (
+    meta.replayInvalid !== true ||
+    error?.kind !== "incomplete_turn" ||
+    error.reason !== "rate_limit" ||
+    error.rateLimitResetAt === undefined ||
+    !agentMeta ||
+    terminal?.hasDeferredErrorObservation() ||
+    Object.hasOwn(metadata, "errorObservation")
+  ) {
+    return metadata;
+  }
+  const observation = projectChatErrorDetail({
+    provider: agentMeta.provider,
+    model: agentMeta.model,
+    failoverReason: error.reason,
+    rateLimitResetAt: error.rateLimitResetAt,
+  });
+  return observation?.provider && observation.rateLimitResetAt
+    ? { ...metadata, errorObservation: observation }
+    : metadata;
+}
+
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
-  deferredError: string | undefined,
+  terminal:
+    | Pick<AgentLifecycleTerminalBackstop, "getDeferredError" | "hasDeferredErrorObservation">
+    | undefined,
   selectedFallback: string | undefined,
-  metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
+  metadata: Record<string, unknown> = pickLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
+  const deferredError = terminal?.getDeferredError();
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   const selectedError = deferredError ?? selectedFallback;
-  return recoveryError
-    ? {
-        error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
-      }
-    : {
-        error:
-          resolveSettledProviderRefusalNotice(result.meta.error?.message, selectedError) ??
-          selectedError,
-        metadata,
-      };
+  if (recoveryError) {
+    return {
+      error: recoveryError,
+      metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+    };
+  }
+  const { error, stopReason } = result.meta;
+  if (
+    selectedError === undefined &&
+    stopReason === "length" &&
+    error?.kind === "incomplete_turn" &&
+    error.notice === undefined &&
+    error.message === CUT_OFF_SUMMARY_NOTICE_TEXT
+  ) {
+    return {
+      error: CUT_OFF_SUMMARY_NOTICE_TEXT,
+      metadata: { ...metadata, errorNotice: CUT_OFF_SUMMARY_NOTICE_TEXT, summaryAsTitle: true },
+    };
+  }
+  return {
+    error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
+    metadata: resolveAgentLifecycleTerminalMetadata(result.meta, terminal, metadata),
+  };
 }
 
 export function createAgentLifecycleTerminalBackstop(params: {
@@ -149,7 +194,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (phase === "finishing" && state.kind === "pending") {
       state.deferredError = readStringValue(evt.data.error) ?? state.deferredError;
-      Object.assign(state.metadata, resolveAgentLifecycleTerminalMetadata(evt.data));
+      Object.assign(state.metadata, pickLifecycleTerminalMetadata(evt.data));
     }
     if (phase === "end" || phase === "error") {
       state = { kind: "emitted" };
@@ -270,7 +315,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
         terminalValue && typeof terminalValue === "object" && "meta" in terminalValue
           ? (terminalValue as { meta?: Record<string, unknown> }).meta
           : undefined;
-      Object.assign(data, resolveAgentLifecycleTerminalMetadata(meta));
+      Object.assign(data, pickLifecycleTerminalMetadata(meta));
       if (terminationFields.aborted === true) {
         data.aborted = true;
       }
@@ -280,6 +325,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
+      if (
+        restartAbort &&
+        (data.stopReason === "error" || data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON)
+      ) {
+        data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
+        delete data.livenessState;
+      }
       if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&
@@ -299,6 +351,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
             rateLimitResetAt,
           });
         }
+      }
+      if (
+        !observedBackendStart &&
+        terminationFields.stopReason === "aborted" &&
+        data.stopReason === "aborted"
+      ) {
+        data.executionStarted ??= false;
       }
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
@@ -350,6 +409,8 @@ export function createAgentLifecycleTerminalBackstop(params: {
     capture,
     emit,
     getDeferredError: () => (state.kind === "pending" ? state.deferredError : undefined),
+    hasDeferredErrorObservation: () =>
+      state.kind === "pending" && Object.hasOwn(state.metadata, "errorObservation"),
     getDeferredErrorObservation: (metadata) =>
       projectChatErrorDetail(
         metadata && Object.hasOwn(metadata, "errorObservation")

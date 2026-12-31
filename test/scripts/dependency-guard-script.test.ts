@@ -460,6 +460,111 @@ describe("dependency guard script", () => {
     }
   });
 
+  it("allows Maintain authors to add controlled-scope registry dependencies", () => {
+    const name = "@openclaw/beam-clean-linux-x64";
+    const cases: Array<{
+      field?: string;
+      packageName?: string;
+      version?: string;
+      target?: string;
+      added?: boolean;
+      root?: boolean;
+    }> = [
+      ...["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].map(
+        (field) => ({ field }),
+      ),
+      { version: "^0.3.2" },
+      { packageName: "cleaner", version: `npm:${name}@~0.3.2` },
+      { target: "tools/runtime/package.json", added: true },
+      { target: "extensions/beam/package.json", root: true, field: "optionalDependencies" },
+    ];
+    for (const test of cases) {
+      const target = test.target ?? "package.json";
+      const manifest = {
+        ...(test.added ? { name: "runtime", version: "1.0.0", private: true } : {}),
+        [test.field ?? "dependencies"]: { [test.packageName ?? name]: test.version ?? "0.3.2" },
+      };
+      const files = [
+        { filename: target, status: test.added ? "added" : "modified" },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.root ? [{ filename: "package.json", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${contentsPath}/${target}?ref=${staleSha}`]: test.added
+          ? { httpError: 404 }
+          : contentFile("{}"),
+        [`GET ${contentsPath}/${target}?ref=${headSha}`]: contentFile(JSON.stringify(manifest)),
+        ...(test.root
+          ? {
+              [`GET ${manifestPath}?ref=${staleSha}`]: contentFile("{}"),
+              [`GET ${manifestPath}?ref=${headSha}`]: contentFile(JSON.stringify(manifest)),
+            }
+          : {}),
+        [`GET ${graphPath}`]: [{ change_type: "added", name }],
+      });
+      expectGuard(result, ["pending", "success"], 0, test);
+      expect(result.stdout).toContain("new `@openclaw/*` registry dependencies");
+      expect(result.writes).toEqual([]);
+      expect(result.calls.some((call) => call.path === `${contentsPath}/pnpm-lock.yaml`)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("keeps approval boundaries for new controlled-scope dependencies", () => {
+    const name = "@openclaw/beam-clean-linux-x64";
+    const cases: Array<{
+      name: string;
+      role?: string;
+      packageName?: string;
+      version?: string;
+      extra?: boolean;
+      protected?: boolean;
+      before?: string;
+    }> = [
+      { name: "external author", role: "write" },
+      { name: "mixed third-party addition", extra: true },
+      { name: "lookalike scope", packageName: "@openclaw-other/cleaner" },
+      { name: "outside-scope internal package", packageName: "acpx" },
+      { name: "scoped alias to third party", version: "npm:third-party-cleaner@1" },
+      { name: "aliased tag", version: `npm:${name}@latest` },
+      ...["latest", "file:../cleaner", "git+https://example.com/cleaner.git", "workspace:*"].map(
+        (version) => ({ name: version, version }),
+      ),
+      { name: "protected metadata", protected: true },
+      { name: "existing alias source change", before: "npm:third-party-cleaner@1" },
+    ];
+    for (const test of cases) {
+      const packageName = test.packageName ?? name;
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: 2 },
+        [`GET ${pullPath}/files`]: [
+          { filename: "package.json", status: "modified" },
+          { filename: "pnpm-lock.yaml", status: "modified" },
+        ],
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${manifestPath}?ref=${staleSha}`]: contentFile(
+          JSON.stringify(test.before ? { dependencies: { [packageName]: test.before } } : {}),
+        ),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({
+            dependencies: {
+              [packageName]: test.version ?? "0.3.2",
+              ...(test.extra ? { "third-party-cleaner": "1" } : {}),
+            },
+            ...(test.protected ? { pnpm: { minimumReleaseAgeExclude: [name] } } : {}),
+          }),
+        ),
+        [`GET ${graphPath}`]: [{ change_type: "added", name: packageName }],
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
+    }
+  });
+
   it("keeps new manifest metadata separate from dependency and lockfile permission", () => {
     const target = "tools/runtime/package.json";
     for (const test of [

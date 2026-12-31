@@ -79,6 +79,10 @@ import { measureAgentStartup } from "./startup-timing.js";
 
 const log = createSubsystemLogger("agents/agent-command");
 
+function isIncognitoCommand(prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>) {
+  return prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(prepared.sessionKey);
+}
+
 async function agentCommandInternal(
   prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>,
   admissionIngress: AgentCommandAdmissionIngress,
@@ -176,8 +180,7 @@ async function agentCommandInternalOwned(
     acpResolution,
     manifestMetadataSnapshot,
   } = preparedContext;
-  const isIncognito =
-    prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(sessionKey);
+  const isIncognito = isIncognitoCommand(prepared);
   const diagnosticError = (error: unknown) =>
     formatErrorMessage(isIncognito ? "Incognito agent error." : error);
   let lifecycleGeneration = opts.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(runId);
@@ -383,6 +386,18 @@ async function agentCommandInternalOwned(
           );
         }
         operatorSession?.assertAuthorized(persisted);
+      }
+      if (sessionEntry && sessionKey && !suppressVisibleSessionEffects && opts.operatorAuthority) {
+        const { recordSessionOperatorSource } =
+          await import("../gateway/session-operator-sources.js");
+        await recordSessionOperatorSource({
+          agentId: sessionAgentId,
+          sessionKey,
+          storePath,
+          authority: opts.operatorAuthority,
+          keepExisting: true,
+          log,
+        });
       }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({
@@ -696,7 +711,13 @@ async function agentCommandFromIngressInternal(
             });
 
         if (result && preparedAgentDir) {
-          await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+          try {
+            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+          } catch {
+            if (!isIncognitoCommand(prepared)) {
+              log.warn("Could not report usage for the completed turn.");
+            }
+          }
         }
         return result;
       } finally {

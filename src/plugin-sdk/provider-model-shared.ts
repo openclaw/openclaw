@@ -220,6 +220,7 @@ export type {
 } from "../plugins/types.js";
 
 export {
+  CONTEXT_WINDOW_HARD_MIN_TOKENS,
   DEFAULT_CONTEXT_TOKENS,
   DEFAULT_MODEL_MAX_TOKENS,
   resolveDefaultModelMaxTokens,

@@ -77,6 +77,8 @@ export function createSessionPullRequestIndicators(options: {
     }
     const store = sessionPullRequestsForGateway(current.gateway);
     const watchOwner = {};
+    let watchedKeys = new Set<string>();
+    let hiddenSinceLastChange = new Set<string>();
     const scopedKey = (key: string) =>
       scopedSessionArtifactKey(key, parseAgentSessionKey(key)?.agentId ?? current.agentId);
     let visible: readonly SidebarRecentSession[] = [];
@@ -125,11 +127,24 @@ export function createSessionPullRequestIndicators(options: {
             seen.delete(key);
           }
         }
-        store.watch(
-          watchOwner,
-          next.map((row) => scopedKey(row.key)),
-          { passive: true },
-        );
+        const visibleKeys = new Set(next.map((row) => scopedKey(row.key)));
+        for (const key of visibleKeys) {
+          hiddenSinceLastChange.delete(key);
+        }
+        if (visibleKeys.size === 0) {
+          watchedKeys = visibleKeys;
+          hiddenSinceLastChange = new Set();
+        } else if ([...visibleKeys].some((key) => !watchedKeys.has(key))) {
+          const lingering = [...watchedKeys].filter(
+            (key) => !visibleKeys.has(key) && !hiddenSinceLastChange.has(key),
+          );
+          watchedKeys = new Set([...visibleKeys, ...lingering]);
+          hiddenSinceLastChange = new Set(lingering);
+        }
+        store.watch(watchOwner, [...visibleKeys], {
+          passive: true,
+          lingeringKeys: [...watchedKeys],
+        });
         reconcileRemoved();
       },
     };

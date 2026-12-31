@@ -28,6 +28,7 @@ import {
   hasObservedModelUsage,
   makeZeroUsageSnapshot,
   normalizeUsage,
+  resolveUsageTotalTokens,
   type NormalizedUsage,
 } from "./usage.js";
 
@@ -49,6 +50,8 @@ function preserveAssistantUsage(
         ...message.usage.cost,
         ...pending.cost,
       };
+      // A billed total covers the whole call, so an estimate's missing prices no longer matter.
+      delete message.usage.cost.status;
     }
     return;
   }
@@ -75,7 +78,11 @@ function preserveAssistantUsage(
     ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
   };
   message.usage = usage;
-  Object.assign(usage.cost, pending.cost);
+  Object.assign(
+    usage.cost,
+    pending.cost,
+    pending.costStatus ? { status: pending.costStatus } : undefined,
+  );
 }
 
 export function createEmbeddedModelState(
@@ -121,19 +128,23 @@ export function createEmbeddedModelState(
   const recordPendingUsage = (raw: HistoryUsage) => {
     const usage = normalizeUsage(raw);
     if (!hasObservedModelUsage(usage)) {
-      return;
+      return false;
     }
-    const cost = usage.cost;
+    const { cost, costStatus } = usage;
     const next =
-      !usage.usageReport && pending && !hasNonzeroUsage(usage) ? { ...pending, cost } : usage;
+      !usage.usageReport && pending && !hasNonzeroUsage(usage)
+        ? { ...pending, cost, costStatus }
+        : usage;
     if (
       usage.usageReport?.state !== "unavailable" &&
       pending?.cost?.totalOrigin === "provider-billed" &&
       cost?.totalOrigin !== "provider-billed"
     ) {
       next.cost = pending.cost;
+      delete next.costStatus;
     }
     pending = next;
+    return true;
   };
 
   const recordModelUsage = (usage: NormalizedUsage | undefined) => {
@@ -148,6 +159,7 @@ export function createEmbeddedModelState(
       runId: params.runId,
       lifecycleGeneration: params.lifecycleGeneration,
       outputTokens: usage.output ?? 0,
+      totalTokens: resolveUsageTotalTokens(usage),
       usageReport: usage.usageReport,
     });
     if (data && params.onAgentEvent) {
@@ -211,7 +223,13 @@ export function createEmbeddedModelState(
           }
           return undefined;
         case "message_end": {
-          recordPendingUsage(message.usage);
+          const hasFinalUsage = recordPendingUsage(message.usage);
+          if (!hasFinalUsage && pending && message.stopReason === "toolUse") {
+            const last = message.content.at(-1);
+            if (last?.type === "toolCall" && last.async) {
+              pending = undefined;
+            }
+          }
           preserveAssistantUsage(message, pending);
           if (pending?.usageReport || hasNonzeroUsage(pending)) {
             lastUsage = { ...pending };
