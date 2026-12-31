@@ -415,6 +415,93 @@ describe("A2A task reads", () => {
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
   });
 
+  it("bounds sends that are prepared but never delivered, and expires them", async () => {
+    const f = fixture();
+    const prepare = async () =>
+      (await a2aMessageActions.prepareSendPayload!({
+        ctx: f.context,
+        to: "alpha",
+        payload: { text: "Synthetic task" },
+      }))!;
+    const deliver = async (payload: ReplyPayload) => {
+      f.tasks.clear();
+      const result = await a2aChannelPlugin.message!.send!.payload!({
+        cfg: f.cfg,
+        to: "alpha",
+        text: "Synthetic task",
+        payload,
+      });
+      return (result as { meta?: { readId?: string } }).meta?.readId;
+    };
+    const abandoned = await prepare();
+    for (let index = 0; index < 500; index += 1) {
+      await prepare();
+    }
+    const latest = await prepare();
+    expect(await deliver(abandoned)).toBeUndefined();
+    expect(await deliver(latest)).toMatch(/^read-/);
+    const late = await prepare();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000);
+    expect(await deliver(late)).toBeUndefined();
+  });
+
+  it("keeps a presentation on the send, with and without a read ID", async () => {
+    const f = fixture();
+    const presentation = {
+      title: "Weekly orders",
+      blocks: [{ type: "table" as const, caption: "Orders", headers: ["Day"], rows: [["Monday"]] }],
+    };
+    const prepare = (payload: ReplyPayload, ctx = f.context) =>
+      a2aMessageActions.prepareSendPayload!({ ctx, to: "alpha", payload });
+    const channelData = { a2a: { sendId: expect.any(String) } };
+    const described = { text: "Weekly orders", presentation };
+    expect(await prepare(described)).toEqual({ ...described, channelData });
+    const bare = (await prepare({ presentation }))!;
+    expect(bare).toEqual({ presentation, channelData });
+    expect(a2aChannelPlugin.outbound!.normalizePayload!({ payload: bare, cfg: f.cfg })).toEqual(
+      bare,
+    );
+    expect(await prepare(described, { ...f.context, sessionId: undefined })).toEqual(described);
+  });
+
+  it.each(["headers", "body"])(
+    "holds a read until another send's late HTTP 200 %s report its task as reassigned",
+    async (late) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      const started = createDeferred<void>();
+      const answer = createDeferred<void>();
+      f.fetchMock.mockImplementationOnce(async (_url, init) => {
+        const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+        const result = { task: { id: "task-1", contextId: "ctx-oc-alpha" } };
+        started.resolve();
+        if (late === "headers") {
+          await answer.promise;
+          return reply(id, result);
+        }
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            await answer.promise;
+            const text = JSON.stringify({ jsonrpc: "2.0", id, result });
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+        return new Response(body);
+      });
+      const other = { sessionKey: "agent:main:webchat:other", sessionId: "incarnation-5" };
+      const send = handleA2aTaskAction({ ...f.context, ...other });
+      await started.promise;
+      f.fetchMock.mockClear();
+      const read = f.read();
+      const refused = expect(read).rejects.toThrow("requires the readId");
+      answer.resolve();
+      await refused;
+      await send;
+      expect(f.fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("runs reads beside the read IDs, where no Gateway result can be replayed", () => {
     expect(a2aMessageActions.resolveExecutionMode?.({ action: "read", args: {} }) ?? "local").toBe(
       "local",

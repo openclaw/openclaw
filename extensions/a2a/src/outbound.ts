@@ -109,6 +109,7 @@ function reportedResult(body: unknown): unknown {
 type RejectedSendReport = {
   onRejectedResult: (result: unknown) => void;
   onUnreadResult: () => void;
+  onPendingErrorBody: (reconciled: Promise<void>) => void;
 };
 
 async function reconcileHttpError(params: {
@@ -178,8 +179,7 @@ export async function requestA2aPeer(params: {
       if (!response.ok) {
         if (params.report) {
           releaseInBackground = true;
-          trackPeerReport(
-            peer.scope,
+          params.report.onPendingErrorBody(
             reconcileHttpError({ response, release, timeoutMs, report: params.report }),
           );
         }
@@ -250,25 +250,48 @@ export async function requestA2aPeer(params: {
   throw new Error(`outbound A2A request to peer ${peer.name} exhausted its compatibility retry`);
 }
 
-export async function sendA2aChannelText(params: {
+type A2aTextSend = {
   cfg: OpenClawConfig;
   accountId?: string | null;
   to: string;
   text: string;
   assertDirectAdapterHandoff?: () => void;
   sendId?: unknown;
-}): Promise<{
+};
+
+type A2aSentText = {
   to: string;
   messageId: string;
   taskId?: string;
   contextId?: string;
   readId?: string;
-}> {
+};
+
+export async function sendA2aChannelText(params: A2aTextSend): Promise<A2aSentText> {
   const peer = resolveA2aOutboundPeer(params);
+  let errorBody: Promise<void> | undefined;
+  const sent = sendTextToPeer(params, peer, (reconciled) => {
+    errorBody = reconciled;
+  });
+  trackPeerReport(
+    peer.scope,
+    sent.then(
+      () => undefined,
+      () => errorBody,
+    ),
+  );
+  return await sent;
+}
+
+async function sendTextToPeer(
+  params: A2aTextSend,
+  peer: ReturnType<typeof resolveA2aOutboundPeer>,
+  onPendingErrorBody: RejectedSendReport["onPendingErrorBody"],
+): Promise<A2aSentText> {
   const messageId = randomUUID();
   const sentContextId = `ctx-oc-${peer.name}`;
   const generation = currentReceiptGeneration();
-  const sendId = startTaskSend(params.sendId);
+  const send = startTaskSend(params.sendId);
   const { result, correlated } = await requestA2aPeer({
     peer,
     method: "SendMessage",
@@ -290,12 +313,13 @@ export async function sendA2aChannelText(params: {
         }
       },
       onUnreadResult: () => revokePeerReceipts(peer.scope),
+      onPendingErrorBody,
     },
   }).catch((error: unknown) => {
-    finishTaskSend(sendId);
+    finishTaskSend(send);
     throw error;
   });
-  const owner = finishTaskSend(sendId);
+  const owner = finishTaskSend(send);
   const accepted = A2aSendResultSchema.safeParse(result);
   if (!accepted.success) {
     throw new Error(`peer ${peer.name} returned an invalid A2A JSON-RPC response`);

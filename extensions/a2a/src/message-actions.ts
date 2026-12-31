@@ -23,10 +23,17 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   readAuthorityActions: ["read"],
   writeAuthorityActions: ["send"],
   supportsAction: ({ action }) => action === "read",
-  prepareSendPayload: ({ ctx, payload: { text, mediaUrl, mediaUrls } }) => {
-    const sendId =
-      !ctx.dryRun && text && !mediaUrl && !mediaUrls?.length ? prepareTaskSend(ctx) : undefined;
-    return sendId ? { text, channelData: { a2a: { sendId } } } : undefined;
+  prepareSendPayload: ({ ctx, payload }) => {
+    const readable =
+      !ctx.dryRun &&
+      Boolean(payload.text || payload.presentation) &&
+      !payload.mediaUrl &&
+      !payload.mediaUrls?.length;
+    const sendId = readable ? prepareTaskSend(ctx) : undefined;
+    if (sendId) {
+      return { ...payload, channelData: { ...payload.channelData, a2a: { sendId } } };
+    }
+    return payload.presentation ? payload : undefined;
   },
   handleAction: async (ctx) => {
     if (ctx.action !== "read") {

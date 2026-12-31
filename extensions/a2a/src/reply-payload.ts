@@ -9,7 +9,7 @@ export function filterA2aReplyPayload(payload: ReplyPayload): ReplyPayload | nul
 }
 
 export function dropEmptyTaskSend(payload: ReplyPayload): ReplyPayload {
-  if (payload.text?.trim() || !payload.channelData?.a2a) {
+  if (payload.text?.trim() || payload.presentation || !payload.channelData?.a2a) {
     return payload;
   }
   const { a2a: _sendId, ...channelData } = payload.channelData;
