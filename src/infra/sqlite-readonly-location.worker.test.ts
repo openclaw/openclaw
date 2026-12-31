@@ -91,7 +91,7 @@ async function expectWorkerFailure(
       {
         ...process,
         argv: [process.execPath, "worker", "--openclaw-sqlite-readonly-child", mode, "/db"],
-        env: { ...process.env, OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: typed ? "1" : undefined },
+        execArgv: typed ? ["--conditions=openclaw-sqlite-readonly-typed-failures"] : [],
         stdin: new PassThrough(),
         stdout: new PassThrough(),
       },

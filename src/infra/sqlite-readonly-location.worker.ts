@@ -23,7 +23,7 @@ import { sqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.j
 import {
   createSqliteReadOnlyWorkerFailure,
   projectSqliteReadOnlyWorkerResult,
-  SQLITE_READONLY_TYPED_FAILURES_ENV,
+  SQLITE_READONLY_TYPED_FAILURES_ARG,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   SQLITE_READONLY_SESSION_READY_ARG,
   isSqliteSnapshotStagingMode,
@@ -42,7 +42,7 @@ function runSession(typedFailures: boolean): void {
   let retiring = false;
   let activeWork = Promise.resolve();
   const transfers = createSqliteWorkerTransferOwner();
-  let activeTransfer: { requestId: number; transferId: number; label: string } | undefined;
+  let activeTransfer: { requestId: number; transferId: number; operation: boolean } | undefined;
   const stop = (failed = false, orphaned = false) => {
     if (failed) {
       finalExitCode = 1;
@@ -107,19 +107,21 @@ function runSession(typedFailures: boolean): void {
   const projectReply = (
     id: number,
     inspected: SqliteReadOnlyWorkerResult,
+    typed = typedFailures,
   ): SqliteReadOnlyWorkerResult => {
-    const projected = projectSqliteReadOnlyWorkerResult(inspected, typedFailures);
+    const projected = projectSqliteReadOnlyWorkerResult(inspected, typed);
     return Buffer.byteLength(JSON.stringify({ id, result: projected })) >
       SQLITE_READONLY_WORKER_MAX_BUFFER
       ? { ok: false, message: "exceeded its output buffer" }
       : projected;
   };
-  const fail = (id: number, error: unknown) => {
+  const fail = (id: number, error: unknown, typed = typedFailures) => {
     send(
       id,
       projectReply(
         id,
         createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+        typed,
       ),
       true,
     );
@@ -143,7 +145,8 @@ function runSession(typedFailures: boolean): void {
       message.id === activeTransfer.requestId &&
       isRecord(message.transfer)
     ) {
-      const { requestId, transferId, label } = activeTransfer;
+      const { requestId, transferId, operation } = activeTransfer;
+      const label = operation ? "SQLite operation" : "Auth profile";
       try {
         if (message.transfer.transferId !== transferId) {
           throw new Error(`${label} transfer identity changed`);
@@ -162,7 +165,7 @@ function runSession(typedFailures: boolean): void {
           throw new Error(`Invalid ${label.toLowerCase()} transfer command`);
         }
       } catch (error) {
-        fail(requestId, error);
+        fail(requestId, error, operation && typedFailures);
       }
       return;
     }
@@ -231,7 +234,7 @@ function runSession(typedFailures: boolean): void {
               [{ kind: "result", value: { operation: request.type, value } }].values(),
               { kinds: ["result"] },
             );
-            activeTransfer = { requestId: id, transferId: handle.id, label: "SQLite operation" };
+            activeTransfer = { requestId: id, transferId: handle.id, operation };
             send(id, { type: "start", handle });
           };
         }
@@ -270,7 +273,7 @@ function runSession(typedFailures: boolean): void {
             }
           }
           const handle = transfers.start(rowFields(), { kinds: ["fields"] });
-          activeTransfer = { requestId: id, transferId: handle.id, label: "Auth profile" };
+          activeTransfer = { requestId: id, transferId: handle.id, operation };
           send(id, { type: "start", handle });
         };
       };
@@ -284,7 +287,7 @@ function runSession(typedFailures: boolean): void {
             publish?.();
           }
         })
-        .catch((error: unknown) => fail(id, error))
+        .catch((error: unknown) => fail(id, error, operation && typedFailures))
         .finally(scheduleOpenClawCompileCacheFlush);
       return;
     }
@@ -344,7 +347,7 @@ function runSession(typedFailures: boolean): void {
 if (process.argv[2] === SQLITE_READONLY_CHILD_ARG) {
   routeLogsToStderr();
   useConnectionScopedSqliteDatabaseAdmissionFacts();
-  const typedFailures = process.env[SQLITE_READONLY_TYPED_FAILURES_ENV] === "1";
+  const typedFailures = process.execArgv.includes(SQLITE_READONLY_TYPED_FAILURES_ARG);
   if (process.argv[3] === "session" && process.send) {
     runSession(typedFailures);
   } else {

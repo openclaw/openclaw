@@ -75,7 +75,7 @@ async function openSession(ready = true, typed = true) {
       "session",
       ...(ready ? [SQLITE_READONLY_SESSION_READY_ARG] : []),
     ],
-    env: { ...process.env, OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: typed ? "1" : undefined },
+    execArgv: typed ? ["--conditions=openclaw-sqlite-readonly-typed-failures"] : [],
     exitCode: undefined,
     exit: vi.fn(() => {
       throw new Error("unexpected forced process exit");
