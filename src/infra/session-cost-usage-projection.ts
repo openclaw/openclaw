@@ -296,7 +296,7 @@ export async function projectSessionCostSummaries(
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
     sqliteMutationTimes?: ReadonlyMap<string, number>;
-    appendFreshness?: ReadonlyMap<UsageCostRollupEntry, boolean>;
+    appendFreshness?: ReadonlyMap<string, boolean>;
     pricingFingerprint: string;
     startMs?: number;
     endMs?: number;
@@ -340,8 +340,9 @@ export async function projectSessionCostSummaries(
     checkpoint: Parameters<typeof isUsageCostRollupFresh>[0]["checkpoint"],
     file: UsageCostTranscriptFile,
   ) =>
-    isUsageCostRollupFresh({ checkpoint, file }) &&
-    (params.sqliteMutationTimes?.get(file.filePath) ?? file.mtimeMs) <= file.mtimeMs;
+    params.appendFreshness?.get(file.filePath) ??
+    (isUsageCostRollupFresh({ checkpoint, file }) &&
+      (params.sqliteMutationTimes?.get(file.filePath) ?? file.mtimeMs) <= file.mtimeMs);
   for (const [filePath, requests] of requestsByPath) {
     const { entry, checkpoint, requests: usableRequests } = await reader.read(filePath, requests);
     if (entry === null) {
@@ -357,7 +358,7 @@ export async function projectSessionCostSummaries(
     }
     for (const { index, session, file } of usableRequests) {
       cachedFiles += 1;
-      const fresh = params.appendFreshness?.get(entry) ?? isFresh(entry.checkpoint, file);
+      const fresh = isFresh(entry.checkpoint, file);
       summaries[index] = {
         ...buildSessionCostSummaryFromRollup({
           modelMode: params.verifyCreatorModel ? "exact" : params.modelMode,

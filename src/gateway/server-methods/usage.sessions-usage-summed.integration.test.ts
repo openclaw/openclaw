@@ -946,7 +946,7 @@ it("keeps the recorded provider on a selected day beside older retained history"
   });
 });
 
-it.each([false, true, "append", "limit", "family", "matching-family"] as const)(
+it.each([false, true, "append", "missed", "limit", "family", "matching-family"] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
     await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
@@ -1061,32 +1061,74 @@ it.each([false, true, "append", "limit", "family", "matching-family"] as const)(
         }
         return;
       }
-      if (archive === "append") {
-        const appended = usageMessage(10, now + 20);
-        Reflect.deleteProperty(appended, "model");
-        await persistSessionTranscriptTurn(target, {
-          cwd: state.workspaceDir,
-          updateMode: "none",
-          messages: [{ message: appended, now: now + 20 }],
-        });
+      if (archive === "append" || archive === "missed") {
+        const appendMissing = (tokens: number, at: number) => {
+          const message = usageMessage(tokens, at);
+          Reflect.deleteProperty(message, "model");
+          return persistSessionTranscriptTurn(target, {
+            cwd: state.workspaceDir,
+            updateMode: "none",
+            messages: [{ message, now: at }],
+          });
+        };
+        await appendMissing(10, now + 20);
         const boundary = db
           .prepare(
             "SELECT applied_seq > json_extract(rollup_facts, '$.checkpoint.maxSeq') AS advanced FROM session_usage_sources WHERE session_id = 'legacy-pair'",
           )
           .get();
         expect(boundary).toMatchObject({ advanced: 1 });
-        for (const query of [undefined, "provider:fixture"]) {
-          for (const [model, tokens] of [
-            ["unknown", 80],
-            [null, 30],
-          ] as const) {
-            const result = await read({ provider: "fixture", model }, query);
-            expect(result.totals.totalTokens).toBe(110);
-            expect(result.overview?.creatorModelUsage?.rows).toEqual([
-              { key: '["unknown"]', tokens },
-            ]);
+        if (archive === "append") {
+          for (const query of [undefined, "provider:fixture"]) {
+            for (const [model, tokens] of [
+              ["unknown", 80],
+              [null, 30],
+            ] as const) {
+              const result = await read({ provider: "fixture", model }, query);
+              expect(result.totals.totalTokens).toBe(110);
+              expect(result.overview?.creatorModelUsage?.rows).toEqual([
+                { key: '["unknown"]', tokens },
+              ]);
+            }
           }
+          return;
         }
+        db.exec(`CREATE TRIGGER fail_usage BEFORE INSERT ON session_usage_quarters
+          BEGIN SELECT RAISE(ABORT, 'missed append'); END`);
+        try {
+          await appendMissing(5, now + 30);
+        } finally {
+          db.exec("DROP TRIGGER fail_usage");
+        }
+        const source = db
+          .prepare(
+            "SELECT rollup_key, applied_seq > json_extract(rollup_facts, '$.checkpoint.maxSeq') AS advanced, applied_seq < (SELECT max(seq) FROM transcript_events WHERE session_id = 'legacy-pair') AS behind FROM session_usage_sources WHERE session_id = 'legacy-pair'",
+          )
+          .get();
+        expect(source).toMatchObject({ advanced: 1, behind: 1 });
+        const pair = { provider: "fixture", model: null };
+        const verified = await sessionCostUsage.loadSessionCostSummariesFromCache({
+          config,
+          agentId: "main",
+          sessions: [{ sessionId: target.sessionId, sessionFile: String(source?.rollup_key) }],
+          startMs: now - 10_000,
+          endMs: now - 10_000 + 899_999,
+          verifyCreatorModel: pair,
+          requestRefresh: false,
+        });
+        expect(verified.summaries).toMatchObject([
+          { totalTokens: 110, staleSince: expect.any(Number) },
+        ]);
+        expect(verified.cacheStatus.staleFiles).toBe(1);
+        const stale = await read(pair);
+        expect(stale.totals.totalTokens).toBe(110);
+        expect(stale.overview?.creatorModelUsage).toBeUndefined();
+        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+        const repaired = await read(pair);
+        expect(repaired.totals.totalTokens).toBe(115);
+        expect(repaired.overview?.creatorModelUsage?.rows).toEqual([
+          { key: '["unknown"]', tokens: 35 },
+        ]);
         return;
       }
       await deleteSessionEntryLifecycle({

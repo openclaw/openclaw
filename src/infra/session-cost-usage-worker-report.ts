@@ -397,7 +397,7 @@ export async function projectUsageCostSessionsInWorker(params: {
           sqliteSnapshots.some(({ appliedSeq }) => appliedSeq !== undefined),
         )
       : [];
-    const appendFreshness = new Map<UsageCostRollupEntry, boolean>();
+    const appendFreshness = new Map<string, boolean>();
     const sqliteMutationTimes = new Map<string, number>();
     const snapshots: UsageCostTranscriptFile[] = [];
     for (const [index, snapshot] of sqliteSnapshots.entries()) {
@@ -411,9 +411,8 @@ export async function projectUsageCostSessionsInWorker(params: {
       ) {
         continue;
       }
-      const stored = tableEntries.get(filePath);
-      if (stored?.appliedSeq !== undefined) {
-        appendFreshness.set(stored, stored.appliedSeq === mutation.lastSeq);
+      if (snapshot.appliedSeq !== undefined) {
+        appendFreshness.set(filePath, snapshot.appliedSeq === mutation.lastSeq);
       }
       sqliteMutationTimes.set(filePath, mutation.mtimeMs);
       snapshots.push({
