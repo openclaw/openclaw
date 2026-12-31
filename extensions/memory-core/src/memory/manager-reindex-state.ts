@@ -340,15 +340,14 @@ function resolveConfigurationIndexIdentityState(
   return { status: "valid" };
 }
 
-export function isChunkingVersionOnlyMismatch(params: MemoryIndexIdentityParams): boolean {
+export function resolveIndexIdentityAfterChunkingUpgrade(
+  params: MemoryIndexIdentityParams,
+): MemoryIndexIdentityState {
   const { meta } = params;
-  return (
-    meta !== null &&
-    (meta.chunkingVersion ?? 0) < MEMORY_CHUNKING_VERSION &&
-    resolveMemoryIndexIdentityState({
-      ...params,
-      meta: { ...meta, chunkingVersion: MEMORY_CHUNKING_VERSION },
-    }).status === "valid"
+  return resolveMemoryIndexIdentityState(
+    meta && (meta.chunkingVersion ?? 0) < MEMORY_CHUNKING_VERSION
+      ? { ...params, meta: { ...meta, chunkingVersion: MEMORY_CHUNKING_VERSION } }
+      : params,
   );
 }
 
