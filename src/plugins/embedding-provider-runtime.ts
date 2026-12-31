@@ -33,12 +33,8 @@ export function getEmbeddingProvider(
 ): EmbeddingProviderAdapter | undefined {
   const lookupIds = [id];
   const configuredProviderId = resolveConfiguredGenericEmbeddingProviderId(id, cfg);
-  if (configuredProviderId && configuredProviderId !== id) {
+  if (configuredProviderId) {
     lookupIds.push(configuredProviderId);
-  }
-  const normalizedProviderId = normalizeProviderId(id);
-  if (normalizedProviderId && !lookupIds.includes(normalizedProviderId)) {
-    lookupIds.push(normalizedProviderId);
   }
   for (const providerId of lookupIds) {
     const registered = getRegisteredEmbeddingProvider(providerId);
@@ -55,4 +51,26 @@ export function getEmbeddingProvider(
     }
   }
   return undefined;
+}
+
+export function resolveCliEmbeddingProviderId(id: string, cfg?: OpenClawConfig): string {
+  if (getEmbeddingProvider(id, cfg)) {
+    return id;
+  }
+  const normalizedProviderId = normalizeProviderId(id);
+  if (
+    normalizedProviderId &&
+    normalizedProviderId !== id &&
+    getEmbeddingProvider(normalizedProviderId, cfg)
+  ) {
+    return normalizedProviderId;
+  }
+  return id;
+}
+
+export function getEmbeddingProviderForCli(
+  id: string,
+  cfg?: OpenClawConfig,
+): EmbeddingProviderAdapter | undefined {
+  return getEmbeddingProvider(resolveCliEmbeddingProviderId(id, cfg), cfg);
 }

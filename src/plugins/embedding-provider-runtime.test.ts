@@ -75,7 +75,7 @@ describe("embedding provider runtime resolution", () => {
     expectCapabilityLookup("tenant-embeddings", cfg);
   });
 
-  it("resolves a canonical core provider id regardless of case", () => {
+  it("keeps the public lookup exact and configured while scoping canonical fallback to CLI resolution", () => {
     const canonicalCfg: OpenClawConfig = {
       models: {
         providers: {
@@ -88,7 +88,11 @@ describe("embedding provider runtime resolution", () => {
       },
     };
 
-    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", canonicalCfg)?.id).toBe(
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", canonicalCfg)).toBeUndefined();
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", canonicalCfg)).toBe(
+      "openai-compatible",
+    );
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", canonicalCfg)?.id).toBe(
       "openai-compatible",
     );
   });
@@ -111,6 +115,10 @@ describe("embedding provider runtime resolution", () => {
     };
 
     expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", mappingCfg)).toBe(ollama);
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", mappingCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", mappingCfg)).toBe(ollama);
     expectCapabilityLookup("ollama", mappingCfg);
   });
 

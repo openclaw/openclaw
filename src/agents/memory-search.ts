@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
+import { resolveRemoteEmbeddingRequestDestination } from "../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -16,7 +17,10 @@ import {
   resolveOpenAICompatibleEmbeddingModelPrefixes,
   stripOpenAICompatibleEmbeddingModelPrefix,
 } from "../plugins/embedding-provider-config.js";
-import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
+import {
+  getMemoryEmbeddingProvider,
+  getMemoryEmbeddingProviderForCli,
+} from "../plugins/memory-embedding-provider-runtime.js";
 import { resolveOpenAICompatibleEmbeddingDestination } from "../plugins/openai-compatible-embedding-request.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
@@ -93,6 +97,7 @@ const DEFAULT_MIN_SCORE = 0.35;
 const DEFAULT_CACHE_ENABLED = true;
 const DEFAULT_CACHE_MAX_ENTRIES = 50_000;
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
+const DEFAULT_OPENAI_EMBEDDING_BASE_URL = "https://api.openai.com/v1";
 
 export function resolveMemorySearchProviderId(provider?: string): string {
   const configured = provider?.trim();
@@ -128,7 +133,7 @@ function resolveProviderOnlyEmbeddingAdapter(
   if (normalizeProviderId(providerId) === "none") {
     return undefined;
   }
-  return getMemoryEmbeddingProvider(providerId, cfg);
+  return getMemoryEmbeddingProviderForCli(providerId, cfg);
 }
 
 function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): boolean {
@@ -194,6 +199,14 @@ function resolveEmbeddingRouteDestination(params: {
       providerBaseUrl: configured?.config.baseUrl,
       providerHeaders: configured?.config.headers,
       remoteHeaders: params.headers,
+    });
+  }
+  if (params.adapterId === DEFAULT_MEMORY_EMBEDDING_PROVIDER) {
+    return resolveRemoteEmbeddingRequestDestination({
+      provider: params.providerId,
+      providerConfig: params.cfg.models?.providers?.[params.providerId],
+      remote: { baseUrl: trimmed, headers: params.headers },
+      defaultBaseUrl: DEFAULT_OPENAI_EMBEDDING_BASE_URL,
     });
   }
   return resolveEmbeddingDestinationKey(trimmed);
@@ -551,13 +564,18 @@ export function resolveMemorySearchConfigForProvider(
   if (!sameConfiguredProviderIdentity(memoryProvider, requested, cfg)) {
     return null;
   }
+  const memoryAdapter = resolveProviderOnlyEmbeddingAdapter(memoryProvider, cfg);
+  if (memoryAdapter?.id !== requestedAdapter.id) {
+    return null;
+  }
   const defaultProvider = resolveMemorySearchProviderId(defaults?.provider);
   const defaultAdapter = resolveProviderOnlyEmbeddingAdapter(defaultProvider, cfg);
   const savedRouterBaseUrl = normalizeOptionalString(defaults?.remote?.baseUrl);
   const usesSeparateProviderDefaults =
     overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg);
   const recognizedSharedRouter =
-    defaultAdapter !== undefined || defaultProvider === DEFAULT_MEMORY_EMBEDDING_PROVIDER;
+    defaultAdapter?.transport === "remote" ||
+    (defaultAdapter === undefined && defaultProvider === DEFAULT_MEMORY_EMBEDDING_PROVIDER);
   const keepsInheritedSharedRouter =
     usesSeparateProviderDefaults &&
     recognizedSharedRouter &&
@@ -570,7 +588,7 @@ export function resolveMemorySearchConfigForProvider(
     providerId: memoryProvider,
     baseUrl: savedRouterBaseUrl,
     adapterId: requestedAdapter?.id,
-    headers: defaults?.remote?.headers,
+    headers: overrides?.remote?.headers ?? defaults?.remote?.headers,
   });
   const providerOnlyDestination = resolveEmbeddingRouteDestination({
     cfg,

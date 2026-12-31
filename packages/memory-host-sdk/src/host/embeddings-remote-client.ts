@@ -1,8 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { EmbeddingProviderCreateOptions } from "../../../../src/plugins/embedding-provider-types.js";
+import { resolveAzureApiVersionRequestTarget } from "./azure-api-version-request.js";
 import {
   embeddingProviderOwnsDestination,
   normalizeEmbeddingDestinationKey,
+  resolveEmbeddingEndpointUrl,
 } from "./embedding-destination.js";
 import { requireApiKey, resolveApiKeyForProvider } from "./openclaw-runtime-auth.js";
 import {
@@ -68,6 +70,72 @@ function isNativeChatOnlySubscriptionRoute(
   );
 }
 
+type RemoteEmbeddingProviderConfigProjection = {
+  api?: string;
+  baseUrl?: string;
+  headers?: Record<string, unknown>;
+};
+
+type RemoteEmbeddingRemoteProjection = {
+  baseUrl?: string;
+  headers?: Record<string, unknown>;
+};
+
+function resolveRemoteEmbeddingProjection(params: {
+  provider: RemoteEmbeddingProviderId;
+  providerConfig: RemoteEmbeddingProviderConfigProjection | undefined;
+  remote: RemoteEmbeddingRemoteProjection | undefined;
+  defaultBaseUrl: string;
+}): {
+  baseUrl: string;
+  providerOwnsDestination: boolean;
+  headerOverrides: Map<string, [string, string]>;
+} {
+  const remoteBaseUrl = normalizeOptionalString(params.remote?.baseUrl);
+  const providerBaseUrl = isNativeChatOnlySubscriptionRoute(
+    normalizeOptionalString(params.providerConfig?.api),
+    normalizeOptionalString(params.providerConfig?.baseUrl),
+  )
+    ? params.defaultBaseUrl
+    : normalizeOptionalString(params.providerConfig?.baseUrl) || params.defaultBaseUrl;
+  const baseUrl = remoteBaseUrl || providerBaseUrl;
+  const providerOwnsDestination = embeddingProviderOwnsDestination({
+    baseUrl,
+    providerBaseUrl,
+  });
+  const headerOverrides = resolveEmbeddingHeaders(
+    {
+      headers: providerOwnsDestination ? params.providerConfig?.headers : undefined,
+      path: `models.providers.${params.provider}.headers`,
+    },
+    {
+      headers: params.remote?.headers,
+      path: "memory.search.remote.headers",
+    },
+  );
+  return { baseUrl, providerOwnsDestination, headerOverrides };
+}
+
+export function resolveRemoteEmbeddingRequestDestination(params: {
+  provider: RemoteEmbeddingProviderId;
+  providerConfig: RemoteEmbeddingProviderConfigProjection | undefined;
+  remote: RemoteEmbeddingRemoteProjection | undefined;
+  defaultBaseUrl: string;
+}): string | undefined {
+  const projection = resolveRemoteEmbeddingProjection(params);
+  let endpointUrl: string;
+  try {
+    endpointUrl = resolveEmbeddingEndpointUrl(projection.baseUrl, "embeddings");
+  } catch {
+    return undefined;
+  }
+  const target = resolveAzureApiVersionRequestTarget({
+    url: endpointUrl,
+    headers: Object.fromEntries(projection.headerOverrides.values()),
+  });
+  return normalizeEmbeddingDestinationKey(target.url);
+}
+
 export async function resolveRemoteEmbeddingBearerClient(params: {
   provider: RemoteEmbeddingProviderId;
   capability?: string;
@@ -84,29 +152,13 @@ export async function resolveRemoteEmbeddingBearerClient(params: {
     value: remote?.apiKey,
     path: "memory.search.remote.apiKey",
   });
-  const remoteBaseUrl = normalizeOptionalString(remote?.baseUrl);
   const providerConfig = params.options.config.models?.providers?.[params.provider];
-  const providerBaseUrl = isNativeChatOnlySubscriptionRoute(
-    normalizeOptionalString(providerConfig?.api),
-    normalizeOptionalString(providerConfig?.baseUrl),
-  )
-    ? params.defaultBaseUrl
-    : normalizeOptionalString(providerConfig?.baseUrl) || params.defaultBaseUrl;
-  const baseUrl = remoteBaseUrl || providerBaseUrl;
-  const providerOwnsDestination = embeddingProviderOwnsDestination({
-    baseUrl,
-    providerBaseUrl,
+  const { baseUrl, providerOwnsDestination, headerOverrides } = resolveRemoteEmbeddingProjection({
+    provider: params.provider,
+    providerConfig,
+    remote,
+    defaultBaseUrl: params.defaultBaseUrl,
   });
-  const headerOverrides = resolveEmbeddingHeaders(
-    {
-      headers: providerOwnsDestination ? providerConfig?.headers : undefined,
-      path: `models.providers.${params.provider}.headers`,
-    },
-    {
-      headers: remote?.headers,
-      path: "memory.search.remote.headers",
-    },
-  );
   const hasExplicitAuthorization = headerOverrides.has("authorization");
   const resolveAuth = (forceRefresh: boolean, signal?: AbortSignal) =>
     resolveApiKeyForProvider({
