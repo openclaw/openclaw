@@ -368,6 +368,8 @@ export const ChatAttachmentSchema = Type.Object(
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
     origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+    imageUploadId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+    sha256: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     videoUploadId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),

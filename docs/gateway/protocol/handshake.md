@@ -131,6 +131,16 @@ If the revision does not match one you hold, reconnect without these tokens.
 - File types are not advertised. The Gateway can still refuse a file or leave out extra images.
 - Read the limits again after each reconnect.
 
+### Resume a photo upload
+
+If `features.capabilities` includes `chat-image-upload-v1`, a paired client can upload one JPEG or PNG in parts for an existing chat before `chat.send`. Keep the original bytes and the same message ID in the local queue. Without this capability, use the existing inline attachment format. Incognito chats use inline attachments only.
+
+1. Call `chat.imageUpload` with `sessionKey`, `agentId` if used, `idempotencyKey`, `mimeType`, `sizeBytes` and `sha256` (lowercase hex). The response gives `uploadId` and the next byte `offset`.
+2. Repeat those fields with `uploadId`, `offset`, `content` (base64 for at most 32 KiB of bytes) and `partSha256`. Wait for the confirmed offset before sending the next part. After a disconnect or a lost receipt, repeat step 1. Unfinished uploads expire after 30 minutes without new bytes.
+3. When `offset` equals `sizeBytes`, use the same session and submission ID in `chat.send`. In the attachment, replace `content` with `imageUploadId` (the returned ID), `sha256` and `sizeBytes`. Keep the MIME type and filename. Only `chat.send` starts the turn. Follow the [send retry rules](/gateway/protocol/rpc-session-control#retry-a-send) if its response is lost.
+
+Keep later messages in the same conversation behind the pending send. A receipt for image bytes does not confirm delivery of the message.
+
 ### Connection lifecycle and credentials
 
 **Gateway is starting.** `connect` can return a retryable `UNAVAILABLE` with `details.reason: "startup-sidecars"` and `retryAfterMs`. Wait and retry. A call to a plugin method that is not registered yet also returns a retryable `UNAVAILABLE`, with `details.method`.

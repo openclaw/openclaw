@@ -97,6 +97,12 @@ export function normalizeRpcAttachmentsToChatAttachments(
         const height = normalizeAttachmentNumber(a?.height);
 
         return {
+          ...(typeof a?.imageUploadId === "string"
+            ? {
+                imageUploadId: a.imageUploadId,
+                sha256: typeof a.sha256 === "string" ? a.sha256 : undefined,
+              }
+            : {}),
           ...(typeof a?.videoUploadId === "string" ? { videoUploadId: a.videoUploadId } : {}),
           type: typeof a?.type === "string" ? a.type : undefined,
           ...(a?.type === "native-audio" && typeof a.recordingRevision === "string"
@@ -114,7 +120,10 @@ export function normalizeRpcAttachmentsToChatAttachments(
       })
       .filter(
         (a) =>
-          a.type === "native-audio" || a.content !== undefined || a.videoUploadId !== undefined,
+          a.type === "native-audio" ||
+          a.content !== undefined ||
+          a.videoUploadId !== undefined ||
+          a.imageUploadId !== undefined,
       ) ?? []
   );
 }

@@ -184,7 +184,22 @@ export async function prepareChatSendAttachments(params: {
             });
             return imageSupport.value;
           };
-          const parsed = await parseMessageWithAttachments(inboundMessage, normalizedAttachments, {
+          const uploaded = normalizedAttachments[0];
+          const attachments = uploaded?.imageUploadId
+            ? [
+                await (
+                  await import("../chat-image-upload.js")
+                ).claimChatImage(
+                  params.client,
+                  request.p,
+                  uploaded,
+                  cfg,
+                  assertInputCurrent,
+                  sessionEntry?.sessionId,
+                ),
+              ]
+            : normalizedAttachments;
+          const parsed = await parseMessageWithAttachments(inboundMessage, attachments, {
             claimVideo: async (id) =>
               (await import("../chat-video-upload.js")).claimChatVideo(
                 params.client,

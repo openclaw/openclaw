@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getMediaDir } from "../media/store.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import { pruneChatImageUploads } from "./chat-image-upload.js";
 import { authorizationClient } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { agentRunHandler } from "./server-methods/agent-run-handler.js";
@@ -17,6 +20,7 @@ import {
   installAgentAuthorityProofFixture,
   PNG,
 } from "./server.agent-runtime-authority-proof.test-support.js";
+import { gatewayProfile } from "./server/client-fixtures.test-support.js";
 import {
   agentCommandMock,
   dispatchInboundMessageMock,
@@ -104,6 +108,61 @@ async function invoke(options: ReturnType<typeof request>, req = options.req) {
   await handleGatewayRequest({ ...options, req, respond });
   return respond;
 }
+
+it("binds resumable photo bytes to their sender and chat until expiry", async () => {
+  await using f = await prepare();
+  const image = Buffer.from(PNG, "base64");
+  const manifest = {
+    sessionKey: f.sessionKey,
+    agentId: "main",
+    idempotencyKey: f.runId,
+    mimeType: "image/png",
+    sizeBytes: image.length,
+    sha256: sha256Hex(image),
+  };
+  const upload = async (params: Record<string, unknown>, user = "first") => {
+    const options = request(f, "chat.imageUpload", { ...manifest, ...params }, true);
+    const profile = await ensureCanonicalUserProfileForEmail(`${user}@example.test`);
+    options.client.authenticatedUserId = profile.id;
+    options.client.authenticatedUserProfile = gatewayProfile(profile.id);
+    options.client.recoveryScope = "paired-device:photo";
+    const response = await invoke(options);
+    return response.mock.calls.at(-1)!;
+  };
+  const first = await upload({});
+  expect(first[2]).toBeUndefined();
+  expect(first[0]).toBe(true);
+  const result = first[1];
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("uploadId" in result) ||
+    typeof result.uploadId !== "string"
+  ) {
+    throw new Error("Missing image upload receipt");
+  }
+  const { uploadId } = result;
+  const part = image.subarray(0, 12);
+  const append = {
+    uploadId,
+    offset: 0,
+    content: part.toString("base64"),
+    partSha256: sha256Hex(part),
+  };
+  expect((await upload({ ...append, offset: 3 }))[0]).toBe(false);
+  expect((await upload({ ...append, partSha256: "0".repeat(64) }))[0]).toBe(false);
+  expect((await upload(append))[1]).toEqual({ uploadId, offset: 12 });
+  expect((await upload({ uploadId }, "second"))[0]).toBe(false);
+  expect((await upload({ uploadId, sessionKey: f.sessionKey + "-other" }))[0]).toBe(false);
+  expect((await upload({ uploadId, idempotencyKey: randomUUID() }))[0]).toBe(false);
+  expect((await upload({ uploadId }))[1]).toEqual({ uploadId, offset: 12 });
+  const folder = path.join(getMediaDir(), "chat-image-parts");
+  const [file] = await fs.readdir(folder);
+  await fs.utimes(path.join(folder, file!), 1, 1);
+  await pruneChatImageUploads();
+  expect(await fs.readdir(folder)).toEqual([]);
+  expect((await upload({}))[1]).toEqual({ uploadId, offset: 0 });
+});
 
 it.each(["chat.send", "sessions.send", "sessions.steer", "sessions.create"] as const)(
   "replays accepted %s uploads after disable without admitting fresh bytes",
