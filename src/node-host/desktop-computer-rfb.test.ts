@@ -392,16 +392,21 @@ it("delivers a fresh frame while every native move has another move queued", asy
   await handshake(stream);
   stream.write(request);
   await frame(stream);
-  computer.snapshot.mockResolvedValue({ ...image(), base64: BLUE });
+  const capturedAfter: number[] = [];
+  computer.snapshot.mockImplementation(async () => {
+    capturedAfter.push(computer.act.mock.calls.length);
+    return { ...image(), base64: BLUE };
+  });
   const moving = createDeferred();
   const pending = createDeferred<{ ok: true }>();
   onTestFinished(() => pending.resolve({ ok: true }));
   computer.act.mockImplementation(async () => {
     const count = computer.act.mock.calls.length;
     if (count === 1) {
-      stream.write(request);
+      stream.write(Buffer.concat([pointer(0, 1, 0), request, pointer(0, 0, 0), request]));
+    } else {
+      stream.write(pointer(0, count % 2, 0));
     }
-    stream.write(pointer(0, count % 2, 0));
     if (count === 5) {
       moving.resolve();
       return await pending.promise;
@@ -410,6 +415,7 @@ it("delivers a fresh frame while every native move has another move queued", asy
   });
   stream.write(pointer(0, 0, 0));
   await moving.promise;
+  expect(capturedAfter).toEqual([2]);
   expect(stream.readableLength).toBeGreaterThan(0);
   expect(await frame(stream)).toEqual(Buffer.from(BLUE, "base64"));
   expect(computer.act.mock.calls.map(([action]) => action)).toEqual(
@@ -954,7 +960,6 @@ it("keeps jitter at the press point and never clicks after a drag returns", asyn
   expect(await next).toEqual(png);
   expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
     expect.objectContaining({ action: "left_click", x: 1, y: 0 }),
-    expect.objectContaining({ action: "left_click_drag", fromX: 0, fromY: 0, x: 1, y: 0 }),
     expect.objectContaining({ action: "right_click", x: 0, y: 0 }),
     expect.objectContaining({ action: "middle_click", x: 2, y: 0 }),
     expect.objectContaining({ action: "left_click", x: 6, y: 1 }),

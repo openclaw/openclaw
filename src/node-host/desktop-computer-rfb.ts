@@ -422,7 +422,11 @@ class ComputerRfbStream extends Duplex {
     if (!frame) {
       throw protocolError("input requires a delivered desktop image");
     }
-    if (action.action === "mouse_move" && this.actions.at(-1)?.action === "mouse_move") {
+    if (
+      action.action === "mouse_move" &&
+      this.actions.length !== this.actionsBeforeFrame &&
+      this.actions.at(-1)?.action === "mouse_move"
+    ) {
       this.actions.pop();
     }
     if (this.actions.length >= MAX_PENDING_ACTIONS) {
@@ -528,9 +532,10 @@ class ComputerRfbStream extends Duplex {
     }
     const pressed = buttons & 7;
     const start = this.pointer;
-    if (start && start !== "ignore-until-release") {
-      start.dragged ||= Math.hypot(x - start.x, y - start.y) > CLICK_TOLERANCE_PX;
-    }
+    const outsideClick =
+      start &&
+      start !== "ignore-until-release" &&
+      Math.hypot(x - start.x, y - start.y) > CLICK_TOLERANCE_PX;
     if (
       this.keys.size ||
       start === "ignore-until-release" ||
@@ -538,7 +543,7 @@ class ComputerRfbStream extends Duplex {
       (buttons & 120 && (pressed || start)) ||
       (pressed && pressed !== 1 && pressed !== 2 && pressed !== 4) ||
       (start && pressed && pressed !== start.button) ||
-      (start && start.button !== 1 && start.dragged)
+      (outsideClick && start.button !== 1)
     ) {
       this.pointer = buttons ? "ignore-until-release" : undefined;
       this.buttons = buttons;
@@ -556,16 +561,16 @@ class ComputerRfbStream extends Duplex {
     }
     if (pressed && !start) {
       this.pointer = { button: pressed, x, y, frame: this.frame, dragged: false };
+    } else if (pressed && outsideClick) {
+      start.dragged = true;
     } else if (!pressed && start) {
       this.pointer = undefined;
-      if (start.dragged) {
-        if (start.x !== x || start.y !== y) {
-          this.enqueue(
-            { action: "left_click_drag", fromX: start.x, fromY: start.y, x, y },
-            start.frame,
-          );
-        }
-      } else {
+      if (outsideClick) {
+        this.enqueue(
+          { action: "left_click_drag", fromX: start.x, fromY: start.y, x, y },
+          start.frame,
+        );
+      } else if (!start.dragged) {
         this.enqueue(
           {
             action:
