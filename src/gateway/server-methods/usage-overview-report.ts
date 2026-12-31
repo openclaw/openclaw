@@ -25,7 +25,6 @@ import type {
   UsageOverviewSlice,
 } from "../../shared/usage-types.js";
 import { withUsageRowAttribution } from "./usage-row-attribution.js";
-import type { UsageRequestBudget } from "./usage-session-loading.js";
 
 export type UsageOverviewUsage = {
   packed: UsageOverviewPackedUsage[];
@@ -123,7 +122,7 @@ export function createUsageOverviewReporter(params: {
   options: UsageOverviewOptions | undefined;
   dayBucket: UsageDailyBucket;
   verifySearch: (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => Promise<void>;
-  read: UsageRequestBudget["read"];
+  read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
 }): UsageOverviewReporter | undefined {
   const { usage, options, dayBucket } = params;
   if (!usage || !options) {
