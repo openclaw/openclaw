@@ -330,10 +330,13 @@ function buildCheckpointInstruction(params: {
   cited: ReadonlySet<number>;
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
   additional?: string;
+  freshStart?: true;
   budgetTokens: number;
 }): string {
   const parts = [
-    `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
+    params.freshStart
+      ? `${CHECKPOINT_INSTRUCTION_MARKER} No fixed history follows this checkpoint. Only the active turn, if any, replays verbatim; do not repeat it. Preserve earlier open work, corrections, holds, decisions and evidence. A stop or a prior summary is not proof of action or authorization. Do not answer or call tools. Reply with the checkpoint only.`
+      : `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
       CHECKPOINT_HEADINGS,
@@ -479,6 +482,7 @@ function citedQuoteLines(message: CheckpointMessage) {
 
 type CheckpointSummaryParams = {
   checkpoint: string;
+  freshStart?: true;
   messages: ReadonlyMap<number, CheckpointMessage>;
   index: readonly CheckpointMessage[];
   historyTools: boolean;
@@ -573,6 +577,10 @@ function renderWithQuotes(
   }
   if (recentOpening !== undefined) {
     recent.push(recentOpening);
+  }
+  if (params.freshStart && omitted > 0) {
+    omitted += recent.length;
+    recent.length = 0;
   }
   if (omitted > 0) {
     recent.push(omittedQuotesLine(omitted));
@@ -1211,6 +1219,7 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
 }
 
 export async function runCheckpointCompaction(params: {
+  freshStart?: true;
   preparation: CompactionPreparation;
   source: CheckpointSource;
   toolNames: ReadonlySet<string>;
@@ -1277,12 +1286,14 @@ export async function runCheckpointCompaction(params: {
     cited: new Set(previousCited),
     previous,
     additional: params.additionalInstructions,
+    freshStart: params.freshStart,
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
     return {
       summary: renderCheckpointSummary({
         checkpoint,
+        freshStart: params.freshStart,
         messages,
         index,
         historyTools,

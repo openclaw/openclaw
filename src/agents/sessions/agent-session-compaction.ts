@@ -159,6 +159,7 @@ type CompactionWorkOptions = {
   requestFromEntryId?: string;
   pendingUserEntryId?: string;
   minimumTail?: true;
+  freshStart?: true;
   onSummaryReady?: () => void;
   onCheckpointFits?: () => void;
   onExtensionCancel?: () => void;
@@ -501,6 +502,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const pathEntries = hasCompactHandlers
       ? this.sessionManager.getBranch()
       : this.sessionManager[sessionManagerReadTranscriptBranch]();
+    const freshView = options.freshStart && captureSessionModelContextView(this.sessionManager);
     const entryByMessage = new Map<AgentMessage, { id: string }>();
     const entryBytes = options.historyGuard && measureStoredEntryBytes(pathEntries);
     const prepared = prepareAgentCompactionWork(
@@ -515,6 +517,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
+    const plannedCut = preparation.firstKeptEntryId;
     if (options.mode === "manual" && options.precomputed) {
       const { firstKeptEntryId: savedId } = options.precomputed.result;
       const savedCut = pathEntries.findIndex((entry) => entry.id === savedId);
@@ -711,6 +714,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       };
       compactionResult = await runCheckpointCompaction({
         preparation,
+        freshStart: options.freshStart,
         source: {
           messages: collectCheckpointMessages(pathEntries, preparation, (message) =>
             entryByMessage.get(message),
@@ -807,6 +811,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
 
     const { firstKeptEntryId } = completedCompaction;
+    if (
+      options.freshStart &&
+      (firstKeptEntryId !== plannedCut ||
+        parseCompactionDetails(completedCompaction.details)?.qualityDegraded)
+    ) {
+      throw new Error(
+        "Cannot replace foreground history with a changed cut or incomplete checkpoint.",
+      );
+    }
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
     if (preparedIdle && firstKeptIndex < 0) {
       throw new Error("The idle summary's kept history is no longer on the current branch.");
@@ -840,6 +853,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         return undefined;
       }
       assertContextReplacementActive?.();
+      if (freshView && !freshView.isCurrent(this.sessionManager)) {
+        throw new Error("Foreground history changed during compaction.");
+      }
       if (
         preparedIdle &&
         (preparedIdle.result !== compactionResult ||
@@ -890,7 +906,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               : {}),
           },
           tokensAfter,
-          preparedIdle || options.historyGuard || options.writer ? options.itemId : undefined,
+          preparedIdle || options.historyGuard || options.writer || options.freshStart
+            ? options.itemId
+            : undefined,
+          options.freshStart && firstKeptEntryId === options.itemId ? true : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -998,6 +1017,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       timeoutMs: number;
       transport?: CompactionTransportBudget;
       reason?: "threshold" | "history_guard";
+      freshStart?: { pendingUserEntryId?: string };
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
@@ -1044,6 +1064,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const outcome = await this.runCompactionWork({
         itemId,
         mode: "auto",
+        ...(options.freshStart ? { freshStart: true, ...options.freshStart } : {}),
         ...(options.historyGuardLimits
           ? {
               historyGuard: {

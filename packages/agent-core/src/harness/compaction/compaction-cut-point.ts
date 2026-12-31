@@ -140,6 +140,7 @@ function findPreviousTurnStart(
 }
 
 export interface CompactionRetentionConstraints {
+  freshStart?: { firstKeptEntryId: string | null; emptyTailEntryId: string };
   storedHistory?: {
     maxBytes: number;
     targetBytes: number;
@@ -341,6 +342,7 @@ export function findCutPointFromFacts(
   keepRecentTokens: number,
   constraints:
     | {
+        freshStart?: CompactionRetentionConstraints["freshStart"];
         requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
         storedHistory?: CompactionRetentionConstraints["storedHistory"];
         budget?: Pick<
@@ -351,6 +353,17 @@ export function findCutPointFromFacts(
     | undefined,
   estimateEntryTokens: (index: number) => number,
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
+  if (constraints?.freshStart) {
+    const { firstKeptEntryId } = constraints.freshStart;
+    const firstKeptEntryIndex =
+      firstKeptEntryId === null
+        ? endIndex
+        : entries.findIndex((entry) => entry?.id === firstKeptEntryId);
+    if (firstKeptEntryIndex < startIndex || firstKeptEntryIndex > endIndex) {
+      throw new Error("Foreground cut is outside the active history.");
+    }
+    return { firstKeptEntryIndex, turnStartIndex: -1, isSplitTurn: false };
+  }
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
   let firstMessage = endIndex;

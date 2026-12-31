@@ -7,7 +7,7 @@ read_when:
 title: "Compaction"
 ---
 
-When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is **compaction**. Your agent still sees recent messages in full.
+When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is **compaction**. By default, your agent still sees recent messages in full.
 
 The full conversation stays saved in the session. Compaction only changes what the model sees.
 
@@ -64,9 +64,27 @@ The checkpoint has these headings:
 
 The checkpoint is about 6,000 tokens. Later compactions update it. If it gets too long, the oldest **Done** items are removed first.
 
-**Your own messages are kept word for word.** Only a very long message, over about 2,000 tokens, is shortened, with a pointer to the full text.
+By default, the checkpoint quotes your messages as space allows. A very long message, over about 2,000 tokens, is shortened, with a pointer to the full text when history tools are available.
 
-The most recent part of the conversation is not summarized. `keepRecentTokens` sets how much stays as it was.
+By default, `keepRecentTokens` reserves 20,000 tokens for recent conversation after the checkpoint.
+
+<a id="fresh-start" />
+
+## Start fresh at the model limit
+
+Set `agents.defaults.compaction.keepRecentTokens` to `0` to have the built-in runtime start from the checkpoint without keeping a fixed stretch of recent conversation:
+
+```json5
+{ agents: { defaults: { compaction: { keepRecentTokens: 0 } } } }
+```
+
+At the automatic token threshold, the chat pauses while the model writes the checkpoint. The current request, intervening corrections and unfinished tool exchanges stay in the conversation. If the checkpoint cannot quote all your earlier messages, it quotes only those it cites instead of filling the remaining space with the most recent ones.
+
+Earlier work, decisions and holds rely on the checkpoint. A summary can miss details, including proof that an action already happened. Check the saved conversation before repeating an action.
+
+With `0`, OpenClaw does not prepare or use background summaries. If it cannot identify a safe place to start fresh, it leaves the conversation intact. Manual compaction, model switches, shortened history, saved-history limits and overflow recovery use their usual rules. You can still search the full chat or rewind to before the checkpoint.
+
+To switch back, remove the setting or use a positive number. Do this before downgrading to a version that rejects `0`. Existing checkpoints stay in the chat.
 
 ## Recovering older detail
 
@@ -99,7 +117,7 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                               | `true`    | Compact automatically. `false` keeps `/compact` and recovery from rejected requests.                                                                                                                                                                                           |
 | `idle`                                  | `true`    | Prepare summaries in the background, near the limit and while idle.                                                                                                                                                                                                            |
-| `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
+| `keepRecentTokens`                      | `20000`   | Recent tokens to keep verbatim. Set `0` for a [fresh start at the model limit](#fresh-start).                                                                                                                                                                                  |
 | `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |
 | `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, when older messages are omitted from a reply, and when a memory flush fails.                                                                                                                 |

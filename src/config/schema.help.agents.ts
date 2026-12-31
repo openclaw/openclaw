@@ -178,7 +178,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.compaction.idle":
     "On by default: writes compaction summaries in the background, so you do not wait for them. A session within 60,000 tokens of its compaction limit (15% of the window if that is smaller) gets one after a reply and uses it at the limit. An idle session of at least 150,000 prompt tokens gets one after two keep-warm prewarms and uses it if it returns after its prompt cache expired. The pre-compaction memory flush runs once the summary is ready. Each summary is an extra model request. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
   "agents.defaults.compaction.keepRecentTokens":
-    "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
+    "Recent conversation to keep verbatim during compaction (default: 20000 tokens). Set 0 to start from the checkpoint at the automatic token limit, keeping the current request and unfinished work instead of a fixed tail. This disables background summaries.",
   "agents.defaults.compaction.postIndexSync":
     'Controls post-compaction session memory reindex mode: "off", "async", or "await" (default: "async"). Use "await" for strongest freshness, "async" for lower compaction latency, and "off" only when session-memory sync is handled elsewhere.',
   "agents.defaults.compaction.timeoutSeconds":

@@ -40,6 +40,7 @@ export type CompactionRequestConstraints = Readonly<{
 }>;
 
 export type AgentCompactionPreparationOptions = CompactionRequestConstraints & {
+  freshStart?: true;
   itemId: string;
   settings: CompactionSettings;
   mode: "manual" | "auto";

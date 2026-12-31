@@ -518,6 +518,7 @@ async function fixture(
       ? undefined
       : createRequestBoundaryCompaction({
           session,
+          userTurnRecorder: options.recorder,
           engineRequest: options.engineRequest,
           maxOutputTokens: options.maxOutputTokens,
           resolveOutputTokens:
@@ -2868,6 +2869,120 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  const freshConfig = { agents: { defaults: { compaction: { keepRecentTokens: 0 } } } };
+
+  it.each([false, true])(
+    "fresh checkpoint preserves an active tool turn (incomplete=%s)",
+    async (incomplete) => {
+      const history = SessionManager.inMemory();
+      await history.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+      await history.appendMessageAsync(createAssistant(model, "archive ".repeat(4200)));
+      await history.appendMessageAsync({ role: "user", content: "inspect only", timestamp: 2 });
+      await history.appendMessageAsync(
+        createAssistant(
+          model,
+          [{ type: "toolCall", id: "look", name: "lookup", arguments: {} }],
+          "toolUse",
+        ),
+      );
+      if (!incomplete) {
+        await history.appendMessageAsync({
+          role: "toolResult",
+          toolName: "lookup",
+          toolCallId: "look",
+          content: [{ type: "image", data: "AQID", mimeType: "image/png" }],
+          timestamp: 3,
+          isError: false,
+        });
+      }
+      await history.appendMessageAsync({
+        role: "user",
+        content: "correction: do not publish",
+        timestamp: 4,
+      });
+      const original = history.buildSessionContext().messages;
+      const f = await fixture({
+        history,
+        config: freshConfig,
+        settingsManager: SettingsManager.inMemory({ compaction: { reserveTokens: 2000 } }),
+      });
+      replies = ["summary"];
+      await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+      expect(history.buildSessionContext().messages.slice(1)).toEqual(original.slice(2));
+    },
+  );
+
+  it("starts fresh without replaying the last answer when no input is stored", async () => {
+    const f = await fixture({
+      config: freshConfig,
+      settingsManager: SettingsManager.inMemory({ compaction: { reserveTokens: 2000 } }),
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    const entry = f.sessionManager.getBranch().find((e) => e.type === "compaction");
+    expect(entry?.firstKeptEntryId).toBe(entry?.id);
+    expect(f.session.messages.map((m) => m.role)).toEqual(["compactionSummary"]);
+  });
+
+  it("keeps a persisted retry even without an admission receipt", async () => {
+    const history = SessionManager.inMemory();
+    await history.appendMessageAsync({ role: "user", content: "old", timestamp: 1 });
+    await history.appendMessageAsync(createAssistant(model, "archive ".repeat(4200)));
+    const message = {
+      role: "user" as const,
+      content: "check only",
+      timestamp: 2,
+      idempotencyKey: "retry:user",
+    };
+    await history.appendMessageAsync(message);
+    await history.appendMessageAsync(createAssistant(model, "still checking"));
+    const recorder = createUserTurnTranscriptRecorder({ message, target: () => undefined });
+    recorder.markRuntimePersisted(message);
+    expect(recorder.getAdmissionReceipt()).toBeUndefined();
+    const f = await fixture({ history, recorder, config: freshConfig });
+    replies = ["summary"];
+    await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(history.buildSessionContext().messages).toMatchObject([
+      { role: "compactionSummary" },
+      message,
+      { role: "assistant" },
+    ]);
+  });
+
+  it.each([undefined, 0])(
+    "uses the foreground cut with keepRecentTokens=%s",
+    async (keepRecentTokens) => {
+      const history = SessionManager.inMemory();
+      await history.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+      await history.appendMessageAsync(
+        createAssistant(model, "archive ".repeat(11_000), "stop", 25_000),
+      );
+      await history.appendMessageAsync({ role: "user", content: "hold publication", timestamp: 2 });
+      await history.appendMessageAsync(
+        createAssistant(model, "waiting for approval", "stop", 26_000),
+      );
+      const f = await fixture({
+        history,
+        contextTokenBudget: model.contextWindow,
+        config: keepRecentTokens === 0 ? freshConfig : undefined,
+        settingsManager: SettingsManager.inMemory({ compaction: { reserveTokens: 8_000 } }),
+      });
+      replies = ["summary"];
+      await f.submit("check only");
+      expect(completedCompactions(f.events)).toMatchObject([{ reason: "threshold" }]);
+      const messages = history.buildSessionContext().messages;
+      expect(messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+        ...(keepRecentTokens === 0 ? [] : ["hold publication"]),
+        [{ type: "text", text: "check only" }],
+      ]);
+      expect(messages[0]).toMatchObject({ role: "compactionSummary" });
+      expect(JSON.stringify(messages[0])).not.toContain("check only");
+      if (keepRecentTokens === 0) {
+        expect(JSON.stringify(messages[0])).toContain("hold publication");
+      }
+    },
+  );
+
   it("checkpoints memory before a threshold boundary compaction", async () => {
     const f = await fixture({ history: SessionManager.inMemory() });
     const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
@@ -3305,11 +3420,12 @@ describe("idle summary held by keep-warm", () => {
   it.each([
     { name: "background summaries are turned off during one", idle: false, tokensBefore: 7_000 },
     { name: "the running summary covers too little", idle: true, tokensBefore: 100 },
-  ])("compacts at once when $name", async ({ idle, tokensBefore }) => {
+    { name: "fresh starts were enabled", idle: true, keepRecentTokens: 0, tokensBefore: 7_000 },
+  ])("compacts at once when $name", async ({ idle, keepRecentTokens, tokensBefore }) => {
     const f = await idleSession({
       endedAt: Date.now(),
       tokensBefore,
-      config: { agents: { defaults: { compaction: { idle } } } },
+      config: { agents: { defaults: { compaction: { idle, keepRecentTokens } } } },
     });
     const cancel = vi.fn();
     promptCacheKeepWarmState.summaries.set(idleKey, {

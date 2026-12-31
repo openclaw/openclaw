@@ -14,6 +14,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
+import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
@@ -70,6 +71,7 @@ import {
   sessionManagerReadTranscriptEntry,
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
+import { persistedUserTurnKey } from "../../tool-outcome-instructions.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import type { UtilityCheckpointWriter } from "../../utility-checkpoint.types.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
@@ -151,6 +153,7 @@ export function createRequestBoundaryCompaction(params: {
   contextTokenBudget: number;
   reserveTokens: number;
   clientHistoryTokens?: number;
+  userTurnRecorder?: UserTurnTranscriptRecorder;
   engineRequest?: {
     owner: Pick<ContextEngine, "info">;
     compactionRequested: () => boolean;
@@ -395,6 +398,7 @@ export function createRequestBoundaryCompaction(params: {
         replaced?: Awaited<ReturnType<typeof readLastReplyAnchor>>;
         tokensBefore?: number;
         announced?: AnnouncedCompaction;
+        freshStart?: { pendingUserEntryId?: string };
         transport?: CompactionTransportBudget;
         onExtensionCancel?: () => void;
       },
@@ -978,6 +982,30 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
+    const freshStart =
+      !overWindow &&
+      !historyGuard.shouldCompact &&
+      !params.modelSwitch &&
+      !liveHistoryIncomplete &&
+      !params.shortenedHistory &&
+      params.postCompaction?.config?.agents?.defaults?.compaction?.keepRecentTokens === 0;
+    const recorder = freshStart ? params.userTurnRecorder : undefined;
+    let pendingUserEntryId = recorder?.getAdmissionReceipt()?.entryId;
+    if (!pendingUserEntryId && recorder?.hasPersisted()) {
+      const key = persistedUserTurnKey(recorder);
+      pendingUserEntryId =
+        key &&
+        manager[sessionManagerReadTranscriptBranch]().find(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "user" &&
+            "idempotencyKey" in entry.message &&
+            entry.message.idempotencyKey === key,
+        )?.id;
+      if (!pendingUserEntryId) {
+        return continueWithoutCompaction();
+      }
+    }
     const compactionError = await compact(
       overWindow || liveHistoryIncomplete
         ? undefined
@@ -1020,7 +1048,11 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
-      { transport: transportBudget, announced },
+      {
+        transport: transportBudget,
+        announced,
+        ...(freshStart ? { freshStart: { pendingUserEntryId } } : {}),
+      },
     );
     const fallbackFailure =
       onFallbackRequested && compactionError

@@ -65,7 +65,7 @@ To confirm that compaction happened, check the compaction count in `/status` or 
 | Key                        | Default | Notes                                                                                                                                                                                                       |
 | -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                  | `true`  | `false` turns off compaction before requests and after idle. Overflow recovery and `/compact` still work.                                                                                                   |
-| `keepRecentTokens`         | `20000` | How much recent conversation stays verbatim after the checkpoint.                                                                                                                                           |
+| `keepRecentTokens`         | `20000` | Recent tokens to keep verbatim. Set `0` for a [fresh start at the model limit](/concepts/compaction#fresh-start).                                                                                           |
 | `maxActiveTranscriptBytes` | unset   | Bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness/compaction) and the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). `0` disables. |
 
 The other keys are in the [compaction configuration table](/concepts/compaction#configuration).

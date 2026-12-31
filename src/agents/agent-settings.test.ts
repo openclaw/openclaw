@@ -78,8 +78,10 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
     });
   });
 
-  it("preserves current keepRecentTokens when it is unset", () => {
-    const { settingsManager, applyOverrides } = applyReserve(25_000, undefined, {});
+  it.each([undefined, 0])("keeps the fallback tail for keepRecentTokens=%s", (keepRecentTokens) => {
+    const { settingsManager, applyOverrides } = applyReserve(25_000, undefined, {
+      keepRecentTokens,
+    });
     expect(settingsManager.getCompactionKeepRecentTokens()).toBe(20_000);
     expect(applyOverrides).not.toHaveBeenCalled();
   });

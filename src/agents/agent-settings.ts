@@ -29,7 +29,7 @@ export function applyAgentCompactionSettingsFromConfig(params: {
           contextTokenBudget,
           reserveTokens: requestedReserveTokens,
         });
-  const targetKeepRecentTokens = configuredKeepRecentTokens ?? currentKeepRecentTokens;
+  const targetKeepRecentTokens = configuredKeepRecentTokens || currentKeepRecentTokens;
 
   const overrides: { reserveTokens?: number; keepRecentTokens?: number } = {};
   if (targetReserveTokens !== currentReserveTokens) {

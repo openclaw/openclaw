@@ -8,9 +8,22 @@ import type {
   CompactionResult,
   CompactionSettings,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
+import { selectUnplacedBackgroundResults } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  buildSessionContext,
+  iterateSessionContextEntries,
+  projectSessionContextMessage,
+} from "../../../../packages/agent-core/src/harness/session/session.js";
+import {
+  isSyntheticMissingToolResult,
+  isToolUseResultPairingCanonical,
+  extractToolCallsFromAssistant,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { CompactionError, Result } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { resolveAssistantMessagePhase } from "../../../shared/chat-message-content.js";
+import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "../context-token-pressure.js";
 import { preflightManualCompactionPreparation } from "../manual-compaction-preflight.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -64,11 +77,56 @@ export function measureStoredEntryBytes(entries: readonly SessionEntry[]): Map<s
   );
 }
 
+function foregroundCut(entries: SessionEntry[], pendingId?: string) {
+  const active = Array.from(iterateSessionContextEntries(entries));
+  const limit = pendingId ? active.findIndex(({ entry }) => entry.id === pendingId) : active.length;
+  const reply = active.findLastIndex(({ entry, placement }, index) => {
+    if (index >= limit || placement || entry.type !== "message") {
+      return false;
+    }
+    const { message } = entry;
+    return (
+      message.role === "assistant" &&
+      message.stopReason === "stop" &&
+      message.endTurn !== false &&
+      !isTranscriptArtifactProvider(message.provider) &&
+      resolveAssistantMessagePhase(message) !== "commentary" &&
+      !extractToolCallsFromAssistant(message).length &&
+      Boolean(extractStoredAssistantText(message)?.trim())
+    );
+  });
+  const through = active[reply]?.entry;
+  if (!through) {
+    return undefined;
+  }
+  const prefix = active
+    .slice(0, reply + 1)
+    .flatMap((selected) => projectSessionContextMessage(selected) ?? []);
+  if (
+    !isToolUseResultPairingCanonical(prefix) ||
+    prefix.some((message) => message.role === "toolResult" && isSyntheticMissingToolResult(message))
+  ) {
+    return undefined;
+  }
+  const start = entries.indexOf(through) + 1;
+  const pending = selectUnplacedBackgroundResults(entries)[0];
+  if (pending && entries.indexOf(pending) < start) {
+    return undefined;
+  }
+  return reply + 1 < active.length || pending ? entries[start]?.id : null;
+}
+
 export function prepareAgentCompactionWork(
   pathEntries: SessionEntry[],
   options: AgentCompactionPreparationOptions,
   onMessageProjection?: CompactionMessageProjection,
 ): AgentCompactionWorkPreparation {
+  const cut = options.freshStart
+    ? foregroundCut(pathEntries, options.pendingUserEntryId)
+    : undefined;
+  if (options.freshStart && cut === undefined) {
+    return { status: "skipped", reason: "No safe foreground cut" };
+  }
   let contextMessages: AgentMessage[] = [];
   const projectReplacement = createCompactionReplacementProjector(pathEntries, options.itemId);
   const work = prepareAgentCompactionSource(
@@ -101,6 +159,9 @@ export function prepareAgentCompactionWork(
           constraints
             ? {
                 ...constraints,
+                ...(cut !== undefined
+                  ? { freshStart: { firstKeptEntryId: cut, emptyTailEntryId: options.itemId } }
+                  : {}),
                 budget:
                   constraints.budget && budget
                     ? {
@@ -181,7 +242,7 @@ function prepareAgentCompactionSource<
     const result = source.prepare(
       options.settings,
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
-      requestBudget || requestBoundaryEntryId || options.historyGuard
+      requestBudget || requestBoundaryEntryId || options.historyGuard || options.freshStart
         ? {
             ...(storedHistory ? { storedHistory } : {}),
             ...(requestBoundaryEntryId

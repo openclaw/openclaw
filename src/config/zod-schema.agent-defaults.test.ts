@@ -157,6 +157,12 @@ describe("agent defaults schema", () => {
     ).toBe(false);
   });
 
+  it("accepts a zero compaction tail but not negative or fractional sizes", () => {
+    const accepts = (keepRecentTokens: number) =>
+      AgentDefaultsSchema.safeParse({ compaction: { keepRecentTokens } }).success;
+    expect([0, 20_000, -1, 0.5].map(accepts)).toEqual([true, true, false, false]);
+  });
+
   it("rejects unsafe byte-size strings in compaction defaults", () => {
     const unsafe = String(Number.MAX_SAFE_INTEGER + 1);
     for (const compaction of [

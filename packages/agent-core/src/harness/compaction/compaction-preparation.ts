@@ -501,7 +501,7 @@ function prepareCompactionSource<
   const cutPoint = source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
   const emptyTailEntryId =
     cutPoint.firstKeptEntryIndex === boundaryEnd && !constraints?.requestBoundary?.preserve
-      ? constraints?.storedHistory?.emptyTailEntryId
+      ? (constraints?.freshStart?.emptyTailEntryId ?? constraints?.storedHistory?.emptyTailEntryId)
       : undefined;
   if (cutPoint.firstKeptEntryIndex === boundaryEnd && !emptyTailEntryId) {
     return err(

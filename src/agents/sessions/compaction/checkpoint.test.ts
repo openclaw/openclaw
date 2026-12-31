@@ -59,6 +59,7 @@ const reply = (text: string, stopReason: CheckpointReply["stopReason"] = "stop")
 });
 
 function run(options: {
+  freshStart?: true;
   signal?: AbortSignal;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
@@ -69,6 +70,7 @@ function run(options: {
   fileOps?: CompactionPreparation["fileOps"];
 }) {
   return runCheckpointCompaction({
+    freshStart: options.freshStart,
     preparation: {
       ...preparation,
       summaryTokenBudget: options.summaryTokenBudget,
@@ -402,6 +404,27 @@ describe("checkpoint compaction", () => {
     expect(second.summary).toContain(`- rule [m:01]\n  > [m:1 User] ${quote}\n`);
     expect(second.summary.match(/\[m:1 User\]/g)).toHaveLength(1);
   });
+
+  it.each([undefined, true] as const)(
+    "selects uncited recent quotes with freshStart=%s",
+    async (freshStart) => {
+      const { summary } = await run({
+        freshStart,
+        summaryTokenBudget: 600,
+        warm: async () => reply(checkpointText({ Constraints: "- hold [m:1]" })),
+        messages: [
+          region[0]!,
+          ...Array.from({ length: 20 }, (_, i) => ({
+            ref: i + 2,
+            origin: "User" as const,
+            text: `note ${i}: ${"extra ".repeat(100)}`,
+          })),
+        ],
+      });
+      expect(summary).toContain("Never touch prod.");
+      expect(summary.includes("note 19:")).toBe(!freshStart);
+    },
+  );
 
   it("quotes only what the compacted request has room for", async () => {
     const asks = [1, 2, 3].map((ref) => `Ask ${ref}: `.padEnd(4_000, "y"));
