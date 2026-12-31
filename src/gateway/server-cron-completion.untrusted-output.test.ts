@@ -209,7 +209,6 @@ describe("a command or script result announced into an existing chat, as the mod
           ...sessionTarget,
           admittedRunContext: await admission.admit("embedded"),
           runId: "cli-run",
-          sessionFile: sessionTarget.sessionKey,
           sessionTarget,
           provider: "claude-cli",
           model: "test-model",

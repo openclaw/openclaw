@@ -90,9 +90,9 @@ export function projectAutomationRecordMessage(
 }
 
 export function annotateCrossSessionMessage(message: AgentMessage): AgentMessage {
-  const record = projectAutomationRecordMessage(message);
-  if (record) {
-    return record;
+  const automationRecord = projectAutomationRecordMessage(message);
+  if (automationRecord) {
+    return automationRecord;
   }
   if (message?.role === "assistant" && isOpenClawAutomationResultMessage(message)) {
     const label = backgroundResultLabel(asOptionalObjectRecord(message)?.openclawAutomation);
