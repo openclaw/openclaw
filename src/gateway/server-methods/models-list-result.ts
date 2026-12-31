@@ -21,6 +21,7 @@ import { createModelPickerRecommendationRank } from "../../agents/model-catalog-
 import { prepareModelCatalogView } from "../../agents/model-catalog-view.js";
 import {
   resolveLogicalModelCatalogEntryState,
+  createCatalogScanPause,
   prepareLogicalVisibleModelCatalog,
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -302,6 +303,10 @@ export async function prepareModelsListResult({
         },
       );
     }
+    const pauseIfDue = await withCurrentReadAuthority(authority, (canYield) =>
+      createCatalogScanPause(canYield, () => isCurrent() && projector.isCurrent()),
+    );
+    await pauseIfDue();
     await withCurrentReadAuthority(authority, () => {});
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
     const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
@@ -711,10 +716,10 @@ export async function prepareModelsListResult({
             ),
           ];
     const projectPublic = createPublicProjector(projector, catalog);
-    const readCatalog = await withCurrentReadAuthority(authority, (canYield) =>
+    const readCatalog = await withCurrentReadAuthority(authority, () =>
       prepareLogicalVisibleModelCatalog({
         cfg,
-        canYield,
+        pauseIfDue,
         projection: "runtimeEntry",
         isCurrent: () => isCurrent() && projector.isCurrent(),
         metadataSnapshot,

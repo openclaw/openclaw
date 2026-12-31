@@ -38,11 +38,11 @@ export function holdCatalogScanPauses() {
   return () => scanHolds.delete(hold);
 }
 
-export function createCatalogScanPause(canYield = false, isCurrent?: () => boolean) {
-  if (!canYield || !isCurrent?.()) {
+export function createCatalogScanPause(canYield: boolean, isCurrent: () => boolean) {
+  if (!canYield || !isCurrent()) {
     return () => undefined;
   }
-  let deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
+  let deadline = 0;
   const pause = async () => {
     await setImmediate();
     if (!isCurrent()) {
@@ -52,7 +52,8 @@ export function createCatalogScanPause(canYield = false, isCurrent?: () => boole
     }
     deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
   };
-  return () => (performance.now() < deadline || scanHolds.size ? undefined : pause());
+  return (force = false) =>
+    scanHolds.size || (!force && performance.now() < deadline) ? undefined : pause();
 }
 
 type ModelCatalogVisibilityView = "default" | "configured" | "all";
@@ -120,7 +121,7 @@ export async function resolveLogicalVisibleModelCatalog(
 export async function prepareLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
     projection?: "entry" | "runtimeEntry";
-    canYield?: boolean;
+    pauseIfDue?: ReturnType<typeof createCatalogScanPause>;
     prepareEntry(
       entry: ModelCatalogEntry,
       routeVariants: readonly ModelCatalogEntry[],
@@ -164,11 +165,10 @@ export async function prepareLogicalVisibleModelCatalog(
           ...retained,
         ];
   const readers = new Map<string, () => LogicalModelCatalogEntryState>();
-  const pauseIfDue = createCatalogScanPause(params.canYield, params.isCurrent);
   for (const entry of candidates) {
     const key = resolveModelCatalogIdentityKey(entry);
     if (!readers.has(key)) {
-      const pause = pauseIfDue();
+      const pause = params.pauseIfDue?.();
       if (pause) {
         await pause;
       }
@@ -177,6 +177,7 @@ export async function prepareLogicalVisibleModelCatalog(
       readers.set(key, typeof prepared === "function" ? prepared : await prepared);
     }
   }
+  await params.pauseIfDue?.(true);
   const { buildManifestBuiltInModelSuppressionResolver } =
     await import("../plugins/manifest-model-suppression.js");
   const suppression = buildManifestBuiltInModelSuppressionResolver({

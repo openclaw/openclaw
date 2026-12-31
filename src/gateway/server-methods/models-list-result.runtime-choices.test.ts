@@ -1,5 +1,5 @@
 import { Value } from "typebox/value";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
@@ -9,6 +9,7 @@ import { createModelCatalogDecisions } from "../../agents/model-catalog-decision
 import { model as configuredModel } from "../../agents/model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import * as modelSelection from "../../agents/model-selection-shared.js";
+import * as visibilityPolicy from "../../agents/model-visibility-policy.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { applyModelDefaults } from "../../config/defaults.js";
 import * as providerModelConfig from "../../config/model-provider-config.js";
@@ -861,6 +862,38 @@ describe("cooperative models list preparation regressions", () => {
       { agentEnv: "main" },
     ),
   );
+  it("lets other work run before the policy and before the reply", async () =>
+    withModelsListState(
+      async ({ workspaceDir }) => {
+        let turns = 0;
+        let timer = setImmediate(function tick() {
+          turns++;
+          timer = setImmediate(tick);
+        });
+        onTestFinished(() => clearImmediate(timer));
+        const at: number[] = [];
+        const createPolicy = visibilityPolicy.createModelVisibilityPolicy;
+        using policy = vi
+          .spyOn(visibilityPolicy, "createModelVisibilityPolicy")
+          .mockImplementation((params) => {
+            at.push(turns);
+            return createPolicy(params);
+          });
+        const input = slicedPicker(workspaceDir, (count) => {
+          if (count === 20) {
+            at.push(turns);
+          }
+        });
+        turns = 0;
+        await buildModelsListResult(input);
+        at.push(turns);
+        expect(policy).toHaveBeenCalledOnce();
+        const [beforePolicy, lastRow, reply] = at;
+        expect(beforePolicy).toBeGreaterThan(0);
+        expect(reply).toBeGreaterThan(lastRow!);
+      },
+      { agentEnv: "main" },
+    ));
 });
 describe("cooperative models list preparation compatibility invariants", () => {
   it.each([false, true])("preserves admission (assertCurrent: %s)", async (explicit) =>

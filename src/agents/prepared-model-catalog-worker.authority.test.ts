@@ -27,6 +27,7 @@ import { forceFullGc } from "../test-utils/retention.js";
 import { writeAuthProfileJsonCell } from "./auth-profiles/sqlite-json-write.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
+  createCatalogScanPause,
   prepareLogicalVisibleModelCatalog,
   resolveLogicalModelCatalogEntryState,
 } from "./model-catalog-visibility.js";
@@ -217,7 +218,9 @@ function fixture(
 it("does not pause a catalog scan while provider discovery is being prepared", async () => {
   const { worker } = fixture();
   const inputs = createDeferredCore<never>();
-  using save = vi.spyOn(catalogSave, "preparePluginModelCatalogSave").mockResolvedValue(async () => {});
+  using save = vi
+    .spyOn(catalogSave, "preparePluginModelCatalogSave")
+    .mockResolvedValue(async () => {});
   using capture = vi
     .spyOn(providerRuntime, "captureProviderSyntheticAuthFacts")
     .mockReturnValue(inputs.promise);
@@ -234,8 +237,7 @@ it("does not pause a catalog scan while provider discovery is being prepared", a
       catalog,
       defaultProvider: "fixture",
       view: "all",
-      canYield: true,
-      isCurrent: () => true,
+      pauseIfDue: createCatalogScanPause(true, () => true),
       prepareEntry: () => {
         rows++;
         Atomics.wait(pause, 0, 0, 2);

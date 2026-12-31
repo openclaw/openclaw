@@ -1052,7 +1052,7 @@ describe("cooperative catalog projection regressions", () => {
       () => ({ ...dualRoutes, routes: [{ ...platformRoute, api }] }),
     );
     const pending = owner.projectCatalog();
-    expect(rows).toBeGreaterThan(0);
+    await vi.waitUntil(() => rows > 0, { interval: 1 });
     await owner.prepareSelectedAccountCatalog(() => {}, {});
     api = "openai-completions";
     expect(rows).toBeLessThan(20);
