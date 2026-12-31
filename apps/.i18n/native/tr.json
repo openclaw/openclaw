@@ -2944,6 +2944,7 @@
     "native.apple.3d91de55ac46969e": "Beceri izin listesi tarafından engellendi.",
     "native.apple.3daa9d32e2ab1652": "Başlatıldığında otomatik bağlan",
     "native.apple.3dcede2497f8ebb1": "Ön kameraya geç",
+    "native.apple.3dda6bca69adb7ac": "API anahtarı kaydedilemedi. Tekrar deneyin.",
     "native.apple.3de95899b3297585": "Geçersiz Watch mesaj gönderim zamanı.",
     "native.apple.3df72eeef2997669": "Gateway TLS'yi etkinleştirin veya Manuel Kurulum'a Tailscale Serve HTTPS ana makinenizi girin. Şifrelenmemiş seçeneğini yalnızca güvenilir bir özel LAN adresiyle kullanın.",
     "native.apple.3dfd01a0e7106a37": "%@ devre dışı bırakılsın mı?",

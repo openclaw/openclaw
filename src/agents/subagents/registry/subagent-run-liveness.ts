@@ -91,6 +91,7 @@ export function isRequesterSettleMemberReady(entry: SubagentRunRecord): boolean 
   return (
     entry.execution.status !== "running" &&
     !isSubagentPausedByYield(entry) &&
+    entry.wakeOnDescendantSettle !== true &&
     hasSubagentRunEnded(entry)
   );
 }

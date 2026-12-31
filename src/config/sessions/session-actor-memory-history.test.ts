@@ -309,6 +309,20 @@ describe("memory actor history", () => {
       }),
     ).toEqual({ found: false, oversized: false });
     expect(await read("by-id", { messageId: "old-answer" })).toMatchObject({ found: true, seq: 2 });
+    const messageIdsToRead = ["current", "old-user", "missing", "reset"];
+    const batch = await read("by-ids", {
+      batch: { messageIds: messageIdsToRead, options: { historyVisibility: {} } },
+    });
+    expect([...batch.groups()].flat()).toMatchObject([
+      {
+        found: true,
+        seq: 2,
+        historyContext: { precedingMessage: { __openclaw: { id: "reset" } } },
+      },
+      { found: true, seq: 1, message: { content: "Before reset" } },
+      { found: false },
+      { found: true, seq: 1 },
+    ]);
     if (isRecord(current.messages[1])) {
       current.messages[1].content = "caller mutation";
     }
@@ -596,6 +610,11 @@ describe("memory actor history", () => {
       admission: { ...anchor, role: "user", logicalTurnId: "turn" },
     });
     expect(ids(admitted.snapshot.events)).not.toContain("new");
+    const batch = await read("by-ids", {
+      admission: { ...anchor, role: "user", logicalTurnId: "turn" },
+      batch: { messageIds: ["old", "new"], options: {} },
+    });
+    expect([...batch.groups()].flat()).toMatchObject([{ found: true }, { found: false }]);
   });
 });
 

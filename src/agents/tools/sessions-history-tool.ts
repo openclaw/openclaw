@@ -12,7 +12,10 @@ import {
 import type { ChatHistoryResponsePage } from "../../config/sessions/session-history-types.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isToolResultEnvelope } from "../../gateway/chat-display-projection.canvas.js";
+import {
+  isToolResultEnvelope,
+  withoutWebSourcePreview,
+} from "../../gateway/chat-display-projection.canvas.js";
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   isChatHistoryToolActivityBlock,
@@ -261,6 +264,14 @@ function sanitizeHistoryMessage(
       const visibleText = isAssistantTextContentBlockType(record.type);
       const preview = visibleText ? undefined : sanitizeChatHistoryContentBlock(record);
       const content = { ...asOptionalRecord(preview?.block ?? record) };
+      if ("details" in content) {
+        const details = withoutWebSourcePreview(content.details);
+        if (details === undefined) {
+          delete content.details;
+        } else {
+          content.details = details;
+        }
+      }
       const reasoningPreview =
         conversationOnly &&
         entry.role === "assistant" &&

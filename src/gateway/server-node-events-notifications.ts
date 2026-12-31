@@ -18,6 +18,7 @@ import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
 } from "../infra/system-events.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
 import { exactToolGrant } from "../shared/tool-grant.js";
 import {
@@ -110,7 +111,7 @@ export async function handleNodeNotificationEvent(
     change === "posted" && typeof obj.postTimeMs === "number"
       ? formatAgentEnvelopeTimestamp(obj.postTimeMs, resolveEnvelopeFormatOptions(config.cfg))
       : undefined;
-  const summary = `${buildHeader(postedAt)}: ${details}`;
+  const summary = `${buildHeader(postedAt)}: ${sanitizeModelSpecialTokens(details)}`;
   const dedupeText = `${buildHeader()}: ${details}`;
 
   const assertAcceptanceCurrent = () => {

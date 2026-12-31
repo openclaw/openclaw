@@ -51,9 +51,13 @@ async function githubResult(
   context: { assertInvocationCurrent: () => void },
   signal?: AbortSignal,
 ) {
+  const { truncateSanitizedExternalContent } = await import("openclaw/plugin-sdk/security-runtime");
   context.assertInvocationCurrent();
   signal?.throwIfAborted();
-  return textResult(JSON.stringify(result), result);
+  return textResult(
+    truncateSanitizedExternalContent(JSON.stringify(result), Number.MAX_SAFE_INTEGER).text,
+    result,
+  );
 }
 
 export default definePluginEntry({

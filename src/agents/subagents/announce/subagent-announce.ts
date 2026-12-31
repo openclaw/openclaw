@@ -281,7 +281,7 @@ async function runSubagentAnnounceFlowBound(
               : undefined,
           })) > 0
         ) {
-          return "undelivered";
+          return "awaiting_descendants";
         }
       }
 

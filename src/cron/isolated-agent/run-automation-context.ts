@@ -47,7 +47,7 @@ export async function prepareCronAutomationPrompt(
   params: Parameters<typeof resolveCronAutomationMessage>[0] &
     Pick<
       Parameters<typeof buildCronCommandBody>[0],
-      "baseSessionKey" | "hookExternalContentSource" | "timeLine"
+      "baseSessionKey" | "hookExternalContentSource" | "formattedTime" | "timeLine"
     > & { cronStorePath?: string; signal?: AbortSignal },
 ) {
   const message = await resolveCronAutomationMessage(params);

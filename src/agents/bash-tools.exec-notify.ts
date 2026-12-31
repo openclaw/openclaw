@@ -57,6 +57,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import {
@@ -69,7 +70,7 @@ import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { enqueueOwedTurn, openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -390,10 +391,11 @@ function prepareExecExitWake(
   const text = textLines.join("\n").trimEnd();
   const recent = text ? tail(text) : session.tail;
   const imageChars = text ? session.aggregated.length - text.length : 0;
-  const output = recent.trim();
+  const present = (value: string) => (session.mcpTask ? sanitizeModelSpecialTokens(value) : value);
+  const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
-    const earlier = tail(session.aggregated.trimEnd()).trimStart();
+    const earlier = present(tail(session.aggregated.trimEnd()).trimStart());
     const log = session.outputFile
       ? renderExecOutputFile(session.outputFile)
       : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
@@ -532,20 +534,7 @@ async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, 
     try {
       const target = await admissions.admit(admit);
       stopped?.throwIfAborted();
-      return enqueueSessionEvent(owed.text, {
-        ...options,
-        agentId: owed.to.agentId,
-        sessionKey: owed.to.sessionKey,
-        source: "exec",
-        sourceRunId: owed.originFacts?.sourceRunId,
-        mcpTask: owed.originFacts?.mcpTask,
-        mcpTaskImages: owed.originFacts?.mcpTaskImages,
-        execDelivery: owed.originFacts?.execDelivery,
-        execResultStored: stored,
-        contextKey: owed.id,
-        sourceTurnId: owed.id,
-        expectedTarget: target,
-      });
+      return enqueueOwedTurn({ owed, options }, target, stored);
     } catch (error) {
       const queueFull = stored && error instanceof SystemEventQueueFullError;
       if (!queueFull && !isOperatorAuthorityUnavailable(error)) {

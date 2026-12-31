@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import type { CronJob, CronPayload } from "./types.js";
 
 export const MAX_CRON_EVENT_PAYLOAD_BYTES = 1_048_576;
@@ -61,10 +62,12 @@ export function cronEventPayload(job: CronJob, input: CronEventInput): CronPaylo
     message:
       job.payload.message +
       "\n\n" +
-      JSON.stringify({
-        eventId: input.eventId,
-        receivedAtMs: input.receivedAtMs,
-        payload: input.payload,
-      }),
+      sanitizeModelSpecialTokens(
+        JSON.stringify({
+          eventId: input.eventId,
+          receivedAtMs: input.receivedAtMs,
+          payload: input.payload,
+        }),
+      ),
   };
 }

@@ -2916,6 +2916,7 @@
     "native.apple.3daa9d32e2ab1652": "Conectar automaticamente ao iniciar",
     "native.apple.3dbb1cd8e1596c66": "Preparando a reprodução…",
     "native.apple.3dcede2497f8ebb1": "Trocar para a câmera frontal",
+    "native.apple.3dda6bca69adb7ac": "Não foi possível salvar a chave de API. Tente novamente.",
     "native.apple.3de95899b3297585": "Horário de envio da mensagem do Watch inválido.",
     "native.apple.3df72eeef2997669": "Ative o TLS do Gateway ou insira o host HTTPS do Tailscale Serve na Configuração manual. Use Unencrypted somente com um endereço de LAN privada confiável.",
     "native.apple.3dfd01a0e7106a37": "Desativar %@?",

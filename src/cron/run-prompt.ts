@@ -6,6 +6,7 @@ import {
   isExternalHookSession,
   type HookExternalContentSource,
 } from "../security/external-content-source.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { STARTUP_INTERRUPTED_ERROR } from "./execution-error-constants.js";
 import type { CronJobScratchState } from "./scratch-contract.js";
 import { resolveCronRunToolsAllow } from "./tools-allow.js";
@@ -14,6 +15,7 @@ import type { CronJob } from "./types.js";
 function appendCronUnattendedRunPreamble(
   commandBody: string,
   opts: {
+    externalHook: boolean;
     automationsAllowed: boolean;
     canStop: boolean;
     canRemove: boolean;
@@ -37,7 +39,7 @@ function appendCronUnattendedRunPreamble(
     ? "\n\nThe previous attempt was interrupted by a Gateway restart. Continue the unfinished task. " +
       "Inspect the retained conversation and any tool effects before acting; do not repeat work or deliveries that already completed."
     : "";
-  return `${commandBody}\n\n${core} ${childResultGuidance}${trustedExtra}${restartGuidance}`;
+  return `${commandBody}\n\n${core} ${childResultGuidance}${opts.externalHook ? "" : trustedExtra}${restartGuidance}`;
 }
 
 export function buildCronCommandBody(params: {
@@ -47,6 +49,7 @@ export function buildCronCommandBody(params: {
   message: string;
   baseSessionKey: string;
   hookExternalContentSource?: HookExternalContentSource;
+  formattedTime: string;
   timeLine: string;
 }) {
   const { job, message, baseSessionKey, hookExternalContentSource, timeLine } = params;
@@ -54,12 +57,15 @@ export function buildCronCommandBody(params: {
   const base = `${sourcePromptPrefix} ${message}`.trim();
   const isExternalHook =
     hookExternalContentSource !== undefined || isExternalHookSession(baseSessionKey);
-  let commandBody = `${base}\n${timeLine}`.trim();
+  let commandBody = isExternalHook
+    ? `Job ID: ${job.id} | Received: ${params.formattedTime}\n\n${sanitizeModelSpecialTokens(message)}\n\n${timeLine}`.trim()
+    : `${base}\n${timeLine}`.trim();
   const automationsAllowed = isRuntimeToolAllowed(
     AUTOMATIONS_TOOL_NAME,
     resolveCronRunToolsAllow(job),
   );
   commandBody = appendCronUnattendedRunPreamble(commandBody, {
+    externalHook: isExternalHook,
     automationsAllowed,
     canRemove: job.lifetime === undefined,
     canStop: automationsAllowed && job.schedule?.kind !== "at" && !job.deleteAfterRun,

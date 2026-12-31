@@ -742,6 +742,7 @@ describe("Tool Search network error boundaries", () => {
 
       expect(text.length).toBeLessThan(21_000);
       expect(text).toContain("chars omitted. Incomplete result");
+      expect(text).not.toContain("<|im_start|>");
       expect(result.details).toBe(payload);
       expect(JSON.stringify(result.details)).toContain(huge);
 

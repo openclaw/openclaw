@@ -9,6 +9,7 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
 import {
@@ -820,11 +821,18 @@ export function formatToolSearchControlResult<T>(
     modelContent?: AgentToolResult<unknown>["content"];
   } = {},
 ): AgentToolResult<T> {
+  const render = sanitizeModelSpecialTokens;
   const result: AgentToolResult<T> = {
-    content: options.modelContent ?? [
+    content: options.modelContent?.map((block) => {
+      if (block.type !== "text") {
+        return block;
+      }
+      const text = render(block.text);
+      return text === block.text ? block : { ...block, text };
+    }) ?? [
       {
         type: "text",
-        text: JSON.stringify("modelPayload" in options ? options.modelPayload : payload),
+        text: render(JSON.stringify("modelPayload" in options ? options.modelPayload : payload)),
       },
     ],
     details: payload,

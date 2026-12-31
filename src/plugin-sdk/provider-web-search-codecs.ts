@@ -1,4 +1,5 @@
 import { resolveSiteName } from "../agents/tools/web-search-provider-common.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import {
   asOptionalObjectRecord,
   filterStringEntries,
@@ -13,6 +14,7 @@ function resultRows(payload: unknown, count: number): Record<string, unknown>[] 
 }
 
 const string = (value: unknown) => (typeof value === "string" ? value : "");
+const prose = (text: string) => (text ? sanitizeModelSpecialTokens(text) : "");
 
 export const nativeWebSearchCodecs = {
   "perplexity.search": {
@@ -29,9 +31,9 @@ export const nativeWebSearchCodecs = {
         }
         return [
           {
-            title: string(entry.title),
+            title: prose(string(entry.title)),
             url: entry.url,
-            snippet: string(entry.snippet),
+            snippet: prose(string(entry.snippet)),
             published: string(entry.date) || undefined,
           },
         ];
@@ -50,9 +52,9 @@ export const nativeWebSearchCodecs = {
       return resultRows(asOptionalObjectRecord(payload)?.web, count).map((entry) => {
         const url = string(entry.url);
         return {
-          title: string(entry.title),
+          title: prose(string(entry.title)),
           url,
-          description: string(entry.description),
+          description: prose(string(entry.description)),
           published: string(entry.page_age) || undefined,
           siteName: resolveSiteName(url) || undefined,
         };
@@ -86,13 +88,13 @@ export const nativeWebSearchCodecs = {
           : [];
         return Object.assign(
           {
-            title: string(entry.title),
+            title: prose(string(entry.title)),
             url,
-            description,
+            description: prose(description),
             published: string(entry.publishedDate) || undefined,
             siteName: resolveSiteName(url) || undefined,
           },
-          summary ? { summary } : {},
+          summary ? { summary: prose(summary) } : {},
           highlightScores.length ? { highlightScores } : {},
         );
       });
@@ -114,7 +116,7 @@ export const nativeWebSearchCodecs = {
         const excerpts = filterStringEntries(entry.excerpts);
         return Object.assign(
           {
-            title: string(entry.title),
+            title: prose(string(entry.title)),
             url,
             description: excerpts.join("\n\n"),
             siteName: resolveSiteName(url) || undefined,
@@ -142,9 +144,9 @@ export const nativeWebSearchCodecs = {
         })
         .slice(0, count)
         .map((entry) => ({
-          title: entry.title,
+          title: prose(entry.title),
           url: entry.url,
-          snippet: string(entry.content),
+          snippet: prose(string(entry.content)),
           published: string(entry.publishedDate) || undefined,
           siteName: resolveSiteName(entry.url) || undefined,
           img_src: string(entry.img_src) || undefined,

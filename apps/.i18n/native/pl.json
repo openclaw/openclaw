@@ -2912,6 +2912,7 @@
     "native.apple.3d91de55ac46969e": "Zablokowana przez listę dozwolonych umiejętności.",
     "native.apple.3daa9d32e2ab1652": "Łącz automatycznie przy uruchomieniu",
     "native.apple.3dcede2497f8ebb1": "Przełącz na przedni aparat",
+    "native.apple.3dda6bca69adb7ac": "Nie udało się zapisać klucza API. Spróbuj ponownie.",
     "native.apple.3de95899b3297585": "Nieprawidłowy czas wysłania wiadomości z zegarka.",
     "native.apple.3df72eeef2997669": "Włącz TLS dla Gateway lub wprowadź host HTTPS Tailscale Serve w konfiguracji ręcznej. Opcji bez szyfrowania używaj tylko z zaufanym adresem prywatnej sieci LAN.",
     "native.apple.3dfd01a0e7106a37": "Wyłączyć %@?",

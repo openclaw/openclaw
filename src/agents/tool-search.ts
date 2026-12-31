@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
@@ -193,7 +194,9 @@ function formatToolSearchBatchResponse(
   const fits = (value: string) =>
     value.length <= MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS &&
     (!networkContent || toolResultFitsBudget(value, budget));
-  let text = JSON.stringify(payload);
+  const serialize = (value: unknown) =>
+    networkContent ? sanitizeModelSpecialTokens(JSON.stringify(value)) : JSON.stringify(value);
+  let text = serialize(payload);
   while (!fits(text)) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
@@ -217,7 +220,7 @@ function formatToolSearchBatchResponse(
     removable.truncated = true;
     truncated = true;
     payload = render();
-    text = JSON.stringify(payload);
+    text = serialize(payload);
   }
   return textResult(text, payload);
 }
