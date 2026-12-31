@@ -118,6 +118,70 @@ describe("direct compactor through the context-engine delegate", () => {
     runtime: () => ({ sessions, accessor, workspaceDir, accounting, delegate, requestBudgets }),
   });
 
+  it.each([undefined, 32_000])("bounds native seed and keeps the user (cap %s)", async (cap) => {
+    const { bindBoundedSeed } = await import("../harness/host-seed.js");
+    const { createUserTurnTranscriptRecorder } =
+      await import("../../sessions/user-turn-transcript.js");
+    const { target, stream } = await createFixture({ liveOutputChars: cap ? 60_000 : 12_000 });
+    const recorder = createUserTurnTranscriptRecorder({
+      message: { role: "user", content: "Continue.", timestamp: 2, idempotencyKey: "seed:pending" },
+      target: { ...target, sessionEntry: accessor.loadSessionEntry(target), cwd: workspaceDir },
+    });
+    await recorder.persistApproved();
+    const host = bindBoundedSeed(
+      {
+        sessionTarget: target,
+        workspaceDir,
+        provider: model.provider,
+        modelId: model.id,
+        contextTokenBudget: cap,
+        userTurnTranscriptRecorder: recorder,
+        config: {
+          agents: {
+            defaults: {
+              compaction: {
+                maxActiveTranscriptBytes: "2mb",
+                keepRecentTokens: 1,
+                postIndexSync: "off",
+              },
+            },
+          },
+        },
+      },
+      () => {},
+      async (run) => run(),
+    );
+    const seed = await host?.prepareBoundedSeed?.({ tokenBudget: 2_002, assertCurrent: () => {} });
+    if (cap === undefined) {
+      expect(JSON.stringify(stream.mock.calls[0]?.[1].messages)).toContain(
+        "Review the deployment checklist.",
+      );
+    } else {
+      const { createFreshLlmBoundaryTokenEstimator } =
+        await import("../sessions/context-token-pressure.js");
+      expect(stream).toHaveBeenCalled();
+      for (const [, context, options] of stream.mock.calls) {
+        const estimate = createFreshLlmBoundaryTokenEstimator({
+          systemPrompt: context.systemPrompt,
+          tools: context.tools,
+        });
+        expect(
+          estimate({ messages: context.messages, prompt: "" }) +
+            (options?.maxTokens ?? model.maxTokens),
+        ).toBeLessThanOrEqual(cap);
+      }
+    }
+    expect(Buffer.byteLength(JSON.stringify(seed))).toBeLessThanOrEqual(2_002 * 4);
+    expect(seed).toContainEqual(expect.objectContaining({ role: "compactionSummary" }));
+    const restored = await sessions.SessionManager.openAsync(target, workspaceDir);
+    expect(restored.getBranch()).toContainEqual(
+      expect.objectContaining({
+        id: recorder.getAdmissionReceipt()?.entryId,
+        message: expect.objectContaining({ role: "user", content: "Continue." }),
+      }),
+    );
+  });
+
   it.each([false, true])(
     "runs one queued delegated lifecycle (ownsCompaction=%s)",
     async (ownsCompaction) => {
