@@ -4,6 +4,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
+  asObjectRecord,
   createLegacyWebhookListenerDoctorContract,
   defineChannelAliasMigration,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
@@ -26,21 +27,47 @@ const streamingAliasMigration = defineChannelAliasMigration({
 
 const LEGACY_BROADCAST_PREFIX = "msteams:conversation:";
 
-function listLegacyBroadcastKeys(broadcast: unknown): string[] {
-  if (!broadcast || typeof broadcast !== "object" || Array.isArray(broadcast)) {
+function listLegacyBroadcastKeys(broadcast: unknown, bindings: unknown) {
+  const entries = asObjectRecord(broadcast);
+  if (!entries) {
     return [];
   }
-  return Object.keys(broadcast).filter((key) => {
-    const id = key.slice(LEGACY_BROADCAST_PREFIX.length);
-    return key.startsWith(LEGACY_BROADCAST_PREFIX) && /^19:.+@thread\.v2$/i.test(id);
-  });
+  const groups = new Set<string>();
+  const otherPeers = new Set<string>();
+  for (const binding of Array.isArray(bindings) ? bindings : []) {
+    const match = asObjectRecord(asObjectRecord(binding)?.match);
+    const peer = asObjectRecord(match?.peer);
+    if (match?.channel !== "msteams" || typeof peer?.id !== "string") {
+      continue;
+    }
+    if (peer.kind === "group") {
+      groups.add(peer.id);
+    } else if (peer.kind === "direct" || peer.kind === "channel") {
+      otherPeers.add(peer.id);
+    }
+  }
+  const repairs = [];
+  for (const legacyKey of Object.keys(entries)) {
+    if (!legacyKey.startsWith(LEGACY_BROADCAST_PREFIX)) {
+      continue;
+    }
+    const id = legacyKey.slice(LEGACY_BROADCAST_PREFIX.length);
+    if (!id || (otherPeers.has(id) && !groups.has(id))) {
+      continue;
+    }
+    const canonicalKey = `msteams:${id}`;
+    const move = groups.has(id) && !otherPeers.has(id);
+    if (move || !Object.hasOwn(entries, canonicalKey)) {
+      repairs.push({ legacyKey, canonicalKey, move });
+    }
+  }
+  return repairs;
 }
 
 const broadcastKeyRule: ChannelDoctorLegacyConfigRule = {
   path: ["broadcast"],
-  message:
-    'broadcast."msteams:conversation:<group-chat-id>" is legacy; use broadcast."msteams:<group-chat-id>" instead. Run "openclaw doctor --fix".',
-  match: (value) => listLegacyBroadcastKeys(value).length > 0,
+  message: 'Run "openclaw doctor --fix" to add bare Teams group chat broadcast keys.',
+  match: (value, root) => listLegacyBroadcastKeys(value, root.bindings).length > 0,
 };
 
 export function normalizeLegacyBroadcastKeys({
@@ -48,36 +75,30 @@ export function normalizeLegacyBroadcastKeys({
 }: {
   cfg: OpenClawConfig;
 }): ChannelDoctorConfigMutation {
-  const legacyKeys = listLegacyBroadcastKeys(cfg.broadcast);
+  const legacyKeys = listLegacyBroadcastKeys(cfg.broadcast, cfg.bindings);
   if (legacyKeys.length === 0) {
     return { config: cfg, changes: [] };
   }
   const broadcast: NonNullable<OpenClawConfig["broadcast"]> = { ...cfg.broadcast };
   const changes: string[] = [];
-  const warnings: string[] = [];
-  for (const legacyKey of legacyKeys) {
-    const canonicalKey = `msteams:${legacyKey.slice(LEGACY_BROADCAST_PREFIX.length)}`;
+  for (const { legacyKey, canonicalKey, move } of legacyKeys) {
     if (Object.hasOwn(broadcast, canonicalKey)) {
       const differs =
         JSON.stringify(broadcast[canonicalKey]) !== JSON.stringify(broadcast[legacyKey]);
-      delete broadcast[legacyKey];
-      changes.push(`Removed broadcast."${legacyKey}"; kept existing broadcast."${canonicalKey}".`);
-      if (differs) {
-        warnings.push(
-          `broadcast."${legacyKey}" differed from broadcast."${canonicalKey}"; the canonical participants were kept.`,
-        );
-      }
-      continue;
+      changes.push(
+        `Removed broadcast."${legacyKey}"; kept existing broadcast."${canonicalKey}"${differs ? " (participants differed)" : ""}.`,
+      );
+    } else {
+      broadcast[canonicalKey] = broadcast[legacyKey];
+      changes.push(
+        `${move ? "Moved" : "Copied"} broadcast."${legacyKey}" → broadcast."${canonicalKey}".`,
+      );
     }
-    broadcast[canonicalKey] = broadcast[legacyKey];
-    delete broadcast[legacyKey];
-    changes.push(`Moved broadcast."${legacyKey}" → broadcast."${canonicalKey}".`);
+    if (move) {
+      delete broadcast[legacyKey];
+    }
   }
-  return {
-    config: changes.length ? { ...cfg, broadcast } : cfg,
-    changes,
-    ...(warnings.length ? { warnings } : {}),
-  };
+  return { config: { ...cfg, broadcast }, changes };
 }
 
 export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] = [
@@ -114,12 +135,10 @@ export function normalizeCompatibilityConfig({
     changes: webhook.changes,
   });
   const broadcast = normalizeLegacyBroadcastKeys({ cfg: channel.config });
-  const warnings = broadcast.warnings ?? [];
   return {
     ...channel,
     config: broadcast.config,
     changes: [...channel.changes, ...broadcast.changes],
-    ...(warnings.length ? { warnings } : {}),
     historicalWebhookAccountIds: webhook.historicalWebhookAccountIds,
   };
 }

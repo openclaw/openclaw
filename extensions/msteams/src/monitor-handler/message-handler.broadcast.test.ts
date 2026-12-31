@@ -10,20 +10,24 @@ import { createMSTeamsMessageHandler } from "./message-handler.js";
 import { createMessageHandlerDeps, createTurnContext } from "./message-handler.test-support.js";
 
 const chatId = "19:Room-A@thread.v2";
+function binding(kind: "direct" | "group" | "channel", id: string) {
+  return { agentId: "main", match: { channel: "msteams", peer: { kind, id } } };
+}
 
 type Turn = { agentId: string | undefined; sessionKey: string | undefined };
 
-async function sendGroupMessage(broadcast?: OpenClawConfig["broadcast"]) {
-  return sendMessage(broadcast, { id: chatId, conversationType: "groupChat" });
-}
+const groupChat = { id: chatId, conversationType: "groupChat" };
 
 async function sendMessage(
   broadcast: OpenClawConfig["broadcast"] | undefined,
   conversation: { id: string; conversationType: string },
+  accountId?: string,
+  groupScope?: "main" | "per-group",
 ) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {}, helper: {} } },
-    bindings: [{ agentId: "main", match: { channel: "msteams" } }],
+    bindings: [{ agentId: "main", match: { channel: "msteams", accountId } }],
+    session: { groupScope },
     channels: {
       msteams: { groupPolicy: "open", dmPolicy: "open", allowFrom: ["*"], requireMention: false },
     },
@@ -49,6 +53,7 @@ async function sendMessage(
     };
   });
   const { deps } = createMessageHandlerDeps(cfg, {
+    accountId,
     resolveAgentRoute: (params) =>
       resolveAgentRoute({ ...params, cfg } as Parameters<typeof resolveAgentRoute>[0]),
     runPrepared: runPrepared as never,
@@ -75,31 +80,45 @@ describe("Teams group chat broadcast routing", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps the routed agent's session when a documented broadcast entry is added or removed", async () => {
-    const ordinary = await sendGroupMessage();
-    expect(ordinary.turns).toHaveLength(1);
-    const ordinaryKey = ordinary.turns[0]?.sessionKey;
-    expect(ordinaryKey).toBe(`agent:main:msteams:group:${chatId.toLowerCase()}`);
-
-    const fanOut = await sendGroupMessage({ [`msteams:${chatId}`]: ["main", "helper"] });
-    expect(
-      fanOut.turns.map((turn) => turn.agentId ?? "").toSorted((a, b) => a.localeCompare(b)),
-    ).toEqual(["helper", "main"]);
-    expect(fanOut.turns.find((turn) => turn.agentId === "main")?.sessionKey).toBe(ordinaryKey);
-    expect(fanOut.turns.find((turn) => turn.agentId === "helper")?.sessionKey).toBe(
-      `agent:helper:msteams:group:${chatId.toLowerCase()}`,
-    );
-
-    const removed = await sendGroupMessage();
-    expect(removed.turns).toEqual(ordinary.turns);
-    expect(ordinary.ctx?.ConversationRoutePeerId).toBe(chatId);
-  });
+  it.each([
+    ["default", "per-group", "agent:main:msteams:group:19:room-a@thread.v2", ""],
+    [
+      "support",
+      "per-group",
+      "agent:main:msteams:group:19:room-a@thread.v2",
+      ":thread:msteams-account-support",
+    ],
+    ["default", "main", "agent:main:main", ""],
+  ] as const)(
+    "keeps the %s %s route across broadcast changes",
+    async (account, scope, key, suffix) => {
+      const send = (broadcast?: OpenClawConfig["broadcast"]) =>
+        sendMessage(broadcast, groupChat, account, scope);
+      const ordinary = await send();
+      expect(ordinary.turns).toEqual([{ agentId: "main", sessionKey: key }]);
+      expect(ordinary.ctx?.ConversationRoutePeerId).toBe(chatId);
+      const fanOut = await send({ [`msteams:${chatId}`]: ["helper", "main"] });
+      expect(
+        fanOut.turns.toSorted((a, b) => (a.agentId ?? "").localeCompare(b.agentId ?? "")),
+      ).toEqual([
+        {
+          agentId: "helper",
+          sessionKey: `agent:helper:msteams:group:${chatId.toLowerCase()}${suffix}`,
+        },
+        ...ordinary.turns,
+      ]);
+      expect((await send()).turns).toEqual(ordinary.turns);
+    },
+  );
 
   it("keeps fanning out after Doctor migrates a legacy conversation-prefixed key", async () => {
     const legacy = { [`msteams:conversation:${chatId}`]: ["main", "helper"] };
     const canonical = ["main"];
     const migrated = normalizeCompatibilityConfig({
-      cfg: { broadcast: { ...legacy, "msteams:19:other@thread.v2": canonical } },
+      cfg: {
+        bindings: [binding("group", chatId)],
+        broadcast: { ...legacy, "msteams:19:other@thread.v2": canonical },
+      },
     });
     expect(migrated.changes).toEqual([
       `Moved broadcast."msteams:conversation:${chatId}" → broadcast."msteams:${chatId}".`,
@@ -112,7 +131,7 @@ describe("Teams group chat broadcast routing", () => {
       false,
     );
 
-    const run = await sendGroupMessage(migrated.config.broadcast);
+    const run = await sendMessage(migrated.config.broadcast, groupChat);
     expect(
       run.turns.map((turn) => turn.sessionKey).toSorted((a, b) => (a ?? "").localeCompare(b ?? "")),
     ).toEqual([
@@ -122,40 +141,71 @@ describe("Teams group chat broadcast routing", () => {
   });
 
   it.each([
-    ["identical", ["main"], []],
-    ["differing", ["helper"], ["canonical participants were kept"]],
+    ["identical", ["main"]],
+    ["differing", ["helper"]],
   ] as const)(
-    "resolves a %s legacy/canonical collision to the canonical entry",
-    (_, legacy, warn) => {
+    "resolves %s legacy/canonical participants without a repair warning",
+    (kind, legacy) => {
       const broadcast = {
         [`msteams:conversation:${chatId}`]: [...legacy],
         [`msteams:${chatId}`]: ["main"],
       };
-      expect(legacyConfigRules.some((rule) => rule.match?.(broadcast, {}))).toBe(true);
-      const migrated = normalizeCompatibilityConfig({ cfg: { broadcast } });
+      const cfg = { bindings: [binding("group", chatId)], broadcast };
+      expect(legacyConfigRules.some((rule) => rule.match?.(broadcast, cfg))).toBe(true);
+      const migrated = normalizeCompatibilityConfig({ cfg });
       expect(migrated.changes).toEqual([
-        `Removed broadcast."msteams:conversation:${chatId}"; kept existing broadcast."msteams:${chatId}".`,
+        expect.stringContaining(`kept existing broadcast."msteams:${chatId}"`),
       ]);
+      expect(migrated.changes[0]?.includes("differ")).toBe(kind === "differing");
+      expect(migrated.warnings ?? []).toEqual([]);
       expect(migrated.config.broadcast).toEqual({ [`msteams:${chatId}`]: ["main"] });
       expect(legacyConfigRules.some((rule) => rule.match?.(migrated.config.broadcast, {}))).toBe(
         false,
       );
-      const warnings = migrated.warnings ?? [];
-      expect(warnings).toHaveLength(warn.length);
-      for (const text of warn) {
-        expect(warnings.join(" ")).toContain(text);
-      }
       expect(normalizeCompatibilityConfig({ cfg: migrated.config }).changes).toEqual([]);
     },
   );
 
-  it("leaves DM and channel broadcast keys for their existing runtime lookup", async () => {
+  it.each([
+    [chatId, "personal"],
+    ["19:Room-B@thread.tacv2", "channel"],
+    ["19:Room-C@thread.skype", "channel"],
+  ])("keeps ambiguous %s reachable for groupChat and %s", async (id, conversationType) => {
+    const legacy = `msteams:conversation:${id}`;
+    const bare = `msteams:${id}`;
+    const broadcast = { [legacy]: ["main", "helper"] };
+    const migrated = normalizeCompatibilityConfig({ cfg: { broadcast } });
+    expect(migrated.config.broadcast).toEqual({ ...broadcast, [bare]: ["main", "helper"] });
+    expect(normalizeCompatibilityConfig({ cfg: migrated.config }).changes).toEqual([]);
+    expect(legacyConfigRules.some((rule) => rule.match?.(migrated.config.broadcast, {}))).toBe(
+      false,
+    );
+    const group = { id, conversationType: "groupChat" };
+    const run = await sendMessage(migrated.config.broadcast, group);
+    expect(run.turns.map((turn) => turn.agentId)).toContain("helper");
+    const both = normalizeCompatibilityConfig({
+      cfg: { broadcast: { ...broadcast, [bare]: ["helper"] } },
+    });
+    const preferred = await sendMessage(both.config.broadcast, group);
+    expect(preferred.turns.map((turn) => turn.agentId)).toEqual(["helper"]);
+    const fallback = await sendMessage(both.config.broadcast, { id, conversationType });
+    expect(fallback.turns.map((turn) => turn.agentId).toSorted()).toEqual(["helper", "main"]);
+  });
+
+  it("leaves bound DM and channel broadcast keys for their existing runtime lookup", async () => {
     const broadcast = {
       "msteams:conversation:a:bot-framework-dm": ["main", "helper"],
       "msteams:conversation:19:channel@thread.tacv2": ["main"],
     };
-    expect(legacyConfigRules.some((rule) => rule.match?.(broadcast, {}))).toBe(false);
-    const migrated = normalizeCompatibilityConfig({ cfg: { broadcast } });
+    const cfg: OpenClawConfig = {
+      broadcast,
+      bindings: [
+        binding("direct", "a:bot-framework-dm"),
+        binding("channel", "19:channel@thread.tacv2"),
+      ],
+    };
+    expect(legacyConfigRules.some((rule) => rule.match?.(broadcast, cfg))).toBe(false);
+    const migrated = normalizeCompatibilityConfig({ cfg });
     expect(migrated.changes).toEqual([]);
     expect(migrated.config.broadcast).toEqual(broadcast);
 

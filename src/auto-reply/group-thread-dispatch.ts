@@ -265,6 +265,18 @@ export async function dispatchGroupThread(
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
     runTurn: async (turn) => {
       await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
+      const dispatchParticipant = (sessionKey: string) => {
+        const child = prepareParticipant(params, sessionKey);
+        return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
+      };
+      if (
+        channel === "msteams" &&
+        kind === "group" &&
+        turn.agentId === ctx.AgentId &&
+        ctx.SessionKey
+      ) {
+        return dispatchParticipant(ctx.SessionKey);
+      }
       const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
       let sessionKey = resolvedDirectKey
         ? toAgentStoreSessionKey({
@@ -291,8 +303,7 @@ export async function dispatchGroupThread(
           threadId: ctx.MessageThreadId?.toString(),
         }).sessionKey;
       }
-      const child = prepareParticipant(params, sessionKey);
-      return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
+      return dispatchParticipant(sessionKey);
     },
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
