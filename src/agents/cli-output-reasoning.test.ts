@@ -481,11 +481,37 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         thinking: note,
       });
       expect(runToolTurn(labels, narration, { commentaryLane: false })).toEqual({
-        assistant: [note, "\n\nThe backup is complete."],
+        assistant: [`${note}\n\n`, "The backup is complete."],
         commentary: [],
         replies,
         thinking: note,
       });
+    });
+
+    it("leaves nothing unsaved when a note follows text without a line break", () => {
+      const tool = { type: "tool_use", id: "tool-1", name: "Read", input: {} };
+      const row = (uuid: string, id: string, block: unknown) => ({
+        type: "assistant",
+        uuid,
+        session_id: "native",
+        message: { id, stop_reason: null, content: [block] },
+      });
+      const { parser } = createClaudeTaggedReasoningHarness({ onNativeReply: () => {} });
+      finishCliFrames(
+        parser,
+        claudeMessageStart("msg-1"),
+        claudeBlockStart({ type: "text", text: "" }, 0),
+        claudeTextDelta("Checking.", 0),
+        row("text", "msg-1", { type: "text", text: "Checking." }),
+        row("note", "msg-1", thought(note, narration)),
+        claudeBlockStart(tool, 2),
+        row("tool", "msg-1", tool),
+        row("answer", "msg-2", { type: "text", text: "Done." }),
+        { type: "result", subtype: "success", result: "Done." },
+      );
+      const output = parser.getOutput();
+      expect(output?.text).toBe(`Checking.\n\n${note}\n\nDone.`);
+      expect(output?.preToolText).toBeUndefined();
     });
 
     it("shows a note that quotes the cut-off sentence among other words", () => {
@@ -502,7 +528,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
           ["one", "text", "note"],
           ["one", "text", "note"],
         ],
-        shown: ["Checking.", " First."],
+        shown: ["Checking.", "\n\nFirst.\n\n"],
       },
       {
         name: "snapshots that grow by a note",
@@ -511,7 +537,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
           ["two", "text", "note"],
           ["three", "text", "note", "second"],
         ],
-        shown: ["Checking.", " First.", " Second."],
+        shown: ["Checking.", "\n\nFirst.\n\n", "Second.\n\n"],
       },
       {
         name: "rows that hold only a note",
@@ -520,13 +546,13 @@ describe("createCliJsonlStreamingParser reasoning", () => {
           ["one", "note"],
           ["two", "second"],
         ],
-        shown: ["Checking.", " First.", " Second."],
+        shown: ["Checking.", "\n\nFirst.\n\n", "Second.\n\n"],
       },
       {
         name: "a note of a response fetched without streaming",
         rows: [["one", "note"]],
         stopReason: "tool_use",
-        shown: ["Checking.", " First."],
+        shown: ["Checking.", "\n\nFirst.\n\n"],
       },
       {
         name: "text rows that follow a note",
@@ -535,7 +561,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
           ["one", "note"],
           ["two", "text"],
         ],
-        shown: [" First.", "Checking."],
+        shown: ["First.\n\n", "Checking."],
       },
       {
         name: "tagged reasoning that follows a note",
@@ -544,20 +570,37 @@ describe("createCliJsonlStreamingParser reasoning", () => {
           ["one", "note"],
           ["two", "tagged"],
         ],
-        shown: [" First.", "Checking."],
+        shown: ["First.\n\n", "Checking."],
       },
       {
         name: "a note that starts with tagged reasoning",
         rows: [["one", "taggedNote"]],
-        shown: ["Checking.", "First."],
+        shown: ["Checking.", "\n\nFirst.\n\n"],
+      },
+      {
+        name: "a note that a second row repeats",
+        rows: [
+          ["one", "note"],
+          ["two", "note"],
+        ],
+        shown: ["Checking.", "\n\nFirst.\n\n", "First.\n\n"],
+      },
+      {
+        name: "a second message with the same text and note",
+        rows: [
+          ["one", "text", "note"],
+          ["two", "text", "note"],
+        ],
+        secondMessage: true,
+        shown: ["Checking.", "\n\nFirst.\n\n", "Checking.", "\n\nFirst.\n\n"],
       },
     ])("sends only unseen text for $name", (testCase) => {
-      const { rows, stopReason = null, streamed = "Checking.", shown } = testCase;
+      const { rows, stopReason = null, streamed = "Checking.", secondMessage, shown } = testCase;
       const blocks: Record<string, unknown> = {
         text: { type: "text", text: "Checking." },
         tagged: { type: "text", text: "<think>Private.</think>Checking." },
-        note: thought(" First.", narration),
-        second: thought(" Second.", narration),
+        note: thought("First.", narration),
+        second: thought("Second.", narration),
         taggedNote: thought("<think>Private.</think>First.", narration),
       };
       const { assistant, parser } = createClaudeTaggedReasoningHarness();
@@ -566,11 +609,11 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         claudeMessageStart("msg-1"),
         claudeBlockStart({ type: "text", text: "" }, 0),
         claudeTextDelta(streamed, 0),
-        ...rows.map(([uuid, ...kinds]) => ({
+        ...rows.map(([uuid, ...kinds], index) => ({
           type: "assistant",
           uuid,
           message: {
-            id: "msg-1",
+            id: secondMessage && index ? "msg-2" : "msg-1",
             stop_reason: stopReason,
             content: kinds.map((kind) => blocks[kind]),
           },

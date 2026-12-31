@@ -5,7 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { projectClaudeNotes, readClaudeNote } from "./cli-output-claude-content.js";
+import { claudeNoteGap, projectClaudeNotes, readClaudeNote } from "./cli-output-claude-content.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
@@ -622,13 +622,17 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     }
 
-    const source = parsed !== record && isRecord(record.message) ? record.message.content : [];
-    for (const block of Array.isArray(source) ? source : []) {
+    const source = parsed !== record && isRecord(record.message) && record.message.content;
+    const blocks: unknown[] = Array.isArray(source) ? source : [];
+    for (const block of blocks) {
       const note = readClaudeNote(block);
-      if (note && !shownNotes.has(note)) {
-        shownNotes.add(note);
-        currentClaudeMessageText += note;
-        emitClaudeVisibleText(note);
+      const key = blocks.length === 1 && typeof record.uuid === "string" ? record.uuid : note;
+      if (note && key && !shownNotes.has(key)) {
+        shownNotes.add(key).add(note);
+        const gap = claudeNoteGap(currentClaudeMessageText);
+        coveredThrough += coveredThrough === assistantText.length ? gap.length : 0;
+        currentClaudeMessageText += gap + note;
+        emitClaudeVisibleText(gap + note);
       }
     }
 

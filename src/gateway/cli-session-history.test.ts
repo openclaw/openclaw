@@ -6,6 +6,7 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
+import { createCliJsonlStreamingParser } from "../agents/cli-output-stream.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
 import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
@@ -161,12 +162,12 @@ describe("cli session history", () => {
     ]);
 
     expect(messages.map((message) => readRecord(message).content)).toEqual([
-      [{ type: "text", text: "note" }],
-      [{ type: "text", text: "summarized note" }],
+      [{ type: "text", text: "note\n\n" }],
+      [{ type: "text", text: "summarized note\n\n" }],
       [{ type: "thinking", thinking: "ignored display", signature: reasoning }],
       [{ type: "thinking", thinking: "no signature" }],
       [{ type: "thinking", thinking: "summary", signature: reasoning }],
-      [{ type: "text", text: "Tagged note" }],
+      [{ type: "text", text: "Tagged note\n\n" }],
       [{ type: "thinking", thinking: cutOff, signature: narration }],
     ]);
   });
@@ -212,7 +213,7 @@ describe("cli session history", () => {
     const shown = read().flatMap(({ role, content, __openclaw }) =>
       (role === "assistant" && Array.isArray(content) ? content : []).map((block) => [
         asOptionalRecord(__openclaw)?.id,
-        block.text ?? block.type,
+        typeof block.text === "string" ? block.text.trim() : block.type,
       ]),
     );
 
@@ -224,6 +225,65 @@ describe("cli session history", () => {
     expect(imported.filter((message) => readRecord(message).usage)).toHaveLength(1);
     expect(read()).toEqual(read());
   });
+
+  it.each(["", " ", "\n\n"])(
+    "shows a new text, note and answer once with ending %j",
+    async (end) => {
+      const timestamp = Date.parse("2026-12-23T10:00:00.000Z");
+      const row = (uuid: string, id: string, content: unknown[], stop_reason: string) => ({
+        type: "assistant",
+        uuid,
+        session_id: "native",
+        timestamp: new Date(timestamp + (id === "msg-1" ? 2 : 4)).toISOString(),
+        message: { id, role: "assistant", stop_reason, content },
+      });
+      const mixed = [
+        { type: "text", text: `Checking the backup.${end}` },
+        { type: "thinking", thinking: "Videos included.", signature: "Eg0KC0IJbmFycmF0aW9u" },
+        { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+      ];
+      const last = row("answer", "msg-2", [{ type: "text", text: "Done." }], "end_turn");
+      const { messages: imported } = await readImportedHistory([
+        claudeUser("question", { uuid: "ask", timestamp: new Date(timestamp).toISOString() }),
+        row("saved-row", "msg-1", mixed, "tool_use"),
+        last,
+      ]);
+      const cliSessionId = asOptionalRecord(readRecord(imported[0])["__openclaw"])?.cliSessionId;
+      const saved: unknown[] = [];
+      const parser = createCliJsonlStreamingParser({
+        backend: {
+          command: "claude",
+          output: "jsonl",
+          input: "stdin",
+          jsonlDialect: "claude-stream-json",
+          sessionIdFields: ["session_id"],
+        },
+        providerId: "claude-cli",
+        onAssistantDelta: () => {},
+        onNativeReply: ({ text, externalId, timestamp: recordedAt }) =>
+          saved.push({
+            role: "assistant",
+            content: [{ type: "text", text }],
+            timestamp: recordedAt,
+            idempotencyKey: `cli-assistant:turn:interim:${externalId}`,
+            __openclaw: { id: externalId, importedFrom: "claude-cli", externalId, cliSessionId },
+          }),
+      });
+      for (const frame of [row("live-row", "msg-1", mixed, "tool_use"), last]) {
+        parser.push(`${JSON.stringify(frame)}\n`);
+      }
+      parser.finish();
+
+      expect(saved).toHaveLength(2);
+      const shown = merge([user("question", timestamp), ...saved], imported)
+        .map(readRecord)
+        .flatMap(({ role, content }) =>
+          role === "assistant" && Array.isArray(content) ? content : [],
+        )
+        .flatMap((block) => (typeof block.text === "string" ? [block.text.trim()] : []));
+      expect(shown).toEqual(["Checking the backup.", "Videos included.", "Done."]);
+    },
+  );
 
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =

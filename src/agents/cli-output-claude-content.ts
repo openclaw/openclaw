@@ -6,6 +6,8 @@ import { isThinkingLikeBlock } from "./thinking-block.js";
 
 const CUT_OFF_STAND_IN = "This part of the response was interrupted before it finished.";
 
+export const claudeNoteGap = (text: string) => (/\S$/u.test(text) ? "\n\n" : "");
+
 /**
  * Claude Code sends notes written for the user as thinking blocks. Only the signature tells them
  * from reasoning: the display label repeats the request, which a model can ignore. Anthropic's
@@ -20,7 +22,7 @@ export function readClaudeNote(block: unknown): string | undefined {
   const note = toAnthropicProgressUpdateText({ thinking, thinkingSignature })?.text;
   const visible = note && claudeVisibleText(note);
   return visible && visible.trim() !== CUT_OFF_STAND_IN
-    ? visible + note.slice(note.trimEnd().length)
+    ? visible + (note.slice(note.trimEnd().length) || claudeNoteGap(visible))
     : undefined;
 }
 
@@ -35,9 +37,16 @@ export function projectClaudeNotes<T extends Record<string, unknown>>(record: T)
   ) {
     return record;
   }
+  let previous: Record<string, unknown> & { text: string } = { text: "" };
   const content = message.content.map((block: unknown) => {
-    const text = readClaudeNote(block);
-    return text ? { type: "text", text } : block;
+    const note = readClaudeNote(block);
+    if (note) {
+      previous.text += claudeNoteGap(previous.text);
+      return (previous = { type: "text", text: note });
+    }
+    return isRecord(block) && typeof block.text === "string" && block.text
+      ? (previous = { ...block, text: block.text })
+      : block;
   });
   return { ...record, message: { ...message, content } };
 }
