@@ -175,9 +175,6 @@ export async function handleChatHistoryRequest({
         },
         { config: cfg, phase: method, attributes: { agentId: sessionAgentId } },
       );
-    const startupProjectionPromise = entry?.authProfileOverride?.trim()
-      ? readStartupProjection()
-      : undefined;
     const sessionId = requestedSessionId ?? entry?.sessionId;
     const runtimeScope = {
       storePath,
@@ -259,11 +256,13 @@ export async function handleChatHistoryRequest({
       agentId: sessionAgentId,
       defaultAgentId: compatibilityOwnerAgentId,
     });
-    const initialPage = await readPage(maxResponseBytes);
+    const [initialPage, startupProjection] = await Promise.all([
+      readPage(maxResponseBytes),
+      readStartupProjection(),
+    ]);
     if (!initialPage) {
       return;
     }
-    const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(

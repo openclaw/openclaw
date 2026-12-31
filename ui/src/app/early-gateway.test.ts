@@ -30,9 +30,15 @@ import { startEarlyApplicationGateway, type EarlyApplicationGateway } from "./ea
 import * as gatewayCredentials from "./gateway-store.credentials.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
 
-const mainRuntime = vi.hoisted(() => ({ startControlUi: vi.fn<typeof startControlUi>() }));
+const mainRuntime = vi.hoisted(() => ({
+  imported: vi.fn(),
+  startControlUi: vi.fn<typeof startControlUi>(),
+}));
 // mock-isolation: Observe entrypoint handoff without mounting the full application.
-vi.mock("../main.runtime.ts", () => mainRuntime);
+vi.mock("../main.runtime.ts", () => {
+  mainRuntime.imported();
+  return mainRuntime;
+});
 // mock-isolation: Exercise the entrypoint independently of jsdom's browser capability probe.
 vi.mock("./boot-capabilities.ts", () => ({ unsupportedControlUiBrowser: false }));
 
@@ -385,7 +391,23 @@ it.each(["different route cache", "foreground handoff", "retired recovery scope"
   },
 );
 
+it("loads the cold chat runtime before dispatch but hands off only after connect", async () => {
+  vi.resetModules();
+  window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");
+  await import("../main.ts");
+  await vi.dynamicImportSettled();
+  expect(mainRuntime.imported).toHaveBeenCalledOnce();
+  expect(mainRuntime.startControlUi).not.toHaveBeenCalled();
+  const socket = getLatestWebSocket();
+  socket.emitOpen();
+  socket.emitConnectChallenge({ nonce: "cold-chat", ts: 1_800_000_000_000 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
+  expect(mainRuntime.startControlUi).toHaveBeenCalledOnce();
+});
+
 it("imports New without waiting for the socket to open", async () => {
+  vi.resetModules();
   await import("../main.ts");
   await vi.dynamicImportSettled();
   expect(mainRuntime.startControlUi).toHaveBeenCalledOnce();
