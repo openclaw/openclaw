@@ -154,12 +154,17 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
     availableTags: Type.Optional(
       Type.Array(
         Type.Object({
+          id: optionalStringSchema(),
           name: Type.String(),
-          emoji_name: Type.Optional(Type.String()),
-          emoji_id: Type.Optional(Type.String()),
+          emoji_name: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          emoji_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
           moderated: Type.Optional(Type.Boolean()),
         }),
-        { description: "Forum/media channel tags to create or replace." },
+        {
+          minItems: 1,
+          description:
+            "Complete, nonempty replacement list of forum/media tags. Include IDs for tags to retain.",
+        },
       ),
     ),
   }),

@@ -1,6 +1,8 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { validateToolArguments } from "openclaw/plugin-sdk/llm";
 import { withEnv } from "openclaw/plugin-sdk/test-env";
+import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 
 function expectedDiscordActions(omitted: string[] = []): string[] {
@@ -336,7 +338,7 @@ describe("discordMessageActions", () => {
   });
 });
 
-it("advertises availableTags for channel-edit so forum tags can be created", () => {
+it("validates nonempty forum tag replacements for channel-edit", () => {
   const discovery = discordMessageActions.describeMessageTool?.({
     cfg: discordCfg({ token: "Bot token-main" }),
   });
@@ -348,5 +350,25 @@ it("advertises availableTags for channel-edit so forum tags can be created", () 
       .filter((entry) => entry.actions?.includes("channel-edit"))
       .map((entry) => entry.properties ?? {}),
   );
-  expect(properties).toHaveProperty("availableTags");
+  const tool = { name: "message", description: "", parameters: Type.Object(properties) };
+  const validate = (availableTags: unknown[]) =>
+    validateToolArguments(tool, {
+      type: "toolCall",
+      id: "edit",
+      name: tool.name,
+      arguments: { availableTags },
+    });
+  const tags = [
+    { id: "123", name: "active", emoji_id: "456", emoji_name: null },
+    { name: "new", emoji_id: null, emoji_name: "🟢" },
+  ];
+  expect(validate(tags)).toEqual({ availableTags: tags });
+  expect(() => validate([])).toThrow(/availableTags/);
+  expect(properties).toMatchObject({
+    availableTags: {
+      minItems: 1,
+      description: expect.stringMatching(/complete.*replacement.*IDs.*retain/i),
+      items: { required: ["name"], properties: { id: { type: "string" } } },
+    },
+  });
 });
