@@ -563,6 +563,7 @@ async function prepareUpdate(params: {
       if (
         failureDestination ||
         patch.delivery?.failureDestination ||
+        (patch.failureAlert && patch.failureAlert.mode === "announce") ||
         "agentId" in patch ||
         "sessionKey" in patch
       ) {

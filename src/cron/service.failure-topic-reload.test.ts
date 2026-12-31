@@ -263,6 +263,15 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "discard stale Slack selectors when only the job alert supplied a webhook URL",
+    initial: { delivery: primary, failureAlert: { to: notify } },
+    config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
+    destination: { channel: undefined, threadId: undefined },
+    alertDestination: { mode: "announce" },
+  },
+  {
     name: "switch an inherited webhook to a topic in the report chat",
     initial: { delivery: primary },
     config: { failureAlert: { mode: "webhook", to: "https://example.invalid/notify" } },
@@ -282,6 +291,18 @@ const cases: TopicCase[] = [
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: primary,
     destination: { mode: "announce" },
+  },
+  {
+    name: "drop the job webhook topic after removing its only implicit nested URL",
+    initial: {
+      delivery: { ...primary, failureDestination: { to: notify } },
+      failureAlert: { mode: "webhook", threadId: 41 },
+    },
+    config: { failureAlert: { mode: "webhook" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+    destination: { mode: "announce" },
+    alertDestination: { mode: "webhook" },
   },
   {
     name: "edit the nested topic while failure alerts are disabled for the job",
@@ -1193,6 +1214,23 @@ it.each([
   [
     "a mode-only failure destination",
     alertAccount,
+    { ...moved, failureDestination: { mode: "announce" } },
+    {},
+    77,
+  ],
+  [
+    "a last-channel recipient and account that do not identify a saved chat",
+    {
+      delivery: {
+        ...primary,
+        failureDestination: {
+          mode: "announce",
+          channel: "last",
+          to: a,
+          accountId: "previous-account",
+        },
+      },
+    },
     { ...moved, failureDestination: { mode: "announce" } },
     {},
     77,

@@ -479,6 +479,7 @@ export function prepareDeclaredFailureAlert(
     Object.keys(declared).length === 1 &&
     prior?.mode === "announce" &&
     prior.channel &&
+    prior.channel !== "last" &&
     prior.to &&
     prior.accountId
   ) {
@@ -617,9 +618,37 @@ export function retargetFailureDelivery(
   if (clearAlert) {
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
   }
+  let nestedBefore: ReturnType<typeof nestedFailureMode>;
+  if ((nested || "agentId" in requested || "sessionKey" in requested) && destination) {
+    nestedBefore = nestedFailureMode(state, previous);
+    const after = destination.mode ?? nestedFailureMode(state, next);
+    if (nestedBefore !== after) {
+      if (
+        (!nested || !("to" in nested)) &&
+        destination.to !== undefined &&
+        (after !== "webhook" || !normalizeHttpWebhookUrl(destination.to))
+      ) {
+        delete destination.to;
+      }
+      if ((!nested || !("threadId" in nested)) && destination.threadId !== undefined) {
+        delete destination.threadId;
+      }
+      if (nestedBefore === "webhook") {
+        for (const field of ["channel", "accountId"] as const) {
+          if ((!nested || !(field in nested)) && destination[field] !== undefined) {
+            delete destination[field];
+          }
+        }
+      }
+    }
+  }
   const alert = patch.failureAlert;
+  const selectsJobChat = alert && alert.mode === "announce";
+  const before =
+    (previous.failureAlert && next.failureAlert) || nested?.mode === "announce" || selectsJobChat
+      ? resolveFailureAlertRoute(state, previous, undefined, false)?.mode
+      : undefined;
   if (previous.failureAlert && next.failureAlert) {
-    const before = resolveFailureAlertRoute(state, previous, undefined, false)?.mode;
     const after = resolveFailureAlertRoute(state, next, undefined, false)?.mode;
     const changedTransport = before !== after;
     const clearedUnroutableWebhook =
@@ -659,54 +688,31 @@ export function retargetFailureDelivery(
       patch = { ...patch, failureAlert };
     }
   }
-  if ((nested || "agentId" in requested || "sessionKey" in requested) && destination) {
-    const before = nestedFailureMode(state, previous);
-    const after = destination.mode ?? nestedFailureMode(state, next);
-    if (before !== after) {
-      if (
-        (!nested || !("to" in nested)) &&
-        destination.to !== undefined &&
-        (after !== "webhook" || !normalizeHttpWebhookUrl(destination.to))
-      ) {
-        delete destination.to;
-      }
-      if ((!nested || !("threadId" in nested)) && destination.threadId !== undefined) {
-        delete destination.threadId;
-      }
-      if (before === "webhook") {
-        for (const field of ["channel", "accountId"] as const) {
-          if ((!nested || !(field in nested)) && destination[field] !== undefined) {
-            delete destination[field];
-          }
-        }
-      }
-    }
+  const jobSwitch = selectsJobChat && before === "webhook";
+  const nestedSwitch =
+    nested?.mode === "announce" &&
+    (nestedBefore === "webhook" || before === "webhook") &&
+    (nested.to === null ||
+      next.delivery?.mode !== "announce" ||
+      (nested.channel && nested.channel !== "last") ||
+      (next.failureAlert && next.failureAlert.mode === "announce") ||
+      before === "announce");
+  if ((jobSwitch || nestedSwitch) && next.delivery && nested !== null) {
+    const defaults = resolveCronDeliveryDefaultsScope(
+      state.deps.cronConfig,
+      next,
+      state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+    );
+    const inherited = resolveCronFailureAlertDefaults(defaults);
     if (
-      nested?.mode === "announce" &&
-      (before === "webhook" ||
-        resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "webhook") &&
-      (nested.to === null ||
-        next.delivery?.mode !== "announce" ||
-        (nested.channel && nested.channel !== "last") ||
-        (next.failureAlert && next.failureAlert.mode === "announce") ||
-        resolveFailureAlertRoute(state, previous, undefined, false)?.mode === "announce")
+      inherited?.mode === "webhook" &&
+      ![inherited.to, destination?.to, next.failureAlert && next.failureAlert.to].some((to) =>
+        normalizeHttpWebhookUrl(to),
+      )
     ) {
-      const defaults = resolveCronDeliveryDefaultsScope(
-        state.deps.cronConfig,
-        next,
-        state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-      );
-      const inherited = resolveCronFailureAlertDefaults(defaults);
-      if (
-        inherited?.mode === "webhook" &&
-        ![inherited.to, destination.to, next.failureAlert && next.failureAlert.to].some((to) =>
-          normalizeHttpWebhookUrl(to),
-        )
-      ) {
-        for (const field of ["channel", "threadId"] as const) {
-          if (inherited[field] !== undefined && !Object.hasOwn(destination, field)) {
-            destination[field] = undefined;
-          }
+      for (const field of ["channel", "threadId"] as const) {
+        if (inherited[field] !== undefined && !Object.hasOwn(destination ?? {}, field)) {
+          (next.delivery.failureDestination ??= {})[field] = undefined;
         }
       }
     }
@@ -742,12 +748,12 @@ export function retargetFailureDelivery(
     return patch;
   }
   const announcement = asAnnouncement(next);
-  const before = resolveFailureAlert(state, asAnnouncement(previous));
+  const previousAnnouncement = resolveFailureAlert(state, asAnnouncement(previous));
   const after = resolveFailureAlert(state, announcement);
   if (
     after?.mode !== "announce" ||
-    before?.mode === "webhook" ||
-    (before && sameFailureAlertRecipient(before, after))
+    previousAnnouncement?.mode === "webhook" ||
+    (previousAnnouncement && sameFailureAlertRecipient(previousAnnouncement, after))
   ) {
     return patch;
   }
