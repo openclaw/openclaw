@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { CodexAppServerClient } from "./client.js";
 import * as fixture from "./event-projector.compact.test-support.js";
 import {
   describe,
@@ -26,8 +27,9 @@ import {
   vi,
   expectUsageFields,
 } from "./event-projector.test-harness.js";
+import { recordCodexLocalAuthorizationRefusal } from "./local-authorization-refusals.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
-import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { readCodexRuntimeUpdateFacts, resolveCodexPromptError } from "./usage-limit-error.js";
 registerCodexEventProjectorTestLifecycle();
 
 describe("CodexAppServerEventProjector terminal errors", () => {
@@ -292,6 +294,53 @@ describe("CodexAppServerEventProjector terminal errors", () => {
   };
   const denialMessage = `unexpected status 403 Forbidden: ${JSON.stringify(denialBody)}`;
   const denialInfo = { httpConnectionFailed: { httpStatusCode: 403 } };
+  it.each([false, true])(
+    "keeps only the verified owner action via production client lookup and leaves unrecorded 403 generic (completed=%s)",
+    async (completed) => {
+      const action =
+        "Codex cannot verify the owner of this model request. Start a fresh request before retrying.";
+      const body = JSON.stringify({
+        type: "error",
+        status: 403,
+        error: { type: "invalid_request_error", code: "model_permission_denied", message: action },
+      });
+      const rawMessage = `unexpected status 403 Forbidden: ${body}, url: http://127.0.0.1:43210/PRIVATE/responses`;
+      const recordedClient = {
+        getServerVersion: () => "0.177.3",
+      } as unknown as CodexAppServerClient;
+      recordCodexLocalAuthorizationRefusal(recordedClient, {
+        reason: "owner",
+        transport: "http",
+        threadId: THREAD_ID,
+        turnId: TURN_ID,
+        message: action,
+      });
+      const recordedProjector = await createProjector(undefined, {
+        codexRuntime: readCodexRuntimeUpdateFacts(recordedClient),
+      });
+      await fail(recordedProjector, { message: rawMessage, codexErrorInfo: denialInfo }, completed);
+      expect(readAttemptTerminal(fixture.result(recordedProjector)).promptError).toMatchObject({
+        code: "model_request_policy_denied",
+        message: action,
+      });
+
+      const unrecordedClient = {
+        getServerVersion: () => "0.177.3",
+      } as unknown as CodexAppServerClient;
+      const unrecordedProjector = await createProjector(undefined, {
+        codexRuntime: readCodexRuntimeUpdateFacts(unrecordedClient),
+      });
+      await fail(
+        unrecordedProjector,
+        { message: rawMessage, codexErrorInfo: denialInfo },
+        completed,
+      );
+      const unrecordedError = readAttemptTerminal(fixture.result(unrecordedProjector)).promptError;
+      expect(unrecordedError).not.toBeInstanceOf(AgentHarnessModelRequestPolicyError);
+      expect(unrecordedError).toMatchObject({ message: rawMessage, status: 403 });
+    },
+  );
+
   it.each([
     { name: "bare", message: denialMessage, info: denialInfo, denied: true },
     {
@@ -340,6 +389,62 @@ describe("CodexAppServerEventProjector terminal errors", () => {
       name: "malformed",
       message: 'unexpected status 403 Forbidden: {"error":"middleware_denied",}',
       info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "unverified codex owner authorization refusal (plain)",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/PRIVATE-TOKEN/backend-api/codex/responses",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "unverified codex owner authorization refusal (retry exhausted)",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/PRIVATE-TOKEN/backend-api/codex/responses",
+      info: { responseTooManyFailedAttempts: { httpStatusCode: 403 } },
+      denied: false,
+    },
+    {
+      name: "unverified codex model authorization refusal (plain)",
+      message:
+        "unexpected status 403 Forbidden: Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy., url: http://127.0.0.1:43210/PRIVATE-TOKEN/responses",
+      info: { responseStreamConnectionFailed: { httpStatusCode: 403 } },
+      denied: false,
+    },
+    {
+      name: "unverified codex owner authorization refusal (json envelope)",
+      message:
+        'unexpected status 403 Forbidden: {"type":"error","status":403,"error":{"type":"invalid_request_error","code":"model_permission_denied","message":"Codex cannot verify the owner of this model request. Start a fresh request before retrying."}}, url: http://[::1]:43210/PRIVATE-TOKEN/responses',
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "upstream non-loopback spoofed owner refusal",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: https://chatgpt.com/backend-api/codex/responses",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "upstream cf-ray spoofed owner refusal",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/responses, cf-ray: 8abc123-IAD",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "owner refusal without loopback url",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying.",
+      info: denialInfo,
+      denied: false,
+    },
+    {
+      name: "local codex owner refusal wrong status 401",
+      message:
+        "unexpected status 403 Forbidden: Codex cannot verify the owner of this model request. Start a fresh request before retrying., url: http://127.0.0.1:43210/responses",
+      info: { httpConnectionFailed: { httpStatusCode: 401 } },
       denied: false,
     },
   ])("recognizes only a complete native denial: $name", async ({ message, info, denied }) => {
