@@ -5,13 +5,17 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { shellEscape } from "../shared/shell-quote.js";
+import { collectPluginsValidationResult } from "./plugins-authoring-command.js";
 import { registerPluginsCli } from "./plugins-cli.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-function createSourceProject(id: string) {
-  const root = tempDirs.make(`openclaw-plugins-build-json-${id}-`);
+function createSourceProject(
+  id: string,
+  root = tempDirs.make(`openclaw-plugins-build-json-${id}-`),
+) {
   fs.mkdirSync(path.join(root, "src"), { recursive: true });
   fs.writeFileSync(
     path.join(root, "package.json"),
@@ -55,8 +59,11 @@ async function runBuildCli(payloads: unknown[], ...args: string[]): Promise<void
   await program.parseAsync(["plugins", "build", ...args], { from: "user" });
 }
 
-function createFeatureProject(id: string) {
-  const root = createSourceProject(id);
+function createFeatureProject(
+  id: string,
+  root = tempDirs.make(`openclaw-plugins-build-json-${id}-`),
+) {
+  createSourceProject(id, root);
   const packagePath = path.join(root, "package.json");
   const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
   packageJson.openclaw.controlUi = "./browser.ts";
@@ -189,7 +196,7 @@ describe("plugins build --json", () => {
           type: "cli_error",
           message: expect.stringMatching(
             new RegExp(
-              String.raw`^Control UI build asset index\.js is missing from (.*[\\/]dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build --root (.*)\.$`,
+              String.raw`^Control UI build asset index\.js is missing from (.*[\\/]dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build --root '([^']+)' --entry '([^']+[\\/]src[\\/]index\.ts)'\.$`,
             ),
           ),
         },
@@ -243,7 +250,7 @@ describe("plugins build --json", () => {
         pluginId: "feature-json-incomplete",
         error: {
           type: "cli_error",
-          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${generationDir}. Remove ${generationDir} if it exists, then run openclaw plugins build --root ${fs.realpathSync(root)}.`,
+          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${generationDir}. Remove ${generationDir} if it exists, then run openclaw plugins build --root ${shellEscape(fs.realpathSync(root))} --entry ${shellEscape(path.join(fs.realpathSync(root), "src", "index.ts"))}.`,
         },
       },
     ]);
@@ -259,25 +266,36 @@ describe("plugins build --json", () => {
     const manifestBefore = fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
     const pkgBefore = fs.readFileSync(path.join(root, "package.json"), "utf8");
     fs.mkdirSync(path.dirname(generatedManifest), { recursive: true });
-    fs.writeFileSync(generatedManifest, manifestBefore);
-    fs.chmodSync(generatedManifest, 0o000);
-    try {
-      const payloads = await captureFailingCheckJson(root);
-      expect(payloads).toHaveLength(1);
-      expect(payloads[0]).toMatchObject({
-        ok: false,
-        check: true,
-        error: {
-          type: "cli_error",
-          message: "generated Control UI manifest could not be safely read",
-        },
-      });
-      expect(payloads[0]).not.toHaveProperty("upToDate");
-      expect(fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8")).toBe(manifestBefore);
-      expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
-    } finally {
-      fs.chmodSync(generatedManifest, 0o644);
-    }
+    fs.rmSync(generatedManifest, { recursive: true, force: true });
+    fs.mkdirSync(generatedManifest);
+
+    const payloads = await captureFailingCheckJson(root);
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toMatchObject({
+      ok: false,
+      check: true,
+      error: {
+        type: "cli_error",
+        message: `generated Control UI manifest could not be safely read: ${generatedManifest}. Ensure ${generatedManifest} is a readable regular file, then run openclaw plugins build.`,
+      },
+    });
+    expect(payloads[0]).not.toHaveProperty("upToDate");
+    expect(fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8")).toBe(manifestBefore);
+    expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
+
+    vi.restoreAllMocks();
+    const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+      throw new ExitError(code);
+    });
+    const plainProgram = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+    registerPluginsCli(plainProgram);
+    await expect(
+      plainProgram.parseAsync(["plugins", "build", "--root", root, "--check"], { from: "user" }),
+    ).rejects.toThrow("exit 1");
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(`Ensure ${generatedManifest} is a readable regular file`),
+    );
   });
 
   it("scopes recovery to the selected root and custom entry", async () => {
@@ -328,7 +346,7 @@ describe("plugins build --json", () => {
           type: "cli_error",
           message: expect.stringMatching(
             new RegExp(
-              String.raw`^Control UI build asset index\.js is missing from (.*[\\/]dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build --root (.*) --entry src/index.ts\.$`,
+              String.raw`^Control UI build asset index\.js is missing from (.*[\\/]dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build --root '([^']+)' --entry '([^']+[\\/]src[\\/]index\.ts)'\.$`,
             ),
           ),
         },
@@ -337,6 +355,56 @@ describe("plugins build --json", () => {
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
     expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
     expect(fs.readFileSync(assetPath)).toEqual(assetsBefore);
+  });
+
+  it("quotes recovery paths and retains a custom entry that differs from package default", async () => {
+    const root = createFeatureProject(
+      "feature-json-spaces",
+      tempDirs.make("openclaw plugins build-json spaces-"),
+    );
+    const customEntry = path.join(root, "src", "custom entry.ts");
+    fs.writeFileSync(
+      customEntry,
+      fs
+        .readFileSync(path.join(root, "src", "index.ts"), "utf8")
+        .replace('id: "feature-json-spaces"', 'id: "feature-json-spaces-custom"'),
+    );
+    await runPlainBuild(root);
+    fs.writeFileSync(path.join(root, "browser.ts"), 'export const label = "drifted";');
+
+    const payloads: unknown[] = [];
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
+      payloads.push(value);
+    });
+    vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+      throw new ExitError(code);
+    });
+    const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+    registerPluginsCli(program);
+    await expect(
+      program.parseAsync(
+        ["plugins", "build", "--root", root, "--entry", "src/custom entry.ts", "--check", "--json"],
+        { from: "user" },
+      ),
+    ).rejects.toThrow("exit 1");
+
+    const realRoot = fs.realpathSync(root);
+    const expectedCommand = `openclaw plugins build --root ${shellEscape(realRoot)} --entry ${shellEscape(path.join(realRoot, "src", "custom entry.ts"))}`;
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toMatchObject({
+      ok: false,
+      check: true,
+      upToDate: false,
+      error: {
+        type: "cli_error",
+        message: expect.stringContaining(`then run ${expectedCommand}.`),
+      },
+    });
+    await expect(
+      collectPluginsValidationResult({ root, entry: "src/custom entry.ts" }),
+    ).rejects.toThrow(expectedCommand);
   });
 
   it("keeps plain text output unchanged without --json", async () => {

@@ -174,7 +174,7 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
         rootDir,
         source: browserSource,
         check: opts.check,
-        rebuildEntry: opts.entry,
+        rebuildEntry: entryPath,
       });
     } catch (error) {
       if (opts.json && error instanceof ControlUiAssetStaleError) {
@@ -206,7 +206,10 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
       }),
     );
     if (browserSource && !currentControlUi.ok) {
-      const message = currentControlUi.error;
+      const affectedFile = currentControlUi.error.includes("package metadata")
+        ? packagePath
+        : path.join(rootDir, "dist", PLUGIN_MANIFEST_FILENAME);
+      const message = `${currentControlUi.error}: ${affectedFile}. Ensure ${affectedFile} is a readable regular file, then run openclaw plugins build.`;
       if (opts.json) {
         defaultRuntime.writeJson({
           ok: false,
@@ -316,7 +319,12 @@ export async function collectPluginsValidationResult(
   }
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
-    const declaration = await buildPluginControlUi({ rootDir, source: browserSource, check: true });
+    const declaration = await buildPluginControlUi({
+      rootDir,
+      source: browserSource,
+      check: true,
+      rebuildEntry: entryPath,
+    });
     if (
       !jsonSchemaValuesEqual(manifest.controlUi, declaration) ||
       !jsonSchemaValuesEqual(manifestResult.manifest.controlUi, declaration)

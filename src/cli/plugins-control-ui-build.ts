@@ -16,6 +16,7 @@ import { normalizeManifestControlUi } from "../plugins/manifest-control-ui.js";
 import type { PluginManifestControlUi } from "../plugins/manifest-types.js";
 import { PLUGIN_MANIFEST_FILENAME } from "../plugins/manifest.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import { readPluginAuthoringJson } from "./plugins-authoring-json.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
 import { nameControlUiChunks } from "./plugins-control-ui-chunks.js";
@@ -120,8 +121,8 @@ export async function buildPluginControlUi(params: {
           throw error;
         });
       const generationPath = path.join(rootDir, path.relative(rootDir, outputDir));
-      const entryFlag = params.rebuildEntry ? ` --entry ${params.rebuildEntry}` : "";
-      const rebuildCommand = `openclaw plugins build --root ${rootDir}${entryFlag}`;
+      const entryFlag = params.rebuildEntry ? ` --entry ${shellEscape(params.rebuildEntry)}` : "";
+      const rebuildCommand = `openclaw plugins build --root ${shellEscape(rootDir)}${entryFlag}`;
       if (!existing) {
         throw new ControlUiAssetStaleError(
           `Control UI build asset ${file.name} is missing from ${generationPath}. Remove ${generationPath} if it exists, then run ${rebuildCommand}.`,
