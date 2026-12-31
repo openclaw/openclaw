@@ -20,28 +20,33 @@ internal fun TerminalSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
 ) {
-  val isConnected by viewModel.isConnected.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val gatewayName by viewModel.serverName.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
-  ControlUiScreenFrame(
-    title = nativeString("Terminal"),
-    onBack = onBack,
-    modifier = Modifier.imePadding(),
-  ) {
-    val page = controlPage
-    if (isConnected && page != null) {
+  val methods by viewModel.gatewayMethods.collectAsState()
+  val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val name = nativeString("Terminal")
+  ControlUiScreenFrame(title = name, onBack = onBack, modifier = Modifier.imePadding()) {
+    HostedPage(
+      name = name,
+      page = controlPage,
+      isConnected = connection.isConnected,
+      gatewayName = gatewayName,
+      onBack = onBack,
+      isReconnecting = connection.isConnecting,
+      unavailable = !gatewayOffersAdminPage(methods, isAdmin, "terminal.open"),
+      unavailableDetail = nativeString("\$name doesn’t offer a terminal on this connection.", gatewayName ?: nativeString("Gateway")),
+    ) { page, onAuthRefused ->
       // Trust changes recreate the WebView; unrelated recompositions preserve live shells.
       key(page) {
         ControlUiWebView(
           page = page,
           url = terminalUrl(page.baseUrl),
           modifier = Modifier.fillMaxSize(),
+          pageName = name,
+          onAuthRefused = onAuthRefused,
         )
       }
-    } else {
-      ControlUiUnavailable(
-        title = nativeString("Terminal needs a connected gateway"),
-        detail = nativeString("Connect to your gateway to open a shell in the agent workspace."),
-      )
     }
   }
 }

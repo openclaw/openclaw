@@ -9,6 +9,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDialog
 import ai.openclaw.app.ui.ControlUiScreenFrame
 import ai.openclaw.app.ui.DesktopViewer
+import ai.openclaw.app.ui.LocalHostedPageExits
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
@@ -70,13 +72,15 @@ internal fun ChatDesktopHandoff(
           modifier = Modifier.fillMaxSize(),
           content = {
             Box {
-              DesktopViewer(
-                page = page,
-                isConnected = connected,
-                source = sourceID,
-                interactive = foreground,
-                onBack = onDismiss,
-              )
+              CompositionLocalProvider(LocalHostedPageExits provides null) {
+                DesktopViewer(
+                  page = page,
+                  isConnected = connected,
+                  source = sourceID,
+                  interactive = foreground,
+                  onBack = onDismiss,
+                )
+              }
             }
             Box {
               ChatQuestionCard(
@@ -132,7 +136,9 @@ internal fun ChatDesktopCommand(
         compact = maxHeight < 240.dp,
         fullWidthContent = true,
       ) {
-        DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground, onBack = onDismiss)
+        CompositionLocalProvider(LocalHostedPageExits provides null) {
+          DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground, onBack = onDismiss)
+        }
       }
     }
   }

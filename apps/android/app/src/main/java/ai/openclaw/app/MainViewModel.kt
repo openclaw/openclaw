@@ -550,6 +550,7 @@ class MainViewModel internal constructor(
 
   val gatewayControlPage: StateFlow<GatewayControlPage?> =
     runtimeState(initial = null) { it.gatewayControlPage }
+  val gatewayMethods: StateFlow<Set<String>?> = runtimeState(initial = null) { it.gatewayMethods }
   val desktopObserveAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.desktopObserveAvailable }
   val isNodeConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.nodeConnected }
@@ -1924,6 +1925,11 @@ class MainViewModel internal constructor(
     agentId: String?,
     expectedGatewayStableId: String,
   ): SessionDiffSnapshot = ensureRuntime().loadSessionDiff(sessionKey, agentId, expectedGatewayStableId)
+
+  internal suspend fun readSessionPageAccess(
+    sessionKey: String,
+    agentId: String?,
+  ): SessionPageAccess = ensureRuntime().readSessionPageAccess(sessionKey, agentId)
 
   suspend fun listWorkspaceFiles(
     path: String?,
