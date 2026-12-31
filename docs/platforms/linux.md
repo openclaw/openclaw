@@ -293,8 +293,8 @@ The service user needs camera access (commonly the `video` group) and a GeoClue 
 `openclaw gateway install` (or `openclaw onboard --install-daemon`, or
 `openclaw configure` with "Gateway service") installs a systemd **user** unit.
 Repair or migrate it with `openclaw doctor`. For a **system**-level unit on shared
-or always-on hosts, follow the [Gateway runbook](/gateway#supervision-and-service-lifecycle).
-For a root-owned global npm install, use its direct runtime `ExecStart=` example.
+or always-on hosts, see the
+[Gateway runbook](/gateway#supervision-and-service-lifecycle).
 
 On hosts without systemd, run the Gateway in the foreground or under your own
 supervisor, such as rc.d. `openclaw gateway status --deep` then reports
