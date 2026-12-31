@@ -54,7 +54,12 @@ type SessionActionAccess = ReturnType<typeof readChatSessionActionAccess>;
 type SessionAction = keyof SessionActionAccess;
 type SessionActionCallbacks = Pick<
   ChatProps,
-  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage" | "onQueueCopy"
+  | "onAbort"
+  | "onCompact"
+  | "onForkMessage"
+  | "onRewindMessage"
+  | "onQueueCopy"
+  | "backgroundRequests"
 >;
 
 type PendingPermissionChange = {
@@ -631,6 +636,19 @@ export function createChatPaneSessionActionCallbacks(params: {
     return false;
   };
   return {
+    backgroundRequests:
+      runId && state.chatBackgroundReadyRunId === runId
+        ? {
+            moveRunId: runId,
+            state,
+            getSnapshot: params.getSnapshot,
+            session: selectedSession,
+            sessionId,
+            agentId,
+            ownsActionTarget,
+            onDenied: params.onDenied,
+          }
+        : undefined,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
         kind: "copy",

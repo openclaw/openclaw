@@ -36,7 +36,9 @@ type Props = {
 export function ChatDetailsProcesses(props: Props) {
   const presentation = createProcessesPresentation(() => props.processes(), true);
   const snapshot = () => props.processes()?.snapshot;
-  const live = createDetailsProcessesPresentation(() => snapshot()?.rows ?? []);
+  const live = createDetailsProcessesPresentation(() =>
+    (snapshot()?.rows ?? []).filter((row) => row.request === undefined),
+  );
   const cached = () => props.details.cachedDetails?.processes;
   const visibleRows = createMemo(() =>
     snapshot()?.hasResult || snapshot()?.errorKind === "access"

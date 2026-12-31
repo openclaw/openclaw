@@ -35,7 +35,11 @@ import {
   publicationPullRequest,
   retainedPublication,
 } from "./components/chat-pull-requests.ts";
-import { syncSessionPanelInputs, useSessionPanel } from "./components/chat-session-panel.tsx";
+import {
+  RunningRequests,
+  syncSessionPanelInputs,
+  useSessionPanel,
+} from "./components/chat-session-panel.tsx";
 import { createChatSessionSharingMobileAdapter } from "./components/chat-session-sharing-mobile-adapter.ts";
 import type { PreparedChatSessionSharing } from "./components/chat-session-sharing-shared.tsx";
 import type { ChatSessionVersionsMobileProps } from "./components/chat-session-versions-mobile.tsx";
@@ -124,8 +128,8 @@ function MobileHostContent(
       )
     : () => undefined;
   const processPresentation = createProcessesPresentation(processes, true);
-  const detailsProcesses = createDetailsProcessesPresentation(
-    () => processes()?.snapshot.rows ?? [],
+  const detailsProcesses = createDetailsProcessesPresentation(() =>
+    (processes()?.snapshot.rows ?? []).filter((row) => row.request === undefined),
   );
   const processData = createMemo(() => {
     const data = processes();
@@ -263,6 +267,7 @@ function MobileHostContent(
     kind: "root",
     content: {
       entries: {
+        backgroundRequests: <RunningRequests processes={processes} />,
         labels: {
           people: t("chat.mobileDetails.people"),
           taskProgress: t("sessionProgressCard.composerTitle"),

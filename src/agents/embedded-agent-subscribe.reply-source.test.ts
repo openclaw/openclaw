@@ -7,6 +7,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { readLatestTranscriptAssistantTextAsync } from "../config/sessions/session-transcript-assistant-read.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -154,5 +155,26 @@ describe("consumed input reply sources", () => {
     }
     expect(resolveAssistantReplySource([first], "webchat")).toBeUndefined();
     expect(resolveAssistantReplySource([], "telegram")).toBeUndefined();
+  });
+});
+
+describe("resumed background requests", () => {
+  it.each([
+    ["the command result", [], "question"],
+    ["a steered message", [input("201")], undefined],
+  ])("links the woken run's answer to %s", async (_case, contexts, replyToId) => {
+    const runId = "woken-run";
+    registerAgentRunContext(runId, { sessionKey: "agent:main:woken", replyToId: "question" });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId,
+      getUserTranscriptContexts: () => contexts,
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const answer = assistant("Orders 1042 and 1068 are late.");
+    emit({ type: "message_start", message: answer });
+    emit({ type: "message_end", message: answer });
+    await subscription.waitForPendingEvents();
+    expect(answer.openclawDelivery?.replyToId).toBe(replyToId);
   });
 });

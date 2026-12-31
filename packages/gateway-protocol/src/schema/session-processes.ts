@@ -7,12 +7,14 @@ import { stringLiteralUnion } from "./string-literal-union.js";
 export const SESSION_PROCESSES_MAX_ROWS = 50;
 export const SESSION_PROCESS_NAME_MAX_CHARS = 160;
 export const SESSION_PROCESS_TAIL_MAX_CHARS = 2000;
+export const SESSION_PROCESS_REQUEST_MAX_CHARS = 240;
 export const SESSION_PROCESSES_MAX_BYTES = 48 * 1024;
 
 export const SessionProcessSummarySchema = closedObject({
   processId: NonEmptyString,
   instanceId: NonEmptyString,
   name: Type.String({ maxLength: SESSION_PROCESS_NAME_MAX_CHARS }),
+  request: Type.Optional(Type.String({ maxLength: SESSION_PROCESS_REQUEST_MAX_CHARS })),
   status: stringLiteralUnion(["running", "completed", "failed", "killed"]),
   startedAt: Type.Number(),
   endedAt: Type.Optional(Type.Number()),

@@ -377,9 +377,9 @@ export function retainExecRequestProcess(
   owners: readonly ExecRequestOwner[] | undefined,
   settlement: Promise<void>,
   restartSettlement = settlement,
-): void {
+): () => void {
   if (!owners?.length) {
-    return;
+    return () => {};
   }
   for (const owner of owners) {
     owner.pendingProcesses.set(settlement, restartSettlement);
@@ -390,6 +390,31 @@ export function retainExecRequestProcess(
     }
   };
   runInDetachedAsyncContext(() => void settlement.then(release, release));
+  return release;
+}
+
+const movedRequestOwners = new WeakSet<ExecRequestOwner>();
+
+export function isMovedRequestOwner(owner: ExecRequestOwner): boolean {
+  return movedRequestOwners.has(owner);
+}
+
+export function createMovedRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+  const owner = createExecRequestOwner(identity);
+  movedRequestOwners.add(owner);
+  return owner;
+}
+
+export function forkExecRequestProcess(
+  process: object,
+  owners: readonly ExecRequestOwner[] | undefined,
+): readonly ExecRequestOwner[] | undefined {
+  const forked = forkExecRequestOwners(owners);
+  for (const owner of forked ?? []) {
+    movedRequestOwners.add(owner);
+  }
+  Object.assign(process, { [EVENT_OWNERS]: forked });
+  return forked;
 }
 
 export async function withExecRequestTurn<T>(

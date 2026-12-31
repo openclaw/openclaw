@@ -20,6 +20,7 @@ export type RpcSourceTiming = {
 };
 
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
+  backgroundInput?: () => { messageId: string; label: string };
   timing?: RpcSourceTiming;
   abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;

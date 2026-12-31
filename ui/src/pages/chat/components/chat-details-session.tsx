@@ -36,7 +36,7 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { getChatOutputsCount, hasChatDesktopOutputs } from "./chat-outputs-data.ts";
 import { isProcessesPresentationReady } from "./chat-processes-presentation.ts";
 import { ChatPullRequests, type ChatPullRequestsProps } from "./chat-pull-requests.tsx";
-import { syncSessionPanelInputs, useSessionPanel } from "./chat-session-panel.tsx";
+import { RunningRequests, syncSessionPanelInputs, useSessionPanel } from "./chat-session-panel.tsx";
 import { projectChatSessionToolGrants } from "./chat-session-tool-grants-data.ts";
 import { ChatSummaryAutomations } from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
@@ -741,6 +741,7 @@ export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositi
       >
         <ChatDetailsDesktopLoading />
       </Show>
+      <RunningRequests processes={processes} />
       <ChatDetailsSession
         props={props.props}
         presented={props.presented}

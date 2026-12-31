@@ -159,6 +159,7 @@ export function readBackgroundProcesses(
         session.title || deriveSessionName(session.command) || session.command,
         SESSION_PROCESS_NAME_MAX_CHARS,
       ),
+      ...(session.request ? { request: session.request.label } : {}),
       status: isConfirmedRequestedStop(session) ? "killed" : (session.terminalStatus ?? "running"),
       startedAt: session.startedAt,
       ...(session.endedAt !== undefined ? { endedAt: session.endedAt } : {}),

@@ -26,6 +26,7 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   createExecRequestOwner,
+  createMovedRequestOwner,
   holdExecRequestOwners,
   readExecRequestOwners,
   withExecRequestOwners,
@@ -153,9 +154,12 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     const { agentId, storePath, sessionKey } = wake.owed.to;
     const runId = wake.owed.originFacts?.sourceRunId;
     const owners = readExecRequestOwners(wake.options ?? {});
+    const createStandIn = wake.owed.originFacts?.replyToId
+      ? createMovedRequestOwner
+      : createExecRequestOwner;
     const standIn = owners?.length
       ? undefined
-      : createExecRequestOwner({
+      : createStandIn({
           agentId,
           storePath,
           sessionKey,
@@ -404,6 +408,7 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    owed.originFacts?.replyToId,
     options?.resumesRunId,
     owed.originFacts?.mcpTask,
     owed.originFacts?.sourcePolicy,
@@ -439,6 +444,7 @@ export function enqueueOwedTurn(
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            replyToId: owed.originFacts?.replyToId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: stored,
             execDelivery: owed.originFacts?.execDelivery,

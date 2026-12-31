@@ -594,6 +594,17 @@ async function runEmbeddedAttemptOwned(
             yieldMessageWaitRegistered,
             yieldExecWakeArmed,
           }),
+          yieldForCommandExit: () => {
+            if (yieldDetected || runAbortController.signal.aborted) {
+              return false;
+            }
+            yieldDetected = true;
+            conditionalYield = false;
+            yieldMessage = null;
+            yieldResumesInPlace = false;
+            yieldExecWakeArmed = true;
+            return true;
+          },
           setToolSearchCatalogExecutor: (executor) => {
             toolSearchCatalogExecutor = executor;
           },

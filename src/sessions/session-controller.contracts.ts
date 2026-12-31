@@ -841,6 +841,12 @@ export type EmbeddedAgentQueueHandle = {
   terminalReplyExpectation?: ReplyExpectation;
   supportsUserReplyPromotion?: boolean;
   taskSuggestionDeliveryMode?: ReplyBackendHandle["taskSuggestionDeliveryMode"];
+  readonly commandBackground?: CommandBackground;
+};
+
+export type CommandBackground = {
+  available(): boolean;
+  move(request: Readonly<{ label: string; replyToId?: string }>): Promise<boolean>;
 };
 
 export type EmbeddedAgentQueueMessageOptions = ReplyBackendQueueMessageOptions;

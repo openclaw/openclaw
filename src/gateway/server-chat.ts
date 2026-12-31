@@ -22,6 +22,7 @@ import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agen
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
+import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.types.js";
 import { STALLED_TURN_NOTICE_TEXT } from "../sessions/session-controller.watchdog-error.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
@@ -80,6 +81,7 @@ import type {
 import { createAgentToolEventDelivery } from "./server-chat-tool-delivery.js";
 import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.js";
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
+import { canClientMoveChatRun } from "./server-methods/chat-background.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
@@ -156,6 +158,7 @@ export type AgentEventHandlerOptions = {
     persistence: Promise<void>;
   }) => void;
   resolveActiveLifecycleGenerationForRun?: (runId: string) => string | undefined;
+  resolveChatRunSource?: (clientRunId: string) => RpcSourceRef | undefined;
   updateRunToolErrorSummary?: (params: {
     runId: string;
     clientRunId: string;
@@ -211,6 +214,7 @@ export function createAgentEventHandler({
   settleTrackedTerminal,
   trackTrackedRunTerminalPersistence,
   resolveActiveLifecycleGenerationForRun = () => undefined,
+  resolveChatRunSource,
   updateRunToolErrorSummary,
   resolveSessionActiveRunState,
 }: AgentEventHandlerOptions): AgentEventHandler {
@@ -853,6 +857,21 @@ export function createAgentEventHandler({
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    const source =
+      event === "agent" &&
+      "stream" in payload &&
+      payload.stream === "run_status" &&
+      payload.data.phase === "running_tool"
+        ? resolveChatRunSource?.(payload.runId)
+        : undefined;
+    if (source && "stream" in payload) {
+      broadcastOpts.prepareSessionProjection = () => (client) => ({
+        payload: {
+          ...payload,
+          data: { ...payload.data, canMoveToBackground: canClientMoveChatRun(source, client) },
+        },
+      });
+    }
     if (opts?.targetConnIds) {
       broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
       return;

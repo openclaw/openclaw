@@ -142,6 +142,7 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   resumesRunId?: string;
+  replyToId?: string;
   execResultStored?: boolean;
   execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
@@ -248,6 +249,7 @@ export type SessionEventExecution = {
   replyOnExit?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
+  replyToId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;

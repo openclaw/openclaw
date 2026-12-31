@@ -318,6 +318,9 @@ function handleLifecycleApprovalEvent(host: ToolStreamHost, payload: AgentEventP
 }
 
 export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayload): boolean {
+  if (payload.stream === "run_status" && payload.runId === host.chatRunId) {
+    host.chatBackgroundReadyRunId = payload.data.canMoveToBackground ? payload.runId : undefined;
+  }
   if (payload.stream === "run_status" && payload.data.phase === "preparing_tool") {
     reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
     return true;

@@ -267,6 +267,7 @@ export function resolveToolDiagnosticIdentity(tool: AnyAgentTool): ToolDiagnosti
 }
 
 export type SkillUsageMatch = {
+  workflow?: true;
   skillFile?: string;
   skillName: string;
   skillSource: SkillTelemetrySource;
@@ -282,13 +283,15 @@ function canonicalSkillFile(value: string | undefined): string | undefined {
 
 export function resolvedSkillUsageMatch(params: {
   activation: SkillUsageMatch["activation"];
-  skill: Pick<Skill, "name" | "filePath"> & Partial<Pick<Skill, "source" | "sourceInfo">>;
+  skill: Pick<Skill, "name" | "filePath" | "workflow"> &
+    Partial<Pick<Skill, "source" | "sourceInfo">>;
 }): SkillUsageMatch {
   const skillFile = canonicalSkillFile(params.skill.filePath);
   return {
     skillName: params.skill.name.trim(),
     skillSource: resolveSkillTelemetrySource(params.skill),
     activation: params.activation,
+    ...(params.skill.workflow && { workflow: true }),
     ...(skillFile ? { skillFile } : {}),
   };
 }
@@ -348,6 +351,7 @@ export function findSkillReadMatch(
         skillFile: match.skillFile,
         skillName: match.skillName,
         skillSource: match.skillSource,
+        ...(match.workflow && { workflow: true }),
         activation: "read",
       }
     : undefined;
@@ -373,6 +377,7 @@ export function findSkillUsageMatch(params: {
         skillName: command.skillName,
         skillSource,
         activation: "command",
+        ...(snapshotMatch?.workflow && snapshotMatch.skillFile === skillFile && { workflow: true }),
         ...(skillFile ? { skillFile } : {}),
       };
     }
@@ -399,6 +404,7 @@ export function findSkillUsageMatch(params: {
           skillFile: usage.skillFile,
           skillName: usage.skillName,
           skillSource: usage.skillSource,
+          ...(usage.workflow && { workflow: true }),
           activation: "read",
         }
       : resolvedSkillUsageMatch({ activation: "read", skill });
@@ -432,11 +438,17 @@ export function recordSkillUsed(params: {
     return;
   }
   const skillFingerprint = getSkillInstructionFingerprint(params.result);
+  const companion =
+    params.toolName === "skills_read" &&
+    isPlainObject(params.result) &&
+    isPlainObject(params.result.details) &&
+    params.result.details.relativePath !== undefined;
   recordRunSkillUsage({
     runId: params.ctx?.runId,
     name: params.match.skillName,
     source: params.match.skillSource,
     activation: params.match.activation,
+    ...(!companion && { workflow: params.match.workflow === true }),
     ...(params.match.skillFile ? { skillFile: params.match.skillFile } : {}),
   });
   const trace = params.ctx?.trace

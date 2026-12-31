@@ -68,6 +68,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["chat.imageUpload", { fields: ["sessionKey"], required: true }],
   ["chat.videoUpload", { fields: ["sessionKey"], required: true }],
   ["chat.abort", { queueTarget: "single", fields: ["sessionKey"], required: true }],
+  ["chat.background", { queueTarget: "single", fields: ["sessionKey"], required: true }],
   ["chat.inject", { fields: ["sessionKey"], required: true }],
   [
     "chat.send",

@@ -6,6 +6,7 @@ import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts"
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
+import type { BackgroundRequestControls } from "../chat-background-request-controls.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
@@ -38,6 +39,7 @@ export type ActivityOperationProps = {
 };
 
 export type MessageRenderOptions = {
+  backgroundRequests?: BackgroundRequestControls;
   skillCommands?: readonly SlashCommandDef[];
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
   onOpenReply?: (replyToId: string) => void;

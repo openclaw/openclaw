@@ -52,6 +52,7 @@ import {
   attachActiveEmbeddedRun,
 } from "../runs.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
+import { createCommandBackground } from "./attempt-command-background.js";
 import { prepareAttemptCompletionCheck } from "./attempt-completion-check.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import {
@@ -483,8 +484,16 @@ function prepareStream(
       });
     }
   });
+  const commandBackground = createCommandBackground({
+    runId: attempt.runId,
+    sessionKey: attempt.sessionKey,
+    agent: activeSession.agent,
+    isOpen: () => isSteeringAdmissionOpen() && isCurrentRegistration(),
+    yieldTurn: input.yieldForCommandExit,
+  });
   const unsubscribe = admission.bindStreamUnsubscribe(() => {
     unsubscribeToolInterruption();
+    commandBackground.dispose();
     return streamSubscription.unsubscribe();
   });
   const subscription = { ...streamSubscription, unsubscribe };
@@ -671,6 +680,7 @@ function prepareStream(
   const queueHandle: AttemptStreamQueueHandle = {
     kind: "embedded",
     runId: attempt.runId,
+    commandBackground,
     permissionChangeOwner: attempt.permissionChange?.owner,
     diagnosticOwner: input.diagnosticOwner,
     closeDiagnostics: () => closeDiagnosticEmbeddedRunOwner(input.diagnosticOwner),

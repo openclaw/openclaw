@@ -71,6 +71,8 @@ type PendingPollDelivery = PollOutput & {
   markRead?: DurableReadMark;
 };
 
+type BackgroundRequest = Readonly<{ label: string; replyToId?: string }>;
+
 export interface ProcessSession {
   id: string;
   command: string;
@@ -106,6 +108,9 @@ export interface ProcessSession {
   notifySessionTarget?: SessionEventTarget;
   diagnosticTrace?: DiagnosticTraceContext;
   execDelivery?: ExecExitDelivery;
+  request?: BackgroundRequest;
+  yieldToBackground?: () => void;
+  detachFromRequest?: () => void;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
@@ -1070,6 +1075,31 @@ export function hasPendingExecResultFromRun(runId: string): boolean {
 
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
+}
+
+const handoffListeners = new Set<() => void>();
+
+export function setCommandHandoff(session: ProcessSession, handoff: (() => void) | undefined) {
+  session.yieldToBackground = handoff;
+  for (const listener of handoffListeners) {
+    listener();
+  }
+}
+
+export function onCommandHandoffChanged(listener: () => void): () => void {
+  handoffListeners.add(listener);
+  return () => handoffListeners.delete(listener);
+}
+
+export function listForegroundCommandsFromRun(runId: string): ProcessSession[] {
+  return Array.from(runningSessions.values()).filter(
+    (session) =>
+      !session.backgrounded &&
+      !session.exited &&
+      !session.finalizing &&
+      session.yieldToBackground !== undefined &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
+  );
 }
 
 export function hasRunningCommandFromRun(runId: string): boolean {

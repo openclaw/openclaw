@@ -167,6 +167,41 @@ describe("coalesceAgentRunFrames", () => {
     expect(history.key).toBe(live.key);
   });
 
+  it.each([
+    {
+      label: "continues the turn of the question it answers",
+      reply: { openclawDelivery: { replyToId: "user:second" } },
+      frames: [["run-2", "run-3"]],
+    },
+    {
+      label: "gets its own frame when it answers an earlier question",
+      reply: { openclawDelivery: { replyToId: "user:first" } },
+      frames: [["run-2"], ["run-3"]],
+    },
+  ])("a woken reply $label", ({ reply, frames }) => {
+    const wake = {
+      kind: "notice" as const,
+      key: "notice:wake",
+      text: "",
+      timestamp: 2,
+      handoffBoundary: true as const,
+      continuationSource: "exec" as const,
+    };
+    const items = coalesceAgentRunFrames([
+      userBoundary("second"),
+      group("assistant", "warehouse", "run-2"),
+      wake,
+      group("assistant", "orders", "run-3", reply),
+    ]);
+    expect(
+      items
+        .filter((item) => item.kind === "agent-run-frame")
+        .map((item) =>
+          requireFrame(item).parts.map((part) => (part.kind === "group" ? part.runId : undefined)),
+        ),
+    ).toEqual(frames);
+  });
+
   it("keeps a system-initiated tool-only run in one stable frame", () => {
     const runId = "run-recovered";
     const boundaryId = `send:${runId}`;

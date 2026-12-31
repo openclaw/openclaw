@@ -1,8 +1,30 @@
-import { lazy, Show } from "solid-js";
+import { lazy, Show, type Element } from "solid-js";
 import { parseYouTubeVideoUrl } from "../../../lib/chat/youtube-video.ts";
+import type { BackgroundRequestControls } from "../chat-background-request-controls.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { ToolCardContentProps } from "./chat-tool-card-types.ts";
 import { widgetPreviewHeight } from "./widget-preview-layout.ts";
+
+const Move = lazy(() => import("../chat-background-requests.tsx"), { export: "MoveRequest" });
+
+export function MoveRequest(props: {
+  controls?: BackgroundRequestControls;
+  runId?: string | null;
+  summary?: () => Element;
+}) {
+  return (
+    <Show
+      fallback={props.summary?.()}
+      when={props.runId && props.controls?.moveRunId === props.runId ? props.controls : undefined}
+    >
+      {(controls) => (
+        <ChatLazyBoundary fallback={props.summary?.()} errorContent={props.summary?.()}>
+          <Move controls={controls()} summary={props.summary} />
+        </ChatLazyBoundary>
+      )}
+    </Show>
+  );
+}
 
 const Images = lazy(() => import("./chat-message-images-solid.tsx"), {
   export: "MessageImages",

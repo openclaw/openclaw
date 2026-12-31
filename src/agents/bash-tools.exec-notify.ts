@@ -647,6 +647,7 @@ async function notifyOnExit(
           operatorSource,
           sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,
           sourceRunId: session.startedByRunId,
+          replyToId: session.request?.replyToId,
           execDelivery,
           mcpTask: session.mcpTask,
         },

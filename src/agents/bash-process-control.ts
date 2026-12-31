@@ -3,6 +3,7 @@ import {
   activeExecRequestOwners,
   cancelExecRequestOwners,
   execRequestMatches,
+  isMovedRequestOwner,
   readExecRequestOwners,
   waitingExecRequestOwners,
   withholdWaitingResults,
@@ -385,7 +386,12 @@ function collectExecRequestOwners(
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
     ...waitingExecRequestOwners(),
-  ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
+  ].filter(
+    (owner) =>
+      execRequestMatches(owner, target) &&
+      accept(owner.identity) &&
+      (options?.includeIndependentServices === true || !isMovedRequestOwner(owner)),
+  );
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };
 }

@@ -14,6 +14,7 @@ import {
 } from "../infra/exec-approvals.js";
 import {
   execRequestAbortSignal,
+  forkExecRequestProcess,
   retainExecRequestProcess,
   withExecRequestOwners,
   type ExecRequestOwner,
@@ -351,9 +352,11 @@ export async function runExecProcess({
     opts.durable && processOwners?.length
       ? runInDetachedAsyncContext(() => createDeferredCore())
       : undefined;
-  if (processOwners?.length) {
-    retainExecRequestProcess(processOwners, settled, restartSettled?.promise);
-  }
+  const releaseRequestRetention = retainExecRequestProcess(
+    processOwners,
+    settled,
+    restartSettled?.promise,
+  );
 
   const notificationTarget = prepareExecExitNotification(
     session,
@@ -616,9 +619,21 @@ export async function runExecProcess({
     }
     beginSandboxTermination();
   };
-  requestSignal?.addEventListener("abort", onRequestCancelled, { once: true });
-  if (requestSignal?.aborted) {
+  let cancelSignal = requestSignal;
+  cancelSignal?.addEventListener("abort", onRequestCancelled, { once: true });
+  if (cancelSignal?.aborted) {
     onRequestCancelled();
+  }
+  if (requestSignal && !opts.durable) {
+    session.detachFromRequest = () => {
+      session.detachFromRequest = undefined;
+      cancelSignal?.removeEventListener("abort", onRequestCancelled);
+      releaseRequestRetention();
+      const owners = forkExecRequestProcess(session, processOwners);
+      retainExecRequestProcess(owners, settled);
+      cancelSignal = execRequestAbortSignal(owners);
+      cancelSignal?.addEventListener("abort", onRequestCancelled, { once: true });
+    };
   }
   const launchLifecycle = createExecLaunchLifecycle(initialInitiateSpawn, initialReleaseSpawn);
   const onOperatorRevoked = () => managedRun?.cancel("manual-cancel");
@@ -627,7 +642,7 @@ export async function runExecProcess({
     operatorSignal?.removeEventListener("abort", onOperatorRevoked);
     releaseOperatorAuthority?.();
     releaseOperatorAuthority = undefined;
-    requestSignal?.removeEventListener("abort", onRequestCancelled);
+    cancelSignal?.removeEventListener("abort", onRequestCancelled);
   };
   let usingPty = opts.usePty && !opts.sandbox;
   const emitCompleted = (outcome: ExecProcessOutcome) =>

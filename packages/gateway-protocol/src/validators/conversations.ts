@@ -266,6 +266,10 @@ export const validateChatAbortParams = createProtocolValidator(
   S.ChatAbortParamsSchema,
   Checks.isChatAbortParams,
 );
+export const validateChatBackgroundParams = createProtocolValidator(
+  S.ChatBackgroundParamsSchema,
+  Checks.isChatBackgroundParams,
+);
 export const validateChatInjectParams = createProtocolValidator(
   S.ChatInjectParamsSchema,
   Checks.isChatInjectParams,

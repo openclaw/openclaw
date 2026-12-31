@@ -32,7 +32,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
-import { markBackgrounded } from "./bash-process-registry.js";
+import { markBackgrounded, setCommandHandoff } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
@@ -803,6 +803,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
 
       const cleanupToolRunListeners = () => {
         run.disableUpdates();
+        setCommandHandoff(run.session, undefined);
         registeredAbortSignal?.removeEventListener("abort", onAbortSignal);
         registeredAbortSignal = null;
         if (yieldTimer) {
@@ -816,6 +817,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       } else if (signal) {
         signal.addEventListener("abort", onAbortSignal, { once: true });
         registeredAbortSignal = signal;
+      }
+      if (backgroundAvailable && !required) {
+        setCommandHandoff(run.session, onYieldNow);
       }
       releaseUserInterruption();
 

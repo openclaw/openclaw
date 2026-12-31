@@ -150,6 +150,18 @@ export function agentRunFrameActiveStatusParts(
     : undefined;
 }
 
+function repliesToEarlierMessage(
+  item: AgentRunFrameInput,
+  turnMessageId: string | undefined,
+): boolean {
+  return chatItemGroups(item).some((group) =>
+    group.messages.some(({ message }) => {
+      const target = asRecord(asRecord(message)?.openclawDelivery)?.replyToId;
+      return typeof target === "string" && target.trim() !== "" && target.trim() !== turnMessageId;
+    }),
+  );
+}
+
 export function coalesceAgentRunFrames(
   items: AgentRunFrameInput[],
   opts: {
@@ -189,6 +201,7 @@ export function coalesceAgentRunFrames(
   let resuming = false;
   let afterHandoff = false;
   let wake: FrameWake | undefined;
+  let turnMessageId: string | undefined;
   let wakes = new Map<AgentRunFramePart, FrameWake>();
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
@@ -300,6 +313,10 @@ export function coalesceAgentRunFrames(
       presentationBoundaryKey = boundaryGroup.key;
       segmentId = undefined;
       const nextBoundaryId = groupBoundaryId(boundaryGroup);
+      if (boundaryGroup.role === "user") {
+        turnMessageId =
+          readSessionMessageIdentity(boundaryGroup.messages[0]?.message)?.id ?? undefined;
+      }
       if (
         boundaryGroup.role === "user" ||
         hasForwardedSource(boundaryGroup) ||
@@ -320,6 +337,15 @@ export function coalesceAgentRunFrames(
     ) {
       addPart(item);
       continue;
+    }
+    if (
+      resuming &&
+      candidateRunId &&
+      candidateRunId !== runId &&
+      repliesToEarlierMessage(item, turnMessageId)
+    ) {
+      flush();
+      afterHandoff = false;
     }
     if (resuming && candidateRunId && candidateRunId !== runId) {
       boundaryId = undefined;

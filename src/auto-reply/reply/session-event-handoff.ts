@@ -1009,6 +1009,7 @@ export function enqueueSessionEventForHost(
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          replyToId: options.source === "exec" ? options.replyToId : undefined,
           restartTraceparent: options.source === "restart" ? options.restartTraceparent : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),

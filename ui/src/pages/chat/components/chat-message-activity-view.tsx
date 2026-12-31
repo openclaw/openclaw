@@ -47,6 +47,7 @@ import type {
   ActivityOperationProps,
   ActivityOperationGroup,
 } from "./chat-message-bubble-options.ts";
+import { MoveRequest } from "./chat-message-deferred.tsx";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatStatusNote } from "./chat-status-note.tsx";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
@@ -323,6 +324,54 @@ function ActivityGroupBody(props: {
     compact() &&
     (props.liveBubble ??
       props.groups.some((group) => group.key === props.options.bubbleActivityGroupKey));
+  const summary = () => (
+    <button
+      class="chat-inline-disclosure chat-activity-group__summary"
+      type="button"
+      aria-expanded={state().activityExpanded ? "true" : "false"}
+      aria-controls={state().activityBodyId}
+      aria-label={
+        liveBubble() && !state().headline?.title ? t("chat.view.workingDetails") : undefined
+      }
+      onPointerEnter={syncOverflow}
+      onFocus={syncOverflow}
+      onClick={() =>
+        props.options.onToggleToolMessageExpanded?.(
+          state().activityDisclosureId,
+          state().activityExpanded,
+        )
+      }
+    >
+      <ChatActivityHeadline
+        bubbleMode={liveBubble() && !state().activityExpanded}
+        contentRef={(element) => (disclosureContent = element)}
+        activity={
+          props.headlinePresentation ? props.headlinePresentation.selected() : state().headline
+        }
+        summary={state().groupSummaryLabel}
+        pluginToolIcons={props.options.pluginToolIcons}
+        outcomes={describeToolGroup(state().visibleActivity, {
+          activityKeys: state().activityKeys,
+        }).outcomes.map(({ label }) => label)}
+      />{" "}
+      <openclaw-chat-tool-review-outcome style={{ display: "contents" }}>
+        <ToolReviewOutcome
+          outcome={state().reviewOutcome}
+          reviewer={state().approvalReviews[0]?.label}
+        />
+      </openclaw-chat-tool-review-outcome>
+      <span class="chat-tool-row__chevron" aria-hidden="true">
+        <Icon name="chevronRight" />
+      </span>
+    </button>
+  );
+  const move = (renderSummary?: () => JSX.Element) => (
+    <MoveRequest
+      controls={state().activeGroup ? props.options.backgroundRequests : undefined}
+      runId={props.options.activityRunId}
+      summary={renderSummary}
+    />
+  );
   return (
     <div
       hidden={props.headlinePresentation?.pending() ?? false}
@@ -346,47 +395,7 @@ function ActivityGroupBody(props: {
       }
       data-file-session-key={state().firstGroup.senderSession?.sessionKey ?? undefined}
     >
-      <Show when={!exposed()}>
-        <button
-          class="chat-inline-disclosure chat-activity-group__summary"
-          type="button"
-          aria-expanded={state().activityExpanded ? "true" : "false"}
-          aria-controls={state().activityBodyId}
-          aria-label={
-            liveBubble() && !state().headline?.title ? t("chat.view.workingDetails") : undefined
-          }
-          onPointerEnter={syncOverflow}
-          onFocus={syncOverflow}
-          onClick={() =>
-            props.options.onToggleToolMessageExpanded?.(
-              state().activityDisclosureId,
-              state().activityExpanded,
-            )
-          }
-        >
-          <ChatActivityHeadline
-            bubbleMode={liveBubble() && !state().activityExpanded}
-            contentRef={(element) => (disclosureContent = element)}
-            activity={
-              props.headlinePresentation ? props.headlinePresentation.selected() : state().headline
-            }
-            summary={state().groupSummaryLabel}
-            pluginToolIcons={props.options.pluginToolIcons}
-            outcomes={describeToolGroup(state().visibleActivity, {
-              activityKeys: state().activityKeys,
-            }).outcomes.map(({ label }) => label)}
-          />{" "}
-          <openclaw-chat-tool-review-outcome style={{ display: "contents" }}>
-            <ToolReviewOutcome
-              outcome={state().reviewOutcome}
-              reviewer={state().approvalReviews[0]?.label}
-            />
-          </openclaw-chat-tool-review-outcome>
-          <span class="chat-tool-row__chevron" aria-hidden="true">
-            <Icon name="chevronRight" />
-          </span>
-        </button>
-      </Show>
+      <Show when={!exposed()}>{move(summary)}</Show>
       <div
         class="chat-activity-group__body"
         id={exposed() ? undefined : state().activityBodyId}
@@ -394,6 +403,7 @@ function ActivityGroupBody(props: {
       >
         <Show when={exposed() || state().activityExpanded}>{props.renderEntries()}</Show>
       </div>
+      <Show when={exposed()}>{move()}</Show>
     </div>
   );
 }
