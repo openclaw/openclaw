@@ -188,6 +188,9 @@ export async function deliverUnreadSend(
   }
   const assertCurrent = () => {};
   try {
+    if (!row.origin_source_json) {
+      throw new Error("The sender's sign-in was not saved with the message.");
+    }
     const message = parseSessionPendingInputMessage(row.message_json);
     await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
     return true;

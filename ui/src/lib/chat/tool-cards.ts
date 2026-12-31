@@ -222,11 +222,12 @@ export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome
   if (outcome !== "succeeded" && outcome !== "unknown") {
     return outcome === "running" ? "sending" : "send";
   }
+  const unread = result.status === "accepted" && result.targetDisposition === "steered";
+  if (result.status === "queued" || unread) {
+    return "queued";
+  }
   if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
     return "sent";
-  }
-  if (result.status === "queued") {
-    return "queued";
   }
   if (outcome === "unknown" || result.status !== "started") {
     return "send";
@@ -253,6 +254,7 @@ export function readSentSessionMessage(card: ToolCard) {
     ? {
         text,
         state,
+        runId: readNonBlankString(result.runId),
         recipient: { sessionKey, ...(label ? { label } : {}) },
         hasReply: Boolean(readNonBlankString(result.reply)),
       }

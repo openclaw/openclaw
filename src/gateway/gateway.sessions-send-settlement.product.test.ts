@@ -11,6 +11,7 @@ import {
 } from "../../ui/src/lib/chat/tool-cards.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as recoverySource from "./operator-run-recovery-source.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { respond } from "./gateway.sessions-send-provenance.provider-test-support.js";
@@ -29,7 +30,8 @@ type Scenario =
   | "answer-lost"
   | "restart"
   | "run-fails"
-  | "steer-turn-fails";
+  | "steer-turn-fails"
+  | "steer-without-sign-in";
 
 it.for<Scenario>([
   "slow-12s",
@@ -38,9 +40,11 @@ it.for<Scenario>([
   "restart",
   "run-fails",
   "steer-turn-fails",
+  "steer-without-sign-in",
 ])("shows what happened to a message between two chats: %s", { timeout: 180_000 }, (scenario, { signal }) =>
   withOpenClawTestState(kernelGatewayTestStateOptions(`send-${scenario}`), async () => {
-    const steer = scenario === "steer-turn-fails";
+    const withoutSignIn = scenario === "steer-without-sign-in";
+    const steer = scenario === "steer-turn-fails" || withoutSignIn;
     const stored = createDeferred();
     const release = createDeferred();
     const busy = createDeferred();
@@ -140,6 +144,11 @@ it.for<Scenario>([
         };
       });
 
+    const captureSource = recoverySource.captureOrdinaryOperatorRecoverySource;
+    using signIn = vi
+      .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
+      .mockImplementation((...args) => (withoutSignIn ? undefined : captureSource(...args)));
+
     const history = async (sessionKey: string) =>
       (await fixture.client.request<{ messages?: unknown[] }>("chat.history", { sessionKey }))
         .messages ?? [];
@@ -153,18 +162,30 @@ it.for<Scenario>([
       const result = (await history(sender))
         .flatMap((message) => extractToolCardsCached(message))
         .findLast((entry) => entry.name === "sessions_send" && entry.outputText);
-      return result
-        ? {
-            state: resolveSessionSendState(result, resolveToolCardOutcome(result, false)),
-            output: result.outputText,
-          }
-        : undefined;
+      if (!result?.outputText) {
+        return undefined;
+      }
+      const state = resolveSessionSendState(result, resolveToolCardOutcome(result, false));
+      const { runId } = JSON.parse(result.outputText) as { runId: string };
+      const receipt =
+        state === "queued"
+          ? (
+              await fixture.client.request<{
+                inputReceipts: { runId: string; state: string }[];
+              }>("sessions.get", { key: receiver, limit: 1, inputRunIds: [runId] })
+            ).inputReceipts.find((entry) => entry.runId === runId)?.state
+          : undefined;
+      return {
+        state: receipt === "consumed" ? "sent" : receipt === "cancelled" ? "failed" : state,
+        output: result.outputText,
+      };
     };
     const settled = async (when: string) => {
       const shown = await vi.waitFor(
         async () => {
           const value = await card();
           expect(value, `${when}: the call has a result`).toBeDefined();
+          expect(value!.state, `${when}: the message is settled`).not.toBe("queued");
           return value!;
         },
         { timeout: 60_000, interval: 250 },
@@ -180,8 +201,8 @@ it.for<Scenario>([
           const stoppedBeforeAcceptance = scenario === "restart" && shown.state === "send";
           expect(outcome, `card output: ${shown.output}`).toEqual({
             when,
-            state: stoppedBeforeAcceptance ? "send" : "sent",
-            copies: stoppedBeforeAcceptance ? 0 : 1,
+            state: withoutSignIn ? "failed" : stoppedBeforeAcceptance ? "send" : "sent",
+            copies: withoutSignIn || stoppedBeforeAcceptance ? 0 : 1,
           });
         },
         { timeout: shown.state === "sent" ? 20_000 : 1_000, interval: 250 },
@@ -213,7 +234,13 @@ it.for<Scenario>([
           await restarting;
         }
         if (steer) {
-          await vi.waitFor(async () => expect(await card()).toBeDefined(), { timeout: 30_000 });
+          await vi.waitFor(async () => expect((await card())?.state).toBe("queued"), {
+            timeout: 30_000,
+          });
+          expect(await copies()).toBe(0);
+          if (withoutSignIn) {
+            expect(signIn).toHaveBeenCalled();
+          }
           failBusy.resolve();
         }
         await settled("live");

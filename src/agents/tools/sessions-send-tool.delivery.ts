@@ -542,10 +542,9 @@ export async function trySessionsSendActiveRunDelivery(
           config: params.cfg,
         },
       });
-      const recoverySource =
-        childReport || access
-          ? undefined
-          : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
+      const recoverySource = access
+        ? undefined
+        : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const stored = createDeferredCore<boolean>();
       const steerTarget = () =>
         steerSessionControllerOperation({
@@ -651,13 +650,13 @@ export async function trySessionsSendActiveRunDelivery(
         }
       });
       if (steer.status === "accepted") {
-        const staged = recoverySource
-          ? recorder.stageApproved?.({
+        const staged = childReport
+          ? undefined
+          : recorder.stageApproved?.({
               runId: params.runId,
               recoverySource,
               assertCurrent: () => {},
-            })
-          : undefined;
+            });
         stored.resolve(
           (await staged?.catch((error: unknown) => {
             context?.logGateway.warn(`Could not store an unread message: ${String(error)}`);

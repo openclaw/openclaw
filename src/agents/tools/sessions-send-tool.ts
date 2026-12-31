@@ -36,7 +36,7 @@ import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_UNREAD_WAIT_MS = 30_000;
 const SESSIONS_SEND_UNREAD_NOTE =
-  "Sent, but not confirmed as read yet. Do not send it again while that run is active. sessions_history may not show it yet, so a missing entry does not mean it was lost. If that run fails or is stopped first, it may not be delivered.";
+  "Queued in the running turn, not read yet. Do not send it again. sessions_history may not show it yet. If that turn ends first, it is delivered as its own turn or you are told that it was not delivered.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =

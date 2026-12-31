@@ -96,6 +96,7 @@ const enChatToolLabels = {
         replyTimedOutNamed: "Sent to {name} · reply timed out",
         queued: "Queued message",
         queuedNamed: "Queued message to {name}",
+        failed: "Message not sent",
         deferred: "Message deferred",
         deferredNamed: "Message to {name} deferred",
         send: "Send message",

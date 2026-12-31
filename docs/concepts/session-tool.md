@@ -372,15 +372,16 @@ Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can 
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
 | `status: "no_reply"` | No text, or the target replied directly.                                                                           |
 | `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
-| `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
+| `note`               | Queued in the active run, not read yet. Do not resend.                                                             |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 
 <Warning>
-Timeouts and errors can follow delivery. Check `sessions_history` before resending.
+A reply timeout or a failed run can follow delivery. Check `sentBeforeError` before resending.
 </Warning>
 
-Read late replies in `sessions_history`. Acceptance takes at most 30 seconds.
+Read late replies in `sessions_history`. An unread `steer` returns after 30 seconds and stays queued.
+If the active run ends first, the message starts its own turn or you are told that it was not delivered.
 `timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
 with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
