@@ -576,8 +576,8 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
   },
 );
 
-it.each([false, true, "native"] as const)(
-  "keeps provider totals across complementary sessions in SQL and detail (reverse or native: %s)",
+it.each([false, true, "native", "file"] as const)(
+  "keeps provider totals across complementary sessions in SQL and detail (scenario: %s)",
   async (scenario) => {
     const reverse = scenario === true;
     await withOpenClawTestState({ label: "usage-two-sessions" }, async (state) => {
@@ -619,6 +619,29 @@ it.each([false, true, "native"] as const)(
         models: detail.aggregates.byModel,
         daily: detail.aggregates.modelDaily,
       });
+      if (scenario === "file") {
+        const archive = path.join(
+          state.sessionsDir("main"),
+          "past.jsonl.deleted.2026-01-01T00-00-00.000Z",
+        );
+        await fs.mkdir(state.sessionsDir("main"), { recursive: true });
+        await fs.writeFile(
+          archive,
+          JSON.stringify({
+            type: "message",
+            timestamp: new Date(start).toISOString(),
+            message: usageMessage(7, start),
+          }) + "\n",
+        );
+        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+        await fs.rename(archive, path.join(state.workspaceDir, "moved-archive"));
+        using uncached = spyOnUncachedUsage();
+        const stored = await readUsage({ ...request, projection: "overview" }, undefined, config);
+        expect(stored.totals.totalTokens).toBe(107);
+        expect(stored.totals.totalCost).toBeCloseTo(0.03);
+        uncached.mockRestore();
+        return;
+      }
       if (scenario === "native") {
         const native = dashboardScope("native", store);
         const now = start + 2000;

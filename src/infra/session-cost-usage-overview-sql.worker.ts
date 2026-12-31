@@ -1275,7 +1275,10 @@ SELECT ${columns({
     k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
     k2: params.page.creatorsOnly
       ? undefined
-      : sql`CASE WHEN EXISTS (SELECT 1 FROM pop WHERE state < 2 AND (native_only OR row_id >= ${keptStart})) THEN 'sql-only' END`,
+      : sql`CASE WHEN EXISTS (
+          ${rangeSources}
+          EXCEPT SELECT source_id FROM pop WHERE state = 0 AND row_id < ${keptStart} AND NOT native_only
+        ) THEN 'sql-only' END`,
     num: ownedPopulation
       ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`
       : sql`(SELECT count(*) FROM pop)`,
