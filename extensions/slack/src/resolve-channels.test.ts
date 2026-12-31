@@ -47,11 +47,21 @@ async function configureChannels(cfg: OpenClawConfig) {
     textValues: ["#staff, #new-room"],
   });
   return runSetupWizardConfigure({
-    configure: createSetupWizardAdapter({ plugin: slackSetupPlugin, wizard: slackSetupWizard })
-      .configure,
+    configure: createSetupWizardAdapter({
+      plugin: {
+        id: slackSetupPlugin.id,
+        meta: slackSetupPlugin.meta,
+        config: {
+          listAccountIds: slackSetupPlugin.config.listAccountIds,
+          defaultAccountId: slackSetupPlugin.config.defaultAccountId,
+        },
+        setupContract: slackSetupPlugin.setupContract,
+      },
+      wizard: slackSetupWizard,
+    }).configure,
     cfg,
     prompter: queued.prompter,
-    options: { secretInputMode: "plaintext" },
+    options: { secretInputMode: "plaintext" as const },
   });
 }
 
@@ -59,6 +69,8 @@ it("keeps a disabled shared policy disabled during an account-local wizard edit"
   const result = await configureChannels({
     channels: {
       slack: {
+        enabled: true,
+        defaultAccount: "default",
         groupPolicy: "disabled",
         channels: { CROOT0001: { enabled: true } },
         accounts: {
@@ -93,6 +105,8 @@ it("keeps private-room rules on the bot-resolved ID after a wizard edit", async 
   const result = await configureChannels({
     channels: {
       slack: {
+        enabled: true,
+        defaultAccount: "default",
         botToken: "xoxb-test",
         appToken: "xapp-test",
         userToken: "xoxp-partial",
