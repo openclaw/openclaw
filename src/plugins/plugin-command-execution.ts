@@ -63,7 +63,7 @@ async function buildRuntimeContext(
     sessionKey,
   });
   const compactCurrent = params.runtimeContext?.compactCurrent;
-  const withIdleSession = params.runtimeContext?.withIdleSession;
+  const sessionId = params.sessionId?.trim();
   const setPermissionModeV1 = params.runtimeContext?.setPermissionModeV1;
   const registryRuntime = getPluginRegistryRuntime(registry);
   const pluginAuthority = capturePluginLifecycleAuthority(
@@ -177,20 +177,50 @@ async function buildRuntimeContext(
           },
         }
       : {}),
-    ...(withIdleSession &&
-    params.sessionTarget &&
+    ...(!scheduled &&
+    agentId &&
+    sessionKey &&
+    sessionId &&
     assertOwnerCurrent &&
     command.requireAuth === true &&
-    command.requiredScopes?.includes("operator.admin") &&
+    command.requiredScopes?.includes(ADMIN_SCOPE) &&
     params.isAuthorizedSender
       ? {
-          withIdleSession: <T>(run: (assertCurrent: () => void) => Promise<T>) => {
+          withIdleSession: async <T>(run: (assertCurrent: () => void) => Promise<T>) => {
+            const signal = params.sessionMutationSignal
+              ? AbortSignal.any([invocationSignal, params.sessionMutationSignal])
+              : invocationSignal;
             const assertCurrent = () => {
+              signal.throwIfAborted();
               assertInvocationCurrent();
               assertOwnerCurrent();
             };
             assertCurrent();
-            return withIdleSession(run, invocationSignal, assertCurrent);
+            const [lifecycle, paths, store] = await Promise.all([
+              import("../sessions/session-controller.lifecycle.js"),
+              import("../config/sessions/paths.js"),
+              import("../config/sessions/session-store-path.js"),
+            ]);
+            const target = lifecycle.captureSessionTarget({
+              agentId,
+              sessionKey,
+              incarnation: sessionId,
+              storeScope: store.resolveSessionStorePathForScope({
+                agentId,
+                sessionKey,
+                storePath:
+                  params.sessionTarget?.storePath ??
+                  paths.resolveSessionStorePathCore(params.config.session?.store, { agentId }),
+              }),
+            });
+            return await lifecycle.runSessionMutation({
+              target,
+              requiredSessionId: sessionId,
+              policy: "wait",
+              signal,
+              assertCurrent,
+              run: () => run(assertCurrent),
+            });
           },
         }
       : {}),

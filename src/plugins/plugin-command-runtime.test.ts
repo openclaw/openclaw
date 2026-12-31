@@ -104,6 +104,45 @@ afterEach(() => {
 });
 
 describe("plugin command runtime", () => {
+  it.each(["telegram", "discord"])(
+    "lets an authorized native %s owner operate on the idle chat",
+    async (channel) => {
+      const { registry } = createCleanupRegistry("demo");
+      expect(
+        registerPluginCommandInRegistry(registry, "demo", {
+          name: "demo",
+          description: "Operate on the current chat",
+          requireAuth: true,
+          requiredScopes: ["operator.admin"],
+          handler: async ({ runtimeContext }) => {
+            const text = await runtimeContext?.withIdleSession?.(async (assertCurrent) => {
+              assertCurrent();
+              return "owner admitted";
+            });
+            return { text: text ?? "no session authority" };
+          },
+        }),
+      ).toEqual({ ok: true });
+      setActivePluginRegistry(registry);
+      const dispatch = requirePluginDispatch(
+        createPluginCommandRuntime().listNativeCandidates(channel)[0]!,
+      );
+      const context = {
+        ...executionContext,
+        channel,
+        agentId: "main",
+        sessionKey: "agent:main:direct:demo",
+        sessionId: "physical-chat",
+      };
+      await expect(dispatch.execute({ ...context, senderIsOwner: true })).resolves.toEqual({
+        text: "owner admitted",
+      });
+      await expect(dispatch.execute({ ...context, senderIsOwner: false })).resolves.toMatchObject({
+        text: expect.stringContaining("operator.admin"),
+      });
+    },
+  );
+
   it("keeps unrelated subcommands ordered when an active-run policy selects one control", () => {
     const registry = createEmptyPluginRegistry();
     registerCommand(registry, {

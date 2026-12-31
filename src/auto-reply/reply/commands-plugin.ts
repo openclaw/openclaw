@@ -107,6 +107,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
     ...buildPluginCommandContext(params),
     sessionId: targetSessionEntry?.sessionId,
     sessionTarget,
+    sessionMutationSignal: params.opts?.abortSignal,
     sessionFile: sessionTarget ? formatSqliteSessionFileMarker(sessionTarget) : undefined,
     authProfileId: targetSessionEntry?.authProfileOverride,
     commandBody: originalCommandBody,
@@ -191,30 +192,6 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                     : signal,
                   assertCurrent,
                 }),
-              withIdleSession: async (run, signal, assertCurrent) => {
-                const { captureSessionTarget, runSessionMutation } =
-                  await import("../../sessions/session-controller.lifecycle.js");
-                const mutationSignal = params.opts?.abortSignal
-                  ? AbortSignal.any([signal, params.opts.abortSignal])
-                  : signal;
-                const assertMutationCurrent = () => {
-                  mutationSignal.throwIfAborted();
-                  assertCurrent();
-                };
-                return await runSessionMutation({
-                  target: captureSessionTarget({
-                    agentId: sessionTarget.agentId,
-                    sessionKey: sessionTarget.sessionKey,
-                    incarnation: sessionTarget.sessionId,
-                    storeScope: sessionTarget.storePath,
-                  }),
-                  requiredSessionId: sessionTarget.sessionId,
-                  policy: "wait",
-                  signal: mutationSignal,
-                  assertCurrent: assertMutationCurrent,
-                  run: () => run(assertMutationCurrent),
-                });
-              },
               compactCurrent: async (invocationSignal, assertOwnerCurrent) => {
                 if (!params.command.isAuthorizedSender) {
                   return { compacted: false, reason: "compaction requires authorization" };

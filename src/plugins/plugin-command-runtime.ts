@@ -36,6 +36,7 @@ export type PluginCommandDispatchContext = Readonly<{
   sessionKey?: PluginCommandContext["sessionKey"];
   sessionId?: PluginCommandContext["sessionId"];
   sessionTarget?: PluginCommandContext["sessionTarget"];
+  sessionMutationSignal?: AbortSignal;
   sessionFile?: PluginCommandContext["sessionFile"];
   authProfileId?: string;
   commandBody: string;
@@ -65,11 +66,6 @@ export type PluginCommandDispatchContext = Readonly<{
       >[0],
       signal: AbortSignal,
     ) => Promise<void>;
-    withIdleSession?: <T>(
-      run: (assertCurrent: () => void) => Promise<T>,
-      signal: AbortSignal,
-      assertCurrent: () => void,
-    ) => Promise<T>;
     compactCurrent?: (
       signal?: AbortSignal,
       assertOwnerCurrent?: () => void,

@@ -2187,7 +2187,6 @@ export async function runAcpHarnessAttempt(params: {
       publicationStarted = true;
       await params.bindings?.publish(bindingKey, refresh, assertRefreshCurrent);
       publicationCommitted = true;
-      // The predecessor no longer owns this turn. Its worker shutdown must not delay submission.
       void retirePreviousBinding(refresh.expectedRevision);
       assertRefreshCurrent();
     }
