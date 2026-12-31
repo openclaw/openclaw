@@ -54,7 +54,7 @@ export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
   }
 }
 
-type GatewayLockHolder = Partial<Pick<LockPayload, "pid" | "processNamespace">> & {
+type GatewayLockHolder = Partial<Pick<LockPayload, "pid" | "processNamespace" | "role">> & {
   host?: string;
   heartbeatAt?: number;
 };
@@ -89,7 +89,7 @@ export function describeGatewayLockHolder(
   const location = `${namespace?.host ?? holder.host ?? "unknown host"}${namespace?.platform === "linux" ? `/pid-ns ${namespace.pidNsInode}` : ""}`;
   const action =
     localState === "live"
-      ? `The holder ${holder.pid} is alive on this host, stop it first`
+      ? `The holder ${holder.pid} is alive on this host, ${holder.role === "sqlite-maintenance" ? "let it finish" : "stop it first"}`
       : localState === "unknown"
         ? "Stop the holder before retrying"
         : localState === undefined && namespace?.platform === "linux"
