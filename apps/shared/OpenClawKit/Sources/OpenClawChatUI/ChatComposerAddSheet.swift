@@ -114,7 +114,8 @@ struct ChatComposerAddSheet: View {
         let rows = live.rows
         let supported = self.viewModel.supportsComposerCapabilities
         // An initial read can return before the Gateway has a route. Its empty rows aren't a settled catalog.
-        let loading = supported && (rows == nil || (live.loading &&
+        // A chat whose session doesn't exist yet has no catalog to wait for.
+        let loading = supported && !self.viewModel.isAwaitingSessionOpen && (rows == nil || (live.loading &&
                 rows?.settings == false && live.catalog.loadFailureMessage == nil))
         let showsSkills = rows?.skills == true
         let showsConnectors = rows?.connectors == true
