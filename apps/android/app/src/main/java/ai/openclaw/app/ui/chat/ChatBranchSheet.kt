@@ -35,7 +35,7 @@ internal fun BranchSwitcherSheet(
       key(branch.leafEntryId) {
         ClawRow(
           title = branch.headline.trim().takeIf(String::isNotEmpty) ?: nativeString("Untitled branch"),
-          modifier = Modifier.semantics { selected = branch.active },
+          modifier = Modifier.semantics(mergeDescendants = true) { selected = branch.active },
           detail = branchMessageCountText(branch.messageCount),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_account_tree),
           enabled = selectionEnabled || branch.active,
