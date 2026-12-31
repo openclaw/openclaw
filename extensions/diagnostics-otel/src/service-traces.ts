@@ -607,7 +607,15 @@ export function createDiagnosticsTraceRuntime(
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
     spanWithDuration,
-    channelTurnBridge: { startChannelTurn },
+    channelTurnBridge: {
+      startChannelTurn,
+      retryChannelTurn(scope: DiagnosticTraceContext) {
+        const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
+        if (span && channelTurnSpans.has(span)) {
+          channelTurnSpans.set(span, undefined);
+        }
+      },
+    },
     channelTurnSpans,
     startGatewayHttpSpan,
     trustedTraceContext,

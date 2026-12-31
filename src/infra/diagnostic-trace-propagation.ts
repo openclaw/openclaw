@@ -78,6 +78,7 @@ type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBrid
 > &
   Readonly<{
     startChannelTurn?: (trace: DiagnosticTraceContext, channel: string) => (() => void) | undefined;
+    retryChannelTurn?: (trace: DiagnosticTraceContext) => void;
   }>;
 
 type DiagnosticTracePropagationState = {
@@ -99,9 +100,22 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-const preparedTurn = new AsyncContext<{ trace: DiagnosticTraceContext; message: object }>(
-  Symbol.for("openclaw.preparedChannelTurnTrace"),
-);
+const preparedTurn = new AsyncContext<{
+  trace: DiagnosticTraceContext;
+  message: object;
+  resume: () => void;
+}>(Symbol.for("openclaw.preparedChannelTurnTrace"));
+
+export function noteChannelTurnRetry(): (() => void) | undefined {
+  const turn = preparedTurn.getStore();
+  if (!turn || turn.trace !== getActiveDiagnosticTraceContext()) {
+    return undefined;
+  }
+  try {
+    tracePropagationState.activeBridge?.retryChannelTurn?.(turn.trace);
+  } catch {}
+  return turn.resume;
+}
 
 export async function runWithChannelTurnTrace<T>(
   channel: string,
@@ -109,7 +123,7 @@ export async function runWithChannelTurnTrace<T>(
   message: object,
   run: () => Promise<T>,
 ): Promise<T> {
-  const start = tracePropagationState.activeBridge?.startChannelTurn;
+  let start = tracePropagationState.activeBridge?.startChannelTurn;
   if (!start) {
     return run();
   }
@@ -127,13 +141,22 @@ export async function runWithChannelTurnTrace<T>(
   if (!end) {
     return run();
   }
+  const resume = () => {
+    const next = tracePropagationState.activeBridge?.startChannelTurn;
+    if (next && next !== start) {
+      try {
+        end = next(trace, channel) ?? end;
+        start = next;
+      } catch {}
+    }
+  };
   try {
     return await (trace === active
-      ? preparedTurn.run({ trace, message }, run)
+      ? preparedTurn.run({ trace, message, resume }, run)
       : runWithDiagnosticTraceContext(trace, run));
   } finally {
     try {
-      end();
+      end?.();
     } catch {}
   }
 }

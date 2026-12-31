@@ -1,4 +1,5 @@
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../../infra/backoff.js";
+import { noteChannelTurnRetry } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 
 const log = createSubsystemLogger("session-init");
@@ -56,7 +57,9 @@ export async function runWithSessionInitConflictRetry<T>(
       log.debug(
         `reply session initialization conflicted; retrying in ${backoffMs}ms (attempt ${attemptIndex + 2}/${maxRetries + 1})`,
       );
+      const resumeTurn = noteChannelTurnRetry();
       await sleep(backoffMs, options?.signal);
+      resumeTurn?.();
     }
   }
 }

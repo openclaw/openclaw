@@ -248,7 +248,7 @@ export async function sendOtelChannelReply(
     | "unknown"
     | "not-sent"
     | "mixed",
-  restart?: { when: "before" | "after"; run: () => void | Promise<void> },
+  restart?: { when: "before" | "after" | "backoff"; run: () => void | Promise<void> },
 ) {
   try {
     if (phase === "direct-group") {
@@ -292,7 +292,14 @@ export async function sendOtelChannelReply(
               await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
               return { ...result, attempts };
             },
-            { retryDelaysMs: [0], sleep: async () => {} },
+            {
+              retryDelaysMs: [0],
+              sleep: async () => {
+                if (restart?.when === "backoff") {
+                  await restart.run();
+                }
+              },
+            },
           );
         }
         if (phase === "group") {

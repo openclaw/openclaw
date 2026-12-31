@@ -1193,6 +1193,41 @@ test("exports only the last processing result after a session initialization ret
   ]);
 });
 
+test.each(["retry", "exhausted"] as const)(
+  "does not settle an in-flight turn during %s backoff",
+  async (phase) => {
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    releasePreloadedOtelGlobals();
+    const { service, ctx } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+    });
+    const reply = sendOtelChannelReply("discord", phase, {
+      when: "backoff",
+      run: () => service.start(ctx),
+    });
+    if (phase === "retry") {
+      await expect(reply).resolves.toMatchObject({ dispatchResult: { attempts: 2 } });
+    } else {
+      await expect(reply).rejects.toThrow("initialization conflicted");
+    }
+    await service.stop?.(ctx);
+    const turns = receiver.capturedSpans.filter((s) => s.name === "openclaw.message.processed");
+    expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.statusCode])).toEqual([
+      [undefined, SpanStatusCode.UNSET],
+      phase === "retry" ? ["completed", SpanStatusCode.UNSET] : ["error", SpanStatusCode.ERROR],
+    ]);
+    expect(turns[1]?.parentSpanId).toBe(turns[0]?.spanId);
+    if (phase === "retry") {
+      expect(
+        receiver.capturedSpans.find((s) => s.name === "openclaw.message.delivery")?.parentSpanId,
+      ).toBe(turns[1]?.spanId);
+    }
+  },
+);
+
 test.each(["before", "after"] as const)(
   "links a late delivery when the exporter reloads %s processing",
   async (when) => {
@@ -1237,32 +1272,55 @@ test.each(["before", "after"] as const)(
   },
 );
 
-test.each(["endpoint", "header"] as const)(
+test.each(["endpoint", "header", "environment", "signal"] as const)(
   "does not reuse a previous collector's turn when the %s changes",
   async (change) => {
     const first = startLocalOtlpReceiver();
     const port = await first.listen();
     onTestFinished(() => first.close());
-    const second = change === "endpoint" ? startLocalOtlpReceiver() : first;
+    const second = change === "header" ? first : startLocalOtlpReceiver();
     const nextPort = second === first ? port : await second.listen();
     if (second !== first) {
       onTestFinished(() => second.close());
     }
     const next = createOtelContext("http://127.0.0.1:" + nextPort, { traces: true });
     next.config.diagnostics!.otel!.headers = { "x-one": change === "header" ? "b" : "a" };
+    if (change === "environment") {
+      next.config.diagnostics!.otel!.endpoint = "";
+    } else if (change === "signal") {
+      delete next.config.diagnostics!.otel!.endpoint;
+      next.config.diagnostics!.otel!.tracesEndpoint = "";
+    }
     releasePreloadedOtelGlobals();
     const { service } = await startOtelService({
       endpoint: "http://127.0.0.1:" + port,
       traces: true,
       configure: (ctx) => {
         ctx.config.diagnostics!.otel!.headers = { "x-one": "a" };
+        if (change === "environment") {
+          ctx.config.diagnostics!.otel!.endpoint = "";
+          process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:" + port;
+        } else if (change === "signal") {
+          delete ctx.config.diagnostics!.otel!.endpoint;
+          ctx.config.diagnostics!.otel!.tracesEndpoint = "";
+          process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT =
+            "http://127.0.0.1:" + port + "/v1/traces";
+        }
       },
     });
     const remote = parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`);
     await runWithDiagnosticTraceContext(remote, () =>
       sendOtelChannelReply("telegram", "late", {
         when: "after",
-        run: () => service.start(next),
+        run: () => {
+          if (change === "environment") {
+            process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:" + nextPort;
+          } else if (change === "signal") {
+            process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT =
+              "http://127.0.0.1:" + nextPort + "/v1/traces";
+          }
+          return service.start(next);
+        },
       }),
     );
     await service.stop?.(next);

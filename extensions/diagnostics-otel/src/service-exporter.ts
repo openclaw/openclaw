@@ -74,7 +74,7 @@ export function resolveSignalOtelUrl(params: {
     }
   }
 
-  return resolvedEndpoint;
+  return resolvedEndpoint ?? signalEnvEndpoint ?? appendedSharedEnvEndpoint;
 }
 
 function readOtelEnvFile(params: {
