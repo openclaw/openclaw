@@ -452,14 +452,19 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         </Show>
       );
       function MountedPane() {
-        createEffect(
-          () => ({
+        createEffect<{
+          frame: ReturnType<typeof frame>;
+          presented: boolean;
+          messageId: string | undefined;
+        }>(
+          (previous) => ({
             frame: frame(),
             presented: runtime.presented,
             messageId:
               runtime.routeMessageId &&
               runtime.presented &&
-              (transcriptPosition.read() ||
+              (previous?.messageId === runtime.routeMessageId ||
+                transcriptPosition.read() ||
                 !state?.chatMessages.length ||
                 runtime.replyNavigationId === runtime.routeMessageId) &&
               state &&

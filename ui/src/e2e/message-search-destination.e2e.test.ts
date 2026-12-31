@@ -7,6 +7,7 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -299,6 +300,8 @@ suite.define(() => {
           }),
         )
         .toBe(true);
+      await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+      expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
       expect(await pane.getByText("Couldn’t open the original message.").count()).toBe(0);
       const expected = source === "replacement" ? later[1]! : selected;
       if (source === "replacement") {
