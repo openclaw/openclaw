@@ -3107,6 +3107,26 @@ describe("initSessionState internal channel routing preservation", () => {
       expect(stored.groupId).toBeUndefined();
     });
 
+    it.each([
+      { name: "transport thread", fields: { TransportThreadId: 9 }, expected: { threadId: 9 } },
+      { name: "account", fields: { AccountId: "work" }, expected: { accountId: "work" } },
+      { name: "address", fields: {}, expected: {} },
+    ])("records the $name supplied by a webchat-origin reset", async ({ fields, expected }) => {
+      const { storePath } = await seedTelegramTopic();
+      const to = "telegram:-1009876543210";
+      await initSessionState({
+        ctx: { ...webchatTurn, Body: "/reset", OriginatingTo: to, ...fields },
+        cfg: { session: { store: storePath } },
+      });
+
+      const stored = expectDefined(loadSessionEntry({ storePath, sessionKey }), "reset session");
+      expect(stored.delivery?.kind === "external" && stored.delivery.context).toEqual({
+        channel: "telegram",
+        to,
+        ...expected,
+      });
+    });
+
     it("still takes the route from a Telegram turn", async () => {
       const { storePath } = await seedTelegramTopic("retired");
       const result = await initSessionState({

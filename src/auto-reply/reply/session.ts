@@ -581,6 +581,8 @@ async function initSessionStateAttemptLocked(
     !isSystemEvent &&
     ctx.MessageThreadId == null &&
     ctx.TransportThreadId == null &&
+    !ctx.AccountId &&
+    (!ctx.OriginatingTo || [sessionKey, ctx.SessionKey].includes(ctx.OriginatingTo)) &&
     isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
       ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
       : undefined;
