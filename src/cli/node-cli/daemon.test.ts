@@ -33,6 +33,7 @@ import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   findNodeServiceConfigMismatch,
+  restoreNodeServiceIncludeRoots,
   runNodeDaemonInstall,
   runNodeDaemonLifecycle,
   runNodeDaemonStatus,
@@ -434,19 +435,34 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["revokes file-owned approval", "home", undefined],
-    ["keeps file-owned delimiter paths revocable", `home${path.delimiter}part`, undefined],
-    ["retains an explicit override", "home", "~/explicit root"],
-    ["retains an explicit absolute approval matching .env", "home", "absolute"],
-    ["retains an explicit tilde approval matching .env", "home", "~/shared"],
-  ] as const)("node include roots: %s", async (_name, homeName, selection) => {
+    ["revokes file-owned approval", "home", undefined, undefined],
+    [
+      "keeps file-owned delimiter paths revocable",
+      `home${path.delimiter}part`,
+      undefined,
+      undefined,
+    ],
+    ["retains an explicit override", "home", "~/explicit root", undefined],
+    ["retains an explicit absolute approval matching .env", "home", "absolute", undefined],
+    ["retains an explicit tilde approval matching .env", "home", "~/shared", undefined],
+    ["retains a saved inline approval on fresh-shell reinstall", "home", "saved", "inline"],
+    ["does not pin a saved file-owned approval", "home", "saved", "file"],
+  ] as const)("node include roots: %s", async (_name, homeName, selection, savedSource) => {
     useLinuxPlatform();
     const root = launcherDirs.make("openclaw-node-includes-");
     const homeDir = path.join(root, homeName);
     const configDir = path.join(homeDir, "config");
     const includeDir = selection === "~/explicit root" ? "explicit root" : "shared";
-    const explicitRoot = selection === "absolute" ? path.join(homeDir, "shared") : selection;
-    const dotEnvRoot = selection === "absolute" ? path.join(homeDir, "shared") : "~/shared";
+    const explicitRoot =
+      selection === "absolute"
+        ? path.join(homeDir, "shared")
+        : selection === "saved"
+          ? undefined
+          : selection;
+    const retainedRoot =
+      explicitRoot ?? (savedSource === "inline" ? path.join(homeDir, "shared") : undefined);
+    const dotEnvRoot =
+      selection === "absolute" || selection === "saved" ? path.join(homeDir, "shared") : "~/shared";
     mkdirSync(configDir, { recursive: true });
     mkdirSync(path.join(homeDir, includeDir));
     writeFileSync(
@@ -468,6 +484,18 @@ describe("runNodeDaemonInstall", () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", configDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", installerEnv.OPENCLAW_INCLUDE_ROOTS);
+    if (savedSource) {
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: directLaunch,
+        environment: {
+          HOME: homeDir,
+          OPENCLAW_STATE_DIR: configDir,
+          OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
+          OPENCLAW_INCLUDE_ROOTS: path.join(homeDir, "shared"),
+        },
+        environmentValueSources: { OPENCLAW_INCLUDE_ROOTS: savedSource },
+      });
+    }
 
     await runNodeDaemonInstall({ force: true, shellIncludeRoots: explicitRoot });
 
@@ -487,7 +515,7 @@ describe("runNodeDaemonInstall", () => {
     const expected = { nodeHost: { browserProxy: { enabled: false } } };
     expect(readInclude()).toEqual(expected);
     writeFileSync(stateEnvPath, "");
-    if (explicitRoot) {
+    if (retainedRoot) {
       expect(readInclude()).toEqual(expected);
     } else {
       expect(readInclude).toThrow(/Include path escapes config directory/);
@@ -498,12 +526,12 @@ describe("runNodeDaemonInstall", () => {
     expect(hint).toBeDefined();
     expect(plan.env.OPENCLAW_INCLUDE_ROOTS).toBe(installerEnv.OPENCLAW_INCLUDE_ROOTS);
     expect(plan.environment?.OPENCLAW_INCLUDE_ROOTS).toBe(
-      explicitRoot ? path.join(homeDir, includeDir) : undefined,
+      retainedRoot ? path.join(homeDir, includeDir) : undefined,
     );
     expect(plan.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS).toBe(
-      explicitRoot ? "inline" : undefined,
+      retainedRoot ? "inline" : undefined,
     );
-    if (explicitRoot) {
+    if (retainedRoot) {
       expect(hint).toContain(
         `OPENCLAW_INCLUDE_ROOTS=${quoteCliArg(path.join(homeDir, includeDir))} `,
       );
@@ -511,6 +539,55 @@ describe("runNodeDaemonInstall", () => {
       expect(hint).not.toContain("OPENCLAW_INCLUDE_ROOTS");
     }
   });
+
+  it.each(["same", "file", "config", "state", "unverified", "override", "empty"] as const)(
+    "restores an include approval only for the selected managed config: %s",
+    async (selection) => {
+      const root = launcherDirs.make("openclaw-node-maintenance-");
+      const configDir = path.join(root, "config");
+      const sharedDir = path.join(root, "shared");
+      mkdirSync(configDir);
+      mkdirSync(sharedDir);
+      writeFileSync(path.join(sharedDir, "node.json5"), "{ browserProxy: { enabled: false } }");
+      vi.stubEnv("OPENCLAW_HOME", undefined);
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      vi.stubEnv("OPENCLAW_STATE_DIR", configDir);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(configDir, "openclaw.json"));
+      vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", undefined);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: directLaunch,
+        environment: {
+          OPENCLAW_STATE_DIR: selection === "state" ? path.join(root, "other") : configDir,
+          OPENCLAW_CONFIG_PATH: path.join(
+            configDir,
+            selection === "config" ? "other.json" : "openclaw.json",
+          ),
+          OPENCLAW_INCLUDE_ROOTS: sharedDir,
+        },
+        environmentValueSources: {
+          OPENCLAW_INCLUDE_ROOTS: selection === "file" ? "file" : "inline",
+        },
+        ...(selection === "unverified" ? { stateIdentityUnverified: true } : {}),
+      });
+      const shell =
+        selection === "override" || selection === "empty"
+          ? { OPENCLAW_INCLUDE_ROOTS: selection === "empty" ? "" : path.join(root, "override") }
+          : {};
+      await restoreNodeServiceIncludeRoots(shell);
+      const readInclude = () =>
+        resolveConfigIncludes(
+          { nodeHost: { $include: "../shared/node.json5" } },
+          path.join(configDir, "openclaw.json"),
+          undefined,
+          { allowedRoots: resolveIncludeRoots(process.env) },
+        );
+      if (selection === "same") {
+        expect(readInclude()).toEqual({ nodeHost: { browserProxy: { enabled: false } } });
+      } else {
+        expect(readInclude).toThrow(/Include path escapes config directory/);
+      }
+    },
+  );
 
   it("restores the PowerShell config path even if the node update fails", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");

@@ -11,6 +11,7 @@ import {
 } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, mutateConfigFileWithRetry } from "../config/config.js";
+import { resolveNodeServiceIncludeRoots } from "../daemon/service-env.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
@@ -277,6 +278,12 @@ export function registerConnectCli(program: Command): void {
         }
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
+        }
+        if (opts.service) {
+          resolveNodeServiceIncludeRoots({
+            ...process.env,
+            OPENCLAW_INCLUDE_ROOTS: shellIncludeRoots,
+          });
         }
         const configMismatch =
           opts.service && (target || opts.targetFile)

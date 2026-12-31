@@ -261,11 +261,7 @@ export function buildServiceEnvironment(
   };
 }
 
-export function buildNodeServiceEnvironment(
-  params: ServiceEnvironmentParams,
-): Record<string, string | undefined> {
-  const { env } = params;
-  const platform = params.platform ?? process.platform;
+export function resolveNodeServiceIncludeRoots(env: NodeJS.ProcessEnv): string | undefined {
   const includeRoots = resolveIncludeRoots(env);
   const serializedIncludeRoots = includeRoots.join(path.delimiter) || undefined;
   const restoredIncludeRoots = resolveIncludeRoots({
@@ -280,6 +276,15 @@ export function buildNodeServiceEnvironment(
       "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
     );
   }
+  return serializedIncludeRoots;
+}
+
+export function buildNodeServiceEnvironment(
+  params: ServiceEnvironmentParams,
+): Record<string, string | undefined> {
+  const { env } = params;
+  const platform = params.platform ?? process.platform;
+  const serializedIncludeRoots = resolveNodeServiceIncludeRoots(env);
   const commonEnvironment = buildCommonServiceEnvironment(params, platform);
   return {
     ...commonEnvironment,

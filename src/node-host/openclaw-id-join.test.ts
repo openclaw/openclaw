@@ -1,3 +1,4 @@
+import path from "node:path";
 import { beforeEach, expect, test, vi } from "vitest";
 import {
   buildNodeJoinLink,
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   install: vi.fn(),
   mismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   key: vi.fn(),
+  stateReady: vi.fn(),
 }));
 // mock-isolation: join orchestration only; enrollment, runner, service and state owners have their own suites.
 vi.mock("./config.js", () => ({
@@ -47,7 +49,7 @@ vi.mock("../cli/node-cli/daemon.js", () => ({
 // mock-isolation: keep the host's real OpenClaw config out of this suite.
 vi.mock("../config/config.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
 // mock-isolation: no real state database is opened.
-vi.mock("./startup-state-readiness.js", () => ({ ensureNodeHostStateReady: vi.fn() }));
+vi.mock("./startup-state-readiness.js", () => ({ ensureNodeHostStateReady: mocks.stateReady }));
 // mock-isolation: deterministic fallback display name.
 vi.mock("../infra/machine-name.js", () => ({ getMachineDisplayName: async () => "machine" }));
 const world = await buildWorld();
@@ -133,6 +135,27 @@ test("--service stops before enrollment when the service reads another config fi
   expect(mocks.enroll).not.toHaveBeenCalled();
   expect(mocks.run).not.toHaveBeenCalled();
   expect(mocks.install).not.toHaveBeenCalled();
+});
+test("--service rejects unrepresentable include roots before enrollment", async () => {
+  const cwd = vi
+    .spyOn(process, "cwd")
+    .mockReturnValue(path.resolve(`working${path.delimiter}part`));
+  try {
+    await expect(
+      runNodeJoin(link, { service: true, shellIncludeRoots: "./shared" }),
+    ).rejects.toThrow(
+      "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
+    );
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.stateReady).not.toHaveBeenCalled();
+    expect(mocks.key).not.toHaveBeenCalled();
+    expect(mocks.enroll).not.toHaveBeenCalled();
+    expect(mocks.enrollV2).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(mocks.install).not.toHaveBeenCalled();
+  } finally {
+    cwd.mockRestore();
+  }
 });
 test("failed admission preserves the saved endpoint and never installs", async () => {
   mocks.enroll.mockRejectedValueOnce(new Error("Possible claw substitution"));

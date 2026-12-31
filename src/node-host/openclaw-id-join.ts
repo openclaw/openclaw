@@ -5,6 +5,7 @@ import {
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { findNodeServiceConfigMismatch, runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveNodeServiceIncludeRoots } from "../daemon/service-env.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -46,6 +47,12 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
   }
   if (process.platform === "win32") {
     throw new Error("Labs OpenClaw ID node transport currently requires Unix sockets");
+  }
+  if (opts.service) {
+    resolveNodeServiceIncludeRoots({
+      ...process.env,
+      OPENCLAW_INCLUDE_ROOTS: opts.shellIncludeRoots,
+    });
   }
   const configMismatch = opts.service ? await findNodeServiceConfigMismatch() : undefined;
   if (configMismatch) {

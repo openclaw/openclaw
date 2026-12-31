@@ -184,6 +184,28 @@ describe("connect cli", () => {
     expect(mocks.runNodeJoin).not.toHaveBeenCalled();
   });
 
+  it("keeps the invitation file when service include roots cannot be saved", async () => {
+    const root = tempDirs.make("openclaw-connect-includes-");
+    const targetFile = path.join(root, "target");
+    const target = setupCode();
+    await fs.writeFile(targetFile, target);
+    const cwd = vi
+      .spyOn(process, "cwd")
+      .mockReturnValue(path.join(root, `working${path.delimiter}part`));
+    try {
+      await runConnect(["--target-file", targetFile, "--service"], {
+        OPENCLAW_INCLUDE_ROOTS: "./shared",
+      });
+      expectFailure(
+        "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
+      );
+      expect(await fs.readFile(targetFile, "utf8")).toBe(target);
+      expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
   it("reports node enrollment errors without falling back to bootstrap pairing", async () => {
     mocks.runNodeJoin.mockRejectedValueOnce(new Error("Node invitation expired."));
     await runConnect(["openclaw-node://join#synthetic-invitation"]);

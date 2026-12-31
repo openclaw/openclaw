@@ -202,6 +202,12 @@ to run. The check is skipped for a node that starts through a wrapper, and for a
 the unit doesn't settle its working directory; for those setups, check the path before you
 reinstall.
 
+For a config `$include` outside its directory, set `OPENCLAW_INCLUDE_ROOTS` when installing.
+The service keeps explicitly saved roots during maintenance and reinstalls for the same state and
+config file. Approvals supplied only by `.env` or a service environment file remain controlled by
+that file; reinstalling does not copy them into the service. With a custom wrapper or an unresolved
+service working directory, keep setting the roots in the invoking shell.
+
 To move the node to another config file, set the variables in the message again in this shell,
 such as `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1`. If you use [Cloudflare Access](#cloudflare-access),
 set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` before you uninstall. Run

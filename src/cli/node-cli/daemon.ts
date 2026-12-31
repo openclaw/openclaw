@@ -47,7 +47,10 @@ import {
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
-import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
+import {
+  buildNodeServiceEnvironment,
+  resolveNodeServiceIncludeRoots,
+} from "../../daemon/service-env.js";
 import {
   hasEnvironmentFileSource,
   omitProcessLocalServiceEnv,
@@ -279,6 +282,42 @@ function checkNodeServiceConfig(
       `To use ${shellConfig} instead, ${cloudflare}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}${carried.length ? ` with ${carried.join(" ")} set, as the current service has` : ""}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
     ],
   };
+}
+
+function readSavedNodeServiceIncludeRoots(command: GatewayServiceCommandConfig | null | undefined) {
+  const managed = resolveManagedGatewayServiceCommand(command);
+  if (
+    !managed ||
+    command?.foreignServiceAccount ||
+    command?.stateIdentityUnverified ||
+    managed.stateIdentityUnverified ||
+    hasEnvironmentFileSource(managed.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS)
+  ) {
+    return undefined;
+  }
+  const env = omitProcessLocalServiceEnv(managed.environment ?? {});
+  const value = resolveEnvironmentValue(env, "OPENCLAW_INCLUDE_ROOTS");
+  return value && resolveNodeServiceIncludeRoots(env) === value ? value : undefined;
+}
+
+export async function restoreNodeServiceIncludeRoots(shell: NodeJS.ProcessEnv): Promise<void> {
+  if (resolveEnvironmentValue(shell, "OPENCLAW_INCLUDE_ROOTS") !== undefined) {
+    return;
+  }
+  const command = await resolveNodeService().readCommand(process.env);
+  const managed = resolveManagedGatewayServiceCommand(command);
+  const roots = readSavedNodeServiceIncludeRoots(command);
+  if (!managed || !roots) {
+    return;
+  }
+  const serviceEnv = mergeGatewayServiceEnv(process.env, command);
+  if (
+    normalizePathForComparison(resolveStateDir(serviceEnv)) ===
+      normalizePathForComparison(resolveStateDir(process.env)) &&
+    checkNodeServiceConfig(serviceEnv, managed, command) === "same"
+  ) {
+    process.env.OPENCLAW_INCLUDE_ROOTS = roots;
+  }
 }
 
 export async function findNodeServiceConfigMismatch(): Promise<string | undefined> {
@@ -634,6 +673,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const configFromDotEnv =
     !installedEnv.OPENCLAW_CONFIG_PATH?.trim() && relative === relativeConfigPath(freshShellEnv);
   const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
+  const includeRoots =
+    opts.shellIncludeRoots ??
+    (configCheck === "same" ? readSavedNodeServiceIncludeRoots(existingServiceCommand) : undefined);
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
@@ -668,7 +710,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     env: {
       ...installEnv,
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
-      OPENCLAW_INCLUDE_ROOTS: opts.shellIncludeRoots,
+      OPENCLAW_INCLUDE_ROOTS: includeRoots,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA: systemCa,
