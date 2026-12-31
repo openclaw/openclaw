@@ -51,6 +51,7 @@ import {
   resolveBoundAcpDispatchRuntimeOwner,
   resolveBoundAcpDispatchSessionKey,
   resolveSessionStoreLookup,
+  selectDispatchSession,
 } from "./dispatch-from-config.context.js";
 import { createShouldEmitVerboseProgress } from "./dispatch-from-config.harness-defaults.js";
 import { createDispatchReplyOperationCoordinator } from "./dispatch-from-config.lifecycle.js";
@@ -92,6 +93,7 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
+  selectDispatchSession(ctx, params.cfg);
   if (!(await admitGroupSender(params.cfg, ctx))) {
     const reason = "group-sender-not-allowed";
     noteDispatchProcessedOutcome({ outcome: "skipped", reason });

@@ -4,6 +4,7 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
@@ -46,6 +47,34 @@ export function shouldLetSlackRoutedThreadBypassBusyReplyOperation(params: {
     params.routeThreadId !== undefined &&
     String(params.activeOperation.routeThreadId) !== String(params.routeThreadId)
   );
+}
+
+export function selectDispatchSession(ctx: FinalizedMsgContext, cfg: OpenClawConfig): void {
+  if (cfg.session?.scope !== "global") {
+    return;
+  }
+  const resolve = (value: string | undefined) => {
+    const sessionKey = normalizeOptionalString(value);
+    if (!sessionKey) {
+      return undefined;
+    }
+    const agentId = resolveSessionAgentId({
+      sessionKey,
+      config: cfg,
+      fallbackAgentId: ctx.AgentId,
+    });
+    return { agentId, sessionKey: canonicalizeMainSessionAlias({ cfg, agentId, sessionKey }) };
+  };
+  const source = resolve(ctx.SessionKey);
+  const target = resolve(ctx.CommandTargetSessionKey);
+  if (source) {
+    ctx.SessionKey = source.sessionKey;
+    ctx.AgentId = source.agentId;
+  }
+  if (target && target.agentId === (source?.agentId ?? target.agentId)) {
+    ctx.CommandTargetSessionKey = target.sessionKey;
+    ctx.AgentId = target.agentId;
+  }
 }
 
 export async function resolveSessionStoreLookup(

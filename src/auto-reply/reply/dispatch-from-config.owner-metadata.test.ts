@@ -16,6 +16,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import type { MsgContext } from "../templating.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import { gatherDispatchRequest } from "./dispatch-from-config.gather.js";
 import { prepareDispatchDelivery } from "./dispatch-from-config.prepare-delivery.js";
@@ -49,13 +50,16 @@ async function gather(
   cfg: OpenClawConfig,
   dispatcher: ReturnType<typeof createReplyDispatcher>,
   resources: DisposableStack,
+  session: Pick<MsgContext, "SessionKey" | "CommandTargetSessionKey" | "CommandSource"> = {
+    SessionKey: "global",
+  },
 ) {
   const gathered = await gatherDispatchRequest(
     {
       cfg,
       ctx: {
         AgentId: "work",
-        SessionKey: "global",
+        ...session,
         Body: "hello",
         Provider: "webchat",
         Surface: "webchat",
@@ -181,6 +185,39 @@ it.each([
     }
   },
 );
+
+it.each([
+  { SessionKey: "agent:work:main" },
+  {
+    SessionKey: "agent:work:telegram:slash:7",
+    CommandTargetSessionKey: "agent:work:main",
+    CommandSource: "native" as const,
+  },
+])("claims the agent's global chat for a message routed to its main chat: %o", async (session) => {
+  const cfg = await createOwnerState("dispatch-global-route");
+  for (const agentId of ["main", "work"]) {
+    replaceSessionEntrySync(
+      { agentId, sessionKey: "global" },
+      { sessionId: `${agentId}-global`, updatedAt: 1 },
+    );
+  }
+  using resources = new DisposableStack();
+  const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+  try {
+    const { state: turn } = await gather(cfg, dispatcher, resources, session);
+    expect(turn.sessionStoreEntry).toMatchObject({
+      agentId: "work",
+      sessionKey: "global",
+      entry: { sessionId: "work-global" },
+    });
+    if (!session.CommandTargetSessionKey) {
+      expect(turn.dispatchOperationSessionKey).toBe("global");
+    }
+  } finally {
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+  }
+});
 
 it("reads the command target in a worker and preserves missing-target lookup facts", async () => {
   state = await createOpenClawTestState({ label: "dispatch-entry-worker" });
