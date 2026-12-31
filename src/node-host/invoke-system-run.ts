@@ -710,6 +710,9 @@ async function evaluateSystemRunPolicyPhase(
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
     cwdBoundSegments: policy.approvedByAsk ? undefined : allowlistEvaluation.cwdBoundSegments,
+    relativeScriptSegments: policy.approvedByAsk
+      ? undefined
+      : allowlistEvaluation.relativeScriptSegments,
     delegated:
       opts.preferMacAppExecHost &&
       (security === "allowlist" ||
@@ -766,6 +769,7 @@ async function revalidateSystemRunApprovedPathBindings(
     reviewed: phase.policy.approvedByAsk,
     segmentAllowlistEntries: phase.segmentAllowlistEntries,
     cwdBoundSegments: phase.cwdBoundSegments,
+    relativeScriptSegments: phase.relativeScriptSegments,
     authorizationPlan: phase.authorizationPlan,
   });
   if (!files.ok) {
@@ -799,7 +803,11 @@ type PreparedLaunchers = {
 };
 
 async function resolveLauncherAccess(
-  command: NodeCommand & Pick<SystemRunPolicyPhase, "cwdBoundSegments" | "segmentAllowlistEntries">,
+  command: NodeCommand &
+    Pick<
+      SystemRunPolicyPhase,
+      "cwdBoundSegments" | "relativeScriptSegments" | "segmentAllowlistEntries"
+    >,
   prepared: PreparedLaunchers,
   execArgv: string[],
   allowlist: NodeExecPolicy["approvals"]["allowlist"],
@@ -811,6 +819,7 @@ async function resolveLauncherAccess(
       argv,
       shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
       cwdBoundSegments: command.cwdBoundSegments,
+      relativeScriptSegments: command.relativeScriptSegments,
       segmentAllowlistEntries: command.segmentAllowlistEntries,
       cwd: command.cwd,
       env: command.env,
@@ -875,6 +884,7 @@ export async function prepareLauncherAccess(
       {
         ...command,
         cwdBoundSegments: evaluation.cwdBoundSegments,
+        relativeScriptSegments: evaluation.relativeScriptSegments,
         segmentAllowlistEntries: evaluation.segmentAllowlistEntries,
       },
       files,

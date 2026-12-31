@@ -167,6 +167,7 @@ export function execApprovalRenewalHint(
 
 export type ExecAllowlistEvaluation = {
   allowlistSatisfied: boolean;
+  relativeScriptSegments?: Set<number>;
   windowsScriptBinding?: string;
   powerShellRenewal?: boolean;
   allowlistMatches: Array<ExecAllowlistEntry & { resolvedPath?: string }>;
@@ -767,6 +768,9 @@ async function evaluateSegments(
       result.windowsScriptBinding = evaluation.windowsScriptBinding;
     }
     allowlistMatches.push(...matches);
+    if (params.directNode && evaluation.relativeScript) {
+      (result.relativeScriptSegments ??= new Set()).add(segmentAllowlistEntries.length);
+    }
     segmentAllowlistEntries.push(match ?? null);
     const by = await resolveSegmentSatisfaction({
       match,
@@ -844,15 +848,22 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
   );
 }
 
-export function changesShellDirectory(segment: ExecCommandSegment): boolean {
+export function changesShellDirectory(segment: ExecCommandSegment, shell?: string): boolean {
   const [head, ...args] = segment.argv;
   const command =
     head === "command" || head === "builtin" ? args.find((arg) => !arg.startsWith("-")) : head;
-  return command === "cd" || command === "pushd" || command === "popd";
+  return (
+    command === "cd" ||
+    command === "pushd" ||
+    command === "popd" ||
+    (command === "chdir" && normalizeExecutableToken(shell ?? "") === "zsh")
+  );
 }
 
 export function trustedCwdSegmentCount(segments: readonly ExecCommandSegment[]): number {
-  const firstChange = segments.findIndex(changesShellDirectory);
+  const firstChange = segments.findIndex((segment) =>
+    changesShellDirectory(segment, segment.shellWrapper?.argv[0]),
+  );
   return firstChange === -1 ? segments.length : firstChange + 1;
 }
 
@@ -932,6 +943,9 @@ async function evaluateAuthorizationPlan(params: {
         requireArguments: requiresArguments,
       });
       match = evaluation?.match ?? null;
+      if (evaluation?.relativeScript) {
+        (result.relativeScriptSegments ??= new Set()).add(index);
+      }
       if (evaluation?.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern)) {
         (result.cwdBoundSegments ??= new Set()).add(index);
       }

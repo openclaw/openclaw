@@ -854,7 +854,19 @@ describe("hardenApprovedExecutionPaths", () => {
       });
       const pattern = fs.realpathSync(path.join(cwd, "sub/sh"));
       for (const args of [["./job.sh"], ["-", "-i", "report"], ["-", "-i", "", "report"]]) {
-        const command = [pattern, ...args];
+        const relative = [pattern, ...args];
+        const grant = buildCwdBoundHashedArgPattern(relative, cwd);
+        for (const argPattern of [grant, grant.replace(":v2:", ":v1:")]) {
+          expect(
+            await buildSystemRunApprovalPlan({ command: relative, cwd }, true, [
+              { pattern, argPattern },
+            ]),
+          ).toMatchObject({ ok: false, message: expect.stringContaining("absolute script") });
+        }
+        const argvIndex = args.length === 1 ? 1 : 2;
+        const command = relative.map((word, i) =>
+          i === argvIndex ? path.resolve(cwd, word) : word,
+        );
         const argPattern = buildCwdBoundHashedArgPattern(command, cwd);
         const exact = [{ pattern, argPattern }];
         const old = { pattern, argPattern: argPattern.replace(":v2:", ":v1:") };
@@ -873,7 +885,7 @@ describe("hardenApprovedExecutionPaths", () => {
         });
         expect(await buildSystemRunApprovalPlan({ command, cwd }, true, exact)).toMatchObject({
           ok: true,
-          plan: { mutableFileOperand: { argvIndex: args.length === 1 ? 1 : 2 } },
+          plan: { mutableFileOperand: { argvIndex } },
         });
         expect(
           (await buildSystemRunApprovalPlan({ command: [...command, "other"], cwd }, true, exact))

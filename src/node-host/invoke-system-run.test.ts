@@ -1125,6 +1125,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       requireApprovalPlan(await prepare("/bin/ls -l -- /dev/null"));
       requireApprovalPlan(await prepare("/bin/ls -lt /dev/null"));
       requireApprovalPlan(await prepare("/usr/bin/uname -s"));
+      requireApprovalPlan(await prepare("/usr/bin/uname --kernel-name"));
+      requireApprovalPlan(await prepare("/bin/pwd"));
       for (const args of ["-l", "--", "-l -- -", "-lt", "-lt note.txt"]) {
         expect(await prepare(`/bin/ls ${args}`)).toMatchObject({
           ok: false,
@@ -1146,13 +1148,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const env = executable(fixtureDir("lock-bin-"), "env");
         vi.stubEnv("PATH", [path.dirname(env), "/usr/bin", "/bin"].join(path.delimiter));
         const check = (payload: string) => prepareCwd(["/bin/sh", "-c", payload], cwd);
-        const login = (lock: string) =>
-          check(`/bin/sh -lc '/usr/bin/flock ${lock} /bin/cat /dev/null'`);
-        requireApprovalPlan(await login("/tmp/job.lock"));
-        expect(await login("job.lock")).toMatchObject({
-          ok: false,
-          message: expect.stringContaining("approved directory"),
-        });
+        for (const flags of ["", "-w1 ", "-w 1 "]) {
+          const login = (lock: string) =>
+            check(`/bin/sh -lc '/usr/bin/flock ${flags}${lock} /bin/cat /dev/null'`);
+          requireApprovalPlan(await login("/tmp/job.lock"));
+          expect(await login("job.lock")).toMatchObject({
+            ok: false,
+            message: expect.stringContaining("approved directory"),
+          });
+        }
         requireApprovalPlan(
           await check(`/usr/bin/flock -w 1 job.lock '${env}' /bin/cat /dev/null`),
         );
@@ -1231,25 +1235,27 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "preserves lookup after cd in an independently approved Bash command",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([["/bin/bash", "cd"], ...(fs.existsSync("/bin/zsh") ? [["/bin/zsh", "chdir"]] : [])])(
+    "preserves destination lookup under %s after %s",
+    async (shell, change) => {
       const cwd = fixtureDir("program-cwd-");
       const other = path.join(cwd, "other");
       fs.mkdirSync(other);
       fs.writeFileSync(executable(cwd, "report"), "#!/bin/sh\necho start\n");
       fs.writeFileSync(executable(other, "report"), "#!/bin/sh\necho other\n");
-      const payload = "cd other && ./report";
-      const argv = ["/bin/bash", "-c", payload];
+      const payload = `${change} other && ./report`;
+      const argv = [shell, "-c", payload];
       const rule = {
-        pattern: fs.realpathSync("/bin/bash"),
+        pattern: fs.realpathSync(shell),
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
       };
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
       );
       const invoked = await runLocal({
-        command: ["/bin/sh", "-c", `/bin/bash -c '${payload}'`],
+        command: ["/bin/sh", "-c", `${shell} -c '${payload}'`],
         cwd,
         security: "allowlist",
         runCommand: runLocalProcess,
@@ -1261,16 +1267,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "prepares an exact Bash invocation without transferring its permission to a child",
-    async () => {
+  it
+    .runIf(process.platform === "linux")
+    .each(["/bin/ls", "/usr/bin/env /bin/ls", "/usr/bin/env /usr/bin/env /bin/ls"])(
+    "prepares an exact Bash invocation of %s without transferring its permission to a child",
+    async (payload) => {
       const cwd = fixtureDir("whole-bash-");
-      const rawCommand = "/bin/bash -c '/bin/ls'";
+      const rawCommand = `/bin/bash -c '${payload}'`;
       const command = ["/bin/sh", "-lc", rawCommand];
       const rule = {
         pattern: fs.realpathSync("/bin/bash"),
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(
-          ["/bin/bash", "-c", "/bin/ls"],
+          ["/bin/bash", "-c", payload],
           cwd,
         ),
       };
@@ -1291,6 +1299,41 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         });
       expect(runArgv((await run(false)).runCommand)).toEqual(command);
       expect((await run(true)).runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.runIf(process.platform === "linux" && fs.existsSync("/usr/bin/fish"))(
+    "selects an external Fish command independently from a builtin",
+    async () => {
+      const cwd = fixtureDir("fish-command-");
+      vi.stubEnv("PATH", "/usr/bin:/bin");
+      const prepare = (body: string) => prepareCwd(["/usr/bin/fish", "-c", body], cwd);
+      const external = await prepare("command printf OK");
+      requireApprovalPlan(external);
+      expect(external.plan.commandPreview).toContain("/usr/bin/printf");
+      for (const body of ["printf OK", "builtin printf OK"]) {
+        const builtin = await prepare(body);
+        requireApprovalPlan(builtin);
+        expect(builtin.plan.commandPreview).toBe(body);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps conditionals in the parsing shell and explicit external calls on PATH",
+    async () => {
+      const cwd = fixtureDir("shell-test-");
+      const bin = fixtureDir("shell-test-path-");
+      const decoy = executable(bin, "[[");
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+      const shell = process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
+      const prepare = (body: string) => prepareCwd([shell, "-c", body], cwd);
+      const test = await prepare("[[ -n ok ]]");
+      requireApprovalPlan(test);
+      expect(test.plan.commandPreview).toBe("[[ -n ok ]]");
+      const external = await prepare("exec '[[' -n ok");
+      requireApprovalPlan(external);
+      expect(external.plan.commandPreview).toContain(decoy);
     },
   );
 
@@ -1920,6 +1963,33 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.runIf(fs.existsSync("/bin/zsh"))(
+    "checks a separate relative script through its open, including direct and nested reuse",
+    async () => {
+      const cwd = fixtureDir("script-open-");
+      const script = path.join(cwd, "job.sh");
+      fs.writeFileSync(script, "echo WORK\n");
+      const shell = "/bin/zsh";
+      const relative = [shell, "./job.sh"];
+      expect(await prepareCwd(relative, cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("absolute"),
+      });
+      requireApprovalPlan(await prepareCwd([shell, script], cwd));
+      requireApprovalPlan(await prepareCwd(["/bin/bash", "./job.sh"], cwd));
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern: script }] } }),
+      );
+      for (const command of [relative, ["/bin/sh", "-c", relative.join(" ")]]) {
+        const run = await runLocal({ command, cwd, security: "allowlist" });
+        expect(run.runCommand).not.toHaveBeenCalled();
+        expectError(run.sendInvokeResult, "absolute");
+      }
+      const absolute = await runLocal({ command: [shell, script], cwd, security: "allowlist" });
+      expect(absolute.runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "keeps a login script from using a grant for the starting directory",
     async () => {
@@ -2369,6 +2439,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       });
       expect(siblings.runCommand).toHaveBeenCalledOnce();
       expect((await invoke("/usr/bin/printf OK")).runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "allows a reviewed nested login with no input after preparation",
+    async () => {
+      const cwd = fixtureDir("no-input-");
+      const command = ["/bin/sh", "-c", "/bin/sh -lc '/usr/bin/whoami'"];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const run = await runLocal({ preparedPlan: prepared.plan, approvalDecision: "allow-once" });
+      expect(runArgv(run.runCommand)).toEqual(command);
     },
   );
 
@@ -4083,6 +4165,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["f() { export PATH=bin; /bin/echo ok; }; f", "exact", "allow"],
     ["id() { /bin/echo local; }; id", "exact", "local"],
     ["env() { /bin/echo local; }; env /bin/echo other", "exact", "local"],
+    ["env() { /bin/echo local; }; env a; env b", "exact", "twice"],
+    ["env() { echo local; }; env a; env b", "exact", "twice"],
+    ["env() { unset -f env; /bin/echo local; }; env a; env b", "exact", "external"],
     ["env() { /bin/echo local; }; unset -f env; env /bin/echo other", "exact", "external"],
     ["env() { /bin/echo local; }; command env /bin/echo other", "exact", "external"],
     ['sh() { /bin/echo local; }; sh -c "/bin/echo other"', "exact", "local"],
@@ -4111,7 +4196,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       allowlistPolicy({ autoAllowSkills: true, agents: { main: { allowlist } } }),
     );
     vi.stubEnv("PATH", "/bin:/usr/bin");
-    if (expected === "local" || expected === "external") {
+    const local = expected === "local" || expected === "twice";
+    if (local || expected === "external") {
       const bin = fixtureDir("payload-path-");
       executable(bin, "env");
       vi.stubEnv("PATH", `${bin}:/bin:/usr/bin`);
@@ -4123,12 +4209,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       ask: "on-miss",
       command: ["/bin/sh", "-c", "bash -c '" + payload + "'"],
       skillBinsCurrent: async () => [{ name: "bash", resolvedPath: bash }],
-      runCommand: expected === "local" ? runLocalProcess : undefined,
+      runCommand: local ? runLocalProcess : undefined,
     });
-    if (expected === "local") {
+    if (local) {
       expect(await invoke.runCommand.mock.results[0]?.value).toMatchObject({
         success: true,
-        stdout: "local\n",
+        stdout: expected === "twice" ? "local\nlocal\n" : "local\n",
       });
       return;
     }

@@ -198,7 +198,7 @@ function isFlockShortFlagCluster(token: string): boolean {
   return /^-[eFnsxo]+$/.test(token);
 }
 
-function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
+function scanFlockInvocation(argv: string[], target: "lock" | "command"): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
     caseSensitive: true,
     onFlag: (flag, token) => {
@@ -216,16 +216,31 @@ function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
       ) {
         return token.includes("=") ? "continue" : "consume-next";
       }
+      const option = target === "lock" && /^-[eFnsxo]*[Ew](.*)$/u.exec(token);
+      if (option) {
+        return option[1] ? "continue" : "consume-next";
+      }
       return "invalid";
     },
     adjustCommandIndex: (commandIndex, currentArgv) => {
       const wrappedCommandIndex = commandIndex + 1;
       const wrappedCommand = currentArgv[wrappedCommandIndex]?.trim() ?? "";
+      if (target === "lock") {
+        return wrappedCommand ? commandIndex : null;
+      }
       return wrappedCommand && (!wrappedCommand.startsWith("-") || wrappedCommand === "-")
         ? wrappedCommandIndex
         : null;
     },
   });
+}
+
+export function resolveFlockLockOperand(argv: string[]): string | undefined {
+  if (normalizeExecutableToken(argv[0] ?? "") !== "flock") {
+    return undefined;
+  }
+  const operands = scanFlockInvocation(argv, "lock");
+  return Array.isArray(operands) ? operands[0] : undefined;
 }
 
 function timeInvocationWritesOutputFile(argv: string[]): boolean {
@@ -370,7 +385,7 @@ const DISPATCH_WRAPPER_SPECS: readonly DispatchWrapperSpec[] = [
     transparentUsage: (argv) => !envInvocationUsesModifiers(argv),
   },
   { name: "firejail" },
-  { name: "flock", unwrap: unwrapFlockInvocation, transparentUsage: true },
+  { name: "flock", unwrap: (argv) => scanFlockInvocation(argv, "command"), transparentUsage: true },
   { name: "gosu" },
   { name: "ionice" },
   { name: "linux32" },

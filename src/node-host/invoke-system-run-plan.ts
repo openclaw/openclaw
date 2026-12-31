@@ -5,6 +5,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { inspectEnvInvocation, resolveOptionCarrier } from "../infra/command-carriers.js";
+import { resolveFlockLockOperand } from "../infra/dispatch-wrapper-resolution.js";
 import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
 import {
   hasStableExecutableLookup,
@@ -295,16 +296,23 @@ function hasOnlyAbsoluteInputs(name: "cat" | "ls", args: string[]) {
   return name === "cat" || hasInput;
 }
 
+function isStringTest(args: string[]) {
+  return args.length === 2 && (args[0] === "-n" || args[0] === "-z");
+}
+
 function hasDirectoryIndependentInput(program: string, args: string[]) {
   const dir = path.dirname(program);
   if (dir !== "/usr/bin" && dir !== "/bin") {
     return false;
   }
   const name = path.basename(program);
-  if (name === "echo" || name === "printf") {
+  if (name === "test") {
+    return isStringTest(args);
+  }
+  if (name === "echo" || name === "printf" || name === "uname") {
     return true;
   }
-  if (name === "id" || name === "uname") {
+  if (name === "id") {
     return args.every((arg) => /^-[A-Za-z]+$/u.test(arg));
   }
   if (name === "date") {
@@ -323,14 +331,27 @@ function hasDirectoryIndependentInput(program: string, args: string[]) {
   );
 }
 
+function usesRelativeScript(argv: string[]) {
+  const script = resolvePosixShellScriptOperand(argv, normalizeExecutableToken(argv[0] ?? ""));
+  return Boolean(script && !path.isAbsolute(argv[script.index] ?? ""));
+}
+
+async function canOpenRelativeScript(execution: SystemRunReceiver["execution"]) {
+  const name = normalizeExecutableToken(execution.rawExecutable);
+  return (
+    name !== "zsh" &&
+    name !== "fish" &&
+    (await isTrustedSystemExecutable(execution.rawExecutable, execution, true))
+  );
+}
+
+const SCRIPT_DIRECTORY_DENIED =
+  "SYSTEM_RUN_DENIED: shell startup can change the approved directory before opening the script. Prepare the command again with verified Bash or an equivalent absolute script path.";
+
 async function hasRelativeInput(program: SystemRunReceiver["execution"], cwd: string | undefined) {
   const { argv, rawExecutable, resolvedPath } = program;
   const name = normalizeExecutableToken(rawExecutable);
-  if (isPosixScriptShell(name)) {
-    const script = resolvePosixShellScriptOperand(argv, name);
-    return script && !path.isAbsolute(argv[script.index] ?? "");
-  }
-  if (name === "pwd" || name === "ln" || (name === "ls" && argv.length === 1)) {
+  if (name === "ln" || (name === "ls" && argv.length === 1)) {
     return true;
   }
   const system = resolvedPath && /^\/(?:usr\/)?bin\//u.test(resolvedPath);
@@ -343,15 +364,6 @@ async function hasRelativeInput(program: SystemRunReceiver["execution"], cwd: st
     }
   }
   return false;
-}
-
-function usesRelativeLock({ argv }: SystemRunReceiver["execution"]) {
-  const dispatch = unwrapKnownDispatchWrapperInvocation(argv);
-  return (
-    dispatch.kind === "unwrapped" &&
-    dispatch.wrapper === "flock" &&
-    !path.isAbsolute(argv.at(-dispatch.argv.length - 1) ?? "")
-  );
 }
 
 function hasScriptStartup(argv: string[]) {
@@ -457,8 +469,11 @@ function selectShellDispatch(argv: string[], shell: string, mac: boolean) {
       exec = resolveOptionCarrier(sourceArgv);
       external = !zsh;
     } else if (wrapper === "command") {
-      external = zsh;
-    } else if (wrapper !== "builtin" || !(zsh || name === "bash" || (mac && name === "sh"))) {
+      external = zsh || name === "fish";
+    } else if (
+      wrapper !== "builtin" ||
+      !(zsh || name === "fish" || name === "bash" || (mac && name === "sh"))
+    ) {
       break;
     }
     explicit = wrapper === "builtin";
@@ -505,8 +520,26 @@ async function resolvePayloadInvocation(
   lookup: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
   owner: ShellScope,
   delegated: boolean,
+  step: Launch["step"],
 ) {
   const mac = delegated || process.platform === "darwin";
+  if (
+    step?.executable === "[[" &&
+    !step.argvSource &&
+    step.text.startsWith("[[") &&
+    ["bash", "zsh", "ksh", "mksh", ...(mac ? ["sh"] : [])].includes(
+      normalizeExecutableToken(owner.shell),
+    )
+  ) {
+    return {
+      launchers: [],
+      builtin: true,
+      program: step.executable,
+      stringTest:
+        isStringTest(step.argv.slice(1)) &&
+        !hasUnquotedShellExpansionSource(step.text.slice(2), step.zshEquals),
+    };
+  }
   const selected = selectShellDispatch(argv, owner.shell, mac);
   const { exec, external, explicit } = selected;
   const program = selected.argv[0] ?? "";
@@ -574,7 +607,7 @@ async function resolvePayloadInvocation(
       (shell ? shell.startup : hasScriptStartup(plan.argv)) ||
       (exec?.argv.length === plan.argv.length && (exec.login || exec.argv0?.startsWith("-")));
     if (!shell) {
-      return { launchers, primary, startup };
+      return { launchers, primary, startup, relativeScript: usesRelativeScript(primary.argv) };
     }
     launchers.push(primary);
     return { launchers, inner: primary, startup, changedLookup: changedAt !== undefined };
@@ -593,6 +626,7 @@ export async function resolveSystemRunFiles(params: {
   preparingAllowlist?: readonly ExecAllowlistEntry[];
   segmentAllowlistEntries?: readonly (ExecAllowlistEntry | null)[];
   cwdBoundSegments?: ReadonlySet<number>;
+  relativeScriptSegments?: ReadonlySet<number>;
   delegated?: boolean;
   authorizationPlan?: ExecAuthorizationPlan;
 }): Promise<
@@ -623,8 +657,18 @@ export async function resolveSystemRunFiles(params: {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   const shell = transport ?? unwrapped.argv;
   const name = shell[0] ?? "";
-  const bound = params.bindOperand || params.reviewed || Boolean(params.cwdBoundSegments?.size);
+  const bound =
+    params.bindOperand ||
+    params.reviewed ||
+    Boolean(params.cwdBoundSegments?.size || params.relativeScriptSegments?.size);
   const direct = !transport && !isPosixScriptShell(name);
+  const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
+  const directScript =
+    !params.preparingAllowlist &&
+    !transport &&
+    !direct &&
+    (operand.snapshot || params.reviewed || params.relativeScriptSegments?.has(0)) &&
+    usesRelativeScript(shell);
   if (direct) {
     if (
       !bound ||
@@ -636,7 +680,7 @@ export async function resolveSystemRunFiles(params: {
     if (bound && hasScriptStartup(shell)) {
       return { ok: false, message: LOGIN_CWD_DENIED };
     }
-    if (!operand.snapshot) {
+    if (!operand.snapshot && !directScript) {
       return operand;
     }
   }
@@ -663,14 +707,23 @@ export async function resolveSystemRunFiles(params: {
   let directoryInput = false;
   const append = (launch: Launch, checkLock: boolean) => {
     launches.push(launch);
-    if (checkLock && usesRelativeLock(launch.execution)) {
+    const lock = checkLock && resolveFlockLockOperand(launch.execution.argv);
+    if (lock && !path.isAbsolute(lock)) {
       directoryInput = true;
       launch.relativeLock = true;
     }
     return launch;
   };
   const files: { argvIndex: number; resolvedPath: string }[] = [];
-  const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
+  const outerLauncher = await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
+  if (directScript) {
+    if (!(await canOpenRelativeScript(outerLauncher))) {
+      return { ok: false, message: SCRIPT_DIRECTORY_DENIED };
+    }
+    if (!operand.snapshot) {
+      return operand;
+    }
+  }
   for (let index = 0; index < argvIndex;) {
     const argv = params.argv.slice(index);
     const prefix = unwrapKnownDispatchWrapperInvocation(argv);
@@ -690,7 +743,6 @@ export async function resolveSystemRunFiles(params: {
     );
     index += argv.length - prefix.argv.length;
   }
-  const outerLauncher = await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
   if (!direct) {
     launches.push({ execution: outerLauncher, argvIndex, previous: launches.at(-1) });
   }
@@ -742,6 +794,8 @@ export async function resolveSystemRunFiles(params: {
         launchers,
         primary,
         builtin,
+        stringTest,
+        relativeScript,
         program: builtinName,
         unbound,
         inner,
@@ -752,6 +806,7 @@ export async function resolveSystemRunFiles(params: {
         payload,
         owner,
         Boolean(params.delegated),
+        step,
       );
       const relativeLookup =
         changedDirectory &&
@@ -763,11 +818,24 @@ export async function resolveSystemRunFiles(params: {
       if (unbound || (context.pin && primary && !relativeLookup && !primary.resolvedPath)) {
         return { ok: false, message: unbound ?? APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
+      if (
+        relativeScript &&
+        (params.bindOperand ||
+          params.reviewed ||
+          (index !== undefined && params.relativeScriptSegments?.has(index))) &&
+        !(await canOpenRelativeScript(primary))
+      ) {
+        return { ok: false, message: SCRIPT_DIRECTORY_DENIED };
+      }
       delegatedBuiltin ||= Boolean(params.delegated && builtin);
       unguardedLogin ||= Boolean(startup);
       const checkDirectory = Boolean(scoped || params.bindOperand || params.reviewed);
       let last = owner.last;
+      let wholeShellInput = owner.wholeShell && !operand.snapshot && !inner;
       for (const execution of launchers) {
+        wholeShellInput &&=
+          normalizeExecutableToken(execution.rawExecutable) === "env" &&
+          (await isTrustedSystemExecutable(execution.rawExecutable, execution));
         last = append({ ...context, execution, step, previous: last }, checkDirectory);
       }
       if (last && !inner && index !== undefined) {
@@ -801,7 +869,7 @@ export async function resolveSystemRunFiles(params: {
           last,
         });
       }
-      owner.changedDirectory ||= changesShellDirectory(segment);
+      owner.changedDirectory ||= changesShellDirectory(segment, owner.shell);
       if (startup && !inner && checkDirectory) {
         return { ok: false, message: LOGIN_CWD_DENIED };
       }
@@ -813,24 +881,23 @@ export async function resolveSystemRunFiles(params: {
           !path.isAbsolute(primary.rawExecutable);
         const expands = hasUnquotedShellExpansionSource(segment.raw, step?.zshEquals);
         const independent =
-          !relativeProgram &&
-          !expands &&
-          ((builtin && ["echo", "printf", "print", "string", "help"].includes(builtinName)) ||
-            (primary?.resolvedPath &&
-              hasDirectoryIndependentInput(primary.resolvedPath, args) &&
-              primary.resolvedRealPath &&
-              (await isSystemLauncherTarget(primary.resolvedPath, primary.resolvedRealPath))));
+          stringTest ||
+          (!relativeProgram &&
+            !expands &&
+            ((builtin && ["echo", "printf", "print", "string", "help"].includes(builtinName)) ||
+              (primary?.resolvedPath &&
+                hasDirectoryIndependentInput(primary.resolvedPath, args) &&
+                primary.resolvedRealPath &&
+                (await isSystemLauncherTarget(primary.resolvedPath, primary.resolvedRealPath)))));
         const childInput =
           !independent &&
           (expands ||
             context.dynamicArguments ||
             relativeProgram ||
-            builtinName === "pwd" ||
             (builtin && builtinName !== "command" && segment.argv.length > 1) ||
-            (primary && (await hasRelativeInput(primary, params.cwd))));
+            (primary && (relativeScript ?? (await hasRelativeInput(primary, params.cwd)))));
         directoryInput ||= Boolean(childInput);
         const receiver = inner ? last?.previous : last;
-        const wholeShellInput = owner.wholeShell && receiver === owner.last && !operand.snapshot;
         if (checkDirectory && (scoped || (childInput && !wholeShellInput)) && receiver) {
           receiver.requiresDirectory = true;
         }
@@ -846,7 +913,7 @@ export async function resolveSystemRunFiles(params: {
         if (
           loginPath &&
           (scoped ||
-            (params.reviewed && !independent) ||
+            (params.reviewed && childInput) ||
             (localSearch && !hasStableExecutableLookup(primary.rawExecutable, primary, params.env)))
         ) {
           if (loginPath === "unbound") {
@@ -1209,34 +1276,38 @@ export async function buildSystemRunApprovalPlan(
   ) {
     const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
     if (isPosixScriptShell(argv[0] ?? "")) {
-      for (const name of [...launchers, argv[0] ?? ""]) {
+      for (const [index, name] of [...launchers, argv[0] ?? ""].entries()) {
         const execution = await resolveExternalLauncher([name], {
           cwd: hardening.cwd,
           shellCommand: false,
         });
         const { resolvedPath } = execution;
-        if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
-          continue;
-        }
-        if (!launchers.length && resolvedPath && hardening.cwd) {
-          if (await isInstalledGitExecutable(execution, "shell")) {
-            continue;
+        if (!resolvedPath || (await pathLooksMutableForShellPayload(resolvedPath))) {
+          if (launchers.length || !resolvedPath || !hardening.cwd) {
+            return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
           }
           const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
           if (
-            allowlist.some(
+            !(await isInstalledGitExecutable(execution, "shell")) &&
+            !allowlist.some(
               (entry) => entry.pattern === resolvedPath && matchesCwdBoundArgPattern(entry, hash),
             )
           ) {
-            continue;
+            return {
+              ok: false,
+              message:
+                "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
+            };
           }
-          return {
-            ok: false,
-            message:
-              "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
-          };
         }
-        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        if (
+          process.platform !== "win32" &&
+          index === launchers.length &&
+          usesRelativeScript(argv) &&
+          !(await canOpenRelativeScript(execution))
+        ) {
+          return { ok: false, message: SCRIPT_DIRECTORY_DENIED };
+        }
       }
     }
   }

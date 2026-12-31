@@ -3,6 +3,7 @@ import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
+  resolveFlockLockOperand,
 } from "./dispatch-wrapper-resolution.js";
 import {
   extractEnvAssignmentKeysFromDispatchWrappers,
@@ -147,6 +148,15 @@ describe("unwrapEnvInvocation", () => {
 });
 
 describe("unwrapKnownDispatchWrapperInvocation", () => {
+  test.each([["-w1"], ["-xw0.5"], ["-E8"], ["-w", "1"], ["-xw", "1"], ["--wait=1"]])(
+    "identifies the lock after %s independently from dispatch permissions",
+    (...flags) => {
+      expect(resolveFlockLockOperand(["flock", ...flags, "job.lock", ...shellCommand])).toBe(
+        "job.lock",
+      );
+    },
+  );
+
   test.each<[[string, ...string[]], boolean]>([
     [["caffeinate", "-d", "-w", "42", ...shellCommand], true],
     [["script", "-q", "/dev/null", ...shellCommand], supportsScriptPositionalCommandForTests()],
@@ -158,6 +168,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     [["flock", "-o", "/tmp/openclaw.lock", ...shellCommand], true],
     [["flock", "--nb", "/tmp/openclaw.lock", ...shellCommand], true],
     [["flock", "--wait", "1", "/tmp/openclaw.lock", ...shellCommand], true],
+    [["flock", "-w1", "job.lock", ...shellCommand], false],
     [["xcrun", ...shellCommand], process.platform === "darwin"],
     [["script", "-q", "/dev/null"], false],
     [["timeout", "--bogus", "5s", ...shellCommand], false],

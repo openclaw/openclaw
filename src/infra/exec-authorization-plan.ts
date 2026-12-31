@@ -757,6 +757,39 @@ function canBindLocalizedOutput(explanation: CommandExplanation): boolean {
   );
 }
 
+function preservesFunctionDefinition(
+  command: string,
+  explanation: CommandExplanation,
+  definition: CommandRisk,
+) {
+  const { startIndex, endIndex } = definition.span;
+  let cursor = startIndex;
+  for (const step of explanation.nestedCommands) {
+    if (
+      step.context !== "function-definition" ||
+      step.span.startIndex < startIndex ||
+      step.span.endIndex > endIndex
+    ) {
+      continue;
+    }
+    const gap = command.slice(cursor, step.span.startIndex);
+    if (cursor === startIndex ? !gap.trimEnd().endsWith("{") : !/^[;\s]*$/u.test(gap)) {
+      return false;
+    }
+    if (
+      !path.isAbsolute(step.executable) &&
+      (![":", "echo", "printf"].includes(step.executable) ||
+        explanation.risks.some(
+          (r) => r.kind === "function-definition" && r.name === step.executable,
+        ))
+    ) {
+      return false;
+    }
+    cursor = step.span.endIndex;
+  }
+  return cursor > startIndex && /^[;\s}]*$/u.test(command.slice(cursor, endIndex));
+}
+
 async function planFromExplanation(params: {
   command: string;
   explanation: CommandExplanation;
@@ -898,15 +931,22 @@ async function planFromExplanation(params: {
         const owner =
           params.explanation.nestedCommands.findLast((step) => riskInsideStep(risk, step)) ??
           topLevelStep;
+        const stable =
+          simple && preservesFunctionDefinition(params.command, params.explanation, risk);
+        let cursor = risk.span.endIndex;
         for (const entry of nested) {
           const { step } = entry;
-          if (
-            step.parentCommandId === owner.id &&
-            step.executable === risk.name &&
-            step.span.startIndex >= risk.span.endIndex
-          ) {
-            const between = params.command.slice(risk.span.endIndex, step.span.startIndex).trim();
-            entry.functionCall = simple && (!between || between === ";") ? "local" : "possible";
+          if (step.parentCommandId !== owner.id || step.span.startIndex < risk.span.endIndex) {
+            continue;
+          }
+          const known =
+            simple && /^[;\s]*$/u.test(params.command.slice(cursor, step.span.startIndex));
+          const callsFunction = step.executable === risk.name;
+          if (callsFunction) {
+            entry.functionCall = known ? "local" : "possible";
+          }
+          if (known && (path.isAbsolute(step.executable) || (stable && callsFunction))) {
+            cursor = step.span.endIndex;
           }
         }
       }
