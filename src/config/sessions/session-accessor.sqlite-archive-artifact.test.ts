@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import {
   publishEncodedSessionTranscriptArchive,
   resolveRegisteredSqliteTranscriptArchiveName,
+  resolveSqliteArchiveTemporaryPath,
   resolveSqliteTranscriptArchivePath,
   writeTranscriptArchive,
 } from "./session-accessor.sqlite-archive-artifact.js";
@@ -102,6 +103,20 @@ describe("registered transcript archive filenames", () => {
   });
 });
 
+describe("sqlite archive temporary filenames", () => {
+  it.each(["tmp", "stage", "jsonl-stage"])(
+    "bounds a %s temporary name inside the archive directory",
+    (suffix) => {
+      const archiveDirectory = tempDirs.make("openclaw-archive-temp-");
+      const archivePath = path.join(archiveDirectory, `${"n".repeat(200)}.jsonl.reset.20260101T000000000Z`);
+      const tempPath = resolveSqliteArchiveTemporaryPath(archivePath, suffix);
+
+      expect(path.dirname(tempPath)).toBe(archiveDirectory);
+      expect(path.basename(tempPath)).toMatch(new RegExp(`^\\.[0-9a-f-]{36}\\.${suffix}$`, "u"));
+    },
+  );
+});
+
 describe("encoded transcript archive publication", () => {
   it("verifies and reuses highly compressed archives against their source byte count", () => {
     const { archiveDirectory } = archiveInput();
@@ -131,6 +146,26 @@ describe("encoded transcript archive publication", () => {
       const archivePath = publishEncodedSessionTranscriptArchive(input);
       expect(fs.readFileSync(archivePath)).toEqual(input.bytes);
       expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "publishes an archive whose name leaves no room for a derived temporary name",
+    () => {
+      const bytes = Buffer.from("retained transcript\n");
+      const archiveName = `${"s".repeat(200)}.jsonl.deleted.20260101T000000000Z`;
+      const input = {
+        archiveDirectory: tempDirs.make("openclaw-archive-longname-"),
+        archiveName,
+        bytes,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+
+      const archivePath = publishEncodedSessionTranscriptArchive(input);
+
+      expect(path.basename(archivePath)).toBe(archiveName);
+      expect(fs.readFileSync(archivePath)).toEqual(bytes);
+      expect(fs.readdirSync(input.archiveDirectory)).toEqual([archiveName]);
     },
   );
 

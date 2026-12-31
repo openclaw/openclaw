@@ -159,6 +159,10 @@ function findMatchingSqliteTranscriptArchive(
   return null;
 }
 
+export function resolveSqliteArchiveTemporaryPath(targetPath: string, suffix: string): string {
+  return path.join(path.dirname(targetPath), `.${randomUUID()}.${suffix}`);
+}
+
 export function writeTranscriptArchive(params: {
   archiveDirectory: string;
   content: string;
@@ -182,7 +186,7 @@ export function writeTranscriptArchive(params: {
     if (fs.existsSync(archivePath)) {
       continue;
     }
-    const tempPath = `${archivePath}.${randomUUID()}.tmp`;
+    const tempPath = resolveSqliteArchiveTemporaryPath(archivePath, "tmp");
     try {
       writeDurableFileExclusive(tempPath, encoded.bytes);
       fs.renameSync(tempPath, archivePath);
@@ -244,7 +248,7 @@ export function publishEncodedSessionTranscriptArchive(params: {
     return archivePath;
   }
 
-  const tempPath = `${archivePath}.${randomUUID()}.tmp`;
+  const tempPath = resolveSqliteArchiveTemporaryPath(archivePath, "tmp");
   trackSqliteArchiveTemporaryFile(tempPath, true);
   writeDurableFileExclusive(tempPath, Buffer.from(params.bytes));
   try {
