@@ -6,6 +6,7 @@ import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawReaderSheet
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -39,20 +40,23 @@ internal fun ChatTableReader(
     },
   ) {
     val columns = rememberScrollState()
-    SelectionContainer(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-      ChatTableGrid(
-        rows = rows,
-        textColor = ClawTheme.colors.text,
-        cellPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-        columnLimit = 280.dp,
-        closingLine = false,
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, bottom = 12.dp)
-            .fadeHiddenEdges(columns)
-            .horizontalScroll(columns),
-      )
+    // The scrolling box passes on no minimum height, so a short table starts at the top.
+    Box(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+      SelectionContainer {
+        ChatTableGrid(
+          rows = rows,
+          textColor = ClawTheme.colors.text,
+          cellPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+          columnLimit = 280.dp,
+          closingLine = false,
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(start = 8.dp, end = 8.dp, bottom = 12.dp)
+              .fadeHiddenEdges(columns)
+              .horizontalScroll(columns),
+        )
+      }
     }
   }
 }
