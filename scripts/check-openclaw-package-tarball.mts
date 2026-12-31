@@ -6,6 +6,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { Worker } from "node:worker_threads";
 import { createGunzip } from "node:zlib";
 import { inspectTarArchive } from "@openclaw/fs-safe/archive";
 import { root as openRoot } from "@openclaw/fs-safe/root";
@@ -14,7 +15,6 @@ import { coerceErrorMessage } from "./lib/error-format.mts";
 import { collectNpmPackInventory, compareNpmPackInventory } from "./lib/npm-pack-inventory.mts";
 import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
 import { collectBundledDependencyErrors } from "./lib/package-bundled-dependencies.mts";
-import { collectPackageDistImportErrors } from "./lib/package-dist-imports.mjs";
 import {
   comparePackageDistInventory,
   comparePackageDistContentInventory,
@@ -673,6 +673,45 @@ if (hasShrinkwrap && declaresShrinkwrap) {
   }
 }
 
+function startImportGraphCheck(): Promise<string[]> {
+  return new Promise<string[]>((resolve) => {
+    const graphWorker = new Worker(
+      new URL("./lib/package-tarball-graph-worker.mjs", import.meta.url),
+      {
+        workerData: {
+          files: normalized,
+          root: extractedPackageRoot,
+          rootManifest: readTarEntry("package.json"),
+        },
+        execArgv: [],
+      },
+    );
+    let failure: string | undefined;
+    let result: string[] | undefined;
+    graphWorker.once("message", (message: { errors: string[]; durationMs: number }) => {
+      result = message.errors;
+      if (phaseTimingsEnabled) {
+        console.error(
+          `check-openclaw-package-tarball: dist import graph completed in ${message.durationMs}ms`,
+        );
+      }
+    });
+    graphWorker.once("error", (error) => {
+      failure = coerceErrorMessage(error);
+    });
+    graphWorker.once("exit", (code) => {
+      if (code === 0 && result && failure === undefined) {
+        resolve(result);
+        return;
+      }
+      resolve([
+        `Package import graph failed: ${failure ?? `worker exit ${code} without a successful result`}`,
+      ]);
+    });
+  }).catch((error: unknown) => [`Package import graph failed: ${coerceErrorMessage(error)}`]);
+}
+
+const graphErrors = startImportGraphCheck();
 try {
   const npmInventory = collectNpmPackInventory(extractedPackageRoot, {
     timeoutMs: NPM_PACK_INVENTORY_TIMEOUT_MS,
@@ -792,11 +831,7 @@ if (entrySet.has(PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH)) {
   }
 }
 
-errors.push(
-  ...runPhase("dist import graph", () =>
-    collectPackageDistImportErrors({ files: normalized, readText: readTarEntry }),
-  ),
-);
+errors.push(...(await graphErrors));
 
 if (errors.length > 0) {
   fs.rmSync(archiveRoot, { recursive: true, force: true });

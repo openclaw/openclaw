@@ -910,10 +910,13 @@ syncBuiltinESMExports();
       ),
     },
     {
-      name: "rejects package-lock.json in package tarballs",
-      files: { "dist/index.js": "export {};\n", "package-lock.json": "{}\n" },
+      name: "reports both npm exclusions and missing imports in the same tarball",
+      files: { "dist/index.js": 'import "./missing.js";\n', "package-lock.json": "{}\n" },
       status: "nonzero",
-      stderr: ["package tarball contains npm-excluded entries: package-lock.json"],
+      stderr: [
+        "package tarball contains npm-excluded entries: package-lock.json",
+        "dist/index.js imports missing dist/missing.js",
+      ],
     },
     {
       name: "rejects workspace protocol dependencies in package manifests",
