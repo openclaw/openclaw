@@ -206,7 +206,7 @@ A member's role comes from their Gateway profile, as defined in `gateway.roles.d
 Adding presets rewrites the config file as JSON and removes JSON5 comments. The preset repair in `openclaw doctor` does the same.
 </Warning>
 
-**Choose a role.** On **Access**, pick the invite's role from the defined roles. **Operator** is preselected when defined; otherwise the first role alphabetically. Roles with `operator.admin` are marked **Administrator access** and need confirmation. With no roles defined, add one in config first. Role names use 1–64 lowercase letters, digits, `-`, or `_`, and start with a letter.
+**Choose a role.** When you invite someone, pick from the defined roles. On v2, the least-access role that can see conversations is preselected; on v1, **Operator** is. Roles with `operator.admin` need confirmation. With no roles defined, add one in config first. Role names use 1–64 lowercase letters, digits, `-`, or `_`, and start with a letter.
 
 **Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections close, and they reconnect with the new permissions without another device approval. Lowering the role also [stops their running work](/concepts/multi-user#lowering-someones-role). Editing a role definition also reconnects affected members.
 
@@ -252,9 +252,9 @@ The sandbox does not cover every execution path. Before you invite someone you d
 On v1, unlinking is permanent: every member and device is removed, the address stops working, and no account can use the claw's name again. Conversations and other local data stay. Unlink on the computer that runs the claw, or run `openclaw id unlink`. For v2 behavior and an unreachable Discovery service, see [the CLI reference](/cli/id#unlink).
 </Warning>
 
-**Access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members with `operator.read` while OpenClaw ID is on, so the `viewer` and `guest` presets do not see it. Members see only their own role. In an approved owner browser, use **People** to invite someone, approve or deny requests, change roles, and remove members. Choosing **Review** in **Notifications** opens a request without approving it. On v2, a device waiting for your approval is also listed here.
+**Remote access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members while OpenClaw ID is on. On v2, all members see only their own devices and recovery kit; on v1, only their role. Use it to add devices, invite people, approve requests, and change or remove access. See [Remote access page](/web/remote-access).
 
-- **End someone's access:** remove them on **Access**. **Settings → Devices** and `openclaw devices list` mark OpenClaw ID browsers, but cannot remove them or revoke their tokens.
+- **End someone's access:** remove them on **Remote access**. On v2, access ends at once; [stopping their commands](/gateway/background-process#durable-processes) can take longer. **Settings → Devices** and `openclaw devices list` only mark these browsers.
 - **Member names** come from the OpenClaw ID account, or from the part of the email before the `@`. On their first visit, members can set a name and photo, or do it later in **Settings → Profile**.
 - **Move to new keys:** run `openclaw id rebind` with your recovery kit on the computer that runs the claw. Use it for lost or leaked key files, a new computer, or rotation. Devices, people, nodes, and invites stay. It works with remote access off. See [CLI](/cli/id).
 - **Recovery kit:** v1 has no owner reset, so store the kit safely. v2 has a [full reset](/cli/id#reset-all-remote-access).
@@ -267,10 +267,10 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 2. Compare both groups of four characters with the owner.
 3. Wait for the owner to check your account and role in **People → Remote access** and approve. An invitation or sign-in alone gives no access.
 
-Under **Your devices**:
+On **Remote access**:
 
-- Save an optional recovery kit. It restores your access until you get a new one or turn it off, the owner removes you, or remote access is reset.
-- To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
+- Under **Recovery kit**, save an optional kit. It restores your access until you get a new one or turn it off, the owner removes you, or remote access is reset.
+- To add a browser, choose **Approve with a code instead**, then **Use another of my devices** or **Ask the claw owner**. Only that person can approve.
 - [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
 - Removing a device also removes the devices it approved and, for an owner device, its linked tool node. Separately invited nodes stay. Remove owner devices from another owner device.
@@ -280,10 +280,10 @@ Signing out closes the dashboard but keeps the device approved. After a role cha
 
 ### Invite someone who already has a profile
 
-1. On **Access → Invite someone**, choose **Existing person on this claw**. The list shows personal profiles without a linked OpenClaw ID, such as a teammate's Tailscale profile. For a new person, leave **Create a new person** selected.
-2. When they ask to join, check **Will join as** on the approval card and approve.
+1. On **Remote access → Invite**, choose them under **Do they already use this claw?** (v1: **Existing person on this claw**). The list shows personal profiles without a linked OpenClaw ID, such as a teammate's Tailscale profile.
+2. When they ask to join, check **Joins as** (v1: **Will join as**) and approve.
 
-Approval links their OpenClaw ID to that profile, keeps their name and conversations, and assigns the invite's role. The emails do not need to match. If the profile was deleted, merged, or linked elsewhere before approval, the Gateway uses the normal new-member path and explains why on **Access**.
+Approval links their OpenClaw ID to that profile, keeps their name and conversations, and assigns the invite's role. The emails do not need to match. If the profile was deleted, merged, or linked elsewhere before approval, the Gateway uses the normal new-member path and explains why on **Remote access**.
 
 ### How the tunnel reaches the Gateway
 
@@ -304,7 +304,7 @@ Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in r
 
 ### Membership
 
-Removing a member or device closes its connections and sessions, revokes its device tokens, and cancels its active runs. Transcripts are kept up to that point.
+Removal closes connections and revokes device tokens. A removed member's work stops. A removed device's work stops on v1, but [continues on v2](/cli/id#after-you-remove-a-device). Transcripts stay.
 
 ## Local model lean mode
 

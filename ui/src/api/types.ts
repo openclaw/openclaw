@@ -8,6 +8,7 @@ import type {
   CronRunsParams,
   ErrorShape,
   SessionsFilesListResult as ProtocolSessionsFilesListResult,
+  SessionsPatchResult as ProtocolSessionsPatchResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   SessionEntryArchiveReason,
@@ -170,7 +171,8 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   reasoningLevel?: string;
   elevatedLevel?: string;
 }> &
-  Pick<GatewayWireSessionsPatchResult, "resolved">;
+  Pick<GatewayWireSessionsPatchResult, "resolved"> &
+  Pick<ProtocolSessionsPatchResult, "automationPause">;
 
 export type { SessionsUsageResult } from "../pages/usage/data-types.ts";
 

@@ -106,6 +106,7 @@ async function prepareSandboxWorkspaceSelection(
   guard?: WorkspaceStateGuard,
   operatorAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext),
   persistentExecution = false,
+  checkReuseInBackground = false,
 ) {
   const { rawSessionKey, runtime } = resolved;
   params.assertCurrent?.();
@@ -124,6 +125,7 @@ async function prepareSandboxWorkspaceSelection(
             : (params.abortSignal ?? operatorAuthority?.signal),
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
+        checkReuseInBackground,
         assertHost: () => {
           if (persistentExecution || params.admittedRunContext) {
             guard?.assertHost?.();
@@ -237,6 +239,7 @@ async function resolveSandboxContextWithAuthority(
           guard,
           operatorAuthority,
           persistentExecution,
+          startInBackground && !ownedParams.skillsSnapshot?.librarySelections?.length,
         );
         const lifetime = new DisposableStack();
         let ownedByTurn = false;
@@ -278,6 +281,7 @@ async function resolveSandboxContextWithAuthority(
           phases.mark("attempt.setup.sandbox.layout");
           const {
             agentWorkspaceDir,
+            ensureSkillMounts,
             scopeKey,
             skillsEligibility,
             skillUsagePaths,
@@ -446,6 +450,10 @@ async function resolveSandboxContextWithAuthority(
             return Object.assign(prepared, { fsBridge });
           };
           const start = async (preparation?: SandboxContext["fsPreparation"]) => {
+            const rechecked = await localWorkspace?.reuseChecked();
+            if (rechecked) {
+              await ensureSkillMounts();
+            }
             using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
             const backend = await timeWorktreePreparationPhase("containerStart", () =>
               localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),
@@ -502,7 +510,11 @@ async function resolveSandboxContextWithAuthority(
                 : undefined;
 
             startPhases.mark("attempt.setup.sandbox.finalize");
-            const sandboxContext = await buildContext(backend, browser ?? undefined, preparation);
+            const sandboxContext = await buildContext(
+              backend,
+              browser ?? undefined,
+              rechecked ? undefined : preparation,
+            );
             if (localWorkspace) {
               localWorkspace.assertCurrent();
               (await import("./local-workspace.js")).bindLocalSandboxWorkspace(
@@ -523,6 +535,7 @@ async function resolveSandboxContextWithAuthority(
           phases[Symbol.dispose]();
           if (
             !startInBackground ||
+            localWorkspace?.unsaved ||
             resolvedCfg.browser.enabled ||
             // A setup command may outlast a short reply, whose end would discard the new container.
             executionCfg.docker.setupCommand?.trim() ||
@@ -548,7 +561,11 @@ async function resolveSandboxContextWithAuthority(
             sandboxLog.warn(`The ${cfg.backend} sandbox failed to start after its turn began.`);
             throw failure;
           });
-          const starting = createStartingSandboxContext(planned, started);
+          const starting = createStartingSandboxContext(
+            planned,
+            started,
+            localWorkspace?.leftUnsaved,
+          );
           bindStreamSandboxContext(starting, streamContext);
           ownedByTurn = true;
           returned.resolve(starting);

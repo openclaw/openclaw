@@ -16,10 +16,6 @@ import { createSessionActorMemoryState } from "../config/sessions/session-actor-
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  captureRealIngressOperator,
-  principalGatewayPolicy,
-} from "../cron/isolated-agent/run.operator-restart.test-support.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
 import {
   GatewayOperatorAccessUnavailableError,
@@ -65,6 +61,10 @@ import {
   persistDevices,
   recoveryFixture,
 } from "./operator-run-recovery.test-support.js";
+import {
+  captureRealIngressOperator,
+  principalGatewayPolicy,
+} from "./principal-ingress.test-support.js";
 import { cronWakeHandler } from "./server-methods/cron-wake.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";

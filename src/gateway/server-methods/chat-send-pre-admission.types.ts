@@ -23,4 +23,5 @@ export type ChatSendAdmissionParams = ChatSendPreAdmissionParams & {
   followRegistration?: SessionMutationAuthorization["followRegistration"];
   hasCurrentClientAuthority?: GatewayRequestHandlerOptions["hasCurrentClientAuthority"];
   onAdmissionOwned?: () => Promise<boolean>;
+  adoptConcurrentSession?: (error: unknown) => Promise<boolean>;
 };

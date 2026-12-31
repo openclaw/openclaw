@@ -191,6 +191,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
+  channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
@@ -246,6 +247,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   providerPaused?: boolean;
   onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
+  onSteerNow?: (runId: string) => void;
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
   goalPending?: ChatGoalPending;

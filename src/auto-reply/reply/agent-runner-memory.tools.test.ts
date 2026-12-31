@@ -14,6 +14,10 @@ import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/sessio
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   SESSION_TOTAL_TOKENS_VERSION,
   type InternalSessionEntry as SessionEntry,
 } from "../../config/sessions.js";
@@ -76,18 +80,20 @@ type FlushOverrides = Required<
 
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
+  const cfg = withTestModelContextTokens({
+    cfg: overrides.cfg ?? {},
+    followupRun: overrides.followupRun,
+    defaultModel,
+    contextTokens: 100_000,
+  });
+  setRuntimeConfigSnapshot(cfg);
   return await runMemoryFlushIfNeeded({
     defaultModel,
     resolvedVerboseLevel: "off",
     sessionEntry,
     sessionStore: { [overrides.sessionKey]: sessionEntry },
     ...overrides,
-    cfg: withTestModelContextTokens({
-      cfg: overrides.cfg ?? {},
-      followupRun: overrides.followupRun,
-      defaultModel,
-      contextTokens: 100_000,
-    }),
+    cfg,
   });
 }
 
@@ -109,6 +115,7 @@ describe("provider-owned memory flush", () => {
   });
 
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearMemoryPluginState();
   });
@@ -343,6 +350,30 @@ describe("provider-owned memory flush", () => {
 
     expect(result.outcome).toBe("completed");
     expect(fs.existsSync(path.join(rootDir, "memory"))).toBe(false);
+  });
+
+  it("changes the tools flush ID after a compaction the session has not counted yet", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const transcript = SessionManager.open(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    runEmbeddedAgentMock.mockImplementation(persist);
+    let sessionEntry = entry;
+    for (const timestamp of [1, 2]) {
+      const kept = transcript.appendMessage({ role: "user", content: "More work", timestamp });
+      transcript.appendCompaction("Summary", kept, 120);
+      const result = await runDefaultMemoryFlush(sessionEntry, overrides);
+      expect(result.outcome).toBe("completed");
+      sessionEntry = result.sessionEntry ?? sessionEntry;
+      expect(sessionEntry.compactionCount).toBe(1);
+    }
+    const [first, second] = [0, 1].map(
+      (index) => requireEmbeddedAgentCall(index).memoryFlushTools?.flushId,
+    );
+    expect(first).toMatch(/^[a-f0-9-]{36}$/);
+    expect(second).toMatch(/^[a-f0-9-]{36}$/);
+    expect(second).not.toBe(first);
   });
 
   it("keeps a tools flush ID across fallback and retry, then changes it after compaction", async () => {

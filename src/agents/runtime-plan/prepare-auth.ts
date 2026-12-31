@@ -35,7 +35,10 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
-import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
+import {
+  resolveProviderIdForAuth,
+  type ProviderAuthAliasLookupParams,
+} from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
   buildProviderModelAuthSourcePlan,
@@ -69,8 +72,10 @@ export function createAuthProfileCooldownError(params: {
   modelId: string;
   profileIds: string[];
   resetProfileIds?: string[];
+  authAliasLookupParams?: ProviderAuthAliasLookupParams;
 }): FailoverError {
   const { store, profileIds, provider } = params;
+  const resetProfileIds = params.resetProfileIds ?? profileIds;
   const reason =
     (store && resolveProfilesUnavailableReason({ store, profileIds, forModel: params.modelId })) ??
     "unknown";
@@ -82,7 +87,19 @@ export function createAuthProfileCooldownError(params: {
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
       ...(reason === "rate_limit" && store
-        ? getStoredRateLimitReset(store, params.resetProfileIds ?? profileIds, params.modelId)
+        ? getStoredRateLimitReset(store, resetProfileIds, params.modelId, () => {
+            const lookup = { ...params.authAliasLookupParams, storedCredential: true };
+            const resetProvider = resolveProviderIdForAuth(
+              store.profiles[resetProfileIds[0] ?? ""]?.provider ?? "",
+              lookup,
+            );
+            return Object.entries(store.profiles)
+              .filter(
+                ([, profile]) =>
+                  resolveProviderIdForAuth(profile.provider, lookup) === resetProvider,
+              )
+              .map(([id]) => id);
+          })
         : {}),
       provider: params.provider,
       model: params.modelId,
@@ -621,6 +638,10 @@ function prepareAuthCandidates(
     authAliasLookupParams: params,
     resolveProfile: resolveCandidate,
   });
+  const savedSubscription =
+    !ownership && !lockedProfileId && !params.rateLimitRotation
+      ? params.savedSubscription
+      : undefined;
   const authPlanParams = {
     provider: params.provider,
     modelId: params.modelId,
@@ -667,6 +688,7 @@ function prepareAuthCandidates(
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
         resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
+        authAliasLookupParams: params,
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({
@@ -711,6 +733,7 @@ function prepareAuthCandidates(
     const sourceDecision = selectProviderModelAuthSources({
       provider: authProfileSelectionProvider,
       plan: sourcePlan,
+      savedSubscription,
     });
     if (sourceDecision.kind === "rejected") {
       throw rejectionError(sourceDecision);
@@ -744,6 +767,7 @@ function prepareAuthCandidates(
     provider: params.provider,
     resolution,
     sourcePlan,
+    savedSubscription,
     configuredAuthMode: automaticRouteAuthMode,
     ...(runtimeAuthOwner ? { runtimeAuthOwner } : {}),
     ...(runtimeAuthOwner && configuredProvider === undefined

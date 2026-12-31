@@ -155,15 +155,26 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
             }
           }
           if (performance.now() - started < duration) {
-            requestAnimationFrame(frame);
             return;
           }
+          sampler.disconnect();
+          probe.remove();
           result.remounted = [...new Set(result.remounted)];
           result.removed = [...new Set(result.removed)];
           result.moved = [...new Set(result.moved)];
           resolve(result);
         };
-        requestAnimationFrame(frame);
+        const probe = document.body.appendChild(document.createElement("div"));
+        probe.style.cssText = "position:fixed;left:0;top:0;height:1px;visibility:hidden";
+        const sampler = new ResizeObserver(frame);
+        sampler.observe(probe);
+        const tick = () => {
+          if (probe.isConnected) {
+            probe.style.width = probe.style.width === "1px" ? "2px" : "1px";
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
       }),
     { target: sessionKey, duration: durationMs },
   );
@@ -205,16 +216,13 @@ async function openStaleCachedChat(page: Page) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, cached));
   await page.getByText("Cached thread line 40:", { exact: false }).waitFor();
-  // A real visit leaves measured row heights in the snapshot it saves.
   const cachedSnapshotKey = await page
     .waitForFunction((target) => {
       const pane = document.querySelector(".chat-pane-cache__pane--active");
-      const cache: Map<string, { snapshot?: { widgetHeights?: object } }> | undefined =
+      const cache: Map<string, { snapshot?: object }> | undefined =
         pane && Reflect.get(pane, "state")?.chatMessagesBySession;
       const entry = cache && [...cache].find(([key]) => key.endsWith(`\u0000${target}`));
-      return entry && Object.keys(entry[1].snapshot?.widgetHeights ?? {}).length > 0
-        ? entry[0]
-        : "";
+      return entry?.[1].snapshot ? entry[0] : "";
     }, cached)
     .then((key) => key.jsonValue());
   await page.evaluate(async () => {

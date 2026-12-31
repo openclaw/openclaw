@@ -129,6 +129,13 @@ describe("self-hosted overflow observations", () => {
   });
 
   it.each([
+    "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 43836 tokens: 11068 tokens from the input messages and 32768 tokens for the completion. Please reduce the number of tokens in the input messages or the completion to fit within the limit.",
+    "The input (51640 tokens) is longer than the model's context length (40960 tokens).",
+  ])("reads the limit SGLang states: %s", (text) => {
+    expect(extractObservedOverflowContextWindow(text)).toBe(40960);
+  });
+
+  it.each([
     undefined,
     "Prompt too large for this model",
     "request (9842 tokens) exceeds the available context size (0 tokens)",

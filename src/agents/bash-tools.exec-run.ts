@@ -240,10 +240,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
-      const hookContext = requestPreparation.getExecHookContext(params);
+      const { hookContext, note } = requestPreparation.getExecCallState(params) ?? {};
       const preparedWorkdirState = requestPreparation.getResolvedExecWorkdirPreparedState(params);
 
-      const warnings: string[] = [];
+      const warnings: string[] = note ? [note] : [];
       const getWarningText = () => (warnings.length ? `${warnings.join("\n")}\n\n` : "");
       const approvalWarningText = normalizeOptionalString(defaults?.approvalWarningText);
       if (approvalWarningText) {
@@ -380,6 +380,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         throw new Error("Provide a command to start.");
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
+      if (host === "gateway") {
+        await defaults?.sandbox?.settleWorkspace?.();
+        signal?.throwIfAborted();
+      }
       let workdir: string | undefined;
       let containerWorkdir = sandbox?.containerWorkdir;
       let discardPreparedSandboxWorkdir: (() => void) | null = null;
@@ -729,6 +733,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
+          replyOnExit: params.replyOnExit === true,
           timeoutSec,
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,

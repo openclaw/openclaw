@@ -20,8 +20,11 @@ final class ChatLiveListRowsTests: XCTestCase {
             OpenClawChatMessage(role: "user", content: [.init(type: "text", text: $0)], timestamp: nil)
         }
         model.replaceMessages([answer] + messages)
-        for message in messages {
-            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        model.healthOK = true
+        for (index, message) in messages.enumerated() {
+            model.outboxSendContextByMessageID[message.id] = (
+                mode: index == 0 ? .steer : .followup,
+                waitsForReply: true)
             model.outboxStatesByMessageID[message.id] = .queued
         }
         let window = UIWindow(windowScene: scene)
@@ -55,6 +58,8 @@ final class ChatLiveListRowsTests: XCTestCase {
         model.outboxStatesByMessageID[messages[1].id] = .failed(reason: nil)
         let failedShown = try await waitUntil { hasRow(messages[1].id, in: window) }
         XCTAssertTrue(failedShown)
+        XCTAssertEqual(model.messageQueue.held.map(\.id), [messages[0].id])
+        XCTAssertTrue(model.isSteering(messages[0]))
         XCTAssertFalse(hasRow(messages[0].id, in: window))
     }
 
@@ -92,7 +97,57 @@ final class ChatLiveListRowsTests: XCTestCase {
         XCTAssertEqual(model.olderHistoryCanPublish?(), true)
     }
 
-    func testUngroupedStreamingAndWorkingKeepSeparateListRows() async throws {
+    func testOlderPageLoadsUnlessTheListOmitsRows() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        model.historyOlderCursor = "older"
+        XCTAssertTrue(model.canLoadOlderHistory)
+        let scroll = ChatScrollFollowState()
+        scroll.isUserScrolling = true
+        var loads = 0
+        let host = UIHostingController(rootView: ScrollView { Color.clear.frame(height: 4000) }
+            .chatOlderHistoryTrigger(
+                ChatOlderHistoryReader(), viewModel: model, scroll: scroll, load: { loads += 1 }))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 680))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func find(in view: UIView) -> UIScrollView? {
+            view as? UIScrollView ?? view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        func swipe() async throws {
+            let list = try XCTUnwrap(find(in: host.view))
+            for offset in [900.0, 600, 300] {
+                list.contentOffset.y = offset
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        host.view.layoutIfNeeded()
+        try await swipe()
+        XCTAssertGreaterThan(loads, 0)
+
+        loads = 0
+        scroll.omitsOlderRows = true
+        try await swipe()
+        XCTAssertEqual(loads, 0)
+
+        scroll.fullyListedSession = model.currentSessionTarget
+        try await swipe()
+        XCTAssertGreaterThan(loads, 0)
+    }
+
+    func testReplyJumpListsTheWholeChat() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let scroll = ChatScrollFollowState()
+        XCTAssertFalse(scroll.revealReplyOriginal(UUID(), in: model.currentSessionTarget))
+        XCTAssertEqual(scroll.fullyListedSession, model.currentSessionTarget)
+    }
+
+    func testUngroupedStreamingKeepsWorkingOutOfItsRow() async throws {
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .first { $0.activationState == .foregroundActive })
@@ -125,9 +180,16 @@ final class ChatLiveListRowsTests: XCTestCase {
                     search: search)
                 XCTAssertEqual(cells.last?.id, .live)
                 XCTAssertNil(cells.last?.group.runID)
+                for status in [QuestionStatus.expired, .cancelled] {
+                    let card = OpenClawQuestionCardModel(record: QuestionRecord(
+                        id: "route-choice", questions: [], runid: "route", createdatms: 200, expiresatms: 300,
+                        status: status))
+                    XCTAssertEqual(card.answerAnchor(in: cells), try XCTUnwrap(cells.first?.position))
+                }
             }
             let host = UIHostingController(rootView: OpenClawChatView(
                 viewModel: model, loadsOnAppear: false, showsComposer: false)
+                .environment(\.scenePhase, .active)
                 .transaction { $0.disablesAnimations = true })
             let window = UIWindow(windowScene: scene)
             window.frame = scene.screen.bounds
@@ -146,8 +208,11 @@ final class ChatLiveListRowsTests: XCTestCase {
             let liveRows = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
             XCTAssertEqual(
                 liveRows.count,
-                2,
-                "Streaming text and Working need independent native rows; overlapping=\(overlapping)")
+                1,
+                "Working stays in the line that ends the chat; overlapping=\(overlapping)")
+            let working = collection.visibleCells.filter { Self.containsClaw(in: $0) }
+            XCTAssertEqual(working, collection.visibleCells.max { $0.frame.maxY < $1.frame.maxY }.map { [$0] })
+            XCTAssertFalse(liveRows.contains { working.contains($0) })
             let streamTop = try XCTUnwrap(liveRows.map(\.frame.minY).min())
             model.upsertQuestion(QuestionRecord(
                 id: "route-choice",
@@ -168,6 +233,22 @@ final class ChatLiveListRowsTests: XCTestCase {
             attachment.name = overlapping ? "overlapping-live-rows" : "unknown-boundary-live-rows"
             attachment.lifetime = .keepAlways
             self.add(attachment)
+            guard overlapping else { continue }
+            model.updateActiveSessionRunIDs(["route"])
+            model.replaceMessages([
+                input,
+                OpenClawChatMessage(
+                    role: "assistant", content: [.init(type: "text", text: "Checking the map.")],
+                    timestamp: 300, transcriptRunID: "route"),
+                OpenClawChatMessage(
+                    role: "user", content: [.init(type: "text", text: "And the hill route?")],
+                    timestamp: 400, transcriptRunID: "other"),
+            ])
+            try await Task.sleep(for: .milliseconds(350))
+            let claw = try XCTUnwrap(collection.visibleCells.first { Self.containsClaw(in: $0) })
+            XCTAssertLessThan(
+                claw.frame.maxY, try XCTUnwrap(collection.visibleCells.map(\.frame.minY).max()),
+                "Working stays with its own reply when a later message is last")
         }
     }
 
@@ -179,6 +260,10 @@ final class ChatLiveListRowsTests: XCTestCase {
     private static func containsLiveMarker(in view: UIView) -> Bool {
         if let marker = view as? ChatReadingPosition.Marker, marker.key == .cell(.live) { return true }
         return view.subviews.contains { Self.containsLiveMarker(in: $0) }
+    }
+
+    private static func containsClaw(in view: UIView) -> Bool {
+        String(describing: type(of: view)) == "LayersView" || view.subviews.contains { Self.containsClaw(in: $0) }
     }
 
     private static func collection(in view: UIView) -> UICollectionView? {

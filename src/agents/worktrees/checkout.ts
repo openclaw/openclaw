@@ -69,6 +69,7 @@ type CheckoutOptions = WorktreeFilesystemOptions & {
   branch?: string | { mode: "existing"; name: string };
   sourceProfile?: WorktreeSourceProfile;
   prepareCommit?: (commit: string) => Promise<number | undefined>;
+  prepareRecipe?: (recipe: ManagedTemplateRequest, commit: string) => Promise<void>;
   onPromptReady?: (commit: string) => Promise<void>;
   rollbackGuard?: () => void;
   deferGitCheckout?: boolean;
@@ -803,6 +804,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     const recipe = options.deferGitCheckout
       ? undefined
       : { template: template.template, sourceOnly: options.sourceOnly === true };
+    if (recipe && options.prepareRecipe) {
+      await options.prepareRecipe(recipe, commit);
+      assertOwned(options);
+    }
     const destinationIndex = path.join(absolute, "index");
     const markerPath = path.join(options.destination, ".git");
     const marker = await timeWorktreePreparationPhase("checkoutMarker", () =>

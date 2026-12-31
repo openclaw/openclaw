@@ -527,15 +527,21 @@ async function collectNativeSubagentResults(
   const currentSessionKeys = params.currentSessionKeys;
   const requestedTimeout = asFiniteNumber(params.timeoutSeconds) ?? 30;
   const timeoutSeconds = Math.min(Math.max(0, requestedTimeout), swarm.waitTimeoutSecondsMax);
+  const transportDeadline = getGatewayToolCallerIdentity()?.collectorWaitDeadlineMs;
+  const transportBudget =
+    transportDeadline === undefined
+      ? undefined
+      : Math.max(0, transportDeadline - performance.now());
+  const timeoutMs =
+    params.awaitResults && params.timeoutSeconds === undefined
+      ? transportBudget
+      : Math.min(timeoutSeconds * 1_000, transportBudget ?? Infinity);
   const result = await waitForCollector({
     ids,
     currentSessionKeys,
     currentAgentId: params.currentAgentId,
     config: params.config,
-    timeoutMs:
-      params.awaitResults && params.timeoutSeconds === undefined
-        ? undefined
-        : timeoutSeconds * 1_000,
+    timeoutMs,
     waitForAll: params.awaitResults,
     signal: params.signal,
     assertCurrent: params.assertCurrent,

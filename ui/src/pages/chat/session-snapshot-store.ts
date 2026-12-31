@@ -451,6 +451,15 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
   }
 
+  markOpened(sessionKey: string): void {
+    const openedAt = Date.now();
+    this.savedAtBySession.set(sessionKey, openedAt);
+    const pending = this.pending.get(sessionKey);
+    if (pending) {
+      pending.savedAt = openedAt;
+    }
+  }
+
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
@@ -537,7 +546,8 @@ export class SessionSnapshotStore implements ChatCacheObserver {
           }
           for (const { metadata } of currentRecords) {
             if (scopes.get(metadata.sessionKey)!.isCurrent()) {
-              this.savedAtBySession.set(metadata.sessionKey, metadata.savedAt);
+              const openedAt = this.savedAtBySession.get(metadata.sessionKey) ?? 0;
+              this.savedAtBySession.set(metadata.sessionKey, Math.max(openedAt, metadata.savedAt));
             }
           }
           for (const sessionKey of evicted) {
@@ -594,7 +604,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: Date.now(),
+      savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
       snapshot,
       weight,
     };

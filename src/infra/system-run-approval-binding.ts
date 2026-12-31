@@ -8,6 +8,7 @@ import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
+import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
@@ -50,6 +51,7 @@ import {
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
 } from "./system-run-shell-file-operand.js";
+import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
@@ -227,6 +229,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   expansions?: ReadonlySet<number>;
+  separateExecutableBinding?: boolean;
 }): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
   const target = await resolveSystemRunMutableFileOperandTarget(params);
   if (!target.ok || target.argvIndex === null) {
@@ -269,20 +272,72 @@ export async function resolveMutableFileOperandSnapshot(params: {
   const filePath =
     (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
-      : await resolveShellScriptPath(
-          target.programFile ?? params.argv[target.argvIndex],
-          params.cwd,
-        );
+      : target.powerShellFile
+        ? path.resolve(params.cwd ?? process.cwd(), target.powerShellFile)
+        : await resolveShellScriptPath(
+            target.programFile ?? params.argv[target.argvIndex],
+            params.cwd,
+          );
   if (!filePath) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  return await snapshotFileOperandAtPath({
-    argvIndex: target.argvIndex,
-    filePath,
+  const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });
+  if (!file.ok || !target.powerShellFile) {
+    return file;
+  }
+  if (params.separateExecutableBinding && !target.consoleFile) {
+    return file;
+  }
+  const { segments } = await analyzeArgvCommand(params);
+  const launch = await prepareSystemRunExecutableIdentityBinding({
+    segments,
+    cwd: params.cwd,
+    env: params.env,
+    shellCommand: false,
   });
+  if (!launch.ok) {
+    return launch;
+  }
+  const primary = segments[0]?.resolution?.execution;
+  const receiver =
+    primary?.rawExecutable === target.powerShellReceiver
+      ? primary?.resolvedRealPath
+      : launch.binding.operands.find((operand) => operand.argv[0] === target.powerShellReceiver)
+          ?.snapshot.path;
+  if (!receiver) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  if (target.consoleFile) {
+    if (receiver.toLowerCase() !== getWindowsPowerShellExePath().toLowerCase()) {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: use the installed Windows PowerShell executable with -PSConsoleFile",
+      };
+    }
+    const consoleFile = await snapshotFileOperandAtPath({
+      argvIndex: target.consoleFile.argvIndex,
+      filePath: path.resolve(params.cwd ?? process.cwd(), target.consoleFile.token),
+    });
+    if (!consoleFile.ok) {
+      return consoleFile;
+    }
+    file.snapshot.sha256 = sha256Hex(JSON.stringify([file.snapshot.sha256, consoleFile.snapshot]));
+    if (params.separateExecutableBinding) {
+      return file;
+    }
+  }
+  const identities = launch.binding.operands.map((operand) => operand.snapshot);
+  return {
+    ok: true,
+    snapshot: {
+      ...file.snapshot,
+      sha256: sha256Hex(JSON.stringify([file.snapshot.sha256, identities])),
+    },
+  };
 }
 
 export async function revalidateApprovedMutableFileOperand(params: {
@@ -446,6 +501,7 @@ async function prepareMutableFileBindingsForArgv(params: {
     const shellCommand = params.shellCommand ?? extractShellCommandFromArgv(argv);
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
+      separateExecutableBinding: true,
       expansions: firstExpansion === undefined ? undefined : new Set([firstExpansion]),
       env: params.env,
       cwd: params.cwd,
@@ -684,11 +740,12 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (invocation?.unboundLauncher) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
-    if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
+    const powerShellFile = invocation?.powerShell?.kind === "file";
+    if (invocation && (powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))) {
       const innerLaunchers = invocation.launchers.slice(1);
       if (
         segment.resolution?.blockedWrapper !== "env" ||
-        (params.shellCommand && innerLaunchers.length > 0)
+        (!powerShellFile && params.shellCommand && innerLaunchers.length > 0)
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
@@ -696,7 +753,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         external.push(await resolveExternalLauncher([name], params));
       }
     }
-    const primary = segment.resolution?.execution;
+    const primary = powerShellFile ? undefined : segment.resolution?.execution;
     for (const execution of [...external, primary]) {
       if (!execution) {
         continue;
