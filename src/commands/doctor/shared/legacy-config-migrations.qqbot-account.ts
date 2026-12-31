@@ -41,6 +41,28 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
   return entries;
 }
 
+function parkDisabledMainBot(
+  qqbot: Record<string, unknown>,
+  accounts: Record<string, unknown>,
+  changes: string[],
+): void {
+  if (!qqbot.appId) {
+    return;
+  }
+  let accountId = "main-bot";
+  for (let suffix = 2; Object.hasOwn(accounts, accountId); suffix += 1) {
+    accountId = `main-bot-${suffix}`;
+  }
+  const { accounts: _accounts, defaultAccount: _defaultAccount, ...settings } = qqbot;
+  accounts[accountId] = { ...structuredClone(settings), enabled: false };
+  delete qqbot.appId;
+  delete qqbot.clientSecret;
+  delete qqbot.clientSecretFile;
+  changes.push(
+    `Moved the main bot, which is off, to channels.qqbot.accounts.${accountId}. In QQBot 2, turning off the main bot would turn off the other accounts too. To use it again, set enabled to true there.`,
+  );
+}
+
 export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: string[]): void {
   const accounts = getRecord(qqbot.accounts);
   const configuredDefaultAccount =
@@ -49,13 +71,19 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
   const defaultAccount = getRecord(accounts?.default);
   if (accounts && defaultAccount) {
     for (const [key, value] of Object.entries(defaultAccount)) {
-      if (key !== "accounts" && !isBlockedObjectKey(key)) {
+      if (key !== "accounts" && key !== "enabled" && !isBlockedObjectKey(key)) {
         qqbot[key] = value;
       }
     }
     delete accounts.default;
-    if (Object.keys(accounts).length === 0) {
+    const hasNamedAccounts = Object.keys(accounts).length > 0;
+    if (!hasNamedAccounts) {
       delete qqbot.accounts;
+    }
+    if (defaultAccount.enabled === false && hasNamedAccounts) {
+      parkDisabledMainBot(qqbot, accounts, changes);
+    } else if (defaultAccount.enabled !== undefined && qqbot.enabled !== false) {
+      qqbot.enabled = defaultAccount.enabled;
     }
     changes.push(
       "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",

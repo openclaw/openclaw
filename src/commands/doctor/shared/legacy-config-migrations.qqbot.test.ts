@@ -731,6 +731,48 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     });
   });
 
+  it.each([undefined, "work"])(
+    "moves a main bot that is off to its own account with defaultAccount=%s",
+    (defaultAccount) => {
+      const work = { appId: "3", clientSecret: "synthetic", allowFrom: ["M9"] };
+      const { changes, config, qqbot } = migrateChannel({
+        enabled: true,
+        appId: "2",
+        clientSecret: "synthetic",
+        allowFrom: ["M9"],
+        ...(defaultAccount ? { defaultAccount } : {}),
+        accounts: { default: { enabled: false, name: "Main" }, work, "main-bot": work },
+      });
+      expect(qqbot).toMatchObject({ enabled: true, accounts: { work, "main-bot": work } });
+      expect(qqbot).not.toHaveProperty("appId");
+      expect(qqbot).not.toHaveProperty("clientSecret");
+      expect(getRecord(qqbot?.accounts)?.["main-bot-2"]).toMatchObject({
+        enabled: false,
+        name: "Main",
+        appId: "2",
+        clientSecret: "synthetic",
+        allowFrom: ["M9"],
+      });
+      expect(Object.keys(getRecord(qqbot?.accounts) ?? {})[0]).toBe("work");
+      expect(changes.join("\n")).toContain("which is off, to channels.qqbot.accounts.main-bot-2");
+      expect(migrate(config).changes).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["stays off when only the main bot is on", false, true, { work: groupsOff }, false],
+    ["is turned off with its only bot", true, false, {}, false],
+    ["is on when its main bot is", undefined, true, { work: groupsOff }, true],
+  ])("the channel %s", (_name, enabled, mainEnabled, accounts, expected) => {
+    const { qqbot } = migrateChannel({
+      ...(enabled === undefined ? {} : { enabled }),
+      appId: "2",
+      accounts: { default: { enabled: mainEnabled }, ...accounts },
+    });
+    expect(qqbot?.enabled).toBe(expected);
+    expect(qqbot?.appId).toBe("2");
+  });
+
   it("keeps every account when integer keys prevent putting the named default first", () => {
     const { changes, qqbot } = migrateChannel({
       defaultAccount: "ops",
