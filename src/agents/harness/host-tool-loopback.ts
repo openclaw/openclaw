@@ -100,6 +100,7 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
 export type HarnessToolLoopbackOptions = Readonly<{
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
+  toolCallsAllowed?: () => boolean;
 }>;
 
 /** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
@@ -463,6 +464,7 @@ export async function openHarnessToolLoopback(params: {
       getCurrentUserMessages: params.getCurrentUserMessages,
       admissionClosed: finalSourceReply.signal,
       assertCurrent: assertActive,
+      toolCallsAllowed: params.options?.toolCallsAllowed,
     });
     if (!activated) {
       clearMcpLoopbackToolCallCapture(captureKey);

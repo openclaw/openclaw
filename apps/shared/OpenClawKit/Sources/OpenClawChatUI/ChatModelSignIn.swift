@@ -477,15 +477,24 @@ final class ChatModelSignInModel {
 
     private func resume(_ id: String, after failure: any Error) async -> Bool {
         var failure = failure
+        var wasRefused = false
         while self.sessionID == id, !self.cancelRequested, !self.closed {
             if Self.isUnknownSession(failure) {
                 await self.finish(id, .unconfirmed)
                 return true
             }
-            guard await !(self.context.isCurrent()), await self.reconnect(id) else { return false }
+            if await self.context.isCurrent() {
+                guard failure is GatewayResponseError, !wasRefused else { return false }
+                wasRefused = true
+            } else {
+                guard await self.reconnect(id) else { return false }
+                wasRefused = false
+            }
             do {
                 let data = try await self.request("wizard.next", ["sessionId": AnyCodable(id)])
-                try await self.advance(id, result: JSONDecoder().decode(WizardNextResult.self, from: data))
+                let result = try JSONDecoder().decode(WizardNextResult.self, from: data)
+                if wasRefused, !result.done, result.step?.id == self.step?.id { return false }
+                try await self.advance(id, result: result)
                 return true
             } catch {
                 failure = error
@@ -568,6 +577,10 @@ final class ChatModelSignInModel {
     }
 
     private func finish(_ id: String, status: String?, error: String?) async {
+        if status == "cancelled", !self.cancelRequested {
+            await self.finish(id, .ended(status: nil, error: nil))
+            return
+        }
         await self.finish(id, error == nil && status == "done" ? .finished : .ended(status: status, error: error))
     }
 
