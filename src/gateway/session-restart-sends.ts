@@ -21,9 +21,9 @@ export async function settleInterruptedSends(params: {
   assertCurrent: () => void;
 }): Promise<void> {
   const { cfg, env, scope, runId } = params;
-  const messages = (
-    await readSessionMessagesAsync(scope, { mode: "recent", maxMessages: 50 })
-  ).flatMap((message) => asOptionalRecord(message) ?? []);
+  const messages = (await readSessionMessagesAsync(scope, { mode: "recent", maxMessages: 50 }))
+    .map((message) => asOptionalRecord(message))
+    .filter((message) => message !== undefined);
   const settled = new Set(
     messages.flatMap((message) => (message.role === "toolResult" ? [message.toolCallId] : [])),
   );

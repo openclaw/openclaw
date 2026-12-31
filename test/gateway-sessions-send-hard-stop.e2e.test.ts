@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { expect, it, vi } from "vitest";
+import { unwrapToolCallForDisplay } from "../src/agents/tool-display-call.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import {
@@ -106,7 +107,7 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
     const outcome = async () => {
       const cards = (await history(sender))
         .flatMap((message) => extractToolCardsCached(message))
-        .filter((card) => card.name === "sessions_send");
+        .filter((card) => unwrapToolCallForDisplay(card).name === "sessions_send" || card.outputText);
       const card = cards.findLast((entry) => entry.outputText) ?? cards.at(-1);
       const copies = (await history(receiver)).filter((message) => {
         const { role } = message as { role?: string };
