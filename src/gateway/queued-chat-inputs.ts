@@ -62,6 +62,7 @@ import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
@@ -487,6 +488,24 @@ async function recoverScriptWake(
   return undefined;
 }
 
+async function* readQueuedInputsInOrder(target: Target, order: readonly string[]) {
+  const inputIds = new Map<string, string>();
+  let before: number | undefined;
+  do {
+    const page = await readSessionQueuedInputPage(target, { before });
+    for (const row of page.rows) {
+      inputIds.set(row.run_id, row.input_id);
+    }
+    before = page.nextBefore;
+  } while (before !== undefined);
+  for (const runId of order) {
+    const id = inputIds.get(runId);
+    if (id) {
+      yield* (await readSessionQueuedInputPage(target, { id })).rows;
+    }
+  }
+}
+
 export async function continueSessionQueuedInputs(
   context: GatewayRequestContext,
   target: Target,
@@ -506,7 +525,7 @@ export async function continueSessionQueuedInputs(
   // Results owed to this chat go to its wake owner after the scan, so they never hold up a person.
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
-  let through = -1;
+  const replayed = new Set<number>();
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -812,16 +831,32 @@ export async function continueSessionQueuedInputs(
         return includeBlockedScriptWake(deferred, page.rows);
       }
     }
-    const rows = page.rows.toReversed();
-    for (const [index, row] of rows.entries()) {
-      if (row.seq <= through) {
+    const order =
+      page.nextBefore === undefined
+        ? getSessionRowProjection(context)?.readCapabilityEntry({
+            agentId: target.agentId,
+            storePath: target.storePath,
+            key: target.sessionKey,
+          })?.entry?.queueOrder
+        : undefined;
+    const rows = async function* () {
+      if (order) {
+        yield* readQueuedInputsInOrder(target, order);
+      }
+      yield* page.rows.toReversed();
+    };
+    for await (const row of rows()) {
+      if (replayed.has(row.seq)) {
         continue;
       }
       const deferred = await admit(row);
       if (deferred) {
-        return includeBlockedScriptWake(deferred, rows.slice(index + 1));
+        return includeBlockedScriptWake(
+          deferred,
+          page.rows.filter(({ seq }) => seq !== row.seq && !replayed.has(seq)),
+        );
       }
-      through = row.seq;
+      replayed.add(row.seq);
     }
     return undefined;
   };
