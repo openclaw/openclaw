@@ -66,11 +66,15 @@ export function isReusableMacTarget(...paths: (string | undefined)[]): boolean {
     if (!name) {
       return true;
     }
-    const token = normalizeExecutableToken(name);
+    const token = name
+      .trim()
+      .replace(/^.*[\\/]/su, "")
+      .toLowerCase()
+      .replace(/\.exe$/u, "");
     const unversioned = token.replace(/-?\d+(?:\.\d+)*$/u, "");
     return (
       !isShellWrapperExecutable(name) &&
-      !MAC_DISPATCH_CARRIERS.has(token) &&
+      !MAC_DISPATCH_CARRIERS.has(normalizeExecutableToken(name)) &&
       !MAC_INTERPRETERS.has(token) &&
       !(unversioned.length >= 2 && MAC_INTERPRETERS.has(unversioned))
     );

@@ -1243,6 +1243,8 @@ it.skipIf(process.platform === "win32").each([
   ["excluded carrier", "npm --version", true],
   ["excluded interpreter", "find . -name report", true],
   ["excluded version", "python-3.11 --version", true],
+  ["excluded exe", "python-3.11.exe --version", true],
+  ["other suffix", "find.cmd --version", true],
   ["excluded target", "report --version", true],
   ["sensitive", "env PGPASSWORD=fixture date -u", true],
   ["changed", "date -u +%Y", true],
@@ -1266,24 +1268,25 @@ it.skipIf(process.platform === "win32").each([
       () => "/bin/date",
     );
     const date = await fs.realpath(selectedDate);
-    if (mode.startsWith("excluded")) {
+    const strictInlineEval = mode.startsWith("excluded") || mode === "other suffix";
+    if (strictInlineEval) {
       const config = { tools: { exec: { strictInlineEval: true } } };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
     }
-    if (
-      command.startsWith("report ") ||
-      command.startsWith("npm ") ||
-      mode === "excluded version"
-    ) {
+    const [program] = command.split(" ");
+    if (program && (program === "report" || (strictInlineEval && program !== "find"))) {
       const bin = path.join(request.workdir, "bin");
       await fs.mkdir(bin);
-      const npm = path.join(bin, mode === "excluded version" ? "python-3.11" : "npm");
-      await fs.writeFile(npm, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-      await fs.symlink(mode === "excluded target" ? npm : selectedDate, path.join(bin, "report"));
+      const fixture = path.join(bin, program === "report" ? "npm" : program);
+      await fs.writeFile(fixture, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      await fs.symlink(
+        mode === "excluded target" ? fixture : selectedDate,
+        path.join(bin, "report"),
+      );
       vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
     }
-    if (mode === "sensitive" || mode.startsWith("excluded")) {
+    if (mode === "sensitive" || strictInlineEval) {
       saveRules([]);
     } else if (command.startsWith("env ")) {
       const { launcher } = await privateEnvCommand();
@@ -1315,7 +1318,7 @@ it.skipIf(process.platform === "win32").each([
     resolveDecision({ decision: "allow-once" });
     const result = await executeWithApproval({
       command,
-      strictInlineEval: mode.startsWith("excluded"),
+      strictInlineEval,
     });
     expect(result.details.status).toBe("completed");
     expect(capability).toHaveBeenCalledOnce();
@@ -1335,7 +1338,7 @@ it.skipIf(process.platform === "win32").each([
     ) {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
     }
-    if (mode === "quoted") {
+    if (mode === "quoted" || mode === "other suffix") {
       expect(approval.unavailableDecisions ?? []).not.toContain("allow-always");
     }
     const payload = companion.mock.calls[0]?.[0].request.command.at(-1);
