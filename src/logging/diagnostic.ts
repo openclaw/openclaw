@@ -5,7 +5,7 @@ import { readRuntimeConfig as getRuntimeConfig } from "../config/runtime-snapsho
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   areDiagnosticsEnabledForProcess,
-  emitInternalDiagnosticEvent as emitDiagnosticEvent,
+  emitInternalDiagnosticEvent,
   isDiagnosticsEnabled,
   type DiagnosticEventPayload,
   type DiagnosticPhaseSnapshot,
@@ -250,7 +250,7 @@ function emitDiagnosticLivenessWarning(
   } else {
     diag.debug(message);
   }
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "diagnostic.liveness.warning",
     reasons: sample.reasons,
     intervalMs: sample.intervalMs,
@@ -304,7 +304,7 @@ export function logWebhookReceived(params: DiagnosticLogParams<"webhook.received
     return;
   }
   webhookStats.received += 1;
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "webhook.received",
     channel: params.channel,
     updateType: params.updateType,
@@ -318,7 +318,7 @@ export function logWebhookProcessed(params: DiagnosticLogParams<"webhook.process
     return;
   }
   webhookStats.processed += 1;
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "webhook.processed",
     channel: params.channel,
     updateType: params.updateType,
@@ -338,7 +338,7 @@ export function logWebhookError(params: DiagnosticLogParams<"webhook.error">) {
       params.chatId ?? "unknown"
     } error="${params.error}" errors=${webhookStats.errors}`,
   );
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "webhook.error",
     channel: params.channel,
     updateType: params.updateType,
@@ -358,7 +358,7 @@ export function logMessageReceived(params: DiagnosticLogParams<"message.received
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "message.received",
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
@@ -374,7 +374,7 @@ export function logMessageDispatchStarted(params: DiagnosticLogParams<"message.d
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "message.dispatch.started",
     trace: getParticipantProcessingTrace(),
     sessionId: params.sessionId,
@@ -402,7 +402,7 @@ export function logMessageDispatchCompleted(
     }`;
     diag[level](payload);
   }
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "message.dispatch.completed",
     trace: getParticipantProcessingTrace(),
     sessionId: params.sessionId,
@@ -450,7 +450,7 @@ export function logSessionTurnCreated(params: DiagnosticLogParams<"session.turn.
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  emitDiagnosticEvent({
+  emitInternalDiagnosticEvent({
     type: "session.turn.created",
     runId: params.runId,
     sessionId: params.sessionId,
@@ -603,7 +603,7 @@ export function startGatewayDiagnosticHeartbeat(
       emitDiagnosticLivenessWarning(livenessSample, work, now);
     }
 
-    emitDiagnosticEvent({
+    emitInternalDiagnosticEvent({
       type: "diagnostic.heartbeat",
       webhooks: {
         received: webhookStats.received,
@@ -762,19 +762,19 @@ export function startGatewayDiagnosticHeartbeat(
             ...(terminalProgressStale ? { terminalProgressStale: true } : {}),
           };
           if (classification.eventType === "session.long_running") {
-            emitDiagnosticEvent({
+            emitInternalDiagnosticEvent({
               type: "session.long_running",
               ...baseEvent,
               classification: "long_running",
             });
           } else if (classification.eventType === "session.stalled") {
-            emitDiagnosticEvent({
+            emitInternalDiagnosticEvent({
               type: "session.stalled",
               ...baseEvent,
               classification: classification.classification,
             });
           } else {
-            emitDiagnosticEvent({
+            emitInternalDiagnosticEvent({
               type: "session.stuck",
               ...baseEvent,
               classification: "stale_session_state",

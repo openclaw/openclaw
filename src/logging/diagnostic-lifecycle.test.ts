@@ -189,27 +189,38 @@ it.each([false, true])(
   },
 );
 
-it("pairs participant dispatch start and completion with the same trace", async () => {
-  const events: DiagnosticEventPayload[] = [];
-  cleanups.push(onDiagnosticEvent((event) => events.push(event)));
-  const turn = createDiagnosticTraceContext();
-  runWithDiagnosticTraceContext(turn, () =>
-    runWithParticipantProcessingTrace(() => {
-      logMessageDispatchStarted({ channel: "test", source: "replyResolver" });
-      logMessageDispatchCompleted({
-        channel: "test",
-        source: "replyResolver",
-        outcome: "completed",
-        durationMs: 1,
-      });
-    }),
-  );
-  await waitForDiagnosticEventsDrained();
-  const started = events.find((event) => event.type === "message.dispatch.started");
-  const completed = events.find((event) => event.type === "message.dispatch.completed");
-  expect(started?.trace).toMatchObject({ traceId: turn.traceId, parentSpanId: turn.spanId });
-  expect(completed?.trace).toEqual(started?.trace);
-});
+it.each([false, true])(
+  "keeps resolver dispatch internal with a matching trace (participant: %s)",
+  async (participant) => {
+    const events = vi.fn<Parameters<typeof onInternalDiagnosticEvent>[0]>();
+    cleanups.push(
+      onInternalDiagnosticEvent(events, {
+        include: ["message.dispatch.started", "message.dispatch.completed"],
+      }),
+    );
+    const turn = createDiagnosticTraceContext();
+    runWithDiagnosticTraceContext(turn, () => {
+      const dispatch = () => {
+        logMessageDispatchStarted({ channel: "slack", source: "replyResolver" });
+        logMessageDispatchCompleted({
+          channel: "slack",
+          source: "replyResolver",
+          outcome: "completed",
+          durationMs: 1,
+        });
+      };
+      return participant ? runWithParticipantProcessingTrace(dispatch) : dispatch();
+    });
+    await waitForDiagnosticEventsDrained();
+    const trace = participant ? { traceId: turn.traceId, parentSpanId: turn.spanId } : turn;
+    const metadata = { internal: true, trusted: false };
+    expect(events.mock.calls).toMatchObject([
+      [{ type: "message.dispatch.started", source: "replyResolver", trace }, metadata],
+      [{ type: "message.dispatch.completed", source: "replyResolver", trace }, metadata],
+    ]);
+    expect(events.mock.calls[1]?.[0].trace).toEqual(events.mock.calls[0]?.[0].trace);
+  },
+);
 
 it("bounds captured content and preserves ingesting-agent attribution on dispatch", () => {
   setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
