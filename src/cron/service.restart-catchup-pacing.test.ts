@@ -10,6 +10,7 @@ import {
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
+import { isRunnableJob } from "./service/timer-runnable.js";
 import { loadCronStore } from "./store.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
@@ -338,6 +339,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     [{ status: "skipped", executionStarted: false }, 1, 5],
     [{ status: "error", error: "HTTP 503", hadPotentialSideEffects: false }, 2, 5],
     ["throttle", 2, 5],
+    [{ ...throttle("Provider is in cooldown (rate_limit)"), executionStarted: false }, 2, 5],
     [
       {
         status: "error",
@@ -362,11 +364,20 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       });
       await cron.run(id, "force");
       expect(run).toHaveBeenCalledTimes(2);
-      expect((await cron.readJob(id))?.enabled).toBe(true);
-      expect((await cron.readJob(id))?.state).toMatchObject({
+      const job = await cron.readJob(id);
+      expect(job?.enabled).toBe(true);
+      expect(job?.state).toMatchObject({
         nextRunAtMs: FIRST_RUN_AT + next * MINUTE,
         consecutiveErrors: errors,
       });
+      expect(
+        job &&
+          isRunnableJob({
+            job,
+            nowMs: FIRST_RUN_AT + 2 * MINUTE,
+            allowCronMissedRunByLastRun: true,
+          }),
+      ).toBe(false);
     },
   );
 
