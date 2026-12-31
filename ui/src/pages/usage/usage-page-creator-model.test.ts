@@ -171,9 +171,9 @@ it("reuses pending and completed comparisons across roster changes but refreshes
   }
 });
 
-it.each([false, true])(
-  "retires a comparison when a roster read loses a session (pending: %s)",
-  async (pending) => {
+it.each(["page", "pending page", "refresh"] as const)(
+  "retires a comparison when a read loses a session (%s)",
+  async (change) => {
     const all = creatorSessions(59);
     const original = Promise.withResolvers<ReturnType<typeof report>>();
     const replacement = Promise.withResolvers<ReturnType<typeof report>>();
@@ -190,16 +190,21 @@ it.each([false, true])(
       return report(params, visible, visible === all ? "initial" : "reduced");
     });
     await pick(page.element, "shared, first");
-    if (!pending) {
+    if (change !== "pending page") {
       original.resolve(report({ creatorModel: pair }, all));
       await waitForSolid(() => expect(cells(page.element)).toContain("224"));
       more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
       more.open = true;
     }
     visible = all.slice(0, -1);
-    page.read().callbacks.display.onPageChange(50);
-    await settleUsagePage(page);
-    expect(page.read().data.sessions).toHaveLength(8);
+    if (change === "refresh") {
+      await page.refresh();
+      expect(page.read().data.overview?.total).toBe(58);
+    } else {
+      page.read().callbacks.display.onPageChange(50);
+      await settleUsagePage(page);
+      expect(page.read().data.sessions).toHaveLength(8);
+    }
     expect(cells(page.element)).toEqual([]);
     replacement.resolve(report({ creatorModel: pair }, visible, "reduced"));
     await waitForSolid(() => expect(cells(page.element)).toContain("165"));

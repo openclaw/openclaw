@@ -98,7 +98,7 @@ export function createCreatorModelScope(
     },
     resume(previous?: SessionsUsageResult | null, next?: SessionsUsageResult) {
       if (
-        requested &&
+        model &&
         previous &&
         next &&
         (!next.comparisonRevision ||

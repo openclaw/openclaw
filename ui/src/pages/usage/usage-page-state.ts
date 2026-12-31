@@ -179,10 +179,7 @@ export function createUsagePage(context: ApplicationContext) {
           result,
         };
         usageError = null;
-        creatorModels.resume(
-          previous?.query.query === value.query.query ? previous?.result : null,
-          result,
-        );
+        creatorModels.resume(previous?.result, result);
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
