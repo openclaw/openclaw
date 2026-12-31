@@ -337,7 +337,7 @@ function insertEntryOnOwnLine(
       !separatorGroupEnd(raw, separator.index + 1)?.detached
     ) {
       const groupLine = lineStartBefore(raw, separator.nextGroup);
-      if (!anchorOnOwnLine || !/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
+      if (!/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
         return undefined;
       }
       return `${raw.slice(0, from)},${raw.slice(from, groupLine)}${indent}${entry}${eol}${raw.slice(groupLine)}`;
@@ -350,7 +350,11 @@ function insertEntryOnOwnLine(
       const leadsIntoAnchor = indentBeforeComments(raw, nextComment, anchor.offset) !== undefined;
       const crossesIntoAnchor =
         leadsIntoAnchor && /[\r\n]/.test(raw.slice(nextComment, anchor.offset));
-      if (separator.lineBreak || crossesIntoAnchor) {
+      const [firstComment] = commentRanges(raw, nextComment, anchor.offset);
+      const opensMultilineBlock =
+        firstComment?.[0] === nextComment &&
+        /[\r\n]/.test(raw.slice(firstComment[0], firstComment[1]));
+      if (separator.lineBreak || crossesIntoAnchor || opensMultilineBlock) {
         const group = separatorGroupEnd(raw, nextComment);
         if (group === undefined && !leadsIntoAnchor) {
           return undefined;
