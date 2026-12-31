@@ -7,7 +7,7 @@ struct RootSideRail: View {
     /// From the menu button's top: that button, New Chat and up to two more from the page.
     static let headerControlsHeight: CGFloat = 254
     /// The same, with Side Chat, Share and the chat menu in one group.
-    static let sharedChatControlsHeight: CGFloat = 276
+    static let sharedChatControlsHeight: CGFloat = 274
     static let pageHeight: CGFloat = 46
     static let maximumSlots = 4
     static let bottomPadding: CGFloat = 8

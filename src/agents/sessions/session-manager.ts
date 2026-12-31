@@ -242,7 +242,12 @@ export class SessionManager extends SessionManagerBranching {
       if (this.getHistoryGuardPressure(this.boundedContextLimits).shouldCompact) {
         await this.loadCompactionHistory();
         this.preparedInitialContext = undefined;
-        return restore(this[sessionManagerReadTranscriptBranch]());
+        return buildInitialContext(
+          this[sessionManagerReadTranscriptBranch](),
+          undefined,
+          restore,
+          this.pendingWritableTranscriptEntries,
+        );
       }
     }
     const prepared = this.preparedInitialContext;

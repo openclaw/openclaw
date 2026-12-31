@@ -6,10 +6,16 @@ import {
   resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
+import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
+import {
+  copyAssistantEventTimes,
+  captureStreamToolTiming,
+  shareStreamTimingInterest,
+} from "@openclaw/llm-core/event-stream";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -48,6 +54,7 @@ import { createCodeRegionResolver } from "../shared/text/code-regions.js";
 import { assertProviderStreamEvent } from "./provider-stream-event-normalization.js";
 export { stripReasoningReplayPayload } from "./provider-reasoning-replay.js";
 export { recordSuppressedReasoning } from "@openclaw/llm-core/diagnostics";
+export { copyAssistantEventTimes };
 export {
   applyOpenAICompletionsToolReasoning,
   resolveOpenAICompletionsResponseFormat,
@@ -73,6 +80,7 @@ export {
   extractToolResultText,
   formatToolResultText,
   isImageWithMediaPayload,
+  providerRequestObservation,
   sortPromptCacheToolsByName,
   splitSystemPromptRelocatableBoundary,
   stripSystemPromptCacheBoundary,
@@ -170,6 +178,7 @@ function wrapPlainTextToolCallStream(
   source: Awaited<ReturnType<StreamFn>>,
   context: Parameters<StreamFn>[1],
   model: Model,
+  observeTools: boolean | undefined,
 ): Awaited<ReturnType<StreamFn>> {
   const toolNames = new Set(
     (context.tools ?? []).map((tool) => tool.name).filter((name) => name.trim()),
@@ -180,10 +189,12 @@ function wrapPlainTextToolCallStream(
   const matcher = createProviderToolNameMatcher(toolNames);
   const resolveProtectedRanges = createCodeRegionResolver();
   const output = createAssistantMessageEventStream();
+  shareStreamTimingInterest(source, output);
 
   void (async () => {
     try {
       const normalizedEvents = normalizePlainTextToolCallStreamEvents(source, {
+        ...captureStreamToolTiming(source, observeTools),
         createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
         matcher,
         normalizeTerminalMessage: ({ allowPromotion, message, preserveEmptyTextBlocks }) =>
@@ -231,7 +242,12 @@ export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | un
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     return mapAssistantMessageStream(underlying(model, context, options), (stream) =>
-      wrapPlainTextToolCallStream(stream, context, model),
+      wrapPlainTextToolCallStream(
+        stream,
+        context,
+        model,
+        providerRequestObservation.timingInterest(options),
+      ),
     );
   };
 }

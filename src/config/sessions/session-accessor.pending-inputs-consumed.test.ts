@@ -46,8 +46,10 @@ import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createSessionActorFactory } from "./session-actor-durable.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import { cancelWaitingResultsForReset } from "./session-participation-queue.kernel.js";
 import { retireLegacyOwedOutput } from "./session-pending-input-legacy-output.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "./session-pending-input-receipts.js";
+import { discardSessionPendingInput } from "./session-pending-input-withdrawal.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
@@ -878,6 +880,71 @@ it("atomically retires legacy owed output without model context or duplicate dis
   expect(await readReports()).toHaveLength(1);
 });
 
+const stageLimitedResult = () =>
+  stage("owed-limit", {
+    message: {
+      ...internalMessage("owed-limit", "exec"),
+      kind: "exec",
+      originFacts: {
+        sourceRunId: "launch",
+        sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
+      },
+    } as PersistedUserTurnMessage,
+  });
+
+it("leaves a result's saved limit and sender out of the chat history", async () => {
+  const receipt = await stageLimitedResult();
+  expect(JSON.stringify(pendingRows("message_json"))).toContain("Anna");
+  expect(await promote(receipt)).toMatchObject({ appended: true });
+  expect(await promote(receipt)).toMatchObject({ appended: false });
+  const history = JSON.stringify(await loadTranscriptEvents(scope()));
+  expect(history).toContain("launch");
+  expect(history).not.toMatch(/sourcePolicy|Anna/);
+  expect(pendingRows("message_json")).toEqual([]);
+});
+
+it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
+  "keeps a result's saved limit and sender only while it can still run: %s",
+  async (ending) => {
+    const receipt = await stageLimitedResult();
+    if (ending === "withdrawn") {
+      expect(await discardSessionPendingInput(scope(), "owed-limit", () => {})).toBe(true);
+    } else if (ending === "reset") {
+      runOpenClawAgentWriteTransaction(
+        (current) => cancelWaitingResultsForReset(current, scope().sessionKey),
+        options(),
+      );
+    } else {
+      receipt.finish(ending === "ended" ? "cancelled" : "interrupted", "failed");
+      await receipt.settled?.();
+    }
+    const [row] = pendingRows("state, message_json");
+    const { originFacts } = JSON.parse(String(row?.message_json));
+    expect([row?.state, originFacts]).toEqual([
+      ending === "interrupted" ? "interrupted" : "cancelled",
+      {
+        sourceRunId: "launch",
+        ...(ending === "interrupted" && {
+          sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
+        }),
+      },
+    ]);
+  },
+);
+
+it.each(["{broken", '{"originFacts":{"sourcePolicy":'])(
+  "cancels a waiting message whose saved text is unreadable: %s",
+  async (saved) => {
+    const receipt = await stage("unreadable");
+    database().db.prepare("UPDATE session_pending_inputs SET message_json = ?").run(saved);
+    receipt.finish("cancelled", "failed");
+    await receipt.settled?.();
+    expect(pendingRows("state, message_json")).toEqual([
+      { state: "cancelled", message_json: saved },
+    ]);
+  },
+);
+
 it("publishes a legacy output retirement through ordinary transcript notifications", async () => {
   await stage("legacy-notification", {
     message: {
@@ -1348,3 +1415,34 @@ it.each([false, true])(
     await finish(retry);
   },
 );
+it("keeps the source marker off pending message metadata until the current reader restores it", async () => {
+  const { buildPersistedUserTurnMessage } =
+    await import("../../sessions/user-turn-transcript.message.js");
+  const { parseSessionPendingInputMessage } = await import("./session-pending-input-value.js");
+  const id = "pending-attachment-handoff";
+  const input = buildPersistedUserTurnMessage({
+    text: "check",
+    idempotencyKey: id + ":user",
+    media: [
+      { kind: "image", contentType: "image/jpeg", url: "media://inbound/photo.jpg" },
+      {
+        kind: "video",
+        contentType: "video/mp4",
+        url: "media://inbound/clip.mp4",
+        directUpload: true,
+      },
+      { kind: "audio", contentType: "audio/ogg", url: "media://inbound/note.ogg", source: "quote" },
+    ],
+  });
+  const accepted = await stage(id, { message: input });
+  const [row] = pendingRows("message_json");
+  const json = String(row?.message_json);
+  expect(JSON.parse(json)["__openclaw"]).not.toHaveProperty("mediaSourceRecorded");
+  expect(parseSessionPendingInputMessage(json)).toEqual(input);
+  expect(accepted.message).toEqual(input);
+  await promote(accepted);
+  await finish(accepted);
+  expect(pendingRows("input_id")).toEqual([]);
+  await close();
+  expect(await readSessionSubmittedInput(scope(), id + ":user")).toEqual(input);
+});

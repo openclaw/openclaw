@@ -17,6 +17,9 @@ public enum ChatTranscriptExporter {
         for row in ChatTranscriptRow.build(from: messages.map(\.retiringPrivateCommandDisplay)) {
             switch row {
             case let .message(message):
+                #if os(iOS)
+                if ChatTaskNotice.finishedChildren(in: message) != nil { continue }
+                #endif
                 guard let body = self.body(for: message) else { continue }
                 let timestamp = self.timestamp(message.timestamp, formatter: timestampFormatter)
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"
@@ -105,7 +108,7 @@ public enum ChatTranscriptExporter {
 
     private static func dividerLine(_ divider: ChatTranscriptRow.HistoryDivider) -> String {
         switch divider.kind {
-        case .compaction, .projectMove, .modelFallback:
+        case .compaction, .idleCompaction, .projectMove, .modelFallback:
             let text = [divider.label, divider.metric]
                 .compactMap(\.self)
                 .joined(separator: " · ")

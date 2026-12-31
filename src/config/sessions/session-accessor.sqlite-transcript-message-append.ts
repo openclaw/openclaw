@@ -117,17 +117,17 @@ function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, mess
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
 }
 
-function persistRequesterSettleRecovery(
+function persistRequesterRecovery(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
-  recovery: NonNullable<SessionPendingInputAppend["requesterSettleRecovery"]>,
+  recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
-  const { runId, originSourceJson } = recovery;
+  const { runId, originSourceJson, sourcePolicy } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
-    entry.activeWriterRunId !== runId ||
+    (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {
@@ -143,6 +143,7 @@ function persistRequesterSettleRecovery(
     return;
   }
   const now = Date.now();
+  const saved = entry.resumeAfterRestart;
   const lifecycle =
     entry.lifecycleRunId === runId
       ? undefined
@@ -157,7 +158,11 @@ function persistRequesterSettleRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({ sourceRunId: runId, admittedSource }),
+      resumeAfterRestart: createRestartResumeMarker({
+        sourceRunId: runId,
+        admittedSource,
+        sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+      }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );
@@ -416,8 +421,8 @@ export function appendTranscriptMessageInTransaction<TMessage>(
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
   const consumePending = (input: SessionPendingInputAppend) => {
-    if (input.requesterSettleRecovery) {
-      persistRequesterSettleRecovery(database, resolved, input.requesterSettleRecovery);
+    if (input.requesterRecovery) {
+      persistRequesterRecovery(database, resolved, input.requesterRecovery);
     }
     consumeSessionPendingInput(database, input);
   };

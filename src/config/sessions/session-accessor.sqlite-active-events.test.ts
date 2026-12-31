@@ -47,7 +47,7 @@ import {
   startSessionTranscriptIndexReconcile,
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
-import { transcriptMessage } from "./transcript-message.test-support.js";
+import { transcriptMessage, messageEvent } from "./transcript-message.test-support.js";
 import {
   createTranscriptEventInserter,
   createTranscriptPayloadUpdater,
@@ -56,12 +56,8 @@ import {
 
 const eventIds = (events: readonly { event: unknown }[]) =>
   events.map(({ event }) => (event as { id?: unknown }).id);
-const toolEvent = (id: string, parentId: string | null, content: string) => ({
-  type: "message",
-  id,
-  parentId,
-  message: { role: "toolResult", content },
-});
+const toolEvent = (id: string, parentId: string | null, content: string) =>
+  messageEvent(id, parentId, { role: "toolResult", content });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const countMessages = (scope: Parameters<typeof readPage>[0]): number =>

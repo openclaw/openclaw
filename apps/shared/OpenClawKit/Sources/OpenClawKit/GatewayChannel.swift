@@ -30,7 +30,7 @@ public actor GatewayChannelActor {
 
     private var connectAttemptTask: Task<Void, Never>?
     private var recoveryHandshakeDeadline: Task<Void, Error>?
-    private var handshakeStartedAt: ContinuousClock.Instant?
+    private var lastHandshakeProgressAt: ContinuousClock.Instant?
     private var handshakeBorrowsCooldown = false
     private struct RetryAfterRecoveryWake: LocalizedError {
         var errorDescription: String? {
@@ -78,7 +78,7 @@ public actor GatewayChannelActor {
     private let connectChallengeTimeoutSeconds: Double = 6.0
     private let keepaliveIntervalSeconds: Double = 15.0
     private static let keepaliveMissLimit = 2
-    private static let freshHandshakeAge: Duration = .seconds(1)
+    private static let handshakeStallThreshold: Duration = .seconds(1)
     private let networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)?
     private var networkPathTask: Task<Void, Never>?
     private var networkPathSettleTask: Task<Void, Never>?
@@ -100,6 +100,13 @@ public actor GatewayChannelActor {
     private let connectSnapshotAdmissionHandler: (@Sendable (HelloOk, UInt64) async -> Void)?
     private let pushHandler: (@Sendable (GatewayPush, UInt64) async -> Void)?
     private var connectOptions: GatewayConnectOptions?
+    private var helloFeatures: [String: ProtoAnyCodable]?
+    private var disableFeatureCatalog = false
+    private var negotiatesFeatureCatalog: Bool {
+        self.connectOptions?.role == "operator" && self.connectOptions?.clientId == "openclaw-ios" &&
+            !self.disableFeatureCatalog
+    }
+
     private let disconnectHandler: (@Sendable (String, UInt64) async -> Void)?
     private let reconnectTLSFailureHandler: (@Sendable (GatewayTLSValidationError) async -> Void)?
 
@@ -329,8 +336,12 @@ public actor GatewayChannelActor {
                 error: failure,
                 connectionGeneration: unresponsiveGeneration,
                 shouldReconnect: true)
-        } else if let handshakeStartedAt, .now - handshakeStartedAt > Self.freshHandshakeAge {
-            self.recoveryHandshakeDeadline?.cancel()
+        } else if let lastHandshakeProgressAt {
+            if .now - lastHandshakeProgressAt > Self.handshakeStallThreshold {
+                self.recoveryHandshakeDeadline?.cancel()
+            } else if self.connectFailureBackoff.isBorrowingCooldown() {
+                return true
+            }
         }
         self.clearConnectFailureBackoff()
         return true
@@ -654,15 +665,22 @@ public actor GatewayChannelActor {
             options: options,
             displayName: clientDisplayName,
             platform: platform)
+        var caps = options.caps
+        if role == "operator" {
+            caps += ["presence-deltas", "health-summary", "question-form-message"]
+        }
+        if self.negotiatesFeatureCatalog {
+            let capability = "hello-feature-catalog-v1"
+            caps.append(capability)
+            if let revision = self.helloFeatures?["catalogRevision"]?.stringValue {
+                caps.append("\(capability):\(revision)")
+            }
+        }
         var params: [String: ProtoAnyCodable] = [
             "minProtocol": ProtoAnyCodable(protocols.lowerBound),
             "maxProtocol": ProtoAnyCodable(protocols.upperBound),
             "client": ProtoAnyCodable(client),
-            "caps": ProtoAnyCodable(options.caps + (role == "operator" ? [
-                "presence-deltas",
-                "health-summary",
-                "question-form-message",
-            ] : [])),
+            "caps": ProtoAnyCodable(caps),
             "locale": ProtoAnyCodable(primaryLocale),
             "userAgent": ProtoAnyCodable(ProcessInfo.processInfo.operatingSystemVersionString),
             "role": ProtoAnyCodable(role),
@@ -676,6 +694,7 @@ public actor GatewayChannelActor {
         let connectChallenge = try await self.waitForConnectChallenge(
             task: task, connectionGeneration: connectionGeneration)
         try self.requireCurrentConnection(connectionGeneration)
+        self.lastHandshakeProgressAt = .now
         self.connectFailureBackoff.receivedChallenge()
         options.applyOptionalConnectParams(to: &params, challenge: connectChallenge)
         let signedAtMs = connectChallenge.issuedAtMs
@@ -1046,11 +1065,27 @@ extension GatewayChannelActor {
                 expectedProtocol: gatewayIntValue(details["expectedProtocol"]?.value),
                 minimumProbeProtocol: gatewayIntValue(details["minimumProbeProtocol"]?.value))
         }
-        guard let payload = res.payload else {
+        guard var payload = res.payload else {
             throw Self.failure(1, "connect failed (missing payload)")
+        }
+        if var hello = payload.dictionaryValue, let features = hello["features"]?.dictionaryValue,
+           features["catalogUnchanged"]?.boolValue == true
+        {
+            guard let cached = self.helloFeatures, let revision = cached["catalogRevision"]?.stringValue,
+                  revision == features["catalogRevision"]?.stringValue
+            else {
+                self.helloFeatures = nil
+                self.disableFeatureCatalog = true
+                throw Self.failure(1, "connect failed (unknown feature catalog revision)")
+            }
+            hello["features"] = ProtoAnyCodable(cached)
+            payload = ProtoAnyCodable(hello)
         }
         let payloadData = try self.encoder.encode(payload)
         let ok = try decoder.decode(HelloOk.self, from: payloadData)
+        if self.negotiatesFeatureCatalog {
+            self.helloFeatures = ok.features["catalogRevision"]?.stringValue?.isEmpty == false ? ok.features : nil
+        }
         if let tick = ok.policy["tickIntervalMs"]?.doubleValue {
             self.tickIntervalMs = tick
         }
@@ -1274,12 +1309,12 @@ extension GatewayChannelActor {
         let deadline = Task { try await Task.sleep(for: .seconds(seconds)) }
         self.recoveryHandshakeDeadline = deadline
         self.handshakeBorrowsCooldown = canBorrow
-        self.handshakeStartedAt = .now
+        self.lastHandshakeProgressAt = .now
         defer {
             deadline.cancel()
             if self.connectionGeneration == connectionGeneration {
                 self.recoveryHandshakeDeadline = nil
-                self.handshakeStartedAt = nil
+                self.lastHandshakeProgressAt = nil
             }
         }
         return try await AsyncTimeout.withTimeout(

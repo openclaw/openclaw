@@ -126,7 +126,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let placements = ChatForwardedRuns.placements(in: messages.map(ChatTranscriptRow.message))
         XCTAssertEqual(
             messages.map { placements[$0.presentationID]?.showsSource },
-            [true, false, false, nil, nil, nil, nil])
+            [true, false, false, true, true, nil, nil])
     }
 
     func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() {
@@ -811,6 +811,27 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let restored = self.checked(self.inputs(model, collapse: false))
         XCTAssertEqual(restored.inspectionRows, projected.inspectionRows)
         XCTAssertEqual(restored.replyLines, projected.replyLines)
+    }
+
+    func testIdleReturnShowsItsLineWhileTheChatIsOpen() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"user","content":[{"type":"text","text":"Hello again"}],"timestamp":1},
+         {"role":"assistant","content":[{"type":"text","text":"Welcome back"}],"timestamp":2,
+          "__openclaw":{"contextHandoff":{"omitted":40,"idle":true}}},
+         {"role":"user","content":[{"type":"text","text":"And now?"}],"timestamp":3},
+         {"role":"assistant","content":[{"type":"text","text":"Still here"}],"timestamp":4,
+          "__openclaw":{"contextHandoff":{"omitted":40,"idle":true}}}]
+        """#.utf8))
+        for count in 1...rows.count {
+            model.replaceMessages(Array(rows.prefix(count)))
+            let lines = self.checked(self.inputs(model)).rows.count { row in
+                guard case let .historyDivider(line) = row else { return false }
+                return line.kind == .idleCompaction(nil)
+            }
+            XCTAssertEqual(lines, count / 2)
+        }
     }
 
     func testTerminalPrefixMatchesFreshProjectionWithLateRunsAndSameIDEdits() {

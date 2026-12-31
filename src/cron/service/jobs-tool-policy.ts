@@ -75,7 +75,12 @@ export function cronJobMessageActionAuthorityInputsEqual(
 }
 
 export function resolveCronJobRunRevision(job: CronStoredJob): string {
-  const { description: _description, displayName: _displayName, ...definition } = job;
+  const {
+    description: _description,
+    lifetime: _lifetime,
+    displayName: _displayName,
+    ...definition
+  } = job;
   return resolveCronJobConfigRevision(definition);
 }
 
@@ -130,6 +135,7 @@ export function applyCronSaver(params: {
   }
   if (!previousJob || transferred) {
     job.accessSource = { kind: "gateway", unsigned: true };
+    delete job.useTransferredOwnerAccount;
     delete job.guestLimit;
   }
   if (!saver) {
@@ -169,6 +175,12 @@ export function applyCronSaver(params: {
   } else {
     const { unsigned: _unsigned, ...signed } = job.accessSource ?? { kind: "gateway" };
     job.accessSource = signed;
+    if (
+      (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent") &&
+      (transferred || previousJob?.ownerTransferPending)
+    ) {
+      job.useTransferredOwnerAccount = true;
+    }
   }
   if (saver.scopeLimit) {
     job.scopeLimit = saver.scopeLimit;

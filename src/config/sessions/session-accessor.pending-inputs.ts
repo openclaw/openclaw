@@ -78,6 +78,7 @@ import {
   isFinalInputCompletion,
   isRetryableSessionPendingInputEndCause,
   parseSessionPendingInputMessage,
+  encodePendingMedia,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import type { PreparedSessionMentionInvitation } from "./session-sharing-authority.types.js";
@@ -243,7 +244,7 @@ export function bindSessionPendingInputSources(
       transport: { ...asOptionalRecord(message["__openclaw"]?.transport), clients },
     };
   }
-  const messageJson = JSON.stringify(sanitizeTranscriptMessageForStorage(collectedMessage));
+  const messageJson = encodePendingMedia(sanitizeTranscriptMessageForStorage(collectedMessage));
   if (Buffer.byteLength(messageJson, "utf8") > MAX_PAYLOAD_BYTES) {
     throw new Error("Collected input exceeds the Gateway payload limit");
   }
@@ -281,7 +282,10 @@ type PendingInputStageOptions = PendingInputRequest & {
   authority?: SessionPendingInputAuthority;
   recoverySource?: origin.QueuedOperatorRecoverySource;
   scriptWakeOrigin?: ScriptWakeOrigin;
-  recoverQueuedInput?: Pick<SessionPendingInputRow, "input_id" | "request_hash" | "message_json">;
+  recoverQueuedInput?: Pick<
+    SessionPendingInputRow,
+    "input_id" | "request_hash" | "message_json"
+  > & { failedTask?: true };
   trackCompletion?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
@@ -460,10 +464,12 @@ async function stagePreparedPendingInput(
       sessionId: scope.sessionId,
       idempotencyKey: preparedRequest.idempotencyKey,
     };
+    const failedTaskRetry =
+      options.retryCancelled && options.recoverQueuedInput?.failedTask === true;
     const snapshot = await store.read({
       ...identity,
       kind: "stage",
-      trackCompletion: options.trackCompletion === true,
+      trackCompletion: options.trackCompletion === true || failedTaskRetry === true,
     });
     if (snapshot.kind !== "stage") {
       throw new Error("Pending input read returned a different operation");
@@ -487,6 +493,10 @@ async function stagePreparedPendingInput(
       recovery &&
       (!existing ||
         (existing.state !== "queued" && !retriesCancelled) ||
+        (failedTaskRetry &&
+          (existing.state !== "cancelled" ||
+            existing.end_cause !== "failed" ||
+            identity.idempotencyKey !== existing.run_id + ":user")) ||
         existing.input_id !== recovery.input_id ||
         existing.request_hash !== recovery.request_hash ||
         existing.message_json !== recovery.message_json ||
@@ -889,7 +899,7 @@ async function stagePreparedPendingInput(
         }
         const messageJson =
           (owed ? undefined : existing?.message_json) ??
-          JSON.stringify(sanitizeTranscriptMessageForStorage(prepared));
+          encodePendingMedia(sanitizeTranscriptMessageForStorage(prepared));
         if (Buffer.byteLength(messageJson, "utf8") > MAX_PAYLOAD_BYTES) {
           throw new Error("Approved pending input exceeds the Gateway payload limit");
         }

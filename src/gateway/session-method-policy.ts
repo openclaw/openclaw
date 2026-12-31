@@ -40,6 +40,7 @@ type SessionMutationTargetField =
   | "key"
   | "sidebarParentKey"
   | "parentSessionKey"
+  | "parentKey"
   | "requesterSessionKey"
   | "sessionKey";
 
@@ -96,6 +97,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["send", { fields: ["sessionKey"], runStart: true }],
   ["session.discussion.open", { fields: ["sessionKey"], required: true }],
   ["sessions.processes.stop", { fields: ["key"], required: true }],
+  ["sessions.subagentRecovery", { fields: ["key", "parentKey"], required: true, runStart: true }],
   ["sessions.abort", { queueTarget: "single", fields: ["key"], required: true }],
   ["sessions.assignOwner", { queueTarget: "single", fields: ["key"], required: true }],
   ["sessions.setInvolvement", { queueTarget: "single", fields: ["key"], readOnly: true }],
@@ -401,15 +403,30 @@ export function isSessionProfileDependentMethod(method: string): boolean {
   return SESSION_TARGET_POLICY_BY_METHOD.has(method) || method === "sessions.patchMany";
 }
 
-export function isAgentRunStartMethod(method: string, requestParams: unknown): boolean {
-  return (
+export function resolveSessionRunAccess(
+  method: string,
+  requestParams: unknown,
+): "start" | "receipt" | undefined {
+  if (
+    method === "sessions.subagentRecovery" &&
+    isRecord(requestParams) &&
+    requestParams.action === "inspect" &&
+    hasNonEmptyString(requestParams.operation) &&
+    isRecord(requestParams.target)
+  ) {
+    return "receipt";
+  }
+  if (
     SESSION_TARGET_POLICY_BY_METHOD.get(method)?.runStart === true ||
     (method === "sessions.goal.update" &&
       typeof requestParams === "object" &&
       requestParams !== null &&
       "action" in requestParams &&
       requestParams.action === "resume")
-  );
+  ) {
+    return "start";
+  }
+  return undefined;
 }
 
 export function sessionMutationPatch(method: string, requestParams: unknown) {

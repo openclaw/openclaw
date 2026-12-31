@@ -92,6 +92,7 @@ const SESSION_WRITE_METHODS: ReadonlySet<string> = new Set([
   "sessions.steerTarget",
   "sessions.steerActive",
   "sessions.processes.stop",
+  "sessions.subagentRecovery",
   "sessions.abort",
   "sessions.goal.update",
   "sessions.goal.clear",

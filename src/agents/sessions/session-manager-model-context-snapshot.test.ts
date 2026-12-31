@@ -1390,3 +1390,73 @@ it.each(["append", "rewrite"] as const)(
       });
     }),
 );
+
+it.each([6, 100])("retained video under history guard: %i", (maxEvents) =>
+  withTranscriptState("video-guard", async ({ scope: target }) => {
+    const { separateAttachmentSources } =
+      await import("../../config/sessions/transcript-attachment-sources.js");
+    const clip = {
+      ...userMessage("retained clip", 1),
+      __openclaw: {
+        mediaSourceRecorded: true,
+        media: [
+          {
+            kind: "video",
+            contentType: "video/mp4",
+            url: "media://inbound/clip.mp4",
+            directUpload: true,
+          },
+        ],
+      },
+    };
+    const encoded = separateAttachmentSources(clip);
+    assert(encoded);
+    const timestamp = "2026-08-30T00:00:00.000Z";
+    const entry = (id: string, parentId: string | null, fields: object) => ({
+      id,
+      parentId,
+      timestamp,
+      appendMode: "side",
+      ...fields,
+    });
+    const message = (id: string, parentId: string | null, value: object) =>
+      entry(id, parentId, { type: "message", message: value });
+    await importSqliteSessionRows({
+      ...target,
+      entry: { sessionId: target.sessionId, updatedAt: 1 },
+      readTranscriptEvents: (append) =>
+        [
+          { type: "session", version: CURRENT_SESSION_VERSION, id: target.sessionId },
+          ...Array.from({ length: 30 }, (_, index) =>
+            message(
+              `old ${index}`,
+              index === 0 ? null : `old ${index - 1}`,
+              userMessage(`old ${index}`, 1),
+            ),
+          ),
+          {
+            ...message("follow-up 2", "old 29", encoded.message),
+            attachmentSources: encoded.attachmentSources,
+          },
+          {
+            type: "leaf",
+            id: "selected",
+            parentId: "follow-up 2",
+            targetId: "follow-up 2",
+            appendParentId: "follow-up 2",
+            timestamp,
+          },
+        ].forEach(append),
+    });
+    await waitForSessionTranscriptProjection(target);
+    await withActor(target, async () => {
+      const manager = await openCohort(target, maxEvents);
+      const historyGuard = maxEvents === 6;
+      expect(manager.getHistoryGuardPressure(contextLimits).shouldCompact).toBe(historyGuard);
+      const { messages } = await manager[sessionManagerReadInitialContext]({ historyGuard });
+      const found = messages.find((m) => m.content === "retained clip");
+      expect(found).toBeDefined();
+      expect(found).toMatchObject({ __openclaw: clip["__openclaw"] });
+    });
+  }),
+);
