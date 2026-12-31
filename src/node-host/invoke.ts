@@ -38,6 +38,10 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import {
+  planShellAuthorization,
+  type ExecAuthorizationPlan,
+} from "../infra/exec-authorization-plan.js";
+import {
   hasLauncherParent,
   preparedLauncherBinding,
   resolveExecutableRealPath,
@@ -77,7 +81,11 @@ import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
 import { runCommand } from "./invoke-run-command.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
-import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
+import {
+  handleSystemRunInvoke,
+  prepareLauncherAccess,
+  resolveEffectiveSystemRunExecPolicy,
+} from "./invoke-system-run.js";
 import type { NodeInvokeRequestPayload, SystemRunParams } from "./invoke-types.js";
 import { NodeHostMcpError, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
@@ -129,6 +137,7 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 }
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
+  authorizationPlan?: ExecAuthorizationPlan;
   argv: string[];
   allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
@@ -186,13 +195,32 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       }
       return { complete: false, patterns: [] };
     }
-    const candidates = analysis.authorizationPlan?.ok
-      ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
-      : undefined;
-    segments = analysis.segments.filter(
-      (_, index) => !candidates || candidates[index]?.allowAlways,
-    );
-    complete = segments.length === analysis.segments.length;
+    if (windows) {
+      const candidates = analysis.authorizationPlan?.ok
+        ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
+        : undefined;
+      segments = analysis.segments.filter(
+        (_, index) => !candidates || candidates[index]?.allowAlways,
+      );
+      complete = segments.length === analysis.segments.length;
+    } else {
+      const authorizationPlan =
+        params.authorizationPlan ??
+        (await planShellAuthorization({
+          command: shellWrapper.command,
+          cwd,
+          env: params.env,
+          platform: process.platform,
+        }));
+      if (!authorizationPlan.ok) {
+        return { complete: false, patterns: [] };
+      }
+      const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
+      segments = candidates
+        .filter((candidate) => candidate.allowAlways)
+        .map((candidate) => candidate.sourceSegment);
+      complete = segments.length === candidates.length;
+    }
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
@@ -644,21 +672,20 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
+        const security = minSecurity(execPolicy.security, resolveExecSecurity(params.security));
+        const ask = maxAsk(execPolicy.ask, resolveExecAsk(params.ask));
         const bindApproval =
           params.security === undefined ||
           params.ask === undefined ||
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) !== "full" ||
-          maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "off" ||
+          security !== "full" ||
+          ask !== "off" ||
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
         const prepared = await buildSystemRunApprovalPlan(
           params,
           bindApproval,
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
-            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
-            ? execPolicy.approvals.allowlist
-            : undefined,
+          security === "allowlist" && ask !== "always" ? execPolicy.approvals.allowlist : undefined,
         );
         if (!prepared.ok) {
           await response.error(
@@ -676,6 +703,27 @@ export async function handleInvoke(
             agentId: prepared.plan.agentId ?? undefined,
           }),
         };
+        const coverage = bindApproval
+          ? await buildSystemRunAllowAlwaysCoverage({
+              authorizationPlan: prepared.authorizationPlan,
+              argv: prepared.plan.argv,
+              allowlist: execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
+              rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
+              cwd: prepared.plan.cwd,
+              env: prepared.env,
+              strictInlineEval: params.strictInlineEval === true,
+            })
+          : { complete: false, patterns: [] };
+        const { shellPayload } = prepared;
+        const launcher =
+          prepared.receivers?.length && shellPayload && security === "allowlist"
+            ? await prepareLauncherAccess(
+                { argv: plan.argv, cwd: plan.cwd ?? undefined, env: prepared.env, shellPayload },
+                prepared.receivers,
+                execPolicy,
+                skillBins,
+              )
+            : undefined;
         await response.json({
           plan,
           ...(preferMacAppExecHost
@@ -693,18 +741,15 @@ export async function handleInvoke(
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
+            ...(launcher !== undefined ? { launcherSatisfied: launcher?.satisfied ?? false } : {}),
           },
-          allowAlwaysCoverage: bindApproval
-            ? await buildSystemRunAllowAlwaysCoverage({
-                argv: prepared.plan.argv,
-                allowlist:
-                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
-                rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
-                cwd: prepared.plan.cwd,
-                env: prepared.env,
-                strictInlineEval: params.strictInlineEval === true,
-              })
-            : { complete: false, patterns: [] },
+          allowAlwaysCoverage:
+            launcher === undefined
+              ? coverage
+              : {
+                  complete: coverage.complete && launcher?.reusable === true,
+                  patterns: [...coverage.patterns, ...(launcher?.patterns ?? [])],
+                },
         });
       } catch (err) {
         logWarn(

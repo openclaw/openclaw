@@ -1214,6 +1214,39 @@ it("keeps ordinary node timeouts when background is requested", async () => {
   expect(run?.[2].timeoutMs).toBe(1_805_000);
 });
 
+it.skipIf(process.platform === "win32")(
+  "applies the caller's allowlist to the node launcher and saves the reviewed invocation",
+  async () => {
+    const bin = await fs.mkdtemp(path.join(request.workdir, "bin-"));
+    const launcher = path.join(bin, "env");
+    await fs.writeFile(launcher, '#!/bin/sh\nexec /usr/bin/env "$@"\n', { mode: 0o700 });
+    vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
+    const command = "env /usr/bin/printf active";
+    const child = { pattern: printfRealPath };
+    const full = { security: "full", ask: "off" } as const;
+    saveRules([child], full);
+    await expect(execute({ command, security: "allowlist" })).rejects.toThrow("allowlist miss");
+    expect(invokeCount).toBe(0);
+    saveRules([child, { pattern: launcher }], full);
+    afterPrepare = async () => saveRules([child], full);
+    const withdrawn = await execute({ command, security: "allowlist" });
+    expect(withdrawn.details).toMatchObject({
+      status: "failed",
+      aggregated: expect.stringContaining("approval state"),
+    });
+    afterPrepare = async () => {};
+    saveRules([child]);
+    resolveDecision({ decision: "allow-always" });
+    const first = await executeWithApproval({ command });
+    expect(calledRpc("exec.approval.request")).toBe(true);
+    expect(first.details).toMatchObject({ status: "completed", aggregated: "active" });
+    rpc.mockClear();
+    const second = await executeWithApproval({ command });
+    expect(second.details).toMatchObject({ status: "completed", aggregated: "active" });
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
 it("refuses standalone assignments before node dispatch", async () => {
   const run = (command: string) => execute({ command, security: "allowlist" });
   for (const command of [

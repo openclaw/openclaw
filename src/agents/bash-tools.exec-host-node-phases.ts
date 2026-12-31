@@ -957,6 +957,12 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
+  const launcherSatisfied = params.prepared.execPolicy?.launcherSatisfied;
+  if (launcherSatisfied === false) {
+    allowlistSatisfied = false;
+    remoteAllowlistSatisfied = false;
+    durableApprovalSatisfied = false;
+  }
   const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   const oneShotLauncher =
     (params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0) ||
@@ -993,23 +999,23 @@ export async function analyzeNodeApprovalRequirement(params: {
     ),
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
-    allowAlwaysPersistence: oneShotLauncher
-      ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
-      : await resolveAllowAlwaysPersistenceDecision({
-          agentId: params.prepared.agentId,
-          segments: baseAllowlistEval.segments,
-          commandText: approvalCommand,
-          cwd: approvalCwd,
-          env: analysisEnv,
-          platform: params.target.platform,
-          strictInlineEval: params.request.strictInlineEval,
-          authorizationPlan: baseAllowlistEval.authorizationPlan,
-          runtimePayload: inlineEvalHit !== null,
-          uncertainCwd,
-          preparedCoverage:
-            coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
-          unverifiedCompanion: params.prepared.unverifiedCompanion,
-        }),
+    allowAlwaysPersistence:
+      oneShotLauncher || (launcherSatisfied !== undefined && !coverage?.complete)
+        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
+        : await resolveAllowAlwaysPersistenceDecision({
+            agentId: params.prepared.agentId,
+            segments: baseAllowlistEval.segments,
+            commandText: approvalCommand,
+            cwd: approvalCwd,
+            env: analysisEnv,
+            platform: params.target.platform,
+            strictInlineEval: params.request.strictInlineEval,
+            authorizationPlan: baseAllowlistEval.authorizationPlan,
+            runtimePayload: inlineEvalHit !== null,
+            uncertainCwd,
+            preparedCoverage: coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
+            unverifiedCompanion: params.prepared.unverifiedCompanion,
+          }),
     autoReviewArgv,
   };
 }

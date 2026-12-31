@@ -17,6 +17,7 @@ import {
 export type PreparedRunExecPolicy = {
   security: ExecSecurity;
   ask: ExecAsk;
+  launcherSatisfied?: boolean;
 };
 
 export type NodeAllowAlwaysCoverage = {
@@ -59,7 +60,13 @@ function normalizePreparedRunExecPolicy(raw: unknown): PreparedRunExecPolicy | u
     (security === "deny" || security === "allowlist" || security === "full") &&
     (ask === "off" || ask === "on-miss" || ask === "always")
   ) {
-    return { security, ask };
+    return {
+      security,
+      ask,
+      ...(typeof raw.launcherSatisfied === "boolean"
+        ? { launcherSatisfied: raw.launcherSatisfied }
+        : {}),
+    };
   }
   return undefined;
 }

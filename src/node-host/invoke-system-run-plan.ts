@@ -7,6 +7,7 @@ import {
 import {
   hasStableExecutableLookup,
   resolveLiteralWindowsFileDispatch,
+  trustedCwdSegmentCount,
 } from "../infra/exec-approvals-allowlist.js";
 import type {
   SystemRunApprovalFileOperand,
@@ -24,6 +25,7 @@ import {
   isShellApplet,
   isTrustedSystemExecutable,
   isVerifiedShellApplet,
+  matchAllowlist,
   matchesCwdBoundArgPattern,
   realpathForExec,
   resolveCommandResolutionFromArgv,
@@ -71,6 +73,7 @@ import {
 } from "../infra/system-run-mutable-file-operand.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import {
+  hasLiteralShellWords,
   hasPosixShellCodeLoadingOption,
   isAmbiguousShellScriptPath,
 } from "../infra/system-run-shell-file-operand.js";
@@ -232,10 +235,11 @@ export async function hardenApprovedExecutionPaths(params: {
   return { ...hardened, argv };
 }
 
-type SystemRunReceiver = {
+export type SystemRunReceiver = {
   execution: Awaited<ReturnType<typeof resolveExternalLauncher>>;
   argvIndex: number | null;
-  segmentIndex?: number;
+  changedDirectory?: boolean;
+  dynamicArguments?: boolean;
 };
 
 export async function resolveSystemRunFiles(params: {
@@ -251,6 +255,7 @@ export async function resolveSystemRunFiles(params: {
       ok: true;
       snapshot: SystemRunApprovalFileOperand | null;
       shellBound?: boolean;
+      authorizationPlan?: ExecAuthorizationPlan;
       receivers?: SystemRunReceiver[];
     }
 > {
@@ -304,42 +309,50 @@ export async function resolveSystemRunFiles(params: {
     execution: await resolveExternalLauncher(params.argv.slice(argvIndex), lookup),
     argvIndex,
   });
+  let plan = params.authorizationPlan;
   if (params.shellCommand && isPosixScriptShell(name)) {
-    const plan =
-      params.authorizationPlan ??
-      (await planShellAuthorization({
-        command: params.shellCommand,
-        shellArgv: shell,
-        env: params.env,
-        cwd: params.cwd,
-      }));
+    plan ??= await planShellAuthorization({
+      command: params.shellCommand,
+      shellArgv: shell,
+      env: params.env,
+      cwd: params.cwd,
+    });
     const payload = { ...lookup, shellCommand: true };
     const candidates = plan.groups.flatMap((group) => group.candidates);
+    const segments =
+      !plan.ok && Array.isArray(plan.inspection)
+        ? plan.inspection
+        : candidates.map((candidate) => candidate.sourceSegment);
+    const trusted = trustedCwdSegmentCount(segments);
     const nested = candidates[0]?.transport;
     if (nested?.kind === "shell-wrapper") {
       launches.push({
         execution: await resolveExternalLauncher(nested.wrapperArgv, payload),
         argvIndex: null,
+        dynamicArguments: !hasLiteralShellWords(nested.wrapperSegment),
       });
     }
-    for (const [segmentIndex, { sourceSegment: segment }] of candidates.entries()) {
+    for (const [index, segment] of segments.entries()) {
       const { resolution } = segment;
-      if (resolution?.wrapperChain?.length) {
-        const { launchers } = await resolveExternalLaunchers({
-          ...payload,
-          argv: segment.sourceArgv ?? segment.argv,
-        });
-        for (const execution of launchers) {
-          launches.push({ execution, argvIndex: null, segmentIndex });
-        }
-      }
       const argv = resolution?.effectiveArgv ?? segment.argv;
-      if (isPosixScriptShell(argv[0] ?? "") && resolveShellWrapperTransportArgv(argv)) {
-        launches.push({
-          execution: await resolveExternalLauncher(argv, payload),
-          argvIndex: null,
-          segmentIndex,
-        });
+      const inline = isPosixScriptShell(argv[0] ?? "") && resolveShellWrapperTransportArgv(argv);
+      if (!resolution?.wrapperChain?.length && !inline) {
+        continue;
+      }
+      const context = {
+        argvIndex: null,
+        changedDirectory: index >= trusted,
+        dynamicArguments: !hasLiteralShellWords(segment),
+      };
+      const { launchers } = await resolveExternalLaunchers({
+        ...payload,
+        argv: segment.sourceArgv ?? segment.argv,
+      });
+      if (inline) {
+        launchers.push(await resolveExternalLauncher(argv, payload));
+      }
+      for (const execution of launchers) {
+        launches.push({ ...context, execution });
       }
     }
   }
@@ -352,7 +365,7 @@ export async function resolveSystemRunFiles(params: {
       !resolvedPath ||
       !resolvedRealPath ||
       (index === null &&
-        hasPosixShellStartupBeforeInlineCommand(shell) &&
+        (launch.changedDirectory || hasPosixShellStartupBeforeInlineCommand(shell)) &&
         !hasStableExecutableLookup(rawExecutable, execution, params.env)) ||
       (await isAmbiguousShellScriptPath(rawExecutable, params.cwd))
     ) {
@@ -387,7 +400,49 @@ export async function resolveSystemRunFiles(params: {
       ),
     };
   }
-  return { ok: true, receivers, snapshot, shellBound: snapshot !== operand.snapshot };
+  return {
+    ok: true,
+    receivers,
+    authorizationPlan: plan,
+    snapshot,
+    shellBound: snapshot !== operand.snapshot,
+  };
+}
+
+export function matchSystemRunLaunchers(
+  receivers: readonly SystemRunReceiver[],
+  allowlist: readonly ExecAllowlistEntry[],
+  cwd?: string,
+) {
+  const matches = [];
+  const patterns: { pattern: string; argPattern: string }[] = [];
+  for (const { execution, changedDirectory, dynamicArguments } of receivers) {
+    const pattern = execution.resolvedRealPath;
+    if (!pattern || path.basename(pattern) !== path.basename(execution.rawExecutable)) {
+      continue;
+    }
+    const argv = dynamicArguments ? undefined : execution.argv;
+    const directory = changedDirectory ? undefined : cwd;
+    const match = matchAllowlist(
+      allowlist.filter((entry) => entry.pattern === pattern),
+      execution,
+      argv,
+      process.platform,
+      directory,
+    );
+    if (match) {
+      matches.push({ ...match, resolvedPath: pattern });
+    }
+    if (argv && directory) {
+      patterns.push({ pattern, argPattern: buildCwdBoundHashedArgPattern(argv, directory) });
+    }
+  }
+  return {
+    matches,
+    satisfied: matches.length === receivers.length,
+    patterns,
+    reusable: patterns.length === receivers.length,
+  };
 }
 
 export async function buildSystemRunApprovalPlan(
@@ -402,7 +457,15 @@ export async function buildSystemRunApprovalPlan(
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
 ): Promise<
-  { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
+  | {
+      ok: true;
+      plan: SystemRunApprovalPlan;
+      env: Record<string, string>;
+      receivers?: SystemRunReceiver[];
+      authorizationPlan?: ExecAuthorizationPlan;
+      shellPayload: string | null;
+    }
+  | SystemRunBindingFailure
 > {
   let command = resolveSystemRunCommandRequest({
     command: params.command,
@@ -523,6 +586,9 @@ export async function buildSystemRunApprovalPlan(
   return {
     ok: true,
     env: preparedEnv.env,
+    receivers: mutableFileOperand.receivers,
+    authorizationPlan: mutableFileOperand.authorizationPlan,
+    shellPayload: command.shellPayload,
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,

@@ -1196,12 +1196,50 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect(
         (await invoke("env /usr/bin/printf other", [child, grant])).runCommand,
       ).not.toHaveBeenCalled();
+      const afterChange = "cd . && env /usr/bin/printf ok";
+      const rules = [child, { pattern: "cd" }];
+      expect((await invoke(afterChange, [...rules, grant])).runCommand).not.toHaveBeenCalled();
+      expect(
+        (await invoke(afterChange, [...rules, { pattern: prefix }])).runCommand,
+      ).toHaveBeenCalledOnce();
+      const literal = {
+        pattern: prefix,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(["env", print, "*.txt"], cwd),
+      };
+      expect(
+        (await invoke("env /usr/bin/printf '*.txt'", [child, literal])).runCommand,
+      ).toHaveBeenCalledOnce();
+      expect(
+        (await invoke("env /usr/bin/printf *.txt", [child, literal])).runCommand,
+      ).not.toHaveBeenCalled();
+      const shell = executable(bin, "sh");
+      const twice = `${shell} -c true && ${shell} -c true`;
+      const repeated = await invoke(twice, [{ pattern: shell, argPattern: "^-c true$" }]);
+      expect(runArgv(repeated.runCommand)).toEqual(["/bin/sh", "-c", twice]);
       const rendered = await invoke("env wc -l", []);
       expect(runArgv(rendered.runCommand)).toEqual([
         "/bin/sh",
         "-c",
         fs.realpathSync("/usr/bin/wc") + " -l",
       ]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the selected launcher through review of a runtime argument",
+    async () => {
+      const cwd = fixtureDir("runtime-arg-");
+      const bin = fixtureDir("runtime-bin-");
+      vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
+      const command = ["/bin/sh", "-c", 'env /usr/bin/printf "$HOME"'];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const review = { preparedPlan: prepared.plan, approvalDecision: "allow-once" as const };
+      expect(runArgv((await runLocal(review)).runCommand)).toEqual(command);
+      executable(bin, "env");
+      const changed = await runLocal(review);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "changed before execution");
     },
   );
 

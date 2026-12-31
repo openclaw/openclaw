@@ -56,8 +56,8 @@ export function assertCurrentUsageAuthorization(params: {
   const delayedAuthorization =
     params.authorization.source === "explicit-approval" ||
     params.authorization.source === "auto-review";
-  if (delayedAuthorization) {
-    const expectedPolicy = params.authorization.policySnapshot;
+  const expectedPolicy = params.authorization.policySnapshot;
+  if (delayedAuthorization || (params.authorization.nodeReceiverKeys && expectedPolicy)) {
     if (
       !expectedPolicy ||
       !isExecApprovalPolicySnapshotCurrent(
