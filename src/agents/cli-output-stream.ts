@@ -623,7 +623,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           settled.terminalFailure = { reason: "synthetic_no_response" };
         }
       }
-      output = withCliRawFinalText(settled, finalMessageText);
+      output = withCliRawFinalText(settled, replay ? "" : finalMessageText);
       if (completedInterim) {
         params.onCompletedReply?.(completedInterim, partIndex);
       }

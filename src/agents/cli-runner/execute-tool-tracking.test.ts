@@ -1348,7 +1348,8 @@ describe("CLI message send evidence", () => {
     { distinct: true, native: false },
     { distinct: false, native: false },
     { distinct: true, native: true },
-  ])("retains equal held results for distinct submitted inputs %j", ({ distinct, native }) => {
+    { distinct: true, native: true, terminal: true },
+  ])("retains held answers across attributed replays %j", ({ distinct, native, terminal }) => {
     const { context, tracking, send } = startSteeredTurn();
     tracking.onInputSubmitted(true, createSteerRecorder());
     tracking.onInputSubmitted(true, createSteerRecorder());
@@ -1361,13 +1362,14 @@ describe("CLI message send evidence", () => {
       onCompletedReply: (text) => live.push(text),
     });
     const result = { type: "result", subtype: "success", session_id: "native" };
-    const held = (id: string) => ({
+    const answer = (id: string) => (terminal && id === "A" ? "Summary ready." : "Done.");
+    const held = (id: string, index: number) => ({
       ...result,
-      result: "Done.",
+      result: answer(id),
       origin: { kind: "task-notification" },
       openclaw_current_input_task: true,
       openclaw_answered_input_uuids: [id],
-      openclaw_interim_result: true,
+      openclaw_interim_result: !terminal || index < 2,
     });
     parser.push(
       joinJsonlFrames(
@@ -1381,23 +1383,43 @@ describe("CLI message send evidence", () => {
                   message: {
                     role: "assistant",
                     id: "m" + index,
-                    content: [{ type: "text", text: "Done." }],
+                    content: [{ type: "text", text: answer(id) }],
                   },
                 },
-                held(id),
+                held(id, index),
               ]
-            : [held(id)],
+            : [held(id, index)],
         ),
-        { ...result, result: "NO_REPLY" },
+        ...(terminal ? [] : [{ ...result, result: "NO_REPLY" }]),
         "",
       ),
     );
     parser.finish();
     const output = tracking.withExecutionEvidence(parser.getOutput()!);
     const prepared = prepareCliRunTerminalReply(context, output);
-    const expected = distinct ? ["Done.", "Done."] : ["Done."];
+    const expected = terminal
+      ? ["Done.", "Summary ready."]
+      : distinct
+        ? ["Done.", "Done."]
+        : ["Done."];
     expect(live).toEqual(expected);
+    if (terminal) {
+      const completed = buildCliRunResult({
+        context,
+        output,
+        preparedReply: prepared,
+        assistantTranscriptOwned: true,
+        assistantTranscriptIdempotencyKey: "saved",
+        effectiveCliSessionId: "native",
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(completed.payloads?.map((part) => part.text)).toEqual(["B is answered.", ...expected]);
+    }
     const rows = resolveCliAssistantRows({
+      cliSessionId: "native",
       output,
       nativeReplies: replies,
       nativeFallbackParts: prepared.nativeFallbackParts,
@@ -1407,7 +1429,7 @@ describe("CLI message send evidence", () => {
     if (native) {
       expect(rows.nativeReplies).toMatchObject([
         { externalId: "row-0", text: "Done." },
-        { externalId: "row-1", text: "Done." },
+        { externalId: "row-1", text: expected[1] },
         { externalId: "row-2", text: "NO_REPLY" },
       ]);
       expect(rows.nativeIdentity?.externalId).toBe("row-2");
