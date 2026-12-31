@@ -23,6 +23,7 @@ export type InputProvenance = {
   runId?: string;
   completedToolCall?: { id: string; result: string };
   mcpTask?: true;
+  mcpTaskImages?: string;
 };
 
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
@@ -168,6 +169,10 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
   }
   if (record.mcpTask === true && isExecCompletionInputProvenance(provenance)) {
     provenance.mcpTask = true;
+    const images = normalizeOptionalString(record.mcpTaskImages);
+    if (images) {
+      provenance.mcpTaskImages = images;
+    }
   }
   return provenance;
 }

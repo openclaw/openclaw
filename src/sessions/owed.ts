@@ -22,6 +22,7 @@ type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
   sourceRunId?: string;
   mcpTask?: true;
+  mcpTaskImages?: string;
   execDelivery?: ExecExitDelivery;
 }>;
 

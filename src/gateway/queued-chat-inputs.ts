@@ -443,6 +443,10 @@ export async function continueSessionQueuedInputs(
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
+              mcpTaskImages:
+                originFacts?.mcpTask === true
+                  ? normalizeOptionalString(originFacts?.mcpTaskImages)
+                  : undefined,
             },
           },
           sessionId: target.sessionId,

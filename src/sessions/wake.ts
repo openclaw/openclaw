@@ -347,6 +347,7 @@ async function gather(
   }
   const others: Waiting[] = [];
   let text = head.owed.text;
+  const images = head.owed.originFacts?.mcpTaskImages ? [head.owed.originFacts.mcpTaskImages] : [];
   for (const item of waiting.filter((candidate) => candidate !== head)) {
     if (!sharesTurn(head, item)) {
       break;
@@ -374,14 +375,24 @@ async function gather(
     unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
     text = `${text}\n${item.owed.text}`;
+    if (item.owed.originFacts?.mcpTaskImages) {
+      images.push(item.owed.originFacts.mcpTaskImages);
+    }
     others.push(item);
   }
   if (others.length > 0) {
+    const merged = {
+      ...head.owed,
+      text,
+      ...(images.length > 0
+        ? { originFacts: { ...head.owed.originFacts, mcpTaskImages: images.join("\n") } }
+        : {}),
+    };
     await fold(
-      { ...head.owed, text },
+      merged,
       others.map((item) => item.owed),
     );
-    head.owed = { ...head.owed, text };
+    head.owed = merged;
     head.admits = admits;
     for (const item of others) {
       head.parts.push(...item.parts);
@@ -428,6 +439,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
+            mcpTaskImages: owed.originFacts?.mcpTaskImages,
             execResultStored: true,
             execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,

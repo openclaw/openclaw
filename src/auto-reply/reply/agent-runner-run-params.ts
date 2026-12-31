@@ -1,6 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
-import { selectHostSavedImagePaths } from "../../agents/embedded-agent-runner/run/images.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { findModelInCatalog, modelSupportsInput } from "../../agents/model-catalog-lookup.js";
 import { modelTransportRoutesMatch } from "../../agents/model-compat-catalog.js";
@@ -183,17 +182,14 @@ export async function resolveRunModelHasVision(params: {
   return modelSupportsInput(findModelInCatalog(catalog, provider, model), "image");
 }
 
-function resolveRelayedContentImagePrompt(
-  run: FollowupRun["run"],
-  body: string,
-): string | undefined {
+function resolveRelayedContentImagePrompt(run: FollowupRun["run"]): string | undefined {
   const provenance =
     run.inputProvenance?.kind === "internal_system" ? run.inputProvenance : undefined;
   if (provenance?.sourceTool === "device") {
     return "";
   }
   if (provenance?.mcpTask) {
-    return selectHostSavedImagePaths(body);
+    return provenance.mcpTaskImages ?? "";
   }
   const automation = run.scheduledAutomation;
   if (!automation) {
@@ -233,7 +229,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
         : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
           `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`)
     : turn.commandBody;
-  const imagePrompt = resolveRelayedContentImagePrompt(turn.followupRun.run, turn.commandBody);
+  const imagePrompt = resolveRelayedContentImagePrompt(turn.followupRun.run);
   const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
     config: turn.followupRun.run.config,
     channel:

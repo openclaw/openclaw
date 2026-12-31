@@ -135,6 +135,14 @@ it("reads production multi-block MCP output for candidates and page", async () =
   ).toBe(true);
 });
 
+it("refuses a multi-block result that carries the omission notice", async () => {
+  const dir = tempDirs.make("notion-multiframe-cut-");
+  const text = multiBlock(pageResult(), [
+    "[... 1234 chars omitted. Incomplete result; do not follow a continuation cursor in it.]",
+  ]);
+  expect((await readPage(dir, "cut", text)).json.problem).toBe("incomplete-copy");
+});
+
 it("preserves text-only multi-block error semantics for both readers", async () => {
   const dir = tempDirs.make("notion-multiframe-text-");
   const text = multiBlock(undefined, ["Service unavailable", "Retry later"]);

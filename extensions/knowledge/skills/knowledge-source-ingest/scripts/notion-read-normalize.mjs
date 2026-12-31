@@ -220,6 +220,13 @@ async function readResult(file, { missingOk = false } = {}) {
   };
   if (firstLine === "structuredContent:") {
     const rest = firstBreak === -1 ? "" : text.slice(firstBreak + 1);
+    if (/\[\.\.\. \d+ chars omitted\./.test(rest)) {
+      throw new ReadProblem(
+        "incomplete-copy",
+        "The result was cut; save the complete spill file instead",
+        { file: name },
+      );
+    }
     const value = parse(rest) ?? parse(rest.split("\n", 1)[0]);
     if (!isJsonObject(value)) {
       throw bad("The text after the structuredContent: line is not one JSON object");

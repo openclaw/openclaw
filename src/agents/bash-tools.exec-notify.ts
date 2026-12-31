@@ -532,6 +532,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
         mcpTask: owed.originFacts?.mcpTask,
+        mcpTaskImages: owed.originFacts?.mcpTaskImages,
         execDelivery: owed.originFacts?.execDelivery,
         execResultStored: stored,
         contextKey: owed.id,
@@ -648,6 +649,9 @@ async function notifyOnExit(
           sourceRunId: session.startedByRunId,
           execDelivery,
           mcpTask: session.mcpTask,
+          ...(session.mcpTask && session.mcpTaskImages
+            ? { mcpTaskImages: session.mcpTaskImages }
+            : {}),
         },
       };
       await runOutsideAsyncWorkScope(() =>
