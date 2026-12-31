@@ -474,7 +474,7 @@ export function scheduleSessionMaintenance(
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
                               if (notesOwed && !notesFailed) {
-                                await clearOwedNotes(row);
+                                await clearOwedNotes(key, row);
                               }
                               if (compactionPending && !notesFailed) {
                                 await settleIdleSummaryNotes(key, heldTarget);

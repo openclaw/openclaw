@@ -57,11 +57,7 @@ async function scheduleMaintenance(
     execution.status !== "ok" ||
     accounting.fallbackExhausted ||
     (accounting.autoCompactionCount > 0 &&
-      !(await owesIdleSummaryNotes({
-        agentId: followupRun.run.agentId,
-        sessionKey,
-        storePath,
-      }))) ||
+      !owesIdleSummaryNotes(followupRun.run.agentId, sessionKey)) ||
     meta?.aborted ||
     meta?.error ||
     meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||

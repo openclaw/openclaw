@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { storedTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry, SessionIdleSummary } from "../config/sessions/types.js";
@@ -9,6 +8,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIdleSummaryDisabled } from "./prompt-cache-idle-compaction.js";
 import {
+  promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
@@ -80,9 +80,12 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
 
 /** Leaves an applied summary on its session row until the turn's notes are saved. */
 export function persistAppliedIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row
-    ? write(idle.row, { idleSummary: { ...storedIdleSummary(idle), applied: true } })
-    : Promise.resolve();
+  if (!idle.row) {
+    return Promise.resolve();
+  }
+  const { agentId, sessionKey } = idle.source;
+  promptCacheKeepWarmState.owedNotes.add(promptCacheKeepWarmCandidateKey(agentId, sessionKey));
+  return write(idle.row, { idleSummary: { ...storedIdleSummary(idle), applied: true } });
 }
 
 /** The history an applied summary replaced, while its notes are still due. */
@@ -91,16 +94,15 @@ export function readOwedNotesSource(entry: { idleSummary?: unknown } | undefined
   return isStoredIdleSummary(stored) && stored.applied ? stored.source : undefined;
 }
 
-export async function owesIdleSummaryNotes(row: SessionRow): Promise<boolean> {
-  try {
-    return readOwedNotesSource(await readSessionEntryReadOnlyInWorker(row)) !== undefined;
-  } catch (error) {
-    log.warn(`Could not check for owed idle summary notes: ${formatErrorMessage(error)}`);
-    return false;
-  }
+/** Whether a turn of this process applied an idle summary whose notes are still due. */
+export function owesIdleSummaryNotes(agentId: string, sessionKey: string): boolean {
+  return promptCacheKeepWarmState.owedNotes.has(
+    promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+  );
 }
 
-export function clearOwedNotes(row: SessionRow): Promise<void> {
+export function clearOwedNotes(key: string, row: SessionRow): Promise<void> {
+  promptCacheKeepWarmState.owedNotes.delete(key);
   return write(row, { idleSummary: undefined });
 }
 

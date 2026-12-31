@@ -2,6 +2,7 @@ import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -25,6 +26,7 @@ import { createTestOperatorAuthority } from "../admitted-run-context.test-suppor
 import {
   owesIdleSummaryNotes,
   persistAppliedIdleSummary,
+  readOwedNotesSource,
 } from "../prompt-cache-idle-summary-store.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
@@ -150,7 +152,9 @@ it.each([
         compactionPending: true,
         sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },
       });
-      expect(await owesIdleSummaryNotes(scope)).toBe(kept);
+      const stored = await readSessionEntryReadOnlyInWorker(scope);
+      expect(readOwedNotesSource(stored) !== undefined).toBe(kept);
+      expect(owesIdleSummaryNotes(scope.agentId, scope.sessionKey)).toBe(kept);
     }),
 );
 
