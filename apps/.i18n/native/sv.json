@@ -2921,6 +2921,7 @@
     "native.apple.3d91de55ac46969e": "Blockerad av listan över tillåtna färdigheter.",
     "native.apple.3daa9d32e2ab1652": "Anslut automatiskt vid start",
     "native.apple.3dcede2497f8ebb1": "Byt till främre kameran",
+    "native.apple.3dda6bca69adb7ac": "Det gick inte att spara API-nyckeln. Försök igen.",
     "native.apple.3de95899b3297585": "Ogiltig sändningstid för Watch-meddelande.",
     "native.apple.3df72eeef2997669": "Aktivera TLS för Gateway, eller ange din HTTPS-värd för Tailscale Serve under Manuell konfiguration. Använd Okrypterat endast med en betrodd adress i ett privat LAN.",
     "native.apple.3dfd01a0e7106a37": "Inaktivera %@?",
