@@ -528,6 +528,8 @@ export type SessionControllerInput = {
   fromPerson?: boolean;
   /** The chat still waits for a result of its own, so its last message has not come yet. */
   chatAwaitsResult?: () => boolean;
+  /** Stop held it back until someone resumes the queue. */
+  paused?: boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -608,9 +610,10 @@ export function isWaitingForegroundDirectTurn(input: SessionControllerInput): bo
 
 export function waitsForChatResult(input: SessionControllerInput): boolean {
   return (
-    (input.policy.mode === "followup" || input.policy.mode === "collect") &&
-    input.steer?.requestedAtSequence === undefined &&
-    input.chatAwaitsResult?.() === true
+    input.paused === true ||
+    ((input.policy.mode === "followup" || input.policy.mode === "collect") &&
+      input.steer?.requestedAtSequence === undefined &&
+      input.chatAwaitsResult?.() === true)
   );
 }
 
@@ -704,7 +707,11 @@ export type SessionControllerSourceAdapter = {
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
   readonly signal?: AbortSignal;
   readonly requester?: Readonly<{ deviceId?: string; connectionId?: string; clientId?: string }>;
-  readonly preparation?: Readonly<{ agentId?: string }>;
+  readonly preparation?: Readonly<{
+    agentId?: string;
+    replayTarget?: Readonly<{ agentId: string; sessionKey: string; sessionId: string }>;
+  }>;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   readonly controlUiVisible?: boolean;
   readonly projectSessionActive?: boolean;
   readonly turnKind?: "main" | "btw";
@@ -721,7 +728,7 @@ export type SessionControllerSourceInjection = {
 };
 
 export type SessionControllerWithdrawalHold = (() => void) & {
-  release(): void;
+  release(wake?: boolean): void;
   commit(reason?: unknown): boolean;
   cancel(assertCurrent: () => void, reason?: unknown): boolean;
 };

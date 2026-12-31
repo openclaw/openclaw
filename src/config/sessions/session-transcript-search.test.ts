@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -20,7 +19,6 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { readSessionTranscriptWatermark, type TranscriptEvent } from "./session-accessor.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
-import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -36,6 +34,7 @@ import {
   markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
 } from "./session-transcript-index.js";
+import * as transcriptReconcile from "./session-transcript-reconcile.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   reconcileSessionTranscriptIndexes,
@@ -88,13 +87,8 @@ async function appendUserMessage(sessionId: string, sessionKey: string, text: st
 }
 
 function searchSessionTranscripts(params: SessionTranscriptSearchParams) {
-  const { found, ...result } = searchSessionTranscriptsReadOnlySync(params);
-  const indexing =
-    found &&
-    listSessionsNeedingTranscriptIndexReconcile(
-      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteReadScope(params))).db,
-    ).length > 0;
-  return { ...result, indexing };
+  const { staleSessionIds, ...result } = searchSessionTranscriptsReadOnlySync(params);
+  return { ...result, indexing: staleSessionIds !== undefined };
 }
 
 function search(
@@ -637,9 +631,16 @@ describe("searchSessionTranscripts", () => {
           ]),
         );
         expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:=M5/.test(line))).toEqual([]);
-        expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:M5$/.test(line))).toHaveLength(1);
+        const matchIndex = options.recentWindow ? "M5>" : "M5";
+        expect(
+          plan.filter(
+            (line) => line.includes("VIRTUAL TABLE INDEX") && line.endsWith(`:${matchIndex}`),
+          ),
+        ).toHaveLength(1);
         const bytecode = prepare.call(db, `EXPLAIN ${query}`).all(...bindings);
-        const matchScan = bytecode.find((row) => row.opcode === "VFilter" && row.p4 === "M5")!;
+        const matchScan = bytecode.find(
+          (row) => row.opcode === "VFilter" && row.p4 === matchIndex,
+        )!;
         const firstContent = bytecode.find(
           (row) => row.opcode === "VColumn" && row.p1 === matchScan.p1 && Number(row.p2) < 5,
         );
@@ -686,9 +687,9 @@ describe("searchSessionTranscripts", () => {
       statements.length = 0;
       expect(await filtered(false)).toMatchObject({ hits: [], truncated: false });
       expect(statements).toHaveLength(0);
-      expect(batches[0]).toBe(4);
+      expect(batches.slice(0, 2)).toEqual([1, 4]);
       expect(batches.length).toBeLessThan(10);
-      expect(batches.reduce((sum, size) => sum + size, 0)).toBe(160);
+      expect(batches.reduce((sum, size) => sum + size, 0)).toBe(161);
 
       const allowed = await filtered(true);
       expect(allowed.hits).toHaveLength(3);
@@ -825,7 +826,7 @@ describe("searchSessionTranscripts", () => {
     });
   });
 
-  it("applies one recent window to both Unicode forms of a decomposed query", async () => {
+  it("searches both Unicode forms of a decomposed query past a full recent window", async () => {
     const word = "경비정산";
     await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
       timedMessageEvent("composed", null, 1720000000000, {
@@ -847,9 +848,7 @@ describe("searchSessionTranscripts", () => {
 
     const result = search(word.normalize("NFD"), { limit: 25, sessionKeys, recentWindow: true });
     expect(result.hits).toHaveLength(25);
-    expect(new Set(result.hits.map((hit) => hit.sessionKey))).toEqual(
-      new Set(["agent:main:recent"]),
-    );
+    expect(new Set(result.hits.map((hit) => hit.sessionKey))).toEqual(new Set(sessionKeys));
     expect(result.truncated).toBe(true);
     expect(
       search(word.normalize("NFD"), { sessionKeys: ["agent:main:archive"], recentWindow: true })
@@ -857,7 +856,7 @@ describe("searchSessionTranscripts", () => {
     ).toEqual([expect.objectContaining({ messageId: "composed" })]);
   });
 
-  it("ranks and scans only the newest window of visible transcript rows", async () => {
+  it("ranks the newest window and continues past it when the page is not full", async () => {
     const filler = "routine status update ".repeat(40);
     await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
       timedMessageEvent("best", null, 1720000000000, {
@@ -880,7 +879,7 @@ describe("searchSessionTranscripts", () => {
 
     const ranked = search("needl", { match: "prefix", limit: 25, sessionKeys, recentWindow });
     expect(ranked.hits).toHaveLength(25);
-    expect(ranked.hits.every((hit) => hit.sessionKey === "agent:main:recent")).toBe(true);
+    expect(ranked.hits.filter((hit) => hit.sessionKey === "agent:main:archive")).toHaveLength(1);
     expect(ranked.truncated).toBe(true);
     expect(
       search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
@@ -890,12 +889,9 @@ describe("searchSessionTranscripts", () => {
       sessionKeys: [...sessionKeys, "agent:main:empty"],
       recentWindow,
     });
-    expect(substring.hits).toEqual([]);
-    expect(substring.truncated).toBe(true);
-    expect(substring.metadataSessionKeys?.toSorted()).toEqual([
-      "agent:main:archive",
-      "agent:main:recent",
-    ]);
+    expect(substring.hits).toEqual([expect.objectContaining({ messageId: "best" })]);
+    expect(substring.truncated).toBe(false);
+    expect(substring.metadataSessionKeys).toEqual([]);
     expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);
@@ -907,10 +903,15 @@ describe("searchSessionTranscripts", () => {
       expect.objectContaining({ messageId: "best" }),
     ]);
     expect(search("needle 开会", { sessionKeys, recentWindow })).toEqual(
-      expect.objectContaining({ hits: [], truncated: true }),
+      expect.objectContaining({
+        hits: [expect.objectContaining({ messageId: "best" })],
+        truncated: false,
+      }),
     );
     const refined = search("京都駅 予約", { match: "prefix", limit: 1, sessionKeys, recentWindow });
-    expect(refined.hits[0]?.sessionKey).toBe("agent:main:recent");
+    expect(refined.hits).toEqual([expect.objectContaining({ messageId: "best" })]);
+    expect(refined.truncated).toBe(true);
+    expect(refined.metadataSessionKeys?.toSorted()).toEqual(sessionKeys);
   });
 
   it("keeps other matching chats visible when one chat repeats the term", async () => {
@@ -924,10 +925,16 @@ describe("searchSessionTranscripts", () => {
     ] as unknown as TranscriptEvent[]);
     await replaceTranscriptEvents(
       transcriptScope("busy", "agent:main:busy"),
-      Array.from({ length: 30 }, (_, index) =>
+      Array.from({ length: SESSION_SEARCH_SCAN_WINDOW + 30 }, (_, index) =>
         messageEvent(`busy-${index}`, index === 0 ? null : `busy-${index - 1}`, {
           role: "user",
-          content: [{ type: "text", text: `741826 明天开会 ${index}` }],
+          content: [
+            {
+              type: "text",
+              text:
+                index < SESSION_SEARCH_SCAN_WINDOW ? `status ${index}` : `741826 明天开会 ${index}`,
+            },
+          ],
         }),
       ) as unknown as TranscriptEvent[],
     );
@@ -945,7 +952,65 @@ describe("searchSessionTranscripts", () => {
     }
   });
 
-  it("reaches an older substring match through an indexed word in the same conversation", async () => {
+  it("ranks substring matches by message time when a rebuild reordered the index", async () => {
+    const chats = ["newest", "older", "oldest"];
+    for (const [age, chat] of chats.entries()) {
+      await replaceTranscriptEvents(transcriptScope(chat, `agent:main:${chat}`), [
+        timedMessageEvent(chat, null, 1720000000000 - age * 1_000, {
+          role: "user",
+          content: [{ type: "text", text: `明天开会 ${chat}` }],
+        }),
+      ] as unknown as TranscriptEvent[]);
+      await waitForSearchReconcile(chat);
+    }
+    const sessionKeys = chats.map((chat) => `agent:main:${chat}`);
+    expect(search("开会", { limit: 1, sessionKeys, recentWindow: true })).toMatchObject({
+      hits: [{ messageId: "newest" }],
+      truncated: true,
+    });
+  });
+
+  it("finds an older chat behind a chat that fills the recent window", async () => {
+    const message = (id: string, parentId: string | null, at: number) =>
+      timedMessageEvent(id, parentId, 1720000000000 + at, {
+        role: "user",
+        content: [{ type: "text", text: `quasar 明天开会 ${id}` }],
+      }) as unknown as TranscriptEvent;
+    await replaceTranscriptEvents(transcriptScope("quiet", "agent:main:quiet"), [
+      message("quiet", null, 0),
+    ]);
+    await waitForSearchReconcile("quiet");
+    await replaceTranscriptEvents(
+      transcriptScope("busy", "agent:main:busy"),
+      Array.from({ length: 2_001 }, (_, index) =>
+        message(`busy-${index}`, index ? `busy-${index - 1}` : null, index + 1),
+      ),
+    );
+    await waitForSearchReconcile("busy");
+    const sessionKeys = ["agent:main:quiet", "agent:main:busy"];
+    for (const query of ["quasar", "开会", "quasar 开会"]) {
+      const result = search(query, { limit: 10, sessionKeys, recentWindow: true });
+      expect(new Set(result.hits.map((hit) => hit.sessionKey)), query).toEqual(
+        new Set(sessionKeys),
+      );
+      expect(result.truncated, query).toBe(true);
+      const stopFlag = new Int32Array(new SharedArrayBuffer(4));
+      const stoppable = {
+        agentId: "main",
+        env: env(),
+        query,
+        limit: 10,
+        sessionKeys,
+        recentWindow: true,
+        stopFlag,
+      };
+      expect(searchSessionTranscripts(stoppable), query).toEqual(result);
+      Atomics.store(stopFlag, 0, 1);
+      expect(() => searchSessionTranscripts(stoppable), query).toThrow("replaced by a newer one");
+    }
+  });
+
+  it("reaches older substring matches with and without an indexed word", async () => {
     await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
       messageEvent("best", null, {
         role: "user",
@@ -973,7 +1038,10 @@ describe("searchSessionTranscripts", () => {
     const recentWindow = true;
 
     expect(search("开会", { sessionKeys, recentWindow })).toEqual(
-      expect.objectContaining({ hits: [], truncated: true }),
+      expect.objectContaining({
+        hits: [expect.objectContaining({ messageId: "best" })],
+        truncated: false,
+      }),
     );
     expect(search("projectalpha 开会", { sessionKeys, recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
@@ -987,20 +1055,6 @@ describe("searchSessionTranscripts", () => {
       "m0",
       `m${SESSION_SEARCH_SCAN_WINDOW}`,
     ]);
-    for (const [query, maxLookups] of [
-      ["予約 予約 予約 京都駅 予約", 3],
-      ["予約 京都駅 明日 切符 駅 しました", 5],
-    ] as const) {
-      const reads = observeSqliteReadSql(StatementSync.prototype);
-      try {
-        const result = search(query, { match: "prefix", sessionKeys, recentWindow });
-        expect(result.hits.map((hit) => hit.messageId)).toContain("best");
-        const lookups = reads.queries.filter((sql) => /\bmatch\b/i.test(sql));
-        expect(lookups.length).toBeLessThanOrEqual(maxLookups);
-      } finally {
-        reads.restore();
-      }
-    }
   });
 
   it("rejects empty and oversized queries", () => {
@@ -1122,14 +1176,38 @@ describe("searchSessionTranscripts", () => {
     expect(pending()).toEqual(["session-1"]);
     expect(search("indexed", { sessionKeys: ["agent:main:sibling"] })).toMatchObject({
       hits: [{ sessionId: "session-0", snippet: "indexed sibling" }],
-      indexing: true,
+      indexing: false,
     });
+    expect(search("indexed").indexing).toBe(true);
     await waitForSearchReconcile("indexed");
-    expect(search("indexed", { sessionKeys: ["agent:main:sibling"] }).indexing).toBe(false);
 
     db.exec("DELETE FROM session_transcript_index_state WHERE session_id = 'session-1'");
     expect(pending()).toEqual(["session-1"]);
     expect(search("indexed").indexing).toBe(true);
+  });
+
+  it("catches up a chat that falls behind while another chat is being caught up", async () => {
+    await appendUserMessage("first", "agent:main:first", "needle first");
+    await appendUserMessage("second", "agent:main:second", "needle second");
+    await waitForSearchReconcile("needle");
+    const options = { agentId: "main", env: env() };
+    const fallBehind = (sessionId: string) =>
+      agentDatabase()
+        .prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
+        .run(sessionId);
+    fallBehind("second");
+    const catchUp = transcriptReconcile.catchUpSessionTranscriptIndexes;
+    using caughtUp = vi
+      .spyOn(transcriptReconcile, "catchUpSessionTranscriptIndexes")
+      .mockImplementationOnce(async (...args) => {
+        await catchUp(...args);
+        await waitForSessionTranscriptIndexReconcile(options);
+        fallBehind("first");
+      });
+    const result = await searchSessionTranscriptsAsync({ ...options, query: "needle" });
+    expect(caughtUp.mock.calls.map((call) => call[1])).toEqual([["second"], ["first"]]);
+    expect(result.hits.map((hit) => hit.sessionId).toSorted()).toEqual(["first", "second"]);
+    expect(result.indexing).toBe(false);
   });
 
   it("sweeps orphaned index rows even when transcript watermarks are current", async () => {

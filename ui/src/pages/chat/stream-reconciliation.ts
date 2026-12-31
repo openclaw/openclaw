@@ -188,26 +188,37 @@ export function hasAssistantStreamPartReplacement(
       (identity?.role && identity.role !== "assistant") ||
       (identity?.runId && part.runId && identity.runId !== part.runId) ||
       isHiddenAssistantMessage(message) ||
-      isKeyedAssistantStreamFallbackMessage(message)
+      (isKeyedAssistantStreamFallbackMessage(message) &&
+        !identity?.idempotencyKey?.startsWith("cli-assistant:"))
     ) {
       return null;
     }
     return extractText(message)?.trim() ?? null;
   });
-  return [part.replacementText, part.text].some((text) => {
+  const prefix = part.replacementText.slice(0, -part.text.length).trim();
+  return [part.replacementText, part.text].some((text, attempt) => {
     const candidate = text.trim();
     if (!candidate) {
       return false;
     }
+    let earlier = attempt === 1 && prefix ? `\n\n${prefix}\n\n` : "";
     let tail = candidate;
     for (const saved of persistedTexts) {
       if (!saved) {
         continue;
       }
+      if (earlier) {
+        const at = earlier.indexOf(`\n\n${saved}\n\n`);
+        if (at >= 0) {
+          earlier = earlier.slice(at + saved.length + 2);
+          continue;
+        }
+      }
       if (saved.startsWith(tail)) {
         return true;
       }
       if (tail.startsWith(saved)) {
+        earlier = "";
         tail = tail.slice(saved.length).trimStart();
       } else if (tail !== candidate) {
         break;

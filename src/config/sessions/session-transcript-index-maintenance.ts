@@ -3,7 +3,6 @@ import { setImmediate as yieldToGateway } from "node:timers/promises";
 export type TranscriptIndexProgress = {
   hasMore: boolean;
   traversalComplete: boolean;
-  foundPendingInBatch?: true;
   traversal?: {
     schemaVersion: number;
     completedTraversals: number;
@@ -86,7 +85,7 @@ export async function drainTranscriptIndexStatus<Status extends TranscriptIndexP
     if (completedElsewhere) {
       return { ...result, traversalComplete: true };
     }
-    if (result.foundPendingInBatch || !result.hasMore || result.traversalComplete || batch === 31) {
+    if (!result.hasMore || result.traversalComplete || batch === 31) {
       return result;
     }
     await yieldToGateway();
