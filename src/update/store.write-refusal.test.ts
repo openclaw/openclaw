@@ -21,8 +21,9 @@ it.each(["writeFile", "sync", "close", "rename"] as const)(
     const file = path.join(directory, ".trial");
     await fs.writeFile(file, "old complete data");
     const refusal = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    const rename = vi.spyOn(fs, "rename");
     if (step === "rename") {
-      vi.spyOn(fs, "rename").mockRejectedValueOnce(refusal);
+      rename.mockRejectedValueOnce(refusal);
     } else {
       const open = fs.open;
       vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -43,6 +44,7 @@ it.each(["writeFile", "sync", "close", "rename"] as const)(
     }
 
     await expect(atomicWrite(file, "new complete data")).rejects.toBe(refusal);
+    expect(rename).toHaveBeenCalledTimes(step === "rename" ? 1 : 0);
     expect(await fs.readFile(file, "utf8")).toBe("old complete data");
     expect(await fs.readdir(directory)).toEqual([".trial"]);
 
