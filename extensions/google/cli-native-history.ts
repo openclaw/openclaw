@@ -101,181 +101,61 @@ async function* readJsonLines(handle: FileHandle, signal?: AbortSignal) {
   }
 }
 
-async function* readLegacyEntries(
-  handle: FileHandle,
-  signal?: AbortSignal,
-  range?: RecordRange,
-): AsyncGenerator<{ key?: string; range: RecordRange }> {
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  let keyToken = "";
-  let readingKey = false;
-  let key = "";
-  let colon = false;
-  let array = false;
-  let start: number | undefined;
-  let rootSeen = false;
-  let offset = range?.start ?? 0;
-  const stream = handle.createReadStream({ start: offset, ...range, autoClose: false, signal });
-  for await (const chunk of stream) {
-    for (let at = 0; at < chunk.length; at += 1) {
-      const byte = chunk[at];
-      const position = offset + at;
-      if (quoted) {
-        if (readingKey) {
-          keyToken += String.fromCharCode(byte);
-        }
-        if (escaped) {
-          escaped = false;
-        } else if (byte === 92) {
-          escaped = true;
-        } else if (byte === 34) {
-          quoted = false;
-          if (readingKey) {
-            key = JSON.parse(keyToken);
-            readingKey = false;
-          }
-        }
-        continue;
-      }
-      if (byte === 32 || byte === 9 || byte === 10 || byte === 13) {
-        continue;
-      }
-      if (depth === 0) {
-        if (rootSeen || (byte !== 123 && byte !== 91)) {
-          throw new Error("Invalid native history container");
-        }
-        array = byte === 91;
-        rootSeen = true;
-      } else if (depth === 1 && start === undefined && !array) {
-        if (byte === 34 && !colon) {
-          readingKey = true;
-          keyToken = '"';
-        } else if (byte === 58) {
-          colon = true;
-          continue;
-        } else if (colon) {
-          start = position;
-        }
-      }
-      if (depth === 1 && (byte === 44 || byte === (array ? 93 : 125))) {
-        if (start !== undefined) {
-          yield { key: array ? undefined : key, range: { start, end: position - 1 } };
-        }
-        start = undefined;
-        key = "";
-        colon = false;
-      } else if (array && depth === 1 && start === undefined) {
-        start = position;
-      }
-      if (byte === 34) {
-        quoted = true;
-      } else if (byte === 123 || byte === 91) {
-        depth += 1;
-      } else if (byte === 125 || byte === 93) {
-        depth -= 1;
-      }
-    }
-    offset += chunk.length;
-  }
-  if (depth || quoted) {
-    throw new Error("Incomplete native history container");
-  }
-}
-
-async function indexConversation(
-  handle: FileHandle,
-  params: GeminiCliHistoryRequest,
-  legacy: boolean,
-) {
+async function indexConversation(handle: FileHandle, params: GeminiCliHistoryRequest) {
   const metadata: Record<string, unknown> = {};
   const messages = new Map<string, NativeMessage>();
-  if (!legacy) {
-    for await (const { raw, ...range } of readJsonLines(handle, params.abortSignal)) {
-      params.abortSignal?.throwIfAborted();
-      let record: Record<string, unknown> | undefined;
-      try {
-        record = asOptionalRecord(JSON.parse(raw));
-      } catch {
-        continue;
-      }
-      if (!record) {
-        continue;
-      }
-      if (typeof record.$rewindTo === "string") {
-        let found = false;
-        for (const id of messages.keys()) {
-          found ||= id === record.$rewindTo;
-          if (found) {
-            messages.delete(id);
-          }
-        }
-        if (!found) {
-          messages.clear();
-        }
-      } else if (typeof record.id === "string") {
-        const message = messageRecord(record, range, params);
-        if (message) {
-          messages.set(message.id, message);
-        }
-      } else {
-        const update =
-          asOptionalRecord(record.$set) ??
-          (typeof record.sessionId === "string" && typeof record.projectHash === "string"
-            ? record
-            : undefined);
-        if (update) {
-          for (const key of ["sessionId", "projectHash", "messages"]) {
-            if (key in update) {
-              metadata[key] = key === "messages" ? Array.isArray(update[key]) : update[key];
-            }
-          }
-        }
-      }
-    }
-    if (metadata.sessionId && metadata.projectHash && metadata.messages !== true) {
-      return { sessionId: metadata.sessionId, messages: [...messages.values()] };
-    }
-  }
-  const legacyMessages: NativeMessage[] = [];
-  let sessionId: unknown;
-  let hasMessages = false;
-  for await (const entry of readLegacyEntries(handle, params.abortSignal)) {
+  for await (const { raw, ...range } of readJsonLines(handle, params.abortSignal)) {
     params.abortSignal?.throwIfAborted();
-    if (entry.key === "sessionId") {
-      sessionId = await readValue(handle, entry.range, params.abortSignal);
-    } else if (entry.key === "messages") {
-      const opening = Buffer.alloc(1);
-      await handle.read(opening, 0, 1, entry.range.start);
-      if (opening[0] !== 91) {
-        return undefined;
+    let record: Record<string, unknown> | undefined;
+    try {
+      record = asOptionalRecord(JSON.parse(raw));
+    } catch {
+      continue;
+    }
+    if (!record) {
+      continue;
+    }
+    if (typeof record.$rewindTo === "string") {
+      let found = false;
+      for (const id of messages.keys()) {
+        found ||= id === record.$rewindTo;
+        if (found) {
+          messages.delete(id);
+        }
       }
-      hasMessages = true;
-      legacyMessages.length = 0;
-      for await (const child of readLegacyEntries(handle, params.abortSignal, entry.range)) {
-        const message = messageRecord(
-          await readValue(handle, child.range, params.abortSignal),
-          child.range,
-          params,
-        );
-        if (message) {
-          legacyMessages.push(message);
+      if (!found) {
+        messages.clear();
+      }
+    } else if (typeof record.id === "string") {
+      const message = messageRecord(record, range, params);
+      if (message) {
+        messages.set(message.id, message);
+      }
+    } else {
+      const update =
+        asOptionalRecord(record.$set) ??
+        (typeof record.sessionId === "string" && typeof record.projectHash === "string"
+          ? record
+          : undefined);
+      if (update) {
+        for (const key of ["sessionId", "projectHash", "messages"]) {
+          if (key in update) {
+            metadata[key] = key === "messages" ? Array.isArray(update[key]) : update[key];
+          }
         }
       }
     }
   }
-  return typeof sessionId === "string" && hasMessages
-    ? { sessionId, messages: legacyMessages }
+  return metadata.sessionId && metadata.projectHash && metadata.messages !== true
+    ? { sessionId: metadata.sessionId, messages: [...messages.values()] }
     : undefined;
 }
 
 async function readConversation(
   handle: FileHandle,
   params: GeminiCliHistoryRequest,
-  legacy: boolean,
 ): Promise<GeminiCliHistoryResult | undefined> {
-  const conversation = await indexConversation(handle, params, legacy);
+  const conversation = await indexConversation(handle, params);
   if (conversation?.sessionId !== params.cliSessionId) {
     return undefined;
   }
@@ -353,13 +233,12 @@ export async function readGeminiCliNativeHistory(
   const read = async (file: string) => {
     try {
       await using opened = await home.open(file, { symlinks: "reject", hardlinks: "reject" });
-      return await readConversation(opened.handle, params, file.endsWith(".json"));
+      return await readConversation(opened.handle, params);
     } catch {
       params.abortSignal?.throwIfAborted();
       return undefined;
     }
   };
-  const legacyCandidates: string[] = [];
   const projects = await fs.opendir(tmpDir);
   for await (const project of projects) {
     params.abortSignal?.throwIfAborted();
@@ -379,28 +258,15 @@ export async function readGeminiCliNativeHistory(
       if (
         !file.isFile() ||
         !file.name.startsWith("session-") ||
-        ![".jsonl", ".json"].some((suffix) =>
-          file.name.endsWith(`-${params.cliSessionId.slice(0, 8)}${suffix}`),
-        )
+        !file.name.endsWith(`-${params.cliSessionId.slice(0, 8)}.jsonl`)
       ) {
         continue;
       }
       const relativePath = path.join(".gemini", "tmp", project.name, "chats", file.name);
-      if (file.name.endsWith(".json")) {
-        legacyCandidates.push(relativePath);
-      } else {
-        const result = await read(relativePath);
-        if (result) {
-          return result;
-        }
+      const result = await read(relativePath);
+      if (result) {
+        return result;
       }
-    }
-  }
-  for (const file of legacyCandidates) {
-    params.abortSignal?.throwIfAborted();
-    const result = await read(file);
-    if (result) {
-      return result;
     }
   }
   return undefined;

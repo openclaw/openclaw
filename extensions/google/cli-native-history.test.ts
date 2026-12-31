@@ -4,92 +4,80 @@ import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
 import { readGeminiCliNativeHistory } from "./cli-native-history.js";
 
-it.for(["jsonl", "json"] as const)(
-  "reads full responses from the selected native turns (%s)",
-  async (format) =>
-    withTempDir("gemini-native-history-", async (homeDir) => {
-      const chats = path.join(homeDir, ".gemini", "tmp", "project-name", "chats");
-      await fs.mkdir(chats, { recursive: true });
-      const cliSessionId = "12345678-1234-4234-8234-123456789abc";
-      const timestamp = "2026-12-31T12:00:00.000Z";
-      const user = { id: "user", type: "user", content: "Read the file.", timestamp };
-      const tool = (output: string) => ({
-        id: "read",
-        type: "gemini",
-        content: "",
-        toolCalls: [
-          {
-            id: "call",
-            name: "read_file",
-            status: "success",
-            timestamp,
-            resultDisplay: "",
-            result: [{ functionResponse: { response: { output, extra: { kept: true } } } }],
-          },
-        ],
-      });
-      const reply = { id: "reply", type: "gemini", content: [{ text: "Recorded." }], timestamp };
-      const metadata = { sessionId: cliSessionId, projectHash: "independent-hash" };
-      const rows = [
-        metadata,
-        user,
-        tool("stale"),
-        reply,
-        tool("CURRENT"),
-        { id: "rewound", type: "user", content: "discard" },
-        { ...tool("REMOVED"), id: "removed" },
-        { $rewindTo: "rewound" },
-        { $set: { lastUpdated: timestamp } },
-      ];
-      const file = path.join(chats, `session-2026-12-31T12-00-12345678.${format}`);
-      if (format === "json") {
-        await fs.writeFile(
-          file,
-          JSON.stringify({ ...metadata, messages: [user, tool("CURRENT"), reply] }, null, 2),
-        );
-      } else {
-        await fs.writeFile(file, rows.map((row) => JSON.stringify(row)).join("\n"));
-      }
-      const request = {
-        homeDir,
-        cliSessionId,
-        terminalText: "Recorded.",
-        startedAt: Date.parse(timestamp),
-        replyIds: ["reply"],
-        maxChars: 256 * 1024,
-      };
-      expect(await readGeminiCliNativeHistory(request)).toEqual({
-        terminalMessageId: "reply",
-        toolResults: [
-          {
-            externalId: "reply",
-            toolCallId: "call",
-            toolName: "read_file",
-            text: '{"output":"CURRENT","extra":{"kept":true}}',
-            timestamp: Date.parse(timestamp),
-            isError: false,
-          },
-        ],
-      });
-      expect(
-        await readGeminiCliNativeHistory({ ...request, cliSessionId: "12345678-different" }),
-      ).toBeUndefined();
-      expect(
-        await readGeminiCliNativeHistory({
-          ...request,
-          replyIds: ["missing"],
-          startedAt: Date.parse(timestamp) + 1,
-        }),
-      ).toEqual({ terminalMessageId: undefined, toolResults: [] });
-      if (format === "jsonl") {
-        await fs.appendFile(file, '\n{"$rewindTo":"unknown"}\n');
-        expect(await readGeminiCliNativeHistory(request)).toEqual({
-          terminalMessageId: undefined,
-          toolResults: [],
-        });
-      }
-    }),
-);
+it("reads full responses from the selected native JSONL turns", async () =>
+  withTempDir("gemini-native-history-", async (homeDir) => {
+    const chats = path.join(homeDir, ".gemini", "tmp", "project-name", "chats");
+    await fs.mkdir(chats, { recursive: true });
+    const cliSessionId = "12345678-1234-4234-8234-123456789abc";
+    const timestamp = "2026-12-31T12:00:00.000Z";
+    const user = { id: "user", type: "user", content: "Read the file.", timestamp };
+    const tool = (output: string) => ({
+      id: "read",
+      type: "gemini",
+      content: "",
+      toolCalls: [
+        {
+          id: "call",
+          name: "read_file",
+          status: "success",
+          timestamp,
+          resultDisplay: "",
+          result: [{ functionResponse: { response: { output, extra: { kept: true } } } }],
+        },
+      ],
+    });
+    const reply = { id: "reply", type: "gemini", content: [{ text: "Recorded." }], timestamp };
+    const metadata = { sessionId: cliSessionId, projectHash: "independent-hash" };
+    const rows = [
+      metadata,
+      user,
+      tool("stale"),
+      reply,
+      tool("CURRENT"),
+      { id: "rewound", type: "user", content: "discard" },
+      { ...tool("REMOVED"), id: "removed" },
+      { $rewindTo: "rewound" },
+      { $set: { lastUpdated: timestamp } },
+    ];
+    const file = path.join(chats, "session-2026-12-31T12-00-12345678.jsonl");
+    await fs.writeFile(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+    const request = {
+      homeDir,
+      cliSessionId,
+      terminalText: "Recorded.",
+      startedAt: Date.parse(timestamp),
+      replyIds: ["reply"],
+      maxChars: 256 * 1024,
+    };
+    expect(await readGeminiCliNativeHistory(request)).toEqual({
+      terminalMessageId: "reply",
+      toolResults: [
+        {
+          externalId: "reply",
+          toolCallId: "call",
+          toolName: "read_file",
+          text: '{"output":"CURRENT","extra":{"kept":true}}',
+          timestamp: Date.parse(timestamp),
+          isError: false,
+        },
+      ],
+    });
+    expect(
+      await readGeminiCliNativeHistory({ ...request, cliSessionId: "12345678-different" }),
+    ).toBeUndefined();
+    expect(
+      await readGeminiCliNativeHistory({
+        ...request,
+        replyIds: ["missing"],
+        startedAt: Date.parse(timestamp) + 1,
+      }),
+    ).toEqual({ terminalMessageId: undefined, toolResults: [] });
+    await fs.appendFile(file, '\n{"$rewindTo":"unknown"}\n');
+    expect(await readGeminiCliNativeHistory(request)).toEqual({
+      terminalMessageId: undefined,
+      toolResults: [],
+    });
+  }));
 
 it("keeps small selected results and terminal identities as unrelated history grows", async () =>
   withTempDir("gemini-native-history-", async (homeDir) => {
@@ -170,15 +158,15 @@ it("checks full JSONL identities during discovery without an unrelated-entry cut
     await fs.mkdir(chats, { recursive: true });
     const cliSessionId = "12345678-1234-4234-8234-123456789abc";
     const timestamp = "2026-12-31T12:00:00.000Z";
-    const legacyName = "session-legacy-12345678.json";
+    const staleName = "session-stale-12345678.json";
     const collisionName = "session-collision-12345678.jsonl";
     const exactName = "session-current-12345678.jsonl";
     await fs.writeFile(path.join(chats, "unrelated"), "");
     await fs.writeFile(
-      path.join(chats, legacyName),
+      path.join(chats, staleName),
       JSON.stringify({
         sessionId: cliSessionId,
-        messages: [{ id: "legacy", type: "gemini", content: "Recorded.", timestamp }],
+        messages: [{ id: "stale", type: "gemini", content: "Recorded.", timestamp }],
       }),
     );
     for (const [name, sessionId] of [
@@ -200,7 +188,7 @@ it("checks full JSONL identities during discovery without an unrelated-entry cut
         Object.defineProperty(directory, Symbol.asyncIterator, {
           value: async function* () {
             try {
-              yield entries.get(legacyName)!;
+              yield entries.get(staleName)!;
               yield entries.get(collisionName)!;
               for (let index = 0; index < 10_001; index += 1) {
                 yield entries.get("unrelated")!;
