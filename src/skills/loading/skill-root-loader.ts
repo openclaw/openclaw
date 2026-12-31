@@ -251,6 +251,13 @@ export function loadSkillRootRecords(
     });
     if (record) {
       if (
+        isFlat(candidate) &&
+        (discovered.rootIsSkill || configuredRootLoaded) &&
+        loadedSkills.some(({ skill }) => Boolean(skill.baseDir) && skill.name === record.skill.name)
+      ) {
+        return null;
+      }
+      if (
         candidate.fileName &&
         !isFlat(candidate) &&
         loadedSkills.some(

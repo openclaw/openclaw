@@ -25,7 +25,7 @@ export function readWorkspaceSkillStatusFacts(params: {
       : readClawHubSkillsLockfileStatusSync(managedParent);
   const missingFiles = new Map<string, NonNullable<SkillStatusEntry["missingFiles"]>>();
   for (const { file, target, line } of findMissingSkillFiles(
-    params.entries.flatMap(({ skill }) => (skill.readContent === undefined ? [skill] : [])),
+    params.entries.map(({ skill }) => skill),
     [params.workspaceDir],
     "status",
   )) {
