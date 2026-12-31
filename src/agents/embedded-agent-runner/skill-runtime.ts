@@ -151,14 +151,10 @@ export async function preparePluginHarnessSkills(
 ) {
   const sandbox = params.sandbox;
   let skillsSnapshot = resolveSessionSkillResourceSnapshot(params.attempt.skillsSnapshot);
-  let skillReferencePaths = sandbox?.readOnlyResourceMounts?.map((mount) =>
-    path.posix.basename(mount.containerPath) === "SKILL.md"
-      ? { skillFile: mount.hostPath, readPath: mount.containerPath }
-      : {
-          skillFile: path.join(mount.hostPath, "SKILL.md"),
-          readPath: path.posix.join(mount.containerPath, "SKILL.md"),
-        },
-  );
+  let skillReferencePaths = sandbox?.readOnlyResourceMounts?.map((mount) => ({
+    skillFile: path.join(mount.hostPath, "SKILL.md"),
+    readPath: path.posix.join(mount.containerPath, "SKILL.md"),
+  }));
   if (sandbox?.enabled && !sandbox.readOnlyResourceMounts?.length && skillsSnapshot) {
     const prepared = await prepareEmbeddedSkills({
       ...params,

@@ -388,10 +388,15 @@ final class RootSidebarModel {
     private(set) var isRefreshing = false
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
+    @ObservationIgnored var recentChatTask: Task<Void, Never>?
+    @ObservationIgnored var unsupportedRecentChatRoute: GatewayNodeSessionRoute?
+    private(set) var recentChatRefresh = 0
     private var loadedDrawerRosterAuthority: UInt64?
     private var cachedDrawerAttempt: (identity: String, authority: UInt64)?
     private var loadedDrawerPinsAuthority: UInt64?
     private var liveDrawerOwner: IOSSidebarOwner?
+    private var confirmedRosterAuthority: UInt64?
+    private(set) var recentCredentialBinding: String?
     private var refreshIndicatorOwner: IOSSidebarOwner?
 
     private var rosterGeneration = 0
@@ -604,6 +609,8 @@ final class RootSidebarModel {
         appModel.cachedSidebarCredentialBinding = cached.binding
         appModel.personalSidebarPins = cached.pins
         self.liveDrawerOwner = cached.owner
+        self.confirmedRosterAuthority = nil
+        self.recentCredentialBinding = cached.binding
         appModel.confirmedSidebarDrawer = self
         self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
     }
@@ -764,7 +771,10 @@ final class RootSidebarModel {
         self.applyRoster(roster, activeAgentID: appModel.chatDeliveryAgentId)
         if pinsPrepared, !roster.isCached, roster.isComplete, appModel.isOperatorGatewayConnected {
             self.liveDrawerOwner = appModel.sidebarOwner
+            self.confirmedRosterAuthority = appModel.operatorAuthorityGeneration
+            self.recentCredentialBinding = appModel.sidebarCredentialBinding
             appModel.confirmedSidebarDrawer = self
+            self.recentChatRefresh &+= 1
         }
         return true
     }
@@ -781,6 +791,15 @@ final class RootSidebarModel {
         guard !added.isEmpty else { return false }
         self.sessions.append(contentsOf: added)
         return true
+    }
+
+    func hasDrawer(for owner: IOSSidebarOwner) -> Bool {
+        self.liveDrawerOwner == owner
+    }
+
+    func hasLiveRoster(for owner: IOSSidebarOwner, authority: UInt64) -> Bool {
+        self.hasDrawer(for: owner) && self.isSessionRosterComplete &&
+            self.confirmedRosterAuthority == authority && self.loadedDrawerPinsAuthority == authority
     }
 
     func pinnedRows(for owner: IOSSidebarOwner, matching keys: Set<String>) -> [OpenClawChatSessionEntry] {
@@ -942,7 +961,9 @@ final class RootSidebarModel {
                       let updated = ChatSessionSidebarModel.applying(
                           sessionChange: change, to: self.sessions, activeAgentId: appModel.chatDeliveryAgentId)
             {
-                self.applyEventRows(updated)
+                if self.applyEventRows(updated), row.key != appModel.chatSessionKey, row.hasActiveRun != true {
+                    self.recentChatRefresh &+= 1
+                }
                 // Replay rows received after an in-flight roster took its snapshot.
                 if self.isRefreshing, let projected = updated.first(where: { $0.key == row.key }) {
                     // Retain the cumulative projection, not just the latest partial event.
@@ -1017,6 +1038,7 @@ final class RootSidebarModel {
               member.category == nil else { return false } // Families and groups can change other rows or headers.
         guard !self.sessions.contains(where: { $0.key == member.key }) else { return true }
         self.sessions.append(member)
+        self.recentChatRefresh &+= 1
         if appModel.personalPinsOwner == owner, self.loadedDrawerPinsAuthority == authority {
             await appModel.storeConfirmedSidebar(self.sessions, pins: appModel.personalSidebarPins, owner: owner)
         } else {
@@ -1044,9 +1066,12 @@ final class RootSidebarModel {
         return self.sessionsByKey[row.key] != nil
     }
 
-    private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {
+    @discardableResult
+    private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) -> Bool {
         // A rejected digest or unchanged patch returns the same roster. Keep its snooze timer and selection.
-        if !rows.isTriviallyIdentical(to: self.sessions) { self.sessions = rows }
+        guard !rows.isTriviallyIdentical(to: self.sessions) else { return false }
+        self.sessions = rows
+        return true
     }
 
     private func scheduleSessionRefresh(appModel: NodeAppModel) {

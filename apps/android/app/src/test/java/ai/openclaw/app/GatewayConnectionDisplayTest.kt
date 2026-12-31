@@ -65,14 +65,13 @@ class GatewayConnectionDisplayTest {
   }
 
   @Test
-  fun shortDropStaysQuietWhileTheAppRetries() {
+  fun automaticRetriesStayQuietThenShowOneHint() {
     val retry = GatewayConnectionDisplay(false, "Gateway error: 503 Service Unavailable", null)
     val starting = problem("GATEWAY_STARTING").copy(pauseReconnect = false, retryable = true)
     assertEquals(ChatOfflineNoticeKind.None, resolveChatOfflineNotice(retry, 0))
     assertEquals(ChatOfflineNoticeKind.None, resolveChatOfflineNotice(retry.copy(problem = starting), 2_999))
     assertEquals(ChatOfflineNoticeKind.Reconnecting, resolveChatOfflineNotice(retry, 3_000))
-    assertEquals(ChatOfflineNoticeKind.Reconnecting, resolveChatOfflineNotice(retry.copy(statusText = "Reconnecting…"), 29_999))
-    assertEquals(ChatOfflineNoticeKind.Panel, resolveChatOfflineNotice(retry, 30_000))
+    assertEquals(ChatOfflineNoticeKind.Reconnecting, resolveChatOfflineNotice(retry.copy(statusText = "Reconnecting…"), 60_000))
     assertEquals(ChatOfflineNoticeKind.None, resolveChatOfflineNotice(retry.copy(isConnected = true), 30_000))
   }
 

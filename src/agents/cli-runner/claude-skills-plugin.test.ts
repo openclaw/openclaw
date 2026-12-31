@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as tempRootModule from "../../infra/tmp-openclaw-dir.js";
+import { loadSkillRootRecords } from "../../skills/loading/skill-root-loader.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
@@ -32,6 +33,37 @@ describe("prepareClaudeCliSkillsPlugin", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await tempRoot.cleanup();
+  });
+
+  it("stages only the admitted flat instruction as a loadable skill", async () => {
+    const agents = path.join(pluginTempRoot, "agents");
+    await fs.mkdir(agents);
+    const body =
+      "---\nname: reviewer\ndescription: Review code\n---\n# Reviewer\nSelected instructions.\n";
+    await fs.writeFile(path.join(agents, "reviewer.md"), body);
+    await fs.writeFile(path.join(agents, "sibling.md"), "Unselected sibling.");
+    const [entry] = loadSkillRootRecords({
+      dir: agents,
+      source: "openclaw-extra",
+      markdownFiles: true,
+    });
+    expect(entry?.skill.name).toBe("reviewer");
+    const prepared = await prepareClaudeCliSkillsPlugin({
+      backendId: "claude-cli",
+      skillsSnapshot: {
+        prompt: "",
+        skills: [{ name: "reviewer" }],
+        resolvedSkills: [entry!.skill],
+      },
+    });
+    try {
+      const directory = path.join(prepared.pluginDir!, "skills", "reviewer");
+      expect(await fs.readdir(directory)).toEqual(["SKILL.md"]);
+      expect(await fs.readFile(path.join(directory, "SKILL.md"), "utf8")).toBe(body);
+      expect(prepared.skillCommands?.has("openclaw-skills:reviewer")).toBe(true);
+    } finally {
+      await prepared.cleanup();
+    }
   });
 
   it.each(["mkdir", "writeFile"] as const)("cleans up when %s fails", async (operation) => {

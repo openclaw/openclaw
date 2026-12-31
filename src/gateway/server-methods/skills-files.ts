@@ -54,6 +54,14 @@ export const skillsFilesHandlers: GatewayRequestHandlers = {
         throw new Error("Skill file is not installed locally for this agent");
       }
       const { skill } = entry;
+      if (!skill.baseDir) {
+        if (typeof skill.readContent !== "string") {
+          throw new Error("Skill instructions are unavailable");
+        }
+        assertCurrent();
+        respond(true, { path: skill.filePath, name: skill.name, content: skill.readContent });
+        return;
+      }
       const skillRoot = await root(skill.baseDir);
       assertCurrent();
       const read = await skillRoot.read("SKILL.md", {

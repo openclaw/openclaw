@@ -11,18 +11,13 @@ import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
   readClawHubSkillsLockfileStatusSync,
 } from "../lifecycle/clawhub-store.js";
+import { isDirectorySkillInstruction, type LocalSkillLoadDiagnostic } from "./local-loader.js";
 import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { compactSkillPath } from "./skill-paths.js";
 import { tryRealpath } from "./symlink-targets.js";
 import type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
 
 export type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
-
-export type LocalSkillLoadDiagnostic = {
-  kind: "read" | "invalid";
-  path: string;
-  message: string;
-};
 
 const skillsLogger = createSubsystemLogger("skills");
 const reportedEscapedSkillPaths = new Map<string, string>();
@@ -59,11 +54,6 @@ type SkillDiscoveryBudget = {
   remainingRawEntries: number;
   truncated: boolean;
 };
-
-export function isDirectorySkillInstruction(filePath: string): boolean {
-  const name = path.win32.basename(filePath).toLowerCase();
-  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker.toLowerCase() === name);
-}
 
 export function resolveSkillDiscoveryLimits(config?: OpenClawConfig): ResolvedSkillDiscoveryLimits {
   const limits = config?.skills?.limits;

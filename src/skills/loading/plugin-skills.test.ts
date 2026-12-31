@@ -22,11 +22,9 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
-import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
-import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
 const hoisted = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -141,7 +139,6 @@ beforeEach(async () => {
   f = await fixture();
 });
 afterEach(async () => {
-  await closeSkillsWatchers(true);
   clearPluginMetadataLifecycleCaches();
   hoisted.loadPluginManifestRegistryForInstalledIndex.mockReset();
   hoisted.loadPluginMetadataSnapshot.mockClear();
@@ -333,7 +330,7 @@ describe("resolvePluginSkillRoots", () => {
       false,
     ]);
   });
-  it("keeps flat agents file scoped through discovery, preview and sandbox staging", async () => {
+  it("keeps flat agents instruction-only through discovery and preview", async () => {
     await fs.mkdir(path.join(f.p, ".claude-plugin"));
     await fs.writeFile(
       path.join(f.p, ".claude-plugin", "plugin.json"),
@@ -373,27 +370,6 @@ describe("resolvePluginSkillRoots", () => {
     await expect(readPluginSkill(plugin, "reviewer", { path: "skills.md" })).rejects.toThrow(
       "Plugin skill file not found",
     );
-    const target = path.join(f.w, "sandbox");
-    const staged = path.join(target, "skills", "reviewer");
-    await fs.mkdir(staged, { recursive: true });
-    await fs.writeFile(path.join(staged, "retained.md"), "Unselected cached instruction.\n");
-    const usage = await syncWorkspaceSkills({
-      sourceWorkspaceDir: f.w,
-      targetWorkspaceDir: target,
-      config: {
-        ...f.config,
-        plugins: { ...f.config.plugins, load: { paths: [f.p] } },
-        skills: { load: { watch: false } },
-      },
-      skillFilter: ["reviewer"],
-      managedSkillsDir: path.join(f.w, "empty-managed"),
-      bundledSkillsDir: path.join(f.w, "empty-bundled"),
-      pluginSkillsDir: f.m,
-      readOnlyTarget: true,
-    });
-    expect(usage.map((entry) => entry.readPath)).toEqual([path.join(staged, "reviewer.md")]);
-    expect(await fs.readdir(staged)).toEqual(["reviewer.md"]);
-    expect(await fs.readFile(path.join(staged, "reviewer.md"), "utf8")).toBe(body);
   });
   it("ignores plain flat Markdown without hiding invalid agent metadata", async () => {
     const agents = path.join(f.p, "agents");
@@ -430,20 +406,17 @@ describe("resolvePluginSkillRoots", () => {
     }
   });
   it.each(["agents", "custom"])(
-    "keeps directory selection and preview ahead of flat agents in %s",
+    "keeps directory-equivalent name precedence in %s",
     async (directoryRoot) => {
       const agents = path.join(f.p, "agents");
-      await fs.mkdir(agents);
-      await fs.writeFile(path.join(agents, "aaa.md"), "---\ndescription: Auxiliary\n---\n");
-      await fs.writeFile(
-        path.join(agents, "reviewer.md"),
-        "---\nname: reviewer\ndescription: Flat\n---\nFlat instructions.\n",
+      const primary = path.join(agents, "z-reviewer");
+      const body = "---\nname: reviewer\ndescription: Primary\n---\nPrimary instructions.\n";
+      await write(path.join(agents, "aaa"), "---\ndescription: Auxiliary\n---\n");
+      await write(primary, body);
+      await write(
+        path.join(f.p, directoryRoot, "a-reviewer"),
+        "---\nname: reviewer\ndescription: Secondary\n---\nSecondary instructions.\n",
       );
-      const directory = path.join(f.p, directoryRoot, "reviewer");
-      const body = "---\nname: reviewer\ndescription: Directory\n---\nDirectory instructions.\n";
-      const reference = "Directory reference.\n";
-      await write(directory, body);
-      await fs.writeFile(path.join(directory, "reference.txt"), reference);
       const plugin = makePlugin(f.p, {
         format: "bundle",
         bundleFormat: "claude",
@@ -451,35 +424,35 @@ describe("resolvePluginSkillRoots", () => {
         skills: [...new Set(["agents", directoryRoot])],
       });
       register(plugin);
-      for (const maxSkillsLoadedPerSource of [1, 2]) {
-        const entries = loadWorkspaceSkills(f.w, {
-          pluginSkillsDir: f.m,
-          config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource } } },
-        });
-        const winner = entries.find(({ skill }) => skill.name === "reviewer")!.skill;
-        expect(await fs.realpath(winner.filePath)).toBe(
-          await fs.realpath(path.join(directory, "SKILL.md")),
-        );
-        expect(await fs.readFile(winner.filePath, "utf8")).toBe(body);
+      for (const flat of [false, true]) {
+        if (flat) {
+          await fs.rm(primary, { recursive: true });
+          await fs.writeFile(path.join(agents, "z-reviewer.md"), body);
+        }
+        for (const maxSkillsLoadedPerSource of [1, 2]) {
+          const entries = loadWorkspaceSkills(f.w, {
+            pluginSkillsDir: f.m,
+            config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource } } },
+          });
+          expect(entries.find(({ skill }) => skill.name === "reviewer")?.skill.description).toBe(
+            "Primary",
+          );
+        }
+        if (flat) {
+          expect(inspectSkills(plugin).skillDetails).toContainEqual({
+            name: "reviewer",
+            description: "Primary",
+          });
+          expect((await readPluginSkill(plugin, "reviewer")).files).toEqual([
+            {
+              path: "z-reviewer.md",
+              sizeBytes: Buffer.byteLength(body),
+              status: "ready",
+              content: body,
+            },
+          ]);
+        }
       }
-      expect(inspectSkills(plugin).skillDetails).toContainEqual({
-        name: "reviewer",
-        description: "Directory",
-      });
-      expect((await readPluginSkill(plugin, "reviewer")).files).toContainEqual({
-        path: "SKILL.md",
-        sizeBytes: Buffer.byteLength(body),
-        status: "ready",
-        content: body,
-      });
-      expect(
-        (await readPluginSkill(plugin, "reviewer", { path: "reference.txt" })).files,
-      ).toContainEqual({
-        path: "reference.txt",
-        sizeBytes: Buffer.byteLength(reference),
-        status: "ready",
-        content: reference,
-      });
     },
   );
   it.each([
@@ -500,31 +473,20 @@ describe("resolvePluginSkillRoots", () => {
         { ...agentPlugin(f.p), bundleFormat },
         { ...agentPlugin(f.o), bundleFormat, id: "other" },
       );
-      const info = vi.fn();
-      setLoggerOverride({ level: "silent", consoleLevel: "info" });
-      loggingState.rawConsole = { log: info, info, warn: vi.fn(), error: vi.fn() };
-      try {
-        for (const maxSkillsLoadedPerSource of [1, 2]) {
-          const entries = loadWorkspaceSkills(f.w, {
-            pluginSkillsDir: f.m,
-            config: {
-              ...enabled("helper", "other"),
-              skills: { limits: { maxSkillsLoadedPerSource } },
-            },
-          });
-          expect(
-            entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description,
-          ).toBe("First");
-          expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
-            bundleFormat === "agent",
-          );
-        }
-        expect(info.mock.calls.flat().join("\n")).toContain("shared-guide");
-        expect(info.mock.calls.flat().join("\n")).toContain("shadows");
-      } finally {
-        setLoggerOverride(null);
-        loggingState.rawConsole = null;
-        resetLogger();
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: {
+            ...enabled("helper", "other"),
+            skills: { limits: { maxSkillsLoadedPerSource } },
+          },
+        });
+        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
+          "First",
+        );
+        expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
+          bundleFormat === "agent",
+        );
       }
     },
   );

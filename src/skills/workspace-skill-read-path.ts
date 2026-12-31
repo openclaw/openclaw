@@ -17,7 +17,11 @@ export function resolveSkillReadPath(
   fileHost: SkillFileHost | undefined = resolveSkillFileHost(skill),
 ): string {
   const name = skill.name?.trim();
-  if (fileHost !== "workspace" || !name || skill.filePath.startsWith("node://")) {
+  if (
+    (fileHost !== "workspace" && skill.baseDir !== "") ||
+    !name ||
+    skill.filePath.startsWith("node://")
+  ) {
     return skill.filePath;
   }
   return `${WORKSPACE_SKILL_PROTOCOL}//${WORKSPACE_SKILL_HOST}/${encodeURIComponent(name)}/SKILL.md`;

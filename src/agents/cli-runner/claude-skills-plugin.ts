@@ -107,8 +107,10 @@ export async function prepareClaudeCliSkillsPlugin(params: {
       if (!name || !skillFilePath) {
         return [];
       }
-      if (skillFilePath.startsWith(NODE_SKILL_LOCATOR_PREFIX)) {
-        const instructions = renderRemoteSkillInstructions(skill);
+      if (!skill.baseDir || skillFilePath.startsWith(NODE_SKILL_LOCATOR_PREFIX)) {
+        const instructions = skill.baseDir
+          ? renderRemoteSkillInstructions(skill)
+          : skill.readContent;
         if (instructions === undefined) {
           cliBackendLog.warn(
             `claude skill plugin skipped node skill without instructions: ${skillFilePath}`,

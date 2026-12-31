@@ -3,6 +3,7 @@ import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coer
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
+import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { clampNumber } from "../utils.js";
 import {
   REQUIRED_PARAM_GROUPS,
@@ -84,6 +85,7 @@ type OpenClawReadToolOptions = {
 
 type SkillReadContent = {
   filePath: string;
+  baseDir?: string;
   readContent?: string;
 };
 
@@ -706,7 +708,7 @@ export function wrapReadToolWithSkillContent(
 ): AnyAgentTool<ReadToolDetails> {
   const cwd = options?.cwd ?? process.cwd();
   const resolveInstructionPath = (filePath: string): string => {
-    if (filePath.startsWith("node://")) {
+    if (filePath.startsWith("node://") || isWorkspaceSkillReadPath(filePath)) {
       return filePath;
     }
     const mapped = mapContainerPathToWorkspaceRoot({
@@ -725,7 +727,7 @@ export function wrapReadToolWithSkillContent(
   for (const skill of skills ?? []) {
     instructionContent.set(
       resolveInstructionPath(skill.filePath),
-      skill.filePath.startsWith("node://") ? skill.readContent : undefined,
+      skill.baseDir === "" || skill.filePath.startsWith("node://") ? skill.readContent : undefined,
     );
   }
   if (instructionContent.size === 0) {
@@ -789,7 +791,7 @@ export function wrapReadToolWithSkillContent(
                   maxBytes: resolveAdaptiveReadMaxBytes(options),
                   modelBudget: resolveToolResultBudget(options?.modelContextWindowTokens),
                   operations: {
-                    resolvePath: (filePath) => filePath,
+                    resolvePath: resolveInstructionPath,
                     access: async (filePath) => void readContent(filePath),
                     readFile: async (filePath) => Buffer.from(readContent(filePath), "utf8"),
                   },

@@ -371,40 +371,14 @@ function describeSkillTreeFailure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type SkillBundleReadOptions = {
-  symlinks?: "reject" | "follow-within-root";
-  allowHardlinks?: (rootRealPath: string) => boolean;
-  assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
-};
-
-export async function readSkillBundleFile(
-  directory: string,
-  filePath: string,
-  options?: SkillBundleReadOptions,
-): Promise<SkillLibraryFile> {
-  const relativePath = path.relative(path.resolve(directory), path.resolve(filePath));
-  const portablePath = relativePath.split(path.sep).join("/");
-  const safeRoot = await root(directory);
-  const { buffer, stat, realPath } = await safeRoot.read(relativePath, {
-    hardlinks: options?.allowHardlinks?.(safeRoot.rootReal) ? "allow" : "reject",
-    symlinks: options?.symlinks ?? "reject",
-    maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-  });
-  if (path.relative(safeRoot.rootReal, realPath) !== relativePath) {
-    throw new SkillLibraryError("INVALID_BUNDLE", "Skill instruction changed after discovery.");
-  }
-  options?.assertFileAccess?.(filePath, realPath);
-  return {
-    path: portablePath,
-    ...encodeSkillLibraryFile(buffer),
-    executable: (stat.mode & 0o111) !== 0,
-  };
-}
-
 export async function readSkillBundleTree(
   directory: string,
   includePath?: (filePath: string) => boolean,
-  options?: SkillBundleReadOptions,
+  options?: {
+    symlinks?: "reject" | "follow-within-root";
+    allowHardlinks?: (rootRealPath: string) => boolean;
+    assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
+  },
 ): Promise<SkillLibraryFile[]> {
   const symlinks = options?.symlinks ?? "reject";
   const include = includePath ? (entry: { path: string }) => includePath(entry.path) : undefined;

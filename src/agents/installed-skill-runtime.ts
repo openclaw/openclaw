@@ -3,7 +3,6 @@ import {
   hasUnavailableSkillSecretOwners,
   isSkillSecretOwnerUnavailable,
 } from "../skills/loading/config.js";
-import { isDirectorySkillInstruction } from "../skills/loading/skill-root-discovery.js";
 import { prepareSkillResourceRoot } from "../skills/runtime/refresh.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -60,7 +59,7 @@ export function prepareInstalledSkillCatalog(params: {
       };
       let reader: CodeModeSkillReader | undefined;
       let readSearchContent: InstalledSkill["readSearchContent"];
-      if (sandbox?.enabled) {
+      if (skill.baseDir && sandbox?.enabled) {
         const readInstructions = async (maxBytes: number | undefined, signal?: AbortSignal) => {
           params.assertCurrent?.();
           if (!sandbox.fsBridge) {
@@ -82,6 +81,7 @@ export function prepareInstalledSkillCatalog(params: {
           );
         readSearchContent = readInstructions;
       } else if (
+        skill.baseDir &&
         workspace?.loadSkills &&
         (fileHost === "workspace" ||
           (fileHost !== "gateway" &&
@@ -104,9 +104,9 @@ export function prepareInstalledSkillCatalog(params: {
       const resourceRoot =
         !sandbox?.enabled &&
         !reader &&
+        Boolean(skill.baseDir) &&
         fileHost !== "workspace" &&
         (fileHost === "gateway" || !workspace?.loadSkills) &&
-        isDirectorySkillInstruction(skill.filePath) &&
         path.isAbsolute(skill.filePath)
           ? prepareSkillResourceRoot(path.dirname(skill.filePath), skill.resourceRootIdentity)
           : undefined;
@@ -125,7 +125,7 @@ export function prepareInstalledSkillCatalog(params: {
         locationNote: skill.locationNote,
         source: {
           filePath: skill.filePath,
-          readContent: sandbox?.enabled ? deliveredContent : skill.readContent,
+          readContent: sandbox?.enabled && skill.baseDir ? deliveredContent : skill.readContent,
         },
         reader,
         resourceRoot,

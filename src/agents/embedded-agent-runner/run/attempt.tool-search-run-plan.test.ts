@@ -106,6 +106,7 @@ async function plan(
       toolHookContext: {
         getRunAbortDeadlineAtMs: () => undefined,
         awaitSessionDiffBaseline: undefined,
+        settleSandboxWorkspace: undefined,
         watchdogAttempt: undefined,
         agentId: "main",
         config,

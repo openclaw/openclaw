@@ -7,11 +7,7 @@ import {
 } from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
-import { isDirectorySkillInstruction } from "../../skills/loading/skill-root-discovery.js";
-import {
-  prepareSkillReadIndex,
-  replaceSkillFileReferences,
-} from "../../skills/runtime/skill-read-index.js";
+import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type {
   SkillEligibilityContext,
@@ -176,10 +172,16 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         : undefined;
     if (
       snapshot &&
-      (snapshot.librarySelections?.length || (snapshot.discoverySkills && skillUsagePaths?.length))
+      (snapshot.librarySelections?.length ||
+        (snapshot.discoverySkills && skillUsagePaths?.length) ||
+        snapshot.resolvedSkills?.some((skill) => !skill.baseDir) ||
+        snapshot.discoverySkills?.some((skill) => !skill.baseDir))
     ) {
       const usageBySkillName = indexFirstByKey(skillUsagePaths ?? [], (usage) => usage.skillName);
       const mapSkill = (skill: NonNullable<SkillSnapshot["resolvedSkills"]>[number]) => {
+        if (!skill.baseDir) {
+          return skill;
+        }
         const materialized = usageBySkillName.get(skill.name);
         if (!materialized) {
           throw new Error(`Selected skill ${skill.name} was not delivered to the sandbox.`);
@@ -191,10 +193,15 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         });
       };
       const resolvedSkills = snapshot.resolvedSkills
-        ?.filter((skill) => snapshot.librarySelections?.length || usageBySkillName.has(skill.name))
+        ?.filter(
+          (skill) =>
+            snapshot.librarySelections?.length ||
+            !skill.baseDir ||
+            usageBySkillName.has(skill.name),
+        )
         .map(mapSkill);
       const discoverySkills = snapshot.discoverySkills
-        ?.filter((skill) => usageBySkillName.has(skill.name))
+        ?.filter((skill) => !skill.baseDir || usageBySkillName.has(skill.name))
         .map(mapSkill);
       if (!resolvedSkills) {
         throw new Error("Selected skill snapshot must be hydrated before sandbox delivery.");
@@ -227,34 +234,27 @@ export function remapSkillReferencePaths(
   text: string,
   paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],
 ): string {
+  let result = text;
   const items = paths ?? [];
-  const replacements = new Map<string, string>();
-  const directories: Array<[string, string]> = [];
-  const rewrite = (source: string, target: string, instructionFile = source) => {
-    if (isDirectorySkillInstruction(instructionFile)) {
-      directories.push([source.slice(0, -"SKILL.md".length), target.slice(0, -"SKILL.md".length)]);
-    } else if (!replacements.has(source)) {
-      replacements.set(source, target);
-    }
-  };
   for (const item of items) {
     if (item.sourceReadPath) {
-      rewrite(item.sourceReadPath, item.readPath, item.skillFile);
+      result = result.replaceAll(
+        item.sourceReadPath.slice(0, -"SKILL.md".length),
+        item.readPath.slice(0, -"SKILL.md".length),
+      );
     }
   }
-  const physicalItems = [...indexFirstByKey(items, (entry) => entry.skillFile).values()];
-  for (const item of physicalItems) {
+  for (const item of indexFirstByKey(items, (entry) => entry.skillFile).values()) {
     const matches = items.filter((candidate) => candidate.skillFile === item.skillFile);
     const physicalTarget =
       matches.find((candidate) => candidate.sourceReadPath === undefined) ??
       (matches.length === 1 ? matches[0] : undefined);
     if (physicalTarget) {
-      rewrite(item.skillFile, physicalTarget.readPath);
+      result = result.replaceAll(
+        item.skillFile.slice(0, -"SKILL.md".length),
+        physicalTarget.readPath.slice(0, -"SKILL.md".length),
+      );
     }
-  }
-  let result = replaceSkillFileReferences(text, replacements);
-  for (const [source, target] of directories) {
-    result = result.replaceAll(source, target);
   }
   return result;
 }

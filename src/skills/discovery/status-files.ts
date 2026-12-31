@@ -42,7 +42,7 @@ export function readWorkspaceSkillStatusFacts(params: {
       const managed = source === "openclaw-managed";
       const skillKey = resolveSkillKey(entry);
       const clawhub =
-        params.workspaceDir && !bundled
+        params.workspaceDir && entry.skill.baseDir && !bundled
           ? resolveClawHubSkillStatusLinkSync({
               workspaceDir: managed ? managedParent : params.workspaceDir,
               skillDir: entry.skill.baseDir,
@@ -51,7 +51,7 @@ export function readWorkspaceSkillStatusFacts(params: {
               lockfileScope: managed ? "managed" : "workspace",
             })
           : undefined;
-      const card = readLocalSkillCardSync(entry.skill.baseDir);
+      const card = entry.skill.baseDir ? readLocalSkillCardSync(entry.skill.baseDir) : undefined;
       const missing = missingFiles.get(entry.skill.filePath);
       const content =
         card && params.skillCardKey === skillKey

@@ -611,10 +611,13 @@ process.exit(result.status ?? 1);
 
   it("completes supervised prepare with three fresh checkpoints and exact stamps", () => {
     const f = fixture();
+    f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+    f.env.LC_ALL = "C";
     const result = f.run("prepare-run");
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("prepare-run complete for PR #42");
     expect(result.stdout).toContain("Remote branch already at local prep HEAD; skipping push.");
+    expect(result.stderr).toMatch(/^openclaw-pr-timing phase=operation-lock seconds=\d+\.\d{3}$/m);
     expect(f.events().filter((e) => e.kind === "main-fetch")).toHaveLength(3);
     const stamp = readFileSync(join(f.local, "prep.env"), "utf8");
     expect(stamp).toContain(`PREP_HEAD_SHA=${f.head}\n`);
@@ -1165,9 +1168,13 @@ ${readFileSync(gitShim, "utf8")}
       const reviewPath = join(f.local, "review.json");
       const before = readFileSync(reviewPath, "utf8");
 
+      f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+      f.env.LC_ALL = "C";
       const setup = f.run(["review-setup", "42", "--existing-only"], "bash", from);
 
       expect(setup.status, setup.stdout + setup.stderr).toBe(0);
+      expect(setup.stderr).toMatch(/^openclaw-pr-timing phase=review-setup seconds=\d+\.\d{3}$/m);
+      expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
       expect(setup.stderr.includes("running wrapper code materialized")).toBe(exported);
       if (route === "linked") {
         expect(setup.stderr).toContain("running the canonical checkout's wrapper");
@@ -1498,8 +1505,24 @@ echo UNEXPECTED_SUCCESS
     f.git(f.canonical, "checkout", "--detach", f.head);
     f.git(f.canonical, "update-ref", "-d", "refs/remotes/origin/main");
     f.configure({ moveAfterFirstFetch: true });
+    f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+    f.env.LC_ALL = "C";
     const result = f.run("review-checkout-main");
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("openclaw-pr-timing");
+    const phases = Array.from(
+      result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
+      ([, phase]) => phase,
+    ).filter((phase): phase is string => phase !== undefined);
+    const expected = [
+      "workflow-selection",
+      "dependency-collection",
+      "operation-lock",
+      "github-auth",
+      "workflow-qualification",
+      "review-checkout-main",
+    ];
+    expect([...new Set(phases)].filter((phase) => expected.includes(phase))).toEqual(expected);
     expect(
       f
         .events()
@@ -1578,8 +1601,14 @@ echo UNEXPECTED_SUCCESS
     expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
     expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
     f.configure({ failFetchAt: 0 });
+    f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+    f.env.LC_ALL = "C";
     const first = f.run("review-checkout-main");
     expect(first.status, first.stdout + first.stderr).toBe(0);
+    for (const phase of ["git-fetch", "git-restore", "git-checkout"]) {
+      expect(first.stderr).toContain(`openclaw-pr-timing phase=${phase} seconds=`);
+    }
+    expect(first.stdout).not.toContain("openclaw-pr-timing");
     const binding = expectWorkflowBinding(f, f.main);
     const second = f.run("review-checkout-main");
     expect(second.status, second.stdout + second.stderr).toBe(0);
