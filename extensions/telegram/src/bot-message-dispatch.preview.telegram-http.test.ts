@@ -136,6 +136,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             if (mode === "progress") {
               await options?.onBlockReply?.({ text: "Still checking." });
             }
+            if (refused) {
+              await tool(options, "exec", "initial-tool", "start", {
+                command: "printf initial-work",
+              });
+              await http.waitForContaining("initial-work", "sendMessage");
+            }
             if (mode === "partial") {
               await options?.onPartialReply?.(first);
             }
