@@ -18,7 +18,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 class CronJobManagementTest {
@@ -127,6 +129,36 @@ class CronJobManagementTest {
         .withSchedule(cronIntervalEdit(60_000L, CronClock.from(null, fallbackMs = 0L)))
         .deleteAfterRun,
     )
+  }
+
+  @Test
+  fun newAutomationsUseTheChosenRepeatZoneAgentAndAGeneratedName() {
+    val zone = ZoneId.of("America/Los_Angeles")
+    val now = Instant.parse("2026-12-30T17:41:00Z").toEpochMilli()
+    val weekly = CronNewJob(instructions = "Review the notes.\nThen summarize.", repeat = CronRepeat.Weekly, time = LocalTime.of(17, 0))
+    val weeklyParams = objectJson(buildCronAddParams(weekly, agentId = "editor", zone = zone))
+
+    assertEquals("Review the notes.", weeklyParams.getValue("name").jsonPrimitive.content)
+    assertEquals("editor", weeklyParams.getValue("agentId").jsonPrimitive.content)
+    assertEquals(objectJson("""{"kind":"cron","expr":"0 17 * * 5","tz":"America/Los_Angeles"}"""), weeklyParams.getValue("schedule"))
+
+    val once = weekly.copy(repeat = CronRepeat.Once, date = LocalDate.of(2026, 12, 30), time = LocalTime.of(9, 41))
+    assertEquals(setOf(CronNewJobField.RunAt), once.invalidFields(now, zone))
+    val later = once.copy(time = LocalTime.of(9, 42))
+    assertEquals(emptySet<CronNewJobField>(), later.invalidFields(now, zone))
+    assertEquals(
+      "2026-12-30T17:42:00Z",
+      objectJson(buildCronAddParams(later, null, zone))
+        .getValue("schedule")
+        .jsonObject
+        .getValue("at")
+        .jsonPrimitive.content,
+    )
+
+    val site = CronNewJob(instructions = "Check this page.", address = "ftp://example.com")
+    assertEquals(setOf(CronNewJobField.Address), site.invalidFields(now, zone))
+    val message = objectJson(buildCronAddParams(site.copy(address = "https://example.com"), null, zone)).getValue("payload").jsonObject.getValue("message")
+    assertEquals("Check this page.\nhttps://example.com", message.jsonPrimitive.content)
   }
 
   @Test

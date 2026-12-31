@@ -1709,6 +1709,13 @@ class MainViewModel internal constructor(
     configRevision: String?,
   ): Unit = ensureRuntime().setCronJobEnabled(id = id, enabled = enabled, configRevision = configRevision)
 
+  fun createCronJob(
+    job: CronNewJob,
+    agentId: String?,
+  ): Unit = ensureRuntime().createCronJob(job, agentId)
+
+  internal suspend fun loadEffectiveToolNames(agentId: String?): List<String>? = runtimeRef.value?.loadEffectiveToolNames(agentId)
+
   fun updateCronJob(
     original: GatewayCronJobDetail,
     edit: GatewayCronJobEdit,

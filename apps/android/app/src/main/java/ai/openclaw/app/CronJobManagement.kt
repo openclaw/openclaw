@@ -102,6 +102,7 @@ internal fun GatewayCronRunHistoryState.withPage(
 }
 
 enum class GatewayCronAction {
+  Create,
   Run,
   Enable,
   Disable,
@@ -320,6 +321,14 @@ internal fun cronActionFailureNotice(
         message = nativeText("Manual run didn’t start."),
         kind = GatewayCronNoticeKind.Warning,
         runNotStarted = true,
+      )
+    }
+
+    action == GatewayCronAction.Create && error !is GatewayRequestDefinitiveFailure -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Couldn’t confirm the automation was created. Check the list before trying again."),
+        kind = GatewayCronNoticeKind.Warning,
       )
     }
 

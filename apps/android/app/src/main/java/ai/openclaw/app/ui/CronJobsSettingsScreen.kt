@@ -1,8 +1,12 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.CronNewJob
+import ai.openclaw.app.GatewayCronActionState
 import ai.openclaw.app.GatewayCronJobSummary
+import ai.openclaw.app.GatewayCronNoticeKind
 import ai.openclaw.app.GatewayCronStatus
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.NEW_CRON_JOB_ID
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
@@ -14,6 +18,7 @@ import ai.openclaw.app.ui.design.ClawSearchField
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,13 +31,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 
@@ -46,6 +54,8 @@ internal fun CronJobsSettingsScreen(
   var query by rememberSaveable { mutableStateOf("") }
   var filter by rememberSaveable { mutableStateOf(CronJobsListFilter.All) }
   var schedulerOpen by rememberSaveable { mutableStateOf(false) }
+  var creating by rememberSaveable { mutableStateOf(false) }
+  var example by rememberSaveable { mutableStateOf<CronExample?>(null) }
   links.automationJobId?.let { jobId ->
     CronJobDetailScreen(viewModel = viewModel, jobId = jobId, links = links, onBack = onBack)
     return
@@ -60,6 +70,46 @@ internal fun CronJobsSettingsScreen(
   val connected = connection.isConnected
 
   SettingsRefreshOnConnect(connected) { viewModel.refreshCronJobs() }
+
+  val canEdit by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val actionState by viewModel.cronActionState.collectAsState()
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val selectedAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val agentId = selectedAgentId ?: defaultAgentId
+  val context = LocalContext.current
+  val created = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == NEW_CRON_JOB_ID && it.kind == GatewayCronNoticeKind.Success }
+
+  fun openEditor(from: CronExample?) {
+    viewModel.dismissCronActionNotice(NEW_CRON_JOB_ID)
+    example = from
+    creating = true
+  }
+
+  fun closeEditor() {
+    viewModel.dismissCronActionNotice(NEW_CRON_JOB_ID)
+    creating = false
+  }
+
+  LaunchedEffect(created) {
+    if (created != null) {
+      Toast.makeText(context, created.message.resolveNativeText(), Toast.LENGTH_SHORT).show()
+      closeEditor()
+    }
+  }
+
+  if (creating && canEdit) {
+    CronCreateScreen(
+      initial = example?.newJob() ?: CronNewJob(),
+      agentName = agents.firstOrNull { it.id == agentId }?.name ?: agentId ?: nativeString("the agent"),
+      actionState = actionState,
+      connected = connected,
+      onCreate = { viewModel.createCronJob(it, agentId) },
+      onReconnect = viewModel::refreshGatewayConnection,
+      onBack = ::closeEditor,
+    )
+    return
+  }
 
   if (schedulerOpen) {
     BackHandler { schedulerOpen = false }
@@ -82,6 +132,12 @@ internal fun CronJobsSettingsScreen(
     navigation = links.rootNavigation(),
     onNavigate = { links.openMenu?.invoke() },
     listState = listState,
+    floatingAction =
+      if (connected && canEdit && jobs.isNotEmpty()) {
+        { WorkFab(nativeString("New automation"), ImageVector.vectorResource(R.drawable.ic_symbol_add)) { openEditor(null) } }
+      } else {
+        null
+      },
     actions = {
       ClawPlainIconButton(
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
@@ -110,7 +166,14 @@ internal fun CronJobsSettingsScreen(
       }
 
       jobs.isEmpty() -> {
-        item { ClawEmptyState(title = nativeString("No automations yet"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_schedule)) }
+        item {
+          if (canEdit) {
+            val tools by produceState<List<String>?>(null, agentId) { value = viewModel.loadEffectiveToolNames(agentId) }
+            CronExampleList(tools = tools, onCreate = { openEditor(null) }, onOpenExample = ::openEditor)
+          } else {
+            ClawEmptyState(title = nativeString("No automations yet"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_schedule))
+          }
+        }
       }
 
       else -> {
