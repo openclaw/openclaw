@@ -34,8 +34,8 @@ agent.
 - `steer` adds the message to the active run, or starts a turn when the session is idle.
 
 A successful response means the message was accepted, not saved. `messageSeq` (starting at 1) is
-present only once the message is in the transcript. Match your message by its submission ID, not
-by its position or text.
+present only once the message is in the transcript. Match your message by submission ID, not
+position or text.
 
 `sessions.send` sends a message into an existing session. `sessions.steer` is deprecated; use
 `chat.send` with `queueMode: "interrupt"`.
@@ -96,7 +96,7 @@ In `ownerSessionCounts`, `open` counts unarchived conversations, including inter
 sessions (`dashboard:`). Subagents (`subagent:`) do not count toward either total. `running`
 counts each open conversation once if it is working or waiting for a background command or
 one or more subagents. Queued work does not count. A profile missing from the array has zero
-counts. If the whole array is missing, the counts are unknown. For sidebar
+counts; a missing array means unknown counts. For sidebar
 totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
 out the global and unknown entries.
 
@@ -105,21 +105,21 @@ wakes from snooze. List again after that time; no event is sent. Use the Gateway
 
 ### Session row fields
 
-| Field                                        | Meaning                                                                                                                                                                                      |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `snapshotAt`                                 | When the Gateway sampled the row, in epoch ms. Use it to order reads, with request order for ties. It does not order events.                                                                 |
-| `hasActiveRun`                               | Whether the session has a direct active run.                                                                                                                                                 |
-| `activeRunIds`                               | Exact active run IDs. `[]` means idle. If the field is missing in a list, the IDs are unavailable. In events, missing means no change and `null` clears cached IDs. Act only on IDs you own. |
-| `modelDisplayName`                           | Catalog name of the selected model, when known. It does not grant access or identify the model serving a run.                                                                                |
-| `agentRuntime`                               | Runtime metadata, when a runtime backend is configured.                                                                                                                                      |
-| `createdVia`, `createdActor`, `createdAt`    | Creation facts. They never change.                                                                                                                                                           |
-| `owner`                                      | Current owner with `assignedBy` and `assignedAt`.                                                                                                                                            |
-| `participants`, `participantCount`           | Up to 4 participants without the owner, and the full count.                                                                                                                                  |
-| `parentSessionKey`, `controlOwnerSessionKey` | Navigation parent, and the live controlling session.                                                                                                                                         |
-| `forkSource`, `previousSessionId`            | Source of a fork, and the previous transcript under the same key.                                                                                                                            |
-| `isDock`, `createdSurface`                   | The surface that created the session, such as `plugin-dock`.                                                                                                                                 |
-| `snoozedUntil`, `snoozedAt`                  | Snooze state. An expired value can remain until the next write.                                                                                                                              |
-| `placement`                                  | Where the session runs, when remote placement is in use.                                                                                                                                     |
+| Field                                        | Meaning                                                                                                                                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshotAt`                                 | When the Gateway sampled the row, in epoch ms. Use it to order reads, with request order for ties. It does not order events.                                                    |
+| `hasActiveRun`                               | Whether the session has a direct active run.                                                                                                                                    |
+| `activeRunIds`                               | Exact active run IDs. `[]` means idle. If missing in a list, the IDs are unavailable. In events, missing means no change and `null` clears cached IDs. Act only on IDs you own. |
+| `modelDisplayName`                           | Catalog name of the selected model, when known. It does not grant access or identify the model serving a run.                                                                   |
+| `agentRuntime`                               | Runtime metadata, when a runtime backend is configured.                                                                                                                         |
+| `createdVia`, `createdActor`, `createdAt`    | Creation facts. They never change.                                                                                                                                              |
+| `owner`                                      | Current owner with `assignedBy` and `assignedAt`.                                                                                                                               |
+| `participants`, `participantCount`           | Up to 4 participants without the owner, and the full count.                                                                                                                     |
+| `parentSessionKey`, `controlOwnerSessionKey` | Navigation parent, and the live controlling session.                                                                                                                            |
+| `forkSource`, `previousSessionId`            | Source of a fork, and the previous transcript under the same key.                                                                                                               |
+| `isDock`, `createdSurface`                   | The surface that created the session, such as `plugin-dock`.                                                                                                                    |
+| `snoozedUntil`, `snoozedAt`                  | Snooze state. An expired value can remain until the next write.                                                                                                                 |
+| `placement`                                  | Where the session runs, when remote placement is in use.                                                                                                                        |
 
 `placement` states are `local`, `requested`, `provisioning`, `syncing`,
 `starting`, `active`, `draining`, `reconciling`, `reclaimed`, and `failed`. Extra
@@ -163,7 +163,7 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 
 ### Create a session
 
-`sessions.create` creates a session and can send its first message.
+`sessions.create` can also send the first message.
 
 | Parameter                                  | Description                                                                                                                                                                                               |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -182,6 +182,7 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `surface`                                  | `"side-chat"` for a fork that normally copies only the current model context, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                          |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
 | `sidebarRoot: true`                        | Lists new sessions at the top level of the sidebar. `parentSessionKey` still supplies settings and hooks. Ignored when adopting existing sessions; rejected for hidden subagent runs.                     |
+| `nestUnderParent: true`                    | Files a new ungrouped chat under `parentSessionKey` when both are persistent chats of the same agent. Not with `sidebarRoot: true`.                                                                       |
 | `idempotencyKey`                           | Replays creation for five minutes. Reuse only with identical parameters.                                                                                                                                  |
 
 - `runStarted: false` with `runError`: creation succeeded but the first message was refused. Resend it to the returned key.
@@ -208,7 +209,7 @@ is removed.
   `worktreeName`, `cwd`, `projectId`, `projectGitUrl`, `repository`, `execNode`,
   `catalogId`, or a required cloud-worker profile.
 - An existing key can be reused only with its original device and folder.
-- If the device is offline or its consent changed, reconnect it or restore consent.
+- If the device is offline or consent changed, reconnect or restore consent.
   There is no local fallback.
 
 ### Update a session
@@ -233,15 +234,14 @@ For unsupported models (`INVALID_REQUEST`), choose another.
 - `archived: true` cancels all work in the session first. If that fails, the session is not archived; retry. Main sessions, `global`, and `unknown` cannot be archived.
 - `snoozedUntil` takes a future time in epoch ms; `null` wakes the session. Archived and child sessions cannot be snoozed. The session keeps running and stays pinned. A new message or a finished run wakes it.
 
-**Read markers.** To mark a session as read automatically, send `unread: false` with
+**Read markers.** To mark a session read automatically, send `unread: false` on its own with
 `expectedMarkedUnreadAt` (`null` for none). If someone marked it unread later, nothing changes.
-Send this on its own.
 
 **Personal pins.** Advertise `personal-session-pins` in `connect.caps` and confirm
 it in `hello-ok.features.capabilities`. `pinned` then changes only the caller's own
 pin and needs a durable profile.
 
-- Send `pinned` on its own. The response contains only the pin, so do not replace your whole row with it.
+- Send `pinned` on its own. The response contains only the pin, not the whole row.
 - Wake a snoozed session before you pin it.
 - Without this capability, pins are shared with everyone.
 
@@ -265,7 +265,9 @@ owner to a person or configured agent. The creator does not change. See
 | `sessions.groups.rename`, `sessions.groups.delete`   | Also update the member sessions.                                                                                                                                                                                              |
 | `sessions.groups.defaults`, `sessions.groups.update` | Read or replace a group's default folder and worktree settings (`operator.write`). Folders outside agent workspaces need `operator.admin`.                                                                                    |
 
-A session belongs to the group in its `category`.
+A session belongs to the group in its `category`. Changing only `category` keeps a
+saved `sidebarParentKey`. Grouping a chat filed outside its creation parent also requires
+`sidebarRoot: true`.
 
 ### Stop work
 
@@ -276,7 +278,7 @@ A session belongs to the group in its `category`.
 | `sessions.abort` with `key`   | As above, plus hidden subagents from earlier turns. Queued inputs stay and run next unless you add `clearQueued: true` (not for `global`). |
 | `sessions.abort` with `runId` | Only that run. `key` is optional.                                                                                                          |
 
-These do not stop an interactive child chat. Stop that chat itself.
+Stop interactive child chats separately.
 
 `aborted: true` means something was cancelled, including queued input. `runIds` can be empty and
 `abortedRunId` can be `null`. If the run had already finished, `status` is `"no-active-run"`.
@@ -299,8 +301,8 @@ These do not stop an interactive child chat. Stop that chat itself.
 <Warning>
 Purge removes the session, its transcript, and its search rows, and makes no backup
 or `.deleted` file. History stored only in SQLite is lost unless you have a separate
-backup. History already in cold-storage files stays there. Purge does not promise
-that the data is erased from disk or backups. It keeps history that other sessions share.
+backup. History already in cold-storage files stays there. Purge does not
+guarantee erasure from disk or backups. It keeps history that other sessions share.
 </Warning>
 
 `sessions.storage.status` (`operator.admin`) returns transcript counts, database and
@@ -334,7 +336,7 @@ the remote host.
 
 <Warning>
 `abandonSource: true` skips that save. It is allowed only when moving to the Gateway
-from a paired device that is offline. The session continues from the last synced
+from an offline paired device. The session continues from the last synced
 state; unsynced files and in-flight work can be lost.
 </Warning>
 
@@ -469,8 +471,8 @@ using that reply's model. The result (`ChatSteerResultSchema`) has no tools list
 | `queued`   | Not joined, with a reason: `no_active_run`, `target_ended`, `delivery_unavailable`, `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another operation has the input). |
 | `settled`  | No longer available for retry.                                                                                                                                                                |
 
-`steerOutcome` holds the last refusal. If you do not know whether a message was delivered, do not send
-it again: the agent could read it twice.
+`steerOutcome` holds the last refusal. If delivery is unknown, do not send the message again: the
+agent could read it twice.
 
 ### Dismiss cancelled input
 
@@ -484,8 +486,8 @@ incognito sessions.
 ## Active-only human steering
 
 These methods let an authenticated person correct a running turn without ever starting
-a new one. They are off by default. Set `gateway.sessionControl.steeringEnabled` to
-`true` to allow them.
+a new one. They are off by default; set `gateway.sessionControl.steeringEnabled` to
+`true`.
 
 1. Call `sessions.steerTarget` with `{ sessionKey, agentId? }`. It returns
    `{ target: { sessionId, runId } }`, or `{ target: null }` when nothing can be
