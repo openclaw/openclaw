@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
@@ -87,6 +88,7 @@ internal sealed class ChatTimelineItem {
     val label: String,
     val metric: String? = null,
     val secondary: String? = null,
+    val timestampMs: Long? = null,
   ) : ChatTimelineItem()
 
   object Thinking : ChatTimelineItem()
@@ -172,6 +174,34 @@ internal fun prepareChatHistory(
   )
 }
 
+private fun List<ChatTimelineItem>.questionIndex(prompt: ChatQuestionPrompt): Int {
+  val run = prompt.record.runId
+  val created = prompt.record.createdAtMs
+  var byTime: Int? = null
+  var beforeRun: Int? = null
+  forEachIndexed { index, item ->
+    val timestamp =
+      when (item) {
+        is ChatTimelineItem.Message -> item.message.timestampMs
+        is ChatTimelineItem.SystemDivider -> item.timestampMs
+        else -> null
+      }
+    val preceding = timestamp != null && timestamp <= created
+    if (preceding && byTime == null) byTime = index
+    val sameRun =
+      when (item) {
+        is ChatTimelineItem.Message -> run != null && run in item.knownRunIds
+        is ChatTimelineItem.ToolActivity -> run != null && run in item.knownRunIds
+        else -> false
+      }
+    if (sameRun) {
+      if (preceding) return index
+      beforeRun = index + 1
+    }
+  }
+  return beforeRun ?: byTime ?: size
+}
+
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -186,10 +216,17 @@ internal fun PreparedChatHistory.buildTimeline(
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
   val waitingForSubagents = subagentRunning && !latestTurnLive
+  val (active, finished) =
+    questions.partition {
+      when (it.status()) {
+        ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting -> true
+        else -> false
+      }
+    }
   val sourceItems =
-    buildList {
+    buildList<ChatTimelineItem> {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
-      questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      active.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
@@ -216,6 +253,13 @@ internal fun PreparedChatHistory.buildTimeline(
         } else {
           add(rows[rowIndex--])
         }
+      }
+      if (finished.isNotEmpty()) {
+        finished
+          .sortedBy { it.record.createdAtMs }
+          .map { questionIndex(it) to it }
+          .sortedByDescending { it.first }
+          .forEach { (index, prompt) -> add(index, ChatTimelineItem.QuestionPrompt(prompt)) }
       }
     }
   val items = projectToolActivity(sourceItems, pendingToolCalls)
@@ -546,6 +590,7 @@ private fun classifyTranscriptMessage(
           kind = SystemDividerKind.Reset,
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
+          timestampMs = message.timestampMs,
         )
       }
 

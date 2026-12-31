@@ -152,6 +152,7 @@ class ChatQuestionTest {
   fun statusDistinguishesLocalRemoteAndExpiry() {
     val record = record(status = "pending", expiresAtMs = 2_000)
     assertEquals(ChatQuestionStatus.Expired, ChatQuestionPrompt(record).status(nowMs = 2_000))
+    assertEquals(ChatQuestionStatus.Submitting, ChatQuestionPrompt(record, submitting = true).status(nowMs = 2_000))
     assertEquals(
       ChatQuestionStatus.AnsweredElsewhere,
       ChatQuestionPrompt(record.copy(status = "answered")).status(nowMs = 1_000),

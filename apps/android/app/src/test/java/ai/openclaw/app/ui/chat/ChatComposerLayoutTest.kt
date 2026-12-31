@@ -47,8 +47,6 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
-import ai.openclaw.app.gateway.Question
-import ai.openclaw.app.gateway.QuestionOption
 import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.nativeString
@@ -7393,50 +7391,6 @@ class ChatComposerLayoutTest {
         bounds.left >= maxOf(viewport.left, root.left) && bounds.right <= minOf(viewport.right, root.right) &&
         bounds.top >= maxOf(viewport.top, root.top) && bounds.bottom <= minOf(viewport.bottom, root.bottom),
     )
-  }
-
-  @Test
-  fun dismissOnlyFinishedQuestionsWithoutChangingTheGatewayPrompts() {
-    showChat(viewportHeight = { 800.dp })
-
-    fun prompt(
-      header: String,
-      status: String,
-    ) = ChatQuestionPrompt(
-      QuestionRecord(
-        id = header,
-        sessionKey = controller.sessionKey.value,
-        questions = listOf(Question(questionId = "choice", header = header, question = "Choose $header", options = listOf(QuestionOption("Yes")))),
-        createdAtMs = 1,
-        expiresAtMs = Long.MAX_VALUE,
-        status = status,
-      ),
-    )
-
-    val answered = prompt("Flights", "answered")
-    val expired = prompt("Hotels", "expired")
-    val pending = prompt("Meals", "pending")
-    val prompts = listOf(answered, expired, pending)
-    val questions = controllerFlow<List<ChatQuestionPrompt>>("_questions")
-    composeRule.runOnIdle { questions.value = prompts }
-    composeRule.onNodeWithText("Flights:").assertIsDisplayed()
-    composeRule.onNodeWithText("Hotels:").assertIsDisplayed()
-    composeRule.onNodeWithText("Choose Meals").assertIsDisplayed()
-    val dismiss = nativeString("Dismiss")
-    composeRule.onNodeWithContentDescription("$dismiss: Meals").assertDoesNotExist()
-    composeRule.onNodeWithContentDescription("$dismiss: Hotels").performClick()
-    composeRule.onNodeWithText("Hotels:").assertDoesNotExist()
-    composeRule.onNodeWithText("Flights:").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("$dismiss: Flights").performClick()
-    composeRule.onNodeWithText("Flights:").assertDoesNotExist()
-    composeRule.onNodeWithText("Choose Meals").assertIsDisplayed()
-    composeRule.runOnIdle {
-      assertEquals(prompts, questions.value)
-      questions.value = listOf(answered.copy(answeredLocally = true), prompt("Hotels", "pending"), pending.copy(submitting = true))
-    }
-    composeRule.onNodeWithText("Flights:").assertDoesNotExist()
-    composeRule.onNodeWithText("Choose Hotels").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("$dismiss: Meals").assertDoesNotExist()
   }
 
   @Test

@@ -6,7 +6,6 @@ import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
@@ -21,8 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
@@ -72,9 +69,6 @@ private fun questionMessageText(message: String): AnnotatedString =
     if (length == 0) append(message)
   }
 
-internal val ChatQuestionStatus.isSummary: Boolean
-  get() = this != ChatQuestionStatus.Pending && this != ChatQuestionStatus.Submitting
-
 @Composable
 internal fun ChatQuestionCard(
   prompt: ChatQuestionPrompt,
@@ -85,14 +79,13 @@ internal fun ChatQuestionCard(
   onOpenDesktop: ((ChatQuestionPrompt) -> Unit)? = null,
   enabled: Boolean = true,
   scrollBody: Boolean = false,
-  onDismissSummary: (() -> Unit)? = null,
 ) {
   val draft = prompt.draft
   var nowMs by remember(prompt.record.id) { mutableLongStateOf(System.currentTimeMillis()) }
   val status = prompt.status(nowMs)
   val pending = enabled && status == ChatQuestionStatus.Pending
-  if (status.isSummary) {
-    ChatQuestionSummary(prompt = prompt, status = status, onDismiss = onDismissSummary, modifier = modifier)
+  if (status != ChatQuestionStatus.Pending && status != ChatQuestionStatus.Submitting) {
+    ChatQuestionSummary(prompt = prompt, status = status, modifier = modifier)
     return
   }
   LaunchedEffect(prompt.record.id, prompt.record.expiresAtMs, status) {
@@ -213,7 +206,6 @@ private fun SecretStoreConsent(
 private fun ChatQuestionSummary(
   prompt: ChatQuestionPrompt,
   status: ChatQuestionStatus,
-  onDismiss: (() -> Unit)?,
   modifier: Modifier = Modifier,
 ) {
   Surface(
@@ -222,38 +214,24 @@ private fun ChatQuestionSummary(
     color = ClawTheme.colors.surfaceRaised,
     border = BorderStroke(1.dp, ClawTheme.colors.border),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Column(
-        modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        prompt.record.questions.forEach { question ->
-          Column {
-            Text(
-              text = question.header + ':',
-              style = ClawTheme.type.caption,
-              color = ClawTheme.colors.text,
-              fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-              text = terminalQuestionAnswer(prompt, question, status),
-              style = ClawTheme.type.caption,
-              color = ClawTheme.colors.textMuted,
-            )
-          }
+    Column(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      prompt.record.questions.forEach { question ->
+        Column {
+          Text(
+            text = question.header + ':',
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.text,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = terminalQuestionAnswer(prompt, question, status),
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.textMuted,
+          )
         }
-      }
-      if (onDismiss != null) {
-        val header =
-          prompt.record.questions
-            .firstOrNull()
-            ?.header
-        val dismiss = nativeString("Dismiss")
-        ClawPlainIconButton(
-          icon = Icons.Default.Close,
-          contentDescription = if (header.isNullOrBlank()) dismiss else "$dismiss: $header",
-          onClick = onDismiss,
-        )
       }
     }
   }

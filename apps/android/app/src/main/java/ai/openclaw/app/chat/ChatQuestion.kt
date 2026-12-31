@@ -33,8 +33,9 @@ data class ChatQuestionPrompt(
       recoveryUnavailable -> ChatQuestionStatus.Unavailable
       record.status == "answered" -> if (answeredLocally) ChatQuestionStatus.Answered else ChatQuestionStatus.AnsweredElsewhere
       record.status == "cancelled" -> ChatQuestionStatus.Cancelled
-      record.status == "expired" || nowMs >= record.expiresAtMs -> ChatQuestionStatus.Expired
+      record.status == "expired" -> ChatQuestionStatus.Expired
       submitting -> ChatQuestionStatus.Submitting
+      nowMs >= record.expiresAtMs -> ChatQuestionStatus.Expired
       else -> ChatQuestionStatus.Pending
     }
 }

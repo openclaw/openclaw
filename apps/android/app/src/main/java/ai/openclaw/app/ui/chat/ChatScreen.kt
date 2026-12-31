@@ -2023,13 +2023,8 @@ private fun ChatMessageList(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
-  var dismissedQuestionOwners by remember(fullMessageOwner) { mutableStateOf<Set<Any>>(emptySet()) }
-  val visibleQuestions =
-    remember(questions, dismissedQuestionOwners) {
-      questions.filterNot { it.promptOwner in dismissedQuestionOwners && it.status().isSummary }
-    }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, visibleQuestions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -2037,7 +2032,7 @@ private fun ChatMessageList(
           streamingAssistantText = streamingAssistantText,
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
-          questions = visibleQuestions,
+          questions = questions,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
@@ -2212,14 +2207,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
-                      ChatQuestionCard(
-                        prompt = item.prompt,
-                        onDraftChanged = onQuestionDraftChanged,
-                        onSubmit = onResolveQuestion,
-                        onSkip = onSkipQuestion,
-                        onOpenDesktop = onOpenDesktop,
-                        onDismissSummary = { dismissedQuestionOwners = dismissedQuestionOwners + item.prompt.promptOwner },
-                      )
+                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
 
                     is ChatTimelineItem.WorkedSummary -> {
