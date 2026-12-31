@@ -82,6 +82,8 @@ describe("Doctor installation replacement diagnostics", () => {
   ])(
     "reports recent or repeated crashes without marking the successor unhealthy ($ageMs/$count)",
     async ({ ageMs, count, warns, remote }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       const detectedAtMs = Date.now() - ageMs;
       for (let index = 0; index < count; index++) {
         await beginGatewayBootLifecycle(process.env, detectedAtMs + index);
@@ -94,13 +96,19 @@ describe("Doctor installation replacement diagnostics", () => {
           recentCrashes: await readGatewayRecentCrashesAsync(),
         });
       }
-      const findings = await collectGatewayHealthFindings({ cfg, env: process.env });
+      const findings = await collectGatewayHealthFindings({
+        cfg,
+        env: { ...process.env, OPENCLAW_PROFILE: "default" },
+      });
       const crashFindings = findings.filter((finding) =>
         finding.message.startsWith("Gateway ended unexpectedly"),
       );
       expect(crashFindings).toHaveLength(warns ? 1 : 0);
       if (warns) {
-        expect(crashFindings[0]).toMatchObject({ severity: "warning" });
+        expect(crashFindings[0]).toMatchObject({
+          severity: "warning",
+          fixHint: expect.stringContaining("Inspect `openclaw --profile default gateway status`"),
+        });
         const ctx = { runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() } };
         const result = await checkGatewayHealth({
           cfg,
@@ -111,7 +119,7 @@ describe("Doctor installation replacement diagnostics", () => {
         showDoctorHealthSummary(ctx);
         const output = ctx.runtime.log.mock.calls.flat().join("\n");
         expect(output).toContain(`Gateway ended unexpectedly ${count} time(s)`);
-        expect(output).toContain("Inspect `openclaw gateway status`");
+        expect(output).toContain("Inspect `openclaw --profile work gateway status`");
         expect(ctx.runtime.error).not.toHaveBeenCalled();
       }
     },
@@ -161,6 +169,27 @@ describe("Doctor installation replacement diagnostics", () => {
       }
     },
   );
+
+  it("keeps the selected profile in Gateway inspection commands after a failed probe", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    mocks.callGateway.mockRejectedValue(new Error("Gateway unavailable"));
+    const reported: HealthFinding[] = [];
+    await checkGatewayHealth({ cfg: {}, runtime, onFinding: (finding) => reported.push(finding) });
+    expectFinding(reported, {
+      fixHint: expect.stringContaining("openclaw --profile work gateway status --deep"),
+    });
+
+    const findings = await collectGatewayHealthFindings({
+      cfg: {},
+      env: { ...process.env, OPENCLAW_PROFILE: "default" },
+    });
+    expectFinding(findings, {
+      fixHint: expect.stringContaining(
+        "`openclaw --profile default gateway status --deep`, or run `openclaw --profile default doctor`",
+      ),
+    });
+  });
 
   it.each([true, false])(
     "reports historical replacement without changing current health (reachable: %s)",
