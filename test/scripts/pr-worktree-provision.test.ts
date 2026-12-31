@@ -567,10 +567,57 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
     f.git(f.canonical, "commit", "-qm", "test: add post-checkout hook");
     f.git(f.canonical, "push", "-f", "origin", "HEAD:main");
     f.git(f.canonical, "checkout", "--detach", withPreCommit);
+    const runObservedPr = (pr: number) => {
+      f.configure({
+        metadata: {
+          ...f.metadata,
+          number: pr,
+          url: `https://github.com/fixture/repo/pull/${pr}`,
+        },
+      });
+      f.env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href} ${f.env.NODE_OPTIONS}`;
+      const result = f.run(["review-init", String(pr)]);
+      expect(result.status, result.stderr).toBe(0);
+      return { worktree: join(f.canonical, ".worktrees", `pr-${pr}`), stderr: result.stderr };
+    };
     writeFileSync(managedReceipt, "");
-    const second = nextPr(f, 43);
+    const second = runObservedPr(43);
     expect(second.stderr).toContain("PR source checkout: Git checkout.");
     expect(readFileSync(managedReceipt, "utf8")).toBe("");
     expect(readFileSync(hookReceipt, "utf8")).toBe(`${second.worktree}\n`);
+  });
+
+  it("falls back to native Git for config-defined hooks and malformed acceleration config", () => {
+    const f = coldFixture(false);
+    const managedReceipt = join(f.root, "managed-checkout-loaded.txt");
+    const preload = join(f.root, "observe-managed-load.mjs");
+    writeFileSync(
+      preload,
+      `import { appendFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
+  registerHooks({ load(url, context, nextLoad) {
+    if (url.endsWith("/src/agents/worktrees/checkout.ts")) {
+      appendFileSync(${JSON.stringify(managedReceipt)}, "loaded\\n");
+    }
+    return nextLoad(url, context);
+  } });
+}
+`,
+    );
+    const hookReceipt = join(f.root, "config-hook.txt");
+    f.git(f.canonical, "config", "hook.setup.event", "post-checkout");
+    f.git(f.canonical, "config", "hook.setup.command", `printf 'cfg\\n' >> "${hookReceipt}"`);
+    f.env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href} ${f.env.NODE_OPTIONS}`;
+    const first = f.run("review-init");
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.stderr).toContain("PR source checkout: Git checkout.");
+    expect(existsSync(managedReceipt)).toBe(false);
+    expect(readFileSync(hookReceipt, "utf8")).toContain("cfg\n");
+
+    f.git(f.canonical, "config", "--remove-section", "hook.setup");
+    writeFileSync(f.env.OPENCLAW_CONFIG_PATH!, "{ invalid json\n");
+    const second = nextPr(f, 43);
+    expect(second.stderr).toContain("PR source checkout: Git checkout.");
   });
 });

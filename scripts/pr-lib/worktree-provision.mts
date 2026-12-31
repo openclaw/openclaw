@@ -45,6 +45,31 @@ function moveGitConfigToParameters(env: NodeJS.ProcessEnv): void {
 }
 
 const WORKTREE_ADD_HOOKS = ["post-checkout", "post-index-change", "reference-transaction"] as const;
+const WORKTREE_ADD_HOOK_NAMES = new Set<string>(WORKTREE_ADD_HOOKS);
+
+function parseLsTreeEntries(stdout: string) {
+  const entries: { mode: string; type: string; oid: string; name: string }[] = [];
+  for (const raw of stdout.split("\0")) {
+    if (!raw) {
+      continue;
+    }
+    const tab = raw.indexOf("\t");
+    if (tab < 0) {
+      return undefined;
+    }
+    const parts = raw.slice(0, tab).split(" ");
+    if (parts.length !== 3) {
+      return undefined;
+    }
+    entries.push({
+      mode: parts[0]!,
+      type: parts[1]!,
+      oid: parts[2]!,
+      name: raw.slice(tab + 1),
+    });
+  }
+  return entries;
+}
 
 async function hasExecutableCheckoutHook(hooksDir: string): Promise<boolean> {
   for (const name of WORKTREE_ADD_HOOKS) {
@@ -85,29 +110,48 @@ async function seedTreeHasCheckoutHook(
   relativeDir: string,
 ): Promise<boolean> {
   const normalized = relativeDir.split(path.sep).filter(Boolean);
-  if (normalized.length > 0) {
-    const prefixes = normalized.map((_, index) => normalized.slice(0, index + 1).join("/"));
-    const ancestors = await git(["ls-tree", "-z", seed, "--", ...prefixes]);
-    if (
-      ancestors.termination !== "exit" ||
-      ancestors.code !== 0 ||
-      ancestors.stdoutTruncatedBytes
-    ) {
-      return true;
-    }
-    for (const entry of ancestors.stdout.split("\0").filter(Boolean)) {
-      if (!entry.startsWith("040000 tree ")) {
+  let treeOids: string[] = [seed];
+  for (const segment of normalized) {
+    const lowerSegment = segment.toLowerCase();
+    const nextTrees: string[] = [];
+    for (const treeOid of treeOids) {
+      const listed = await git(["ls-tree", "-z", treeOid]);
+      if (listed.termination !== "exit" || listed.code !== 0 || listed.stdoutTruncatedBytes) {
         return true;
       }
+      const entries = parseLsTreeEntries(listed.stdout);
+      if (!entries) {
+        return true;
+      }
+      for (const entry of entries) {
+        if (entry.name.toLowerCase() !== lowerSegment) {
+          continue;
+        }
+        if (entry.mode !== "040000" || entry.type !== "tree") {
+          return true;
+        }
+        nextTrees.push(entry.oid);
+      }
+    }
+    if (nextTrees.length === 0) {
+      return false;
+    }
+    treeOids = nextTrees;
+  }
+  for (const treeOid of treeOids) {
+    const listed = await git(["ls-tree", "-z", treeOid]);
+    if (listed.termination !== "exit" || listed.code !== 0 || listed.stdoutTruncatedBytes) {
+      return true;
+    }
+    const entries = parseLsTreeEntries(listed.stdout);
+    if (!entries) {
+      return true;
+    }
+    if (entries.some((entry) => WORKTREE_ADD_HOOK_NAMES.has(entry.name.toLowerCase()))) {
+      return true;
     }
   }
-  const prefix = normalized.length > 0 ? `${normalized.join("/")}/` : "";
-  const candidates = WORKTREE_ADD_HOOKS.map((name) => `${prefix}${name}`);
-  const listed = await git(["ls-tree", "-z", seed, "--", ...candidates]);
-  if (listed.termination !== "exit" || listed.code !== 0 || listed.stdoutTruncatedBytes) {
-    return true;
-  }
-  return listed.stdout.length > 0;
+  return false;
 }
 
 /** Preserve native PR hooks without enabling them in Gateway-owned Git. */
@@ -144,6 +188,10 @@ async function needsNativeGit(
   ) {
     return true;
   }
+  const configuredHookEvents = await git(["config", "--get-regexp", "^hook\\."]);
+  if (configuredHookEvents.termination !== "exit" || configuredHookEvents.code !== 1) {
+    return true;
+  }
   const configuredHooks = await git(["config", "--null", "--get-all", "core.hooksPath"]);
   if (configuredHooks.termination !== "exit") {
     return true;
@@ -178,7 +226,7 @@ async function needsNativeGit(
     return true;
   }
   const hooksPath = normalizeGitPathForFilesystem(
-    requireGitCommandOutput("git rev-parse --git-path hooks", hooksResult).trim(),
+    requireGitCommandOutput("git rev-parse --git-path hooks", hooksResult).replace(/\r?\n$/u, ""),
   );
   if (await hasExecutableCheckoutHook(hooksPath)) {
     return true;
@@ -190,7 +238,9 @@ async function needsNativeGit(
   ) {
     const destHooksPath = path.resolve(destination, configuredHooksPath);
     const relToDest = path.relative(destination, destHooksPath);
-    if (relToDest === "" || (!relToDest.startsWith("..") && !path.isAbsolute(relToDest))) {
+    const outsideDestination =
+      relToDest === ".." || relToDest.startsWith(`..${path.sep}`) || path.isAbsolute(relToDest);
+    if (!outsideDestination) {
       if (await seedTreeHasCheckoutHook(git, seed, relToDest)) {
         return true;
       }
@@ -532,11 +582,18 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         const { addManagedWorktree } = await import("../../src/agents/worktrees/checkout.js");
         const { createConfigIO } = await import("../../src/config/config.js");
         assertCurrent();
+        let accelerationEnabled: boolean;
+        try {
+          accelerationEnabled =
+            createConfigIO({ env: storageEnv }).loadConfig().worktreeAcceleration !== false;
+        } catch {
+          accelerationEnabled = false;
+        }
         const added = await addManagedWorktree({
           ...guard,
           env: storageEnv,
           now: Date.now,
-          enabled: createConfigIO({ env: storageEnv }).loadConfig().worktreeAcceleration !== false,
+          enabled: accelerationEnabled,
           repoRoot: root,
           commonDir,
           worktreeRoot,
