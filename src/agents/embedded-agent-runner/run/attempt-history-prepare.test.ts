@@ -1054,6 +1054,30 @@ it("awaits descriptive worker rows before publishing the recovery briefing", asy
 });
 
 it.each([
+  { target: "/tmp/s11-run-target/sessions.json", expected: "/tmp/s11-run-target/sessions.json" },
+  { target: undefined, expected: "/tmp/s11-hierarchy/sessions.json" },
+])("resumes quota state only in the run's session store ($expected)", async (scenario) => {
+  const fixture = createFixture();
+  if (scenario.target) {
+    fixture.input.attempt.sessionTarget = {
+      agentId: "main",
+      sessionId: fixture.entry.sessionId,
+      sessionKey: "agent:main:main",
+      storePath: scenario.target,
+    };
+  }
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(mocks.readSummaries).toHaveBeenCalledOnce();
+  expect(mocks.updateEntry).toHaveBeenCalled();
+  const stores = [
+    ...mocks.readEntry.mock.calls.map(([scope]) => scope.storePath),
+    ...mocks.readSummaries.mock.calls.map(([scope]) => scope.storePath),
+    ...mocks.updateEntry.mock.calls.map(([scope]) => scope.storePath),
+  ];
+  expect(new Set(stores)).toEqual(new Set([scenario.expected]));
+});
+
+it.each([
   { stage: "entry", rejected: false },
   { stage: "hierarchy", rejected: false },
   { stage: "settlement", rejected: false },

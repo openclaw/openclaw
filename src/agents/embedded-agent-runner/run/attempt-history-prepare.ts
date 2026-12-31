@@ -270,9 +270,11 @@ export async function prepareEmbeddedAttemptHistory(
       sessionId: attempt.sessionId,
       policy: transcriptPolicy,
     });
-    const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
-      agentId: sessionAgentId,
-    });
+    const storePath =
+      attempt.sessionTarget?.storePath ??
+      resolveSessionStorePathCore(attempt.config?.session?.store, {
+        agentId: sessionAgentId,
+      });
     const sessionEntry =
       attempt.sessionKey && attempt.sessionPersistence !== "detached" && !isSettledTurnFinalization
         ? await loadAttemptSessionEntryAfterQuotaMaintenance(
