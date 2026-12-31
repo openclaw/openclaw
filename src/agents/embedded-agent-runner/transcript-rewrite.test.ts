@@ -993,32 +993,65 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
   });
 
-  it("does not restore replaced messages after another view rewrote the chat", async () => {
-    const { directory, target } = await persistedTarget("rewritten-elsewhere");
-    const full = await SessionManager.openAsync(target, directory);
-    const ids: string[] = [];
-    for (const text of ["beyond", "replaced", "kept"]) {
-      ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
-    }
-    await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
-    const limits = { maxBytes: 65_536, maxEvents: 3, omitReplacedMessages: true as const };
-    const bounded = await SessionManager.openAsync(target, directory, limits);
-    expect(bounded.getEntry(ids[1]!)).toBeUndefined();
-    const loaded = [...bounded.getEntries()];
-    const events = [full.getHeader()!, ...full.getEntries()];
-    replaceTranscriptEventsSync(
-      target,
-      events.map((event) =>
-        event.id === ids[1]
-          ? Object.assign({}, event, { message: makeUserMessage("other", 1) })
-          : event,
-      ),
-    );
-    const refused = "Cannot restore replaced messages after a session transcript rewrite";
-    expect(() => bounded.branch(ids[2]!)).toThrow(refused);
-    await expect(bounded.branchAsync(ids[2]!)).rejects.toThrow(refused);
-    expect(bounded.getEntries()).toEqual(loaded);
-  });
+  it.each(["rewrite", "older entry", "sibling", "later branch", "append", "turn"])(
+    "restores replaced messages only on the branch it loaded: %s",
+    async (change) => {
+      const { directory, target } = await persistedTarget("changed-elsewhere");
+      const full = await SessionManager.openAsync(target, directory);
+      const add = async (text: string) =>
+        (await full.appendMessageAsync(makeUserMessage(text, 1)))!;
+      const beyond = await add("beyond");
+      const replaced = await add("replaced");
+      const kept = await add("kept");
+      const summary = await full.appendCompactionAsync("Earlier work.", kept, 100);
+      const later = await add("later");
+      const move = async (targetId: string) => {
+        await full.branchAsync(targetId);
+        await full.appendLeafControlAsync({ targetId, appendParentId: targetId });
+      };
+      await move(summary);
+      const limits = { maxBytes: 65_536, maxEvents: 3, omitReplacedMessages: true as const };
+      const open = () => SessionManager.openAsync(target, directory, limits);
+      const current = makeUserMessage("current", 2);
+      const turn =
+        change === "turn" ? await full.appendMessageWithTranscriptAnchorAsync(current) : undefined;
+      const inTurn = <T>(run: () => Promise<T>) =>
+        turn
+          ? runWithSessionTranscriptReadFence(
+              { ...turn.anchor!, logicalTurnId: "current", role: "user" },
+              run,
+            )
+          : run();
+      const bounded = await inTurn(open);
+      expect(bounded.getEntry(replaced)).toBeUndefined();
+      const loaded = [...bounded.getEntries()];
+      if (change === "rewrite") {
+        const events = [full.getHeader()!, ...full.getEntries()];
+        replaceTranscriptEventsSync(target, events);
+      } else if (change === "append") {
+        await add("appended");
+      } else if (!turn) {
+        await move(change === "later branch" ? later : change === "sibling" ? kept : beyond);
+        if (change === "sibling") {
+          await add("sibling");
+        }
+      }
+      await waitForSessionTranscriptProjection(target);
+      if (change === "append" || turn) {
+        await inTurn(() => bounded.branchAsync(kept));
+        expect(getBranchMessages(bounded)).toMatchObject([
+          { content: "replaced" },
+          { content: "kept" },
+        ]);
+        return;
+      }
+      const refused =
+        "Cannot restore replaced messages after the saved chat was rewritten or moved";
+      expect(() => bounded.branch(kept)).toThrow(refused);
+      await expect(bounded.branchAsync(kept)).rejects.toThrow(refused);
+      expect(bounded.getEntries()).toEqual(loaded);
+    },
+  );
 
   it.each(["branchAsync", "branch", "branch summary", "rewrite kept", "rewrite replaced", "label"])(
     "finds after later messages what it held: %s",

@@ -929,7 +929,12 @@ export function createSessionTranscriptActiveContextReader(
       truncated,
       ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
       ...(contextRows.length < fitted.rows.length
-        ? { omittedReplacedMessages: { beforeRawSeq: fence?.beforeRawSeq ?? version.rawSeq! + 1 } }
+        ? {
+            omittedReplacedMessages: {
+              beforeRawSeq: fence?.beforeRawSeq ?? version.rawSeq! + 1,
+              lastEntryId: lastId,
+            },
+          }
         : {}),
       ...(!truncated &&
       !fence &&

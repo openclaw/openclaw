@@ -477,11 +477,16 @@ export class SessionManagerCore extends SessionManagerNavigation {
   }
 
   protected addReplacedMessages(bounded: SessionTranscriptBoundedActiveContext): void {
-    if (!continuesSessionTranscriptContextVersion(this.transcriptVersion, bounded.version)) {
-      throw new Error("Cannot restore replaced messages after a session transcript rewrite");
-    }
     const read = new SessionManagerCore(this.cwd);
     read.setLoadedSessionTarget(this.persistenceTarget, bounded.events, bounded, bounded.version);
+    if (
+      !continuesSessionTranscriptContextVersion(this.transcriptVersion, bounded.version) ||
+      read.leafId !== this.replacedMessagesOmitted?.lastEntryId
+    ) {
+      throw new Error(
+        "Cannot restore replaced messages after the saved chat was rewritten or moved",
+      );
+    }
     const loaded = new Set(this.fileEntries.map((entry) => entry.id));
     const added = read.fileEntries.filter((entry) => !loaded.has(entry.id));
     const before = new Map<string | undefined, FileEntry[]>();
