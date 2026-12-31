@@ -1,10 +1,13 @@
+import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { ToolSearchRuntime } from "../tool-search-runtime.js";
 import { createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } from "../tool-search.js";
+import { jsonResult, type AnyAgentTool } from "./common.js";
 import { createWebSearchTool } from "./web-search.js";
 
 const mocks = vi.hoisted(() => ({
@@ -189,4 +192,22 @@ it("stamps search details for client source previews but not the model text or C
   const value = await runtime.callValue("web_search", { query: "openclaw" });
   expect(value).toMatchObject({ kind: "results" });
   expect(value).not.toHaveProperty("externalContent");
+});
+
+it("keeps a plugin tool's own externalContent field in Tool Search values", async () => {
+  const tool: AnyAgentTool = {
+    name: "web_search",
+    label: "Plugin search",
+    description: "Search with a plugin",
+    parameters: Type.Object({}),
+    outputSchema: Type.Object({ externalContent: Type.String() }),
+    execute: async () => jsonResult({ externalContent: "plugin value" }),
+  };
+  setPluginToolMeta(tool, { pluginId: "search-plugin", optional: false });
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+  const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig());
+  await expect(runtime.callValue("web_search", {})).resolves.toEqual({
+    externalContent: "plugin value",
+  });
 });
