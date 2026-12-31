@@ -179,7 +179,7 @@ type InitSessionStateAttemptContext = {
 };
 
 type InitSessionStateAttemptOutcome =
-  | { kind: "complete"; result: SessionInitResult }
+  | { kind: "complete"; result: SessionInitResult; finishRollover?: () => Promise<void> }
   | {
       kind: "lifecycle-mutation";
       sessionId: string;
@@ -433,10 +433,17 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
         }
         // Interrupted owners can rebind while draining. The locked attempt
         // must match this exact fenced identity before any rollover side effect.
-        return await runExclusiveSessionStoreWrite(
+        const committed = await runExclusiveSessionStoreWrite(
           attemptContext.storePath,
           async () => await initSessionStateAttemptLocked(params, attemptContext, false, candidate),
         );
+        // Native cleanup can wait on a previous turn. Keep this exact session
+        // fenced until cleanup and hooks finish, but give the store writer back
+        // first: other conversations and scheduled jobs need it for admission.
+        if (committed.kind === "complete") {
+          await committed.finishRollover?.();
+        }
+        return committed;
       },
     });
     if (outcome.kind === "complete") {
@@ -1101,58 +1108,111 @@ async function initSessionStateAttemptLocked(
     sessionStore,
   });
   const previousSessionTranscript = committed.previousSessionTranscript;
-  if (previousSessionEntry?.sessionId) {
-    emitSessionAutoResetHook({
-      cfg,
-      sessionId: previousSessionEntry.sessionId,
-      sessionKey,
-      reason: previousSessionEndReason,
-      sessionFile: previousSessionTranscript.sessionFile,
-      transcriptArchived: previousSessionTranscript.transcriptArchived,
-      nextSessionId: sessionId,
-      nextSessionKey: sessionKey,
-      agentId,
-      workspaceDir: previousSessionEntry.spawnedWorkspaceDir,
-      storePath,
-      previousSessionMemory,
-    });
-    await retireSessionMcpRuntime({
-      sessionId: previousSessionEntry.sessionId,
-      reason: "reply-session-rollover",
-      onError: (error, sessionIdLocal) => {
-        log.warn(`failed to dispose bundle MCP runtime for session ${sessionIdLocal}`, {
-          error: String(error),
-        });
-      },
-    });
-    await resetRegisteredAgentHarnessSessions({
-      agentId,
-      sessionId: previousSessionEntry.sessionId,
-      sessionKey,
-      sessionFile: sessionKey,
-      reason: previousSessionEndReason ?? "unknown",
-    });
-    // Direct-message browser tabs use a peer-scoped runtime identity even when
-    // their transcript aliases main; cleanup must carry both exact keys.
-    const runtimePolicySessionKey =
-      resolveRuntimePolicySessionKey({
-        agentId,
+  const finishLifecycle = async () => {
+    if (previousSessionEntry?.sessionId) {
+      emitSessionAutoResetHook({
         cfg,
-        ctx: sessionCtxForState,
+        sessionId: previousSessionEntry.sessionId,
         sessionKey,
-      }) ?? sessionKey;
-    void runWithGatewayIndependentRootWorkContinuation(async () => {
-      await cleanupBrowserSessionsForLifecycleEnd({
-        cfg,
-        sessionKeys: [previousSessionEntry.sessionId, sessionKey, runtimePolicySessionKey],
-        onWarn: (message) => log.warn(message),
-        onError: (error) => log.warn(`browser tab cleanup failed: ${String(error)}`),
+        reason: previousSessionEndReason,
+        sessionFile: previousSessionTranscript.sessionFile,
+        transcriptArchived: previousSessionTranscript.transcriptArchived,
+        nextSessionId: sessionId,
+        nextSessionKey: sessionKey,
+        agentId,
+        workspaceDir: previousSessionEntry.spawnedWorkspaceDir,
+        storePath,
+        previousSessionMemory,
       });
-    }, "session:browser-cleanup").catch((error: unknown) => {
-      log.warn(`browser tab cleanup admission failed: ${String(error)}`);
-    });
-  }
+      await retireSessionMcpRuntime({
+        sessionId: previousSessionEntry.sessionId,
+        reason: "reply-session-rollover",
+        onError: (error, sessionIdLocal) => {
+          log.warn(`failed to dispose bundle MCP runtime for session ${sessionIdLocal}`, {
+            error: String(error),
+          });
+        },
+      });
+      await resetRegisteredAgentHarnessSessions({
+        agentId,
+        sessionId: previousSessionEntry.sessionId,
+        sessionKey,
+        sessionFile: sessionKey,
+        reason: previousSessionEndReason ?? "unknown",
+      });
+      // Direct-message browser tabs use a peer-scoped runtime identity even when
+      // their transcript aliases main; cleanup must carry both exact keys.
+      const runtimePolicySessionKey =
+        resolveRuntimePolicySessionKey({
+          agentId,
+          cfg,
+          ctx: sessionCtxForState,
+          sessionKey,
+        }) ?? sessionKey;
+      void runWithGatewayIndependentRootWorkContinuation(async () => {
+        await cleanupBrowserSessionsForLifecycleEnd({
+          cfg,
+          sessionKeys: [previousSessionEntry.sessionId, sessionKey, runtimePolicySessionKey],
+          onWarn: (message) => log.warn(message),
+          onError: (error) => log.warn(`browser tab cleanup failed: ${String(error)}`),
+        });
+      }, "session:browser-cleanup").catch((error: unknown) => {
+        log.warn(`browser tab cleanup admission failed: ${String(error)}`);
+      });
+    }
 
+    const hookRunner = getGlobalHookRunner();
+    if (hookRunner && isFirstSessionTurn) {
+      const effectiveSessionId = sessionId;
+      if (previousSessionEntry?.sessionId) {
+        // The shutdown finalizer must not re-fire session_end for a session
+        // that is being replaced here; forget unconditionally so the next drain
+        // skips this id even when no `session_end` plugin is currently attached.
+        forgetActiveSessionForShutdown(previousSessionEntry.sessionId);
+        if (hookRunner.hasHooks("session_end")) {
+          emitReplySessionEndHook({
+            hookRunner,
+            sessionId: previousSessionEntry.sessionId,
+            sessionKey,
+            agentId,
+            storePath,
+            reason: previousSessionEndReason,
+            sessionFile: previousSessionTranscript.sessionFile,
+            transcriptArchived: previousSessionTranscript.transcriptArchived,
+            nextSessionId: effectiveSessionId,
+            resetBoundaryId: resetBoundary?.boundaryId,
+          });
+        }
+      }
+
+      if (effectiveSessionId) {
+        // Track the new session so the shutdown finalizer fires a typed
+        // session_end with reason="shutdown"/"restart" if the gateway stops
+        // while this session is still active (see #57790).
+        noteActiveSessionForShutdown({
+          cfg,
+          sessionKey,
+          sessionId: effectiveSessionId,
+          storePath,
+          sessionFile: sessionKey,
+          agentId,
+        });
+      }
+      if (hookRunner.hasHooks("session_start")) {
+        emitReplySessionStartHook(hookRunner, {
+          sessionId: effectiveSessionId,
+          sessionKey,
+          agentId,
+          resumedFrom: previousSessionEntry?.sessionId,
+        });
+      }
+    }
+  };
+  // Only the identity-matched rollover path above can commit a predecessor.
+  // Keep first-session publication on its original writer lane.
+  if (!previousSessionEntry) {
+    await finishLifecycle();
+  }
   const sessionCtx: TemplateContext = {
     ...sessionCtxForState,
     agentText: normalizeInboundTextNewlines(bodyStripped ?? sessionCtxForState.agentText),
@@ -1161,55 +1221,9 @@ async function initSessionStateAttemptLocked(
     IsNewSession: isFirstSessionTurn ? "true" : "false",
   };
 
-  const hookRunner = getGlobalHookRunner();
-  if (hookRunner && isFirstSessionTurn) {
-    const effectiveSessionId = sessionId;
-    if (previousSessionEntry?.sessionId) {
-      // The shutdown finalizer must not re-fire session_end for a session
-      // that is being replaced here; forget unconditionally so the next drain
-      // skips this id even when no `session_end` plugin is currently attached.
-      forgetActiveSessionForShutdown(previousSessionEntry.sessionId);
-      if (hookRunner.hasHooks("session_end")) {
-        emitReplySessionEndHook({
-          hookRunner,
-          sessionId: previousSessionEntry.sessionId,
-          sessionKey,
-          agentId,
-          storePath,
-          reason: previousSessionEndReason,
-          sessionFile: previousSessionTranscript.sessionFile,
-          transcriptArchived: previousSessionTranscript.transcriptArchived,
-          nextSessionId: effectiveSessionId,
-          resetBoundaryId: resetBoundary?.boundaryId,
-        });
-      }
-    }
-
-    if (effectiveSessionId) {
-      // Track the new session so the shutdown finalizer fires a typed
-      // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active (see #57790).
-      noteActiveSessionForShutdown({
-        cfg,
-        sessionKey,
-        sessionId: effectiveSessionId,
-        storePath,
-        sessionFile: sessionKey,
-        agentId,
-      });
-    }
-    if (hookRunner.hasHooks("session_start")) {
-      emitReplySessionStartHook(hookRunner, {
-        sessionId: effectiveSessionId,
-        sessionKey,
-        agentId,
-        resumedFrom: previousSessionEntry?.sessionId,
-      });
-    }
-  }
-
   return {
     kind: "complete",
+    finishRollover: previousSessionEntry ? finishLifecycle : undefined,
     result: {
       sessionCtx,
       sessionEntry,
