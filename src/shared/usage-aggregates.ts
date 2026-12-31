@@ -147,7 +147,7 @@ function mergeModelUsage(
   key: string,
   entry: SessionModelUsage,
   model: SessionModelUsage["model"],
-  preferNamedModel = false,
+  labels: "first" | "recorded" | "grouped" = "grouped",
 ): void {
   const existing = map.get(key) ?? {
     provider: entry.provider,
@@ -155,7 +155,9 @@ function mergeModelUsage(
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
-  mergeUsageModelMetadata(existing, { provider: entry.provider, model }, preferNamedModel);
+  if (labels !== "first") {
+    mergeUsageModelMetadata(existing, { provider: entry.provider, model }, labels === "recorded");
+  }
   existing.count += entry.count;
   addCostUsageTotals(existing.totals, entry.totals);
   map.set(key, existing);
@@ -181,13 +183,19 @@ function compareModelUsage(left: SessionModelUsage, right: SessionModelUsage): n
   );
 }
 
-export function groupSessionModelUsage(entries: SessionModelUsage[]) {
+export function groupSessionModelUsage(entries: SessionModelUsage[], labels: "first" | "grouped") {
   if (entries.length < 2 || !entries.some((entry) => !entry.provider || !entry.model)) {
     return entries;
   }
   const models = new Map<string, SessionModelUsage>();
   for (const entry of entries) {
-    mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
+    mergeModelUsage(
+      models,
+      usageModelGroup(entry.provider, entry.model),
+      entry,
+      entry.model,
+      labels,
+    );
   }
   return models.size === entries.length
     ? entries
@@ -289,13 +297,15 @@ export function createUsageAggregateAccumulator(
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     const entries = usage.modelUsage ?? [];
-    for (const entry of modelRows === "recorded" ? entries : groupSessionModelUsage(entries)) {
+    for (const entry of modelRows === "recorded"
+      ? entries
+      : groupSessionModelUsage(entries, modelRows)) {
       mergeModelUsage(
         models,
         usageModelGroup(entry.provider, entry.model),
         entry,
         entry.model,
-        modelRows === "recorded",
+        modelRows,
       );
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }
@@ -384,7 +394,7 @@ export function createUsageAggregateAccumulator(
         usageModelGroup(entry.provider, entry.model),
         entry,
         entry.model,
-        modelRows === "recorded",
+        modelRows,
       );
     }
     for (const entry of aggregates.byProvider) {

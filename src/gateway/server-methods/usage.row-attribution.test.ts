@@ -220,6 +220,46 @@ it.each([
   },
 );
 
+it.each([
+  ["model", true],
+  ["model", false],
+  ["provider", true],
+  ["provider", false],
+] as const)(
+  "keeps the first SQL %s label in exports (missing first: %s)",
+  async (axis, missingFirst) => {
+    const key = "agent:main:quarters";
+    projectionFixture = createUsageSessionStoreFixture(
+      { [key]: { sessionId: "quarters", updatedAt: 100 } },
+      [[key, "main"]],
+    );
+    discovery.mockResolvedValue([
+      { sessionId: "quarters", sessionFile: "/fixture/quarters.jsonl", mtime: 100 },
+    ]);
+    const pair = axis === "model" ? { provider: "cloud" } : { model: "Atlas" };
+    const missing = { ...pair, count: 1, totals: usageTotals(20) };
+    const literal = { ...pair, [axis]: "unknown", count: 1, totals: usageTotals(80) };
+    const modelUsage = missingFirst ? [missing, literal] : [literal, missing];
+    const usage = { ...usageTotals(100), modelUsage };
+    mockPackedOverview(() => usage);
+    summaryLoader.mockResolvedValueOnce(freshUsageBatch([usage]));
+    const params = { agentId: "main", query: axis + ":unknown" };
+    const scoped = await readSessionsUsage({
+      ...params,
+      projection: "overview",
+      creatorModel: { ...pair, [axis]: "unknown" },
+    });
+    const details = await readSessionsUsage({ ...params, includeContextWeight: true });
+    expect(scoped.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens: 80 }]);
+    for (const result of [scoped, details]) {
+      expect(result.totals.totalTokens).toBe(100);
+      const models = result.sessions[0]?.usage?.modelUsage;
+      expect(models).toMatchObject([{ ...pair, count: 2, totals: { totalTokens: 100 } }]);
+      expect(models?.[0]?.[axis]).toBe(missingFirst ? undefined : "unknown");
+    }
+  },
+);
+
 it.each(["detail", "overview"] as const)(
   "fills final %s row attribution from dominant measured usage without changing accounting",
   async (projection) => {
