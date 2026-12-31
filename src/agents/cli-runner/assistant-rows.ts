@@ -84,6 +84,8 @@ export function resolveCliRestartAssistantRows(params: {
   let index = 0;
   for (const part of output.interruptedInterims ?? []) {
     const text = output.textParts?.[part.partIndex] ?? "";
+    const streamed = output.streamedTextParts?.[part.partIndex];
+    const omittedNotes = streamed !== undefined && streamed !== text;
     const delivered = !visible(text);
     let start = 0;
     const appendGap = (end: number) => {
@@ -94,7 +96,8 @@ export function resolveCliRestartAssistantRows(params: {
     };
     while (index < rows.length && (rows[index]?.line ?? 0) <= part.line) {
       const row = rows[index++]!;
-      const at = text.indexOf(row.text, start);
+      const excluded = omittedNotes && ("offset" in row || row.phase === "commentary");
+      const at = excluded ? -1 : text.indexOf(row.text, start);
       if (at >= 0) {
         appendGap(at);
         start = at + row.text.length;

@@ -79,6 +79,51 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     message: { role: "assistant", content: [{ type: "text", text }] },
   });
 
+  it("does not count omitted commentary as the start of a held answer", async () => {
+    const { context, stop } = interruptedRun();
+    using append = spyOnAppend();
+    const note = "Found three matches.";
+    const answer = "Found three matches. Here they are.";
+    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+      const parser = createClaudeParser({
+        omitPreToolText: true,
+        onNativeReply: options?.onNativeReply,
+      });
+      const comment = block("note", note);
+      finishCliFrames(
+        parser,
+        { type: "init", session_id: sessionId },
+        claudeMessageStart("note"),
+        claudeTextDelta(note),
+        {
+          ...comment,
+          message: {
+            ...comment.message,
+            id: "note",
+            content: [
+              ...comment.message.content,
+              { type: "tool_use", id: "read", name: "Read", input: {} },
+            ],
+          },
+        },
+        claudeMessageStop(),
+        claudeMessageStart("answer"),
+        claudeTextDelta(answer),
+        claudeMessageStop(),
+        { type: "result", result: answer, openclaw_interim_result: true },
+      );
+      const output = parser.getOutput({ interrupted: true });
+      assert(output);
+      stop.abort(restart);
+      return { ...output, terminalInterruption: { reason: "aborted" } };
+    });
+    await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
+    expect(append.mock.calls.map(([{ message }]) => message.content)).toEqual([
+      [{ type: "text", text: note }],
+      [{ type: "text", text: answer }],
+    ]);
+  });
+
   it.each([
     {
       name: "middle native block",
