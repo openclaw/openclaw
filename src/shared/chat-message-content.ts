@@ -257,8 +257,7 @@ export function labelUnphasedInterimCommentary<T>(messages: readonly T[]): T[] {
       if (
         role === "assistant" &&
         resolveAssistantMessagePhase(later) !== "commentary" &&
-        typeof later.stopReason === "string" &&
-        later.stopReason.toLowerCase() !== "tooluse" &&
+        later.stopReason?.toLowerCase() !== "tooluse" &&
         hasVisibleAssistantText(later)
       ) {
         break;

@@ -203,6 +203,19 @@ it.each([
       },
     ],
   ],
+  [
+    "an unlabelled reply without stopReason before a later tool call",
+    [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "text", text: "Narration." }], stopReason: "toolUse" },
+      { role: "assistant", content: [{ type: "text", text: "Legacy reply." }] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read" }],
+        stopReason: "toolUse",
+      },
+    ],
+  ],
 ])("leaves a tool-use message without following tool activity unchanged: %s", (_name, messages) => {
   expect(labelInterim(messages)).toEqual(messages);
 });
