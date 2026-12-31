@@ -13,12 +13,12 @@ CLI examples, management commands, run history, and the `cron.*` configuration k
 
 <a id="control-ui-automations-page" />
 
-In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**; **Not delivered** marks a finished run whose result failed to send. **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
+**Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**. **Not delivered** means delivery failed. **Start now** runs immediately, **Activity history** lists runs, and **Delete** removes the job permanently. Editing requires admin access or an owner with automation access.
 
 - **Owner left.** A job whose owner was deleted does not run. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The new owner selects **Accept and use my account**. The job keeps its ID and next run, and a paused job stays paused. A personal model pin does not transfer. Commands, watched commands, streams and app automations cannot change owner; an administrator creates them again. Verify with `openclaw automations run <jobId> --wait`.
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs. Doctor backs up the store first. If it cannot prove who created a job, an administrator must recover it.
-- **Chat cards.** When an agent or Template creates an automation in chat, a card shows a link and an on/off switch if you may edit the job.
-- **Deleted conversations.** Deleting a conversation does not remove its automations; command automations keep running. Disable or remove them separately.
+- **Chat cards.** Automations created by agents or Templates in chat show a link and, for editors, an on/off switch.
+- **Deleted conversations.** Review linked jobs before choosing **Delete chat**. Temporary jobs created here stop and their [recovery period](/automation/cron-jobs/schedules#job-lifetime) starts. Other jobs created here pause, even if deletion then fails. Jobs that only deliver here stay unchanged. Choose **Manage automations** to review them instead.
 - **Copied chat text.** A reminder created by an agent can contain excerpts of recent chat. Deleting the conversation or running `memory forget` does not remove them. In **Automations**, edit the reminder to remove the excerpts, or delete it. Neither action erases earlier deliveries.
 - **Run links.** Links in automation messages open the exact run. **Show all activity** returns to the full history.
 
