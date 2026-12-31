@@ -37,7 +37,7 @@ import {
 import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
-import { planImageOmissions } from "./image-omission.js";
+import { countImageBytes, measureEntryBytes, planImageOmissions } from "./image-omission.js";
 import {
   buildSessionTree,
   isIndexedSessionEntry,
@@ -749,7 +749,8 @@ export class SessionManagerCore extends SessionManagerNavigation {
       leafId: branch.at(-1)?.id,
       boundaryId: boundary?.id,
     };
-    const loadedBytes = bytes + this.countOmittedImageBytes(branch);
+    const loadedBytes =
+      bytes + this.countOmittedImageBytes(branch, this.resolveLiveHistoryStart(branch));
     return {
       shouldCompact:
         truncated ||
@@ -765,10 +766,16 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.getHistoryGuardPressure(defaultLimits);
     const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
     const stored = this.historyGuardSnapshot;
+    if (!stored) {
+      return false;
+    }
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const loadedBytes =
+      stored.bytes + this.countOmittedImageBytes(branch, this.resolveLiveHistoryStart(branch));
     return (
-      stored !== undefined &&
-      (stored.bytes >= maxBytes * 0.7 || stored.events >= maxEvents * 0.7) &&
-      !this.planHistoryGuardImageOmissions(defaultLimits)
+      loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.7 ||
+      ((stored.bytes >= maxBytes * 0.7 || stored.events >= maxEvents * 0.7) &&
+        !this.planHistoryGuardImageOmissions(defaultLimits))
     );
   }
 
@@ -778,8 +785,13 @@ export class SessionManagerCore extends SessionManagerNavigation {
     const branch = this[sessionManagerReadTranscriptBranch]();
     const start = branch.findIndex((entry) => entry.id === entryId);
     const kept = start < 0 ? 0 : branch.length - start;
+    if (kept === 0 || kept >= maxEvents / 2) {
+      return false;
+    }
+    const bytes = this.countModelBytes(branch, start, start);
     return (
-      kept > 0 && kept < maxEvents / 2 && this.countModelBytes(branch, start, start) < maxBytes / 2
+      bytes < maxBytes / 2 &&
+      bytes + this.countOmittedImageBytes(branch, start) < (maxBytes * MAX_LOADED_HISTORY_RATIO) / 2
     );
   }
 
@@ -804,10 +816,14 @@ export class SessionManagerCore extends SessionManagerNavigation {
     let live: Set<string> | undefined;
     for (const { id } of branch.slice(start)) {
       const entry = this.byId.get(id);
-      bytes += Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+      bytes += measureEntryBytes(entry) + 1;
       for (const omission of readImageOmissions(entry)) {
         live ??= new Set(branch.slice(liveStart).map((candidate) => candidate.id));
-        bytes -= live.has(omission.id) ? omission.savedBytes : 0;
+        const target = live.has(omission.id) ? this.byId.get(omission.id) : undefined;
+        bytes -=
+          target?.type === "message" && countImageBytes(target.message) > 0
+            ? omission.savedBytes
+            : 0;
       }
     }
     return bytes;
@@ -827,7 +843,8 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
     const branch = this[sessionManagerReadTranscriptBranch]();
     const live = branch.slice(this.resolveLiveHistoryStart(branch));
-    const loadedBytes = stored.bytes + this.countOmittedImageBytes(branch);
+    const loadedBytes =
+      stored.bytes + this.countOmittedImageBytes(branch, this.resolveLiveHistoryStart(branch));
     if (loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.8) {
       return undefined;
     }
@@ -835,12 +852,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return planImageOmissions(live, omitted, stored.bytes - maxBytes * 0.4);
   }
 
-  private countOmittedImageBytes(branch: readonly SessionEntry[]): number {
+  private countOmittedImageBytes(branch: readonly SessionEntry[], start: number): number {
     const omitted = collectImageOmissions(branch);
     return omitted.size === 0
       ? 0
       : branch
-          .slice(this.resolveLiveHistoryStart(branch))
+          .slice(start)
           .reduce((total, { id }) => total + (omitted.get(id)?.savedBytes ?? 0), 0);
   }
 

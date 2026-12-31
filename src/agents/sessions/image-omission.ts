@@ -20,7 +20,7 @@ export function withoutImages(message: AgentMessage, id?: string): AgentMessage 
   return omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) });
 }
 
-function countImageBytes(message: AgentMessage): number {
+export function countImageBytes(message: AgentMessage): number {
   return (message.role === "user" || message.role === "toolResult") &&
     typeof message.content !== "string"
     ? message.content.reduce(
@@ -28,6 +28,23 @@ function countImageBytes(message: AgentMessage): number {
         0,
       )
     : 0;
+}
+
+export function measureEntryBytes(entry: SessionEntry | undefined): number {
+  if (
+    entry?.type !== "message" ||
+    (entry.message.role !== "user" && entry.message.role !== "toolResult") ||
+    typeof entry.message.content === "string"
+  ) {
+    return Buffer.byteLength(JSON.stringify(entry), "utf8");
+  }
+  const content = entry.message.content.map((block) =>
+    block.type === "image" ? { ...block, data: "" } : block,
+  );
+  return (
+    countImageBytes(entry.message) +
+    Buffer.byteLength(JSON.stringify({ ...entry, message: { ...entry.message, content } }), "utf8")
+  );
 }
 
 /**

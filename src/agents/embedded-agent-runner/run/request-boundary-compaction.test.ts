@@ -1128,6 +1128,47 @@ describe("history guard compaction at the request boundary", () => {
     f.session.dispose();
   });
 
+  it.each([
+    ["remaining text is over half the limit", 5, 300_000, false, false],
+    ["photos left out fill most of the loaded limit", 38, 0, false, true],
+    ["photos left out and text are small", 5, 1_000, true, false],
+  ] as const)(
+    "measures the kept history the same in the stored and the model view: %s",
+    async (_name, photos, textChars, fits, near) => {
+      const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+      const { scope, writer } = await stored();
+      const omissions: Array<{ id: string; savedBytes: number }> = [];
+      for (let turn = 0; turn < photos; turn++) {
+        const id = await writer.appendMessageAsync({
+          role: "user",
+          content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+          timestamp: turn,
+        });
+        await writer.appendMessageAsync(createAssistant(guardModel, "seen", "stop", 100));
+        omissions.push({ id: id!, savedBytes: 40_000 });
+      }
+      await writer.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, { omissions });
+      await writer.appendMessageAsync({
+        role: "user",
+        content: "x".repeat(textChars),
+        timestamp: 1_000,
+      });
+      const views = [
+        await SessionManager.openAsync(scope),
+        await SessionManager.openModelContextAsync(scope, { forkRead: "history" }),
+      ];
+      expect(
+        views.map((view) => ({
+          fits: view.fitsHistoryGuardFrom(omissions[0]!.id, limits),
+          near: view.isNearHistoryGuard(limits),
+        })),
+      ).toEqual([
+        { fits, near },
+        { fits, near },
+      ]);
+    },
+  );
+
   it("sends unseen images with a later message that has images of its own", async () => {
     const limits = { maxBytes: 262_144, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
