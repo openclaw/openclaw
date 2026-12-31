@@ -159,10 +159,10 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
-export function formatProcessListLabel(command: string): string {
+export function formatProcessListLabel(command: string, name?: string): string {
   const oneLine = command.replace(/\s+/g, " ").trim();
-  const name = deriveSessionName(oneLine);
-  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+  const label = name?.replace(/\s+/g, " ").trim() || deriveSessionName(oneLine);
+  return label ? truncateMiddle(label, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {
