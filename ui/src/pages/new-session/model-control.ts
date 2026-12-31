@@ -21,11 +21,11 @@ import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
+import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
 import {
   prefetchChatModelAccounts,
   renderChatModelAccountControl,
-} from "../chat/components/chat-model-account-control.ts";
-import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
+} from "../chat/components/chat-model-picker.tsx";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
@@ -706,6 +706,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
+      accountSelection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,

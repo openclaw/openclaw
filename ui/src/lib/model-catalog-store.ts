@@ -215,12 +215,16 @@ export async function loadModelCatalog(
       (result) =>
         settle(() => {
           if (!pending.retired) {
-            publishModelCatalogResult(
+            const published = publishModelCatalogResult(
               read,
               params,
               result,
               !params.refresh && pending.statusChanged,
             );
+            if (!published && result.refreshFailed) {
+              pending.reject(new Error(t("chat.modelControls.modelsUnavailable")));
+              return;
+            }
           }
           pending.resolve(result);
         }),

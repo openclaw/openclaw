@@ -7,12 +7,18 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult, ModelCatalogResult } from "../api/types.ts";
 import { invalidateChatMetadataStore } from "../lib/chat/chat-metadata-cache.ts";
-import { peekChatMetadata, beginChatMetadataPublication } from "../lib/chat/chat-metadata-store.ts";
+import {
+  peekChatMetadata,
+  beginChatMetadataPublication,
+  subscribeChatMetadata,
+} from "../lib/chat/chat-metadata-store.ts";
 import { loadModelAuthStatus } from "../lib/model-auth.ts";
+import { isModelCatalogRetired } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
+  readAgentModelCatalog,
   subscribeModelCatalogChanges,
 } from "../lib/model-catalog-store.ts";
 import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
@@ -258,6 +264,141 @@ it("settles discovery receipts without refetching unchanged warm catalogs", asyn
     "changed",
   ]);
   expect(metadataCalls(request, "models.list")).toHaveLength(4);
+});
+
+it("withdraws only the moved agent's picker and rejects stale replies", async () => {
+  const { gateway, current, client, emit } = connectedGateway();
+  listenShell(gateway);
+  const result = { models: [{ id: "saved", name: "Saved", provider: "example" }] };
+  const wire = createDeferred<ModelCatalogResult>();
+  const request = current().request.mockResolvedValue(result);
+  const moved = { agentId: "writer" };
+  const kept = { agentId: "reader" };
+  const session = { sessionKey: "agent:reader:main" };
+  await Promise.all([moved, kept, session].map((scope) => loadModelCatalog(client, scope)));
+  request.mockReturnValueOnce(wire.promise);
+  const loading = loadModelCatalog(client, { ...moved, includeDetails: true }).catch(() => null);
+  emit("chat.metadata.changed", {
+    ...moved,
+    modelSelectionChanged: true,
+    modelCatalogChanged: true,
+    commandsChanged: false,
+  });
+  wire.resolve(result);
+  expect(await loading).toBeNull();
+  expect(peekModelCatalog(client, moved, { allowStale: true })).toBeUndefined();
+  expect(peekModelCatalog(client, kept)).toEqual(result);
+  expect.soft(peekModelCatalog(client, session)).toEqual(result);
+  expect.soft(isModelCatalogRetired(client, { agentId: "other" })).toBe(false);
+  await loadModelCatalog(client, { agentId: "other" });
+  expect.soft(isModelCatalogRetired(client, moved)).toBe(true);
+  const movedChat = { ...moved, sessionKey: "agent:writer:main" };
+  await loadModelCatalog(client, movedChat);
+  expect(isModelCatalogRetired(client, movedChat)).toBe(false);
+  const defaults = () => readAgentModelCatalog(client, moved.agentId);
+  expect.soft(defaults()).toMatchObject({ retired: true, hasSnapshot: false });
+  request.mockResolvedValueOnce({ models: [], refreshFailed: true });
+  await expect(loadModelCatalog(client, moved)).rejects.toThrow("Models unavailable");
+  expect.soft(defaults()).toMatchObject({ retired: true, hasSnapshot: false });
+  await loadModelCatalog(client, moved);
+  expect(defaults()).toMatchObject({ ...result, retired: false, hasSnapshot: true });
+});
+
+it("accepts usable partial results on reconnect but not after an explicit reset", async () => {
+  const { gateway, current, client, emit } = connectedGateway();
+  listenShell(gateway);
+  const scope = { agentId: "writer" };
+  const result = { models: [{ id: "available", name: "Available", provider: "example" }] };
+  const request = current().request.mockResolvedValue(result);
+  await loadModelCatalog(client, scope);
+  current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+  current().testOptions.onHello?.(gatewayHelloForMethods([]));
+  expect(gateway.snapshot.client).toBe(client);
+  const partial = { ...result, refreshFailed: true };
+  request.mockResolvedValue(partial);
+  await expect(loadModelCatalog(client, scope)).resolves.toEqual(partial);
+  expect(readAgentModelCatalog(client, scope.agentId)).toMatchObject({
+    ...partial,
+    retired: false,
+  });
+  emit("chat.metadata.changed", { modelSelectionChanged: true });
+  await expect(loadModelCatalog(client, scope)).rejects.toThrow("Models unavailable");
+  expect(readAgentModelCatalog(client, scope.agentId)).toMatchObject({ models: [], retired: true });
+  const chat = { ...scope, sessionKey: "agent:writer:main" };
+  request.mockResolvedValueOnce(result);
+  await loadModelCatalog(client, scope);
+  expect.soft(isModelCatalogRetired(client, chat)).toBe(true);
+  await expect.soft(loadModelCatalog(client, chat)).rejects.toThrow("Models unavailable");
+  current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+  current().testOptions.onHello?.(gatewayHelloForMethods([]));
+  await expect(loadModelCatalog(client, scope)).resolves.toEqual(partial);
+  await expect(loadModelCatalog(client, chat)).rejects.toThrow("Models unavailable");
+  request.mockResolvedValueOnce(result);
+  await expect(loadModelCatalog(client, chat)).resolves.toEqual(result);
+});
+
+it.each([false, true])(
+  "withdraws matching active chats (commands changed: %s)",
+  (commandsChanged) => {
+    const { gateway, client, emit } = connectedGateway();
+    listenShell(gateway);
+    const withdrawn: string[] = [];
+    for (const sessionKey of ["main", "agent:writer:main", "agent:reader:main"]) {
+      cleanups.push(
+        subscribeChatMetadata(client, { sessionKey }, (update) => {
+          if (update.type === "invalidated" && update.retireCatalog) {
+            withdrawn.push(sessionKey);
+          }
+        }),
+      );
+    }
+    emit("chat.metadata.changed", {
+      agentId: "writer",
+      modelCatalogChanged: true,
+      modelSelectionChanged: true,
+      commandsChanged,
+    });
+    expect(withdrawn).toEqual(["main", "agent:writer:main"]);
+  },
+);
+
+it("preserves withdrawal for implicit reads and through a same-client reconnect", async () => {
+  const { gateway, current, client, emit } = connectedGateway();
+  listenShell(gateway);
+  const result = { models: [{ id: "current", name: "Current", provider: "example" }] };
+  const request = current().request.mockResolvedValue(result);
+  const writer = { agentId: "writer" };
+  const implicit = { sessionKey: "main" };
+  await loadModelCatalog(client, implicit);
+  emit("chat.metadata.changed", {
+    ...writer,
+    modelSelectionChanged: true,
+    modelCatalogChanged: true,
+    commandsChanged: false,
+  });
+  expect.soft(isModelCatalogRetired(client, implicit)).toBe(true);
+  request.mockResolvedValueOnce({ models: [], refreshFailed: true });
+  await expect(loadModelCatalog(client, implicit)).rejects.toThrow("Models unavailable");
+  expect.soft(peekModelCatalog(client, implicit, { allowStale: true })).toBeUndefined();
+  await loadModelCatalog(client, implicit);
+  expect(isModelCatalogRetired(client, implicit)).toBe(false);
+  current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+  current().testOptions.onHello?.(gatewayHelloForMethods([]));
+  expect(gateway.snapshot.client).toBe(client);
+  expect(peekModelCatalog(client, implicit)).toBeUndefined();
+  await loadModelCatalog(client, { agentId: "reader" });
+  expect.soft(isModelCatalogRetired(client, writer)).toBe(true);
+  expect.soft(isModelCatalogRetired(client, {})).toBe(true);
+  await loadModelCatalog(client, writer);
+  expect(isModelCatalogRetired(client, writer)).toBe(false);
+  current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+  current().testOptions.onHello?.(gatewayHelloForMethods([]));
+  const partial = { ...result, refreshFailed: true };
+  request.mockResolvedValue(partial);
+  await expect(loadModelCatalog(client, writer)).resolves.toEqual(partial);
+  await expect(loadModelCatalog(client, { sessionKey: "agent:writer:main" })).rejects.toThrow(
+    "Models unavailable",
+  );
 });
 
 it("keeps a pending agent catalog read when another agent publishes changes", async () => {

@@ -108,8 +108,14 @@ export function invalidateChatMetadataStore(
   }: Pick<ChatMetadataInvalidation, "commandsChanged" | "refreshSessionFacts"> = {},
 ): void {
   let matchesCatalog: ChatMetadataInvalidation["matchesCatalog"];
-  if (catalogInvalidation === "clear") {
-    clearModelCatalogCache(client, { requireSnapshot: true });
+  const retireCatalog = catalogInvalidation === "clear";
+  if (retireCatalog && scope?.agentId) {
+    matchesCatalog = invalidateModelCatalogCache(client, {
+      agentId: scope.agentId,
+      catalogChanged: "retire",
+    });
+  } else if (retireCatalog) {
+    clearModelCatalogCache(client, { requireSnapshot: true, withdraw: true });
   } else if (catalogInvalidation === "pending") {
     matchesCatalog = invalidateModelCatalogCache(
       client,
@@ -119,11 +125,11 @@ export function invalidateChatMetadataStore(
   } else if (catalogInvalidation === "refresh") {
     invalidateModelCatalogCache(client, { ...scope, catalogChanged: true }, sessionDefaults);
   }
-  chatMetadataCache.get(client)?.invalidate(scope, sessionDefaults, {
+  chatMetadataCache.get(client)?.invalidate(retireCatalog ? undefined : scope, sessionDefaults, {
     commandsChanged,
     refreshSessionFacts,
-    matchesCatalog: commandsChanged ? undefined : matchesCatalog,
-    retireCatalog: catalogInvalidation === "clear",
+    matchesCatalog: retireCatalog || !commandsChanged ? matchesCatalog : undefined,
+    retireCatalog,
   });
 }
 

@@ -43,7 +43,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import {
   prefetchChatModelAccounts,
   renderChatModelAccountControl,
-} from "./components/chat-model-account-control.ts";
+} from "./components/chat-model-picker.tsx";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
@@ -305,11 +305,14 @@ export function renderChatPaneComposerControls(params: {
     sessionKey,
   })?.composer;
   const snapshot =
-    !cachedSessionStatePending && state.chatModelCatalogInitialized
+    modelCatalogState.retired || (!cachedSessionStatePending && state.chatModelCatalogInitialized)
       ? undefined
       : (savedComposer ?? undefined);
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
-  const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
+  const snapshotReason =
+    snapshot || (modelCatalogState.retired && state.chatModelsLoading)
+      ? t("chat.modelControls.refreshingSettings")
+      : undefined;
   const canOpenFailureModelPicker = () =>
     Boolean(
       state.client &&

@@ -44,6 +44,7 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(installModelPickerLayout);
 
@@ -141,6 +142,111 @@ describe("chat pane composer controls", () => {
     await menuReady(container);
     expect(container.querySelector('[data-chat-model-option="fixture/s-42"]')).toBeNull();
   });
+
+  function rememberChoice(state: ChatPageHost) {
+    cacheChatSessionSnapshot(
+      state.chatMessagesBySession,
+      state,
+      { sessionKey: state.sessionKey },
+      {
+        sessionId: "saved",
+        messages: [],
+        pagination: { hasMore: false },
+        composer: cachedModel,
+      },
+    );
+  }
+
+  it("keeps a saved choice hidden when another chat opens after withdrawal", async () => {
+    const response = createDeferred<ModelCatalogResult>();
+    const client = createTestGatewayClient(
+      makeRequestMock({ "models.list": () => response.promise }),
+    );
+    invalidateChatMetadataStore(client, { agentId: "main" }, undefined, "clear");
+    const { state } = createRefreshChatPane(client);
+    state.sessionKey = "agent:main:second";
+    rememberChoice(state);
+    const pending = refreshChatModelCatalogOnDemand(state);
+    const container = mountPicker(state, false, () => response.resolve({ models: [] }));
+    const trigger = () => container.querySelector<HTMLElement>("[data-chat-model-select]")!;
+    await waitForSolid(() => expect(trigger()).not.toBeNull());
+    expect.soft(trigger().textContent).not.toContain(cachedModel.name);
+    expect.soft(trigger().getAttribute("aria-disabled")).toBe("true");
+    response.reject(new Error("Catalog unavailable"));
+    await pending;
+    flush();
+    expect(state.chatModelCatalogError).toContain("Catalog unavailable");
+    expect.soft(trigger().textContent).not.toContain(cachedModel.name);
+    expect(trigger().getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("withdraws a saved restricted model until the affected picker reloads", async () => {
+    const replacement = createDeferred<ModelCatalogResult>();
+    const request = makeRequestMock({
+      "models.list": () => replacement.promise,
+      "chat.metadata": { commands: [] },
+    });
+    const client = createTestGatewayClient(request);
+    const { state } = createRefreshChatPane(client);
+    state.sessionKey = "main";
+    const restricted = (model: typeof cachedModel): ModelCatalogResult => ({
+      models: [model],
+      modelSelectionPolicy: { restricted: true, defaultModel: `openai/${model.id}` },
+    });
+    seedCatalog(client, state.sessionKey, restricted(cachedModel));
+    await refreshChatModelCatalogOnDemand(state);
+    rememberChoice(state);
+    const container = mountPicker(state, false, () => replacement.resolve(restricted(freshModel)));
+    const trigger = () => container.querySelector<HTMLElement>("[data-chat-model-select]")!;
+    await waitForSolid(() => expect(trigger().textContent).toContain(cachedModel.name));
+    trigger().click();
+    await menuReady(container);
+    invalidateChatMetadataStore(client, { agentId: "main" }, undefined, "clear", {
+      commandsChanged: false,
+      refreshSessionFacts: false,
+    });
+    await waitForFast(() => expect(requestCalls(request, "models.list")).toHaveLength(1));
+    flush();
+    expect(state.chatModelCatalogRetired).toBe(true);
+    expect.soft(trigger().textContent).not.toContain(cachedModel.name);
+    expect
+      .soft(container.querySelector('[data-chat-model-option="openai/cached-model"]'))
+      .toBeNull();
+    expect(trigger().getAttribute("aria-disabled")).toBe("true");
+    replacement.resolve(restricted(freshModel));
+    await waitForSolid(() => expect(trigger().textContent).toContain(freshModel.name));
+    expect(requestCalls(request, "sessions.patch")).toHaveLength(0);
+  });
+
+  it.each(["automatic", "picker"])(
+    "reports an unsuccessful %s replacement without restoring withdrawn choices",
+    async (entry) => {
+      const request = makeRequestMock({
+        "models.list": { models: cachedModels, refreshFailed: true },
+        "chat.metadata": { commands: [] },
+      });
+      const client = createTestGatewayClient(request);
+      invalidateChatMetadataStore(client, { agentId: "main" }, undefined, "clear");
+      const { state } = createRefreshChatPane(client);
+      state.sessionKey = "agent:main:retry";
+      state.chatModelPickerOpenSessionKey = state.sessionKey;
+      rememberChoice(state);
+      const container = mountPicker(state, true);
+      await (entry === "automatic"
+        ? refreshChatMetadata(state)
+        : refreshChatModelCatalogOnDemand(state));
+      await menuReady(container);
+      expect(state.chatModelCatalogRetired).toBe(true);
+      expect(state.chatModelCatalog).toEqual([]);
+      expect(container.textContent).not.toContain(cachedModel.name);
+      expect(container.textContent).toContain("Models unavailable");
+      request.mockResolvedValueOnce({ models: [freshModel] });
+      await refreshChatModelCatalogOnDemand(state);
+      await waitForSolid(() => expect(container.textContent).toContain(freshModel.name));
+      expect(container.textContent).not.toContain("Models unavailable");
+      expect(state.chatModelCatalogRetired).toBe(false);
+    },
+  );
 
   it("shares a pending picker catalog when session facts change before reopening", async () => {
     const htmlStyle = document.documentElement.style.cssText;

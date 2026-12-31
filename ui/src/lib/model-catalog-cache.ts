@@ -16,7 +16,7 @@ export type ModelCatalogReadScope = Pick<
 type ModelCatalogInvalidationScope = ModelCatalogReadScope & {
   sessionsOnly?: boolean;
   pendingOnly?: boolean;
-  catalogChanged?: boolean;
+  catalogChanged?: boolean | "retire";
   sessionModelRevision?: string;
 };
 type ModelCatalogCacheUpdate = {
@@ -27,21 +27,29 @@ type ModelCatalogCacheUpdate = {
 export type ModelCatalogClient = Pick<GatewayBrowserClient, "request">;
 export type ModelCatalogInvalidation = "clear" | "refresh" | "pending";
 
+function catalogAgent(scope: ModelCatalogReadScope | undefined) {
+  return scope?.agentId?.trim().toLowerCase() || parseAgentSessionKey(scope?.sessionKey)?.agentId;
+}
+
 export function modelCatalogEventInvalidation(
   event: Pick<GatewayEventFrame, "event" | "payload">,
   scope?: ModelCatalogReadScope,
 ): ModelCatalogInvalidation | undefined {
   if (event.event === "chat.metadata.changed") {
     const payload = asNullableRecord(event.payload);
-    if (payload?.modelSelectionChanged === true) {
+    if (payload?.modelSelectionChanged === true && payload.modelCatalogChanged !== true) {
       return "clear";
     }
+    const agentId = catalogAgent(scope);
     if (
-      scope?.agentId !== undefined &&
+      agentId &&
       typeof payload?.agentId === "string" &&
-      scope.agentId.trim() !== payload.agentId.trim()
+      agentId !== payload.agentId.trim().toLowerCase()
     ) {
       return undefined;
+    }
+    if (payload?.modelSelectionChanged === true) {
+      return "clear";
     }
     return payload?.modelCatalogChanged === false
       ? payload.modelCatalogStatusChanged === true
@@ -68,8 +76,16 @@ type ModelCatalogCache = {
   entries: Map<string, ModelCatalogEntry>;
   snapshot?: ModelCatalogRead & { promise: Promise<void>; release: () => void };
   requiresSnapshot?: boolean;
+  withdrawal?: { agents: Set<string> | "all"; confirmed: Map<string, string | undefined> };
   requests: Map<string, Set<ModelCatalogRequest>>;
 };
+
+function catalogConfirmations(cache: ModelCatalogCache | undefined, agentId: string | undefined) {
+  const withdrawal = cache?.withdrawal;
+  return withdrawal && (withdrawal.agents === "all" || !agentId || withdrawal.agents.has(agentId))
+    ? withdrawal.confirmed
+    : undefined;
+}
 
 export type ModelCatalogRead = {
   client: ModelCatalogClient;
@@ -200,10 +216,25 @@ export function publishModelCatalogResult(
       return false;
     }
   }
+  if (result.refreshFailed && isModelCatalogRetired(client, params, "withdrawal")) {
+    return false;
+  }
   const entry: ModelCatalogEntry = Object.assign(cache.entries.get(key) ?? { scope: params }, {
     result,
   });
   const discoverySucceeded = !result.refreshFailed;
+  const agentId = cache.withdrawal && catalogAgent(params);
+  const confirmed = catalogConfirmations(cache, agentId);
+  if (confirmed && discoverySucceeded) {
+    confirmed.delete(key);
+    confirmed.set(key, agentId);
+    if (confirmed.size > MAX_CACHED_MODEL_CATALOGS) {
+      const oldest = confirmed.keys().next();
+      if (!oldest.done) {
+        confirmed.delete(oldest.value);
+      }
+    }
+  }
   if (params.refresh && discoverySucceeded) {
     for (const other of cache.entries.values()) {
       if (other !== entry) {
@@ -284,15 +315,16 @@ export function peekModelCatalogByKey(
 
 export function clearModelCatalogCache(
   client: ModelCatalogClient,
-  options?: { requireSnapshot?: boolean },
+  options?: { requireSnapshot?: boolean; withdraw?: boolean },
 ): void {
   const cache = modelCatalogCache.get(client);
   cache?.snapshot?.release();
   modelCatalogCache.delete(client);
-  getModelCatalogCache(client).requiresSnapshot =
-    options?.requireSnapshot === true ||
-    cache?.requiresSnapshot === true ||
-    (cache?.entries.size ?? 0) > 0;
+  const next = getModelCatalogCache(client);
+  next.withdrawal = options?.withdraw ? { agents: "all", confirmed: new Map() } : cache?.withdrawal;
+  next.requiresSnapshot = Boolean(
+    options?.requireSnapshot || cache?.requiresSnapshot || cache?.entries.size,
+  );
   for (const budgets of cache?.requests.values() ?? []) {
     for (const pending of budgets.values()) {
       const error = new DOMException("Model catalog connection retired", "AbortError");
@@ -306,12 +338,16 @@ export function clearModelCatalogCache(
 export function isModelCatalogRetired(
   client: ModelCatalogClient,
   scope: ModelsListParams,
+  reason: "presentation" | "withdrawal" = "presentation",
 ): boolean {
   const cache = modelCatalogCache.get(client);
-  return (
-    cache?.requiresSnapshot === true &&
-    !cache.entries.has(modelCatalogKey(modelCatalogParams(scope)))
-  );
+  const confirmed = catalogConfirmations(cache, catalogAgent(scope));
+  const required = reason === "presentation" && cache?.requiresSnapshot;
+  if (!cache || (!required && !confirmed)) {
+    return false;
+  }
+  const key = modelCatalogKey(modelCatalogParams(scope));
+  return !cache.entries.has(key) && (Boolean(required) || !confirmed?.has(key));
 }
 
 export function hasUnrestrictedModelCatalogSnapshot(
@@ -326,19 +362,31 @@ export function invalidateModelCatalogCache(
   scope?: ModelCatalogInvalidationScope,
   sessionDefaults?: UiSessionDefaultsHost,
 ): (scope: ModelsListParams | undefined) => boolean {
-  const cache = modelCatalogCache.get(client);
+  const retire = scope?.catalogChanged === "retire";
+  const cache = retire ? getModelCatalogCache(client) : modelCatalogCache.get(client);
   if (!cache) {
     return () => true;
+  }
+  const agentId = catalogAgent(scope);
+  if (retire && agentId) {
+    const withdrawal = (cache.withdrawal ??= { agents: new Set<string>(), confirmed: new Map() });
+    if (withdrawal.agents !== "all") {
+      withdrawal.agents.add(agentId);
+    }
+    for (const [key, owner] of withdrawal.confirmed) {
+      if (!owner || owner === agentId) {
+        withdrawal.confirmed.delete(key);
+      }
+    }
   }
   const matchesScope = (readScope: ModelsListParams | undefined) => {
     if (!scope || !readScope) {
       return true;
     }
+    const target = catalogAgent(readScope);
     if (
       (scope.sessionsOnly && readScope.sessionKey === undefined) ||
-      (scope.agentId !== undefined &&
-        readScope.agentId !== undefined &&
-        readScope.agentId !== scope.agentId.trim()) ||
+      (agentId && target && agentId !== target) ||
       (scope.authProfileId !== undefined && readScope.authProfileId !== scope.authProfileId)
     ) {
       return false;
@@ -370,6 +418,10 @@ export function invalidateModelCatalogCache(
         if (matchesScope(request.scope)) {
           if (scope.catalogChanged) {
             request.retired = true;
+            if (retire) {
+              request.controller.abort();
+              request.reject(request.controller.signal.reason);
+            }
           } else {
             request.statusChanged = true;
           }
@@ -387,7 +439,11 @@ export function invalidateModelCatalogCache(
     ) {
       unchanged.add(key);
     } else if (matchesScope(entry.scope)) {
-      markModelCatalogInvalid(entry);
+      if (retire) {
+        cache.entries.delete(key);
+      } else {
+        markModelCatalogInvalid(entry);
+      }
     }
   }
   const matches = (readScope: ModelsListParams | undefined) =>
