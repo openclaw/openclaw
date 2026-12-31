@@ -40,7 +40,10 @@ import {
 } from "../../config/sessions/session-entry-view.js";
 import { readUnreadSubagentTask } from "../../config/sessions/session-pending-input-source.js";
 import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
-import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessDeniedError,
+  SessionAccessRefusedError,
+} from "../../infra/operator-authority-error.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   hasSessionControllerQueuedWork,
@@ -286,17 +289,14 @@ async function recover(
   if (!rows) {
     return refused;
   }
+  const lookup = requestedCheck ?? pending;
+  const receipt =
+    lookup && selectRun() === run
+      ? reconcileRecovery(run, lookup.target, lookup.operation)
+      : undefined;
   if (checking) {
-    return selectRun() === run
-      ? reconcileRecovery(run, checking.target, checking.operation)
-      : { status: "unconfirmed", actions: [] };
+    return receipt ?? { status: "unconfirmed", actions: [] };
   }
-  const noOffer = () => {
-    if (!pending || selectRun() !== run || !select(projection, rows)) {
-      return refused;
-    }
-    return reconcileRecovery(run, pending.target, pending.operation);
-  };
   if (run.recovery === "resuming" || run.recovery === "retrying") {
     return unresolved?.target.runId === run.runId &&
       action === unresolved.operation &&
@@ -304,120 +304,120 @@ async function recover(
       ? reconcileRecovery(run, unresolved.target, unresolved.operation)
       : refused;
   }
-  if (!run.recovery || !matchesTarget(rows)) {
-    return noOffer();
-  }
-  const { child, parent } = rows;
-  const placement =
-    await resolveSessionWorkerPlacementContext(
-      context,
-    ).workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
-  if (!placement) {
-    return noOffer();
-  }
-  admissions.defer(placement.release);
-  const owner = placement.placement;
-  if (
-    placement.move ||
-    placement.pendingResult ||
-    (owner &&
-      (!matchesWorkerPlacementTarget(owner, {
-        state: "local",
-        generation: 0,
-        environmentId: null,
-        activeOwnerEpoch: null,
-      }) ||
-        owner.turnClaim ||
-        owner.workspaceResultConflict ||
-        !matchesSessionTranscriptRef(owner, key, sessionId) ||
-        owner.agentId !== agentId))
-  ) {
-    return noOffer();
-  }
-  const assertBound = () => {
-    const current = select(projection, rows);
-    if (!current || !matchesTarget(current, rows)) {
-      throw new RecoveryTargetChangedError("The child or parent session changed.");
+  const prepareOffer = async () => {
+    if (!run.recovery || !matchesTarget(rows)) {
+      return undefined;
     }
-    try {
-      placement.assertCurrent();
-    } catch (error) {
-      if (error instanceof WorkerPlacementInventoryChangedError) {
-        throw new RecoveryTargetChangedError("The helper placement changed.", { cause: error });
+    const { child, parent } = rows;
+    const placement =
+      await resolveSessionWorkerPlacementContext(
+        context,
+      ).workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
+    if (!placement) {
+      return undefined;
+    }
+    admissions.defer(placement.release);
+    const owner = placement.placement;
+    if (
+      placement.move ||
+      placement.pendingResult ||
+      (owner &&
+        (!matchesWorkerPlacementTarget(owner, {
+          state: "local",
+          generation: 0,
+          environmentId: null,
+          activeOwnerEpoch: null,
+        }) ||
+          owner.turnClaim ||
+          owner.workspaceResultConflict ||
+          !matchesSessionTranscriptRef(owner, key, sessionId) ||
+          owner.agentId !== agentId))
+    ) {
+      return undefined;
+    }
+    const assertBound = () => {
+      const current = select(projection, rows);
+      if (!current || !matchesTarget(current, rows)) {
+        throw new RecoveryTargetChangedError("The child or parent session changed.");
       }
-      throw error;
-    }
-  };
-  const cfg = context.getRuntimeConfig();
-  const model = await resolveGatewaySessionTurnModelRef({
-    cfg,
-    agentId,
-    sessionKey: key,
-    entry: child.entry,
-  });
-  if (
-    !model ||
-    model.provider + "/" + model.model !== run.model ||
-    resolveEffectiveAgentRuntime({
+      try {
+        placement.assertCurrent();
+      } catch (error) {
+        if (error instanceof WorkerPlacementInventoryChangedError) {
+          throw new RecoveryTargetChangedError("The helper placement changed.", { cause: error });
+        }
+        throw error;
+      }
+    };
+    const cfg = context.getRuntimeConfig();
+    const model = await resolveGatewaySessionTurnModelRef({
       cfg,
       agentId,
       sessionKey: key,
-      sessionEntry: child.entry,
-      provider: model.provider,
-      modelId: model.model,
-    }) !== OPENCLAW_AGENT_RUNTIME_ID
-  ) {
-    return noOffer();
-  }
-  const scope = { agentId, sessionKey: key, sessionId, storePath: child.storeTarget.storePath };
-  const failedTask = undispatched
-    ? await readUnreadSubagentTask(scope, run.runId, "failed")
-    : undefined;
-  if (undispatched && !failedTask) {
-    return noOffer();
-  }
-  const checkpoint = undispatched
-    ? { acknowledgment: undefined }
-    : readRecoveryCheckpoint(
-        run,
-        await readSessionTranscriptBoundedMessageTailPageAsync(
-          scope,
-          { offset: 0, maxBytes: 65536, maxMessages: 16 },
-          options.signal,
-        ),
-      );
-  if (!checkpoint) {
-    return noOffer();
-  }
-  const actions = checkpointActions(run, checkpoint.acknowledgment);
-  if ((!settling && !actions.length) || (action !== "inspect" && !actions.includes(action))) {
-    return noOffer();
-  }
-  const admit = (row: MaterializedRow) =>
-    prepareSessionSystemTurnAuthority({
-      context,
-      agentId: row.agentId,
-      sessionKey: row.key,
-      sessionId: row.entry.sessionId,
-      storePath: row.storeTarget.storePath,
-      operatorSource: source,
-      preserveRecordedSource: true,
-      assertCurrent: assertBound,
+      entry: child.entry,
     });
-  try {
+    if (
+      !model ||
+      model.provider + "/" + model.model !== run.model ||
+      resolveEffectiveAgentRuntime({
+        cfg,
+        agentId,
+        sessionKey: key,
+        sessionEntry: child.entry,
+        provider: model.provider,
+        modelId: model.model,
+      }) !== OPENCLAW_AGENT_RUNTIME_ID
+    ) {
+      return undefined;
+    }
+    const scope = { agentId, sessionKey: key, sessionId, storePath: child.storeTarget.storePath };
+    const failedTask = undispatched
+      ? await readUnreadSubagentTask(scope, run.runId, "failed")
+      : undefined;
+    if (undispatched && !failedTask) {
+      return undefined;
+    }
+    const checkpoint = undispatched
+      ? { acknowledgment: undefined }
+      : readRecoveryCheckpoint(
+          run,
+          await readSessionTranscriptBoundedMessageTailPageAsync(
+            scope,
+            { offset: 0, maxBytes: 65536, maxMessages: 16 },
+            options.signal,
+          ),
+        );
+    if (!checkpoint) {
+      return undefined;
+    }
+    const actions = checkpointActions(run, checkpoint.acknowledgment);
+    if ((!settling && !actions.length) || (action !== "inspect" && !actions.includes(action))) {
+      return undefined;
+    }
+    const admit = (row: MaterializedRow) =>
+      prepareSessionSystemTurnAuthority({
+        context,
+        agentId: row.agentId,
+        sessionKey: row.key,
+        sessionId: row.entry.sessionId,
+        storePath: row.storeTarget.storePath,
+        operatorSource: source,
+        preserveRecordedSource: true,
+        assertCurrent: assertBound,
+      });
     assertBound();
     const requester = await admit(parent);
     if (!requester) {
-      return noOffer();
+      return undefined;
     }
     admissions.defer(() => requester.release());
     const original = await admit(child);
     if (!original) {
-      return noOffer();
+      return undefined;
     }
     admissions.defer(() => original.release());
     if (original.authority.profileId !== requester.authority.profileId) {
-      return noOffer();
+      return undefined;
     }
     const assertCurrent = () => {
       try {
@@ -449,16 +449,12 @@ async function recover(
         !undispatchedFailureState(latest) ||
         !controlsSubagentRun(cfg, caller, latest)
       ) {
-        return refused;
+        return undefined;
       }
-      return {
-        status: "unconfirmed",
-        actions: [],
-        reason: "The helper is still finishing its previous run. Check again for Retry.",
-      };
+      return { state: "settling" as const };
     }
     if (!currentRecoveryPause(run, run.recovery)) {
-      return noOffer();
+      return undefined;
     }
     const resume = bindParentSubagentResume({
       cfg,
@@ -469,152 +465,188 @@ async function recover(
       undispatched,
       expected: run,
     });
-    if (action === "inspect") {
-      return { status: "available", actions, target, ...(pending ? { pending } : {}) };
+    return {
+      state: "available" as const,
+      actions,
+      original,
+      assertCurrent,
+      checkpoint,
+      resume,
+      caller,
+      child,
+      cfg,
+      failedTask,
+    };
+  };
+  let offer: Awaited<ReturnType<typeof prepareOffer>>;
+  try {
+    const prepared = await prepareOffer();
+    if (prepared?.state === "available") {
+      prepared.assertCurrent();
     }
-    if (action === "takeover") {
-      if (!checkpoint.acknowledgment) {
-        return stale;
+    offer = prepared;
+  } catch (error) {
+    if (
+      !receipt ||
+      (recoveryRefusal(error) === undefined &&
+        !(error instanceof GatewayOperatorAccessDeniedError) &&
+        !(error instanceof SessionAccessRefusedError))
+    ) {
+      throw error;
+    }
+  }
+  if (receipt && (!select(projection, rows) || selectRun() !== run)) {
+    return refused;
+  }
+  if (!offer) {
+    return receipt ?? refused;
+  }
+  if (offer.state === "settling") {
+    return (
+      receipt ?? {
+        status: "unconfirmed",
+        actions: [],
+        reason: "The helper is still finishing its previous run. Check again for Retry.",
       }
-      const handedBack = await handBackSubagentCheckpoint(
-        run,
-        checkpoint.acknowledgment,
+    );
+  }
+  const { actions, original, assertCurrent, checkpoint, resume, caller, child, cfg, failedTask } =
+    offer;
+  if (action === "inspect") {
+    return { status: "available", actions, target, ...(pending && receipt ? { pending } : {}) };
+  }
+  if (action === "takeover") {
+    if (!checkpoint.acknowledgment) {
+      return stale;
+    }
+    const handedBack = await handBackSubagentCheckpoint(
+      run,
+      checkpoint.acknowledgment,
+      assertCurrent,
+    );
+    return handedBack ? { status: "accepted", actions: [], target, operation: action } : stale;
+  }
+  const runId = randomUUID();
+  let claim: Awaited<ReturnType<typeof claimRecoveryAttempt>>;
+  try {
+    claim = await claimRecoveryAttempt(run, action, runId, assertCurrent);
+  } catch (error) {
+    if (!(error instanceof SubagentRegistryWriteError) || error.outcome !== "not-committed") {
+      throw error;
+    }
+    if (sessionRefusal(error.cause)) {
+      throw error.cause;
+    }
+    return {
+      status: "rejected",
+      actions: [],
+      reason:
+        recoveryRefusal(error.cause) ??
+        "The recovery did not start. Check the latest task progress.",
+    };
+  }
+  let rejection: "refused" | "preparation-exhausted" | undefined;
+  let adopted: SubagentRunRecord | undefined;
+  const { authority } = original;
+  const recovery = {
+    assertCurrent: claim.assertCurrent,
+    attempt: claim.attempt,
+    onAdmissionRejected: () => {
+      rejection ??= "refused";
+    },
+    onAdopted: (entry: SubagentRunRecord) => {
+      adopted = entry;
+    },
+    failedInput: failedTask?.row,
+    onPreparationExhausted: () => {
+      rejection = "preparation-exhausted";
+    },
+    model: run.model,
+  };
+  try {
+    claim.assertCurrent();
+    dispatching = runId;
+    const admissionReceipt = await runWithOperatorToolGatewayAuthority(
+      {
+        operatorRunAuthority: authority,
+        authenticatedUserProfile: original.authenticatedUserProfile,
+        signal: authority.signal ?? AbortSignal.any([]),
+        scopes: authority.scopes,
         assertCurrent,
-      );
-      return handedBack ? { status: "accepted", actions: [], target, operation: action } : stale;
+      },
+      () =>
+        dispatchGatewayMethodInProcess<{ runId: string; taskRunId?: string; status: string }>(
+          "agent",
+          {
+            agentId,
+            sessionKey: key,
+            expectedExistingSessionId: sessionId,
+            idempotencyKey: runId,
+            deliver: false,
+            disableMessageTool: true,
+            lane: AGENT_LANE_SUBAGENT,
+            timeout: run.runTimeoutSeconds,
+            ...(undispatched
+              ? {
+                  extraSystemPrompt: buildSubagentStandingInstructions({
+                    childDepth: child.entry.spawnDepth,
+                    maxSpawnDepth: cfg.agents?.defaults?.subagents?.maxSpawnDepth,
+                  }),
+                }
+              : {}),
+            message:
+              failedTask?.text ??
+              "Continue from your recorded pause. Use completed results already in this conversation; do not repeat finished or uncertain actions. If input or approval is still needed, stop and report what is missing.",
+          },
+          bindInProcessSubagentResume(
+            {
+              forceSyntheticClient: true,
+              agentToolCaller: caller,
+              agentRunTracking: "native_subagent" as const,
+              resolveGatewayContext: context.resolveGatewayContext,
+              sessionMutationCommitGuard: assertCurrent,
+            },
+            { ...resume, recovery },
+          ),
+        ),
+    );
+    if (adopted && (await confirmRecoveryAdmission(adopted, claim.attempt, admissionReceipt))) {
+      return { status: "accepted", actions: [], target, operation: action };
     }
-    const runId = randomUUID();
-    let claim: Awaited<ReturnType<typeof claimRecoveryAttempt>>;
-    try {
-      claim = await claimRecoveryAttempt(run, action, runId, assertCurrent);
-    } catch (error) {
-      if (!(error instanceof SubagentRegistryWriteError) || error.outcome !== "not-committed") {
-        throw error;
+    return { status: "unconfirmed", actions: [], target, operation: action };
+  } catch (error) {
+    if (adopted) {
+      const latest = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
+      if (latest) {
+        const result = reconcileRecovery(latest, target, action);
+        if (result.status === "rejected") {
+          return result;
+        }
       }
-      if (sessionRefusal(error.cause)) {
-        throw error.cause;
-      }
+      return { status: "unconfirmed", actions: [] };
+    }
+    const refusal = recoveryRefusal(error);
+    if (dispatching && !rejection && refusal === undefined) {
+      throw error;
+    }
+    await claim.reject(rejection ?? "refused");
+    if (rejection !== "preparation-exhausted") {
       return {
         status: "rejected",
         actions: [],
+        target,
+        operation: action,
         reason:
-          recoveryRefusal(error.cause) ??
-          "The recovery did not start. Check the latest task progress.",
+          refusal ??
+          "The Gateway declined to start this recovery. Check the helper’s model, runtime, and access.",
       };
     }
-    let rejection: "refused" | "preparation-exhausted" | undefined;
-    let adopted: SubagentRunRecord | undefined;
-    const { authority } = original;
-    const recovery = {
-      assertCurrent: claim.assertCurrent,
-      attempt: claim.attempt,
-      onAdmissionRejected: () => {
-        rejection ??= "refused";
-      },
-      onAdopted: (entry: SubagentRunRecord) => {
-        adopted = entry;
-      },
-      failedInput: failedTask?.row,
-      onPreparationExhausted: () => {
-        rejection = "preparation-exhausted";
-      },
-      model: run.model,
+    return {
+      status: "stale",
+      actions: [],
+      reason:
+        "The child could not start with the updated model runtime. Check the available recovery options.",
     };
-    try {
-      claim.assertCurrent();
-      dispatching = runId;
-      const receipt = await runWithOperatorToolGatewayAuthority(
-        {
-          operatorRunAuthority: authority,
-          authenticatedUserProfile: original.authenticatedUserProfile,
-          signal: authority.signal ?? AbortSignal.any([]),
-          scopes: authority.scopes,
-          assertCurrent,
-        },
-        () =>
-          dispatchGatewayMethodInProcess<{ runId: string; taskRunId?: string; status: string }>(
-            "agent",
-            {
-              agentId,
-              sessionKey: key,
-              expectedExistingSessionId: sessionId,
-              idempotencyKey: runId,
-              deliver: false,
-              disableMessageTool: true,
-              lane: AGENT_LANE_SUBAGENT,
-              timeout: run.runTimeoutSeconds,
-              ...(undispatched
-                ? {
-                    extraSystemPrompt: buildSubagentStandingInstructions({
-                      childDepth: child.entry.spawnDepth,
-                      maxSpawnDepth: cfg.agents?.defaults?.subagents?.maxSpawnDepth,
-                    }),
-                  }
-                : {}),
-              message:
-                failedTask?.text ??
-                "Continue from your recorded pause. Use completed results already in this conversation; do not repeat finished or uncertain actions. If input or approval is still needed, stop and report what is missing.",
-            },
-            bindInProcessSubagentResume(
-              {
-                forceSyntheticClient: true,
-                agentToolCaller: caller,
-                agentRunTracking: "native_subagent" as const,
-                resolveGatewayContext: context.resolveGatewayContext,
-                sessionMutationCommitGuard: assertCurrent,
-              },
-              { ...resume, recovery },
-            ),
-          ),
-      );
-      if (adopted && (await confirmRecoveryAdmission(adopted, claim.attempt, receipt))) {
-        return { status: "accepted", actions: [], target, operation: action };
-      }
-      return { status: "unconfirmed", actions: [], target, operation: action };
-    } catch (error) {
-      if (adopted) {
-        const latest = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
-        if (latest) {
-          const result = reconcileRecovery(latest, target, action);
-          if (result.status === "rejected") {
-            return result;
-          }
-        }
-        return { status: "unconfirmed", actions: [] };
-      }
-      const refusal = recoveryRefusal(error);
-      if (dispatching && !rejection && refusal === undefined) {
-        throw error;
-      }
-      await claim.reject(rejection ?? "refused");
-      if (rejection !== "preparation-exhausted") {
-        return {
-          status: "rejected",
-          actions: [],
-          target,
-          operation: action,
-          reason:
-            refusal ??
-            "The Gateway declined to start this recovery. Check the helper’s model, runtime, and access.",
-        };
-      }
-      return {
-        status: "stale",
-        actions: [],
-        reason:
-          "The child could not start with the updated model runtime. Check the available recovery options.",
-      };
-    }
-  } catch (error) {
-    if (
-      pending &&
-      (error instanceof OperatorRefusalError ||
-        error instanceof RecoveryTargetChangedError ||
-        error instanceof GatewayOperatorAccessDeniedError)
-    ) {
-      return noOffer();
-    }
-    throw error;
   }
 }
 

@@ -24,6 +24,7 @@ import * as execution from "./agent-turn/agent-run-execution-phase.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import * as authorization from "./server-methods/request-authorization.js";
+import * as requestGuard from "./server-methods/session-mutation-guards.js";
 import * as dispatch from "./server-plugin-in-process-dispatch.js";
 import {
   createSubagentModelConfig,
@@ -772,6 +773,51 @@ it.each([
             await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
             prepare.mockRejectedValueOnce(new OperatorRefusalError("requester-access-ended"));
             await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
+            const readOnly = await connectGatewayClient({
+              url: "ws://127.0.0.1:" + gateway.port,
+              token: "subagent-recovery-fixture",
+              scopes: ["operator.sessions.read"],
+            });
+            try {
+              await expect(readOnly.request(method, inspect)).rejects.toThrow(
+                /scope|forbidden|permission/i,
+              );
+            } finally {
+              await disconnectGatewayClient(readOnly);
+            }
+            prepare.mockRejectedValueOnce(sessionMutationForbiddenError(refusal));
+            await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
+            let lost = false;
+            const read = requestGuard.readGatewayRequestMutationAuthority;
+            const guard = vi
+              .spyOn(requestGuard, "readGatewayRequestMutationAuthority")
+              .mockImplementation((options) => {
+                const current = read(options);
+                if (options.req.method !== method) {
+                  return current;
+                }
+                return {
+                  ...current,
+                  assertCurrent() {
+                    current.assertCurrent();
+                    if (lost) {
+                      throw sessionMutationForbiddenError("Current caller lost access.");
+                    }
+                  },
+                };
+              });
+            try {
+              prepare.mockImplementationOnce(async () => {
+                lost = true;
+                throw sessionMutationForbiddenError(refusal);
+              });
+              await expect(gateway.client.request(method, inspect)).rejects.toMatchObject({
+                gatewayCode: "FORBIDDEN",
+                message: "Current caller lost access.",
+              });
+            } finally {
+              guard.mockRestore();
+            }
           } finally {
             prepare.mockRestore();
           }
