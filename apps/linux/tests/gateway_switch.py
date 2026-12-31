@@ -3204,7 +3204,14 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         links.expect_handler(router.name)
         if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
             raise RuntimeError("Expected a stale XDG entry ahead of the missing launcher")
-        links.restart_for_registration()
+        # A search-only directory can answer a specific filename lookup.
+        # Its existence alone cannot reserve every deleted launcher.
+        unrelated = applications / "unrelated"
+        unrelated.mkdir(mode=0o100)
+        try:
+            links.restart_for_registration()
+        finally:
+            unrelated.rmdir()
         links.expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair lost the original cache order or wrote a default")

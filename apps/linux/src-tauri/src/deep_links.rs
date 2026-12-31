@@ -811,9 +811,16 @@ fn generic_paths(dir: &Path, id: &str) -> impl Iterator<Item = PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
+    use std::io::ErrorKind;
+
     for path in generic_paths(dir, id) {
-        if path.try_exists()? {
-            return Ok(Some(path));
+        match path.metadata() {
+            Ok(file) if file.is_file() => return Ok(Some(path)),
+            Ok(_) => {}
+            Err(e) => match e.kind() {
+                ErrorKind::NotFound | ErrorKind::NotADirectory => {}
+                _ => return Err(e),
+            },
         }
     }
     Ok(None)
@@ -943,7 +950,7 @@ fn generic_route(
 
 #[cfg(target_os = "linux")]
 fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::Result<bool> {
-    nested_match(roots, id, |_| Ok(true))
+    nested_match(roots, id, |dir| Ok(generic_desktop(dir, id)?.is_some()))
 }
 
 #[cfg(target_os = "linux")]
@@ -957,32 +964,8 @@ fn nested_match(
     if !id.ends_with(".desktop") || id.contains('/') {
         return Ok(false);
     }
-    let vendor = id
-        .split_once('-')
-        .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."))
-        .map(|(dir, file)| Path::new(dir).join(file));
-    // The opener checks each directory once. A readable direct file
-    // takes precedence over vendor/file even when its command is quoted.
-    let mut checked = std::collections::HashSet::new();
-    any_desktop_file(roots, Some(id), |root, path, index| {
-        if index {
-            return Ok(false);
-        }
-        let child = path
-            .strip_prefix(root)
-            .expect("entry below application directory");
-        let nested = |name: &Path| child != name && child.ends_with(name);
-        let dir = if nested(Path::new(id)) {
-            path.parent()
-        } else if vendor.as_deref().is_some_and(nested) {
-            path.parent().and_then(Path::parent)
-        } else {
-            None
-        };
-        let Some(dir) = dir else {
-            return Ok(false);
-        };
-        Ok(checked.insert(dir.to_owned()) && check_directory(dir)?)
+    any_desktop_file(roots, |_, path, kind| {
+        Ok(kind == DesktopItem::Directory && check_directory(path)?)
     })
 }
 
@@ -1129,10 +1112,18 @@ fn backup_conflict(roots: impl Iterator<Item = PathBuf>, mime: &str, exclude: &[
 }
 
 #[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq)]
+enum DesktopItem {
+    Directory,
+    Launcher,
+    Index,
+    Unlisted,
+}
+
+#[cfg(target_os = "linux")]
 fn any_desktop_file(
     roots: impl Iterator<Item = PathBuf>,
-    nested_id: Option<&str>,
-    mut visit: impl FnMut(&Path, &Path, bool) -> std::io::Result<bool>,
+    mut visit: impl FnMut(&Path, &Path, DesktopItem) -> std::io::Result<bool>,
 ) -> std::io::Result<bool> {
     use std::{collections::HashSet, os::unix::fs::MetadataExt};
 
@@ -1155,15 +1146,14 @@ fn any_desktop_file(
             if !visited.insert((metadata.dev(), metadata.ino())) && !at_root {
                 continue;
             }
+            // The opener tries both the ID and vendor/file before listing
+            // children. Either lookup can succeed in a search-only directory.
+            if !at_root && visit(&root, &dir, DesktopItem::Directory)? {
+                return Ok(true);
+            }
             let entries = match std::fs::read_dir(&dir) {
                 Err(error) if !at_root && error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    // xdg-open tries the known filename before listing children.
-                    // A directory can be searchable without being listable.
-                    // Ownership checks reserve an uncertain ID and full scans fail.
-                    let Some(id) = nested_id else {
-                        return Err(error);
-                    };
-                    if visit(&root, &dir.join(id), false)? {
+                    if visit(&root, &dir, DesktopItem::Unlisted)? {
                         return Ok(true);
                     }
                     continue;
@@ -1195,7 +1185,12 @@ fn any_desktop_file(
                 if (!index && path.extension() != Some(OsStr::new("desktop"))) || !path.is_file() {
                     continue;
                 }
-                if visit(&root, &path, index)? {
+                let kind = if index {
+                    DesktopItem::Index
+                } else {
+                    DesktopItem::Launcher
+                };
+                if visit(&root, &path, kind)? {
                     return Ok(true);
                 }
             }
@@ -1213,7 +1208,14 @@ fn declared_backup(
     let mut remaining = 16 * 1024 * 1024;
     let token = format!("{mime};");
     let mut bytes = Vec::new();
-    any_desktop_file(roots, None, |root, path, index| {
+    any_desktop_file(roots, |root, path, kind| {
+        let index = match kind {
+            DesktopItem::Directory => return Ok(false),
+            // A new association needs a complete search for competing apps.
+            DesktopItem::Unlisted => return Ok(true),
+            DesktopItem::Index => true,
+            DesktopItem::Launcher => false,
+        };
         let id = path
             .strip_prefix(root)
             .expect("entry below application directory")
@@ -1420,9 +1422,10 @@ fn local_fallbacks(
     let mut bytes = Vec::new();
     let incomplete = any_desktop_file(
         std::iter::once(applications.to_owned()),
-        None,
-        |root, path, index| {
-            if index {
+        |root, path, kind| {
+            // This scan only appends discoverable fallbacks. Cached IDs
+            // were checked by name, including in search-only directories.
+            if kind != DesktopItem::Launcher {
                 return Ok(false);
             }
             let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
@@ -3456,6 +3459,18 @@ mod tests {
         let nested = |id| nested_launcher(std::iter::once(applications.clone()), id).unwrap();
         assert!(nested("backup.desktop"));
         assert!(!nested("vendor-backup.desktop"));
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let hidden = vendor.join("hidden");
+            std::fs::create_dir(&hidden).unwrap();
+            std::fs::write(hidden.join("backup.desktop"), &declaration).unwrap();
+            std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o100)).unwrap();
+            assert!(nested("hidden-backup.desktop"));
+            assert!(!nested("hidden-deleted.desktop"));
+            std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::remove_dir_all(&hidden).unwrap();
+        }
         assert!(!works("../elsewhere/backup.desktop"));
         assert!(!works("..-backup.desktop"));
         std::fs::write(
