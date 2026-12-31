@@ -148,7 +148,7 @@ internal fun ColumnScope.ChatContextContent(
   val simple = summary == null || summary.overLimit
   ChatContextMeter(usage, summary, categories.orEmpty().takeUnless { simple }.orEmpty())
   when {
-    usage.totalTokens == null -> {}
+    (usage.totalTokens ?: 0L) == 0L -> {}
 
     categories != null && simple -> {
       val byKind = categories.associate { it.kind to it.tokens }
