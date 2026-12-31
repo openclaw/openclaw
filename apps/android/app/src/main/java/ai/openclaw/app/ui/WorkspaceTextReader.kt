@@ -46,7 +46,7 @@ internal fun WorkspaceTextReader(
         // One selectable block, so a selection can reach the last line of the original.
         SelectionContainer(Modifier.widthIn(max = 760.dp).verticalScroll(rememberScrollState())) {
           Text(
-            text = text,
+            text = text.trimEnd(),
             modifier =
               Modifier
                 .fillMaxWidth()
