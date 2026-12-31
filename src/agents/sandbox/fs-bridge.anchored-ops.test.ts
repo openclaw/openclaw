@@ -101,6 +101,42 @@ describe("sandbox fs bridge anchored ops", () => {
     expect(() => fsSync.fstatSync(openedFd!)).toThrow(expect.objectContaining({ code: "EBADF" }));
   });
 
+  it("reads and checks files without links on the host", async () => {
+    await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "child");
+    const filePath = "nested/child.txt";
+    await expect(bridge.stat({ filePath })).resolves.toMatchObject({ type: "file", size: 5 });
+    await expect(bridge.readFile({ filePath })).resolves.toEqual(Buffer.from("child"));
+    await expect(bridge.resolveReadPolicyPath!({ filePath })).resolves.toBe(
+      "/workspace/nested/child.txt",
+    );
+    await expect(bridge.stat({ filePath: "nested" })).resolves.toMatchObject({ type: "directory" });
+    await expect(bridge.stat({ filePath: "nested/absent.txt" })).resolves.toBeNull();
+    expect(mockedExecDockerRaw).not.toHaveBeenCalled();
+  });
+
+  it("asks the container when a parent directory is a link", async () => {
+    await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "child");
+    await fs.symlink("nested", path.join(workspaceDir, "linked"));
+    mockContainerCanonicalPaths({ "/workspace/linked/child.txt": "/workspace/nested/child.txt" });
+    await expect(bridge.readFile({ filePath: "linked/child.txt" })).resolves.toEqual(
+      Buffer.from("child"),
+    );
+    expect(mockedExecDockerRaw).toHaveBeenCalled();
+  });
+
+  it("asks the container for a path below a container-only mount", async () => {
+    await fs.writeFile(path.join(workspaceDir, "nested", "child.txt"), "hidden host bytes");
+    bridge = createSandboxFsBridge({
+      sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
+      containerOnlyMounts: ["/", "/workspace/nested"],
+    });
+    await expect(bridge.readFile({ filePath: "from.txt" })).resolves.toEqual(Buffer.from("hello"));
+    expect(mockedExecDockerRaw).not.toHaveBeenCalled();
+    await expect(bridge.readFile({ filePath: "nested/child.txt" })).rejects.toThrow(
+      "container-only",
+    );
+  });
+
   it("rejects negative limits without an unbounded read", async () => {
     await expect(bridge.readFile({ filePath: "from.txt", maxBytes: -1 })).rejects.toThrow(
       /non-negative safe integer/,
@@ -108,6 +144,7 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it("rejects copyFile sources that changed after authorization", async () => {
+    await fs.symlink("from.txt", path.join(workspaceDir, "alias.txt"));
     mockContainerCanonicalPaths({ "/workspace/alias.txt": "/workspace/from.txt" });
     const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias.txt" });
     expect(expectedPolicyPath).toBe("/workspace/from.txt");
@@ -211,6 +248,7 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it("rejects final file symlink copy sources when the expected policy path is supplied", async () => {
+    await fs.symlink("from.txt", path.join(workspaceDir, "alias-leaf.txt"));
     mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
     const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias-leaf.txt" });
     expect(expectedPolicyPath).toBe("/workspace/from.txt");
@@ -231,6 +269,7 @@ describe("sandbox fs bridge anchored ops", () => {
 
   it("keeps an authorized final file link on the bounded read path", async () => {
     await fs.writeFile(path.join(workspaceDir, "from.txt"), "allowed bytes");
+    await fs.symlink("from.txt", path.join(workspaceDir, "alias-leaf.txt"));
     mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
     const filePath = "alias-leaf.txt";
     const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath });
@@ -327,6 +366,7 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it("uses C-locale stat errors to recognize missing files", async () => {
+    await fs.symlink("absent.txt", path.join(workspaceDir, "note.txt"));
     mockStat((script) => ({
       stdout: Buffer.alloc(0),
       stderr: Buffer.from(
@@ -344,6 +384,7 @@ describe("sandbox fs bridge anchored ops", () => {
   });
 
   it("keeps non-missing stat failures as errors", async () => {
+    await fs.symlink("from.txt", path.join(workspaceDir, "note.txt"));
     mockStat(() => ({
       stdout: Buffer.alloc(0),
       stderr: Buffer.from("stat: cannot stat 'note.txt': Permission denied\n"),

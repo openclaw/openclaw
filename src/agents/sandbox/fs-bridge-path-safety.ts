@@ -676,22 +676,26 @@ export class SandboxFsPathGuard {
     containerPath: string,
     signal?: AbortSignal,
   ): Promise<{ stat: fs.Stats | null } | undefined> {
+    signal?.throwIfAborted();
     const target = normalizeContainerPathCore(containerPath);
-    const outermost = this.mountsByContainer.findLast((mount) =>
-      isPathInsideContainerRoot(mount.containerRoot, target),
-    );
-    if (
-      process.platform === "win32" ||
-      !outermost ||
-      /[\r\n]/u.test(target) ||
-      this.containerOnlyMounts.some((mask) => isPathInsideContainerRoot(mask, target))
-    ) {
+    const outermost = this.mountsByContainer
+      .filter((mount) => isPathInsideContainerRoot(mount.containerRoot, target))
+      .toSorted((a, b) => a.containerRoot.length - b.containerRoot.length)[0];
+    if (process.platform === "win32" || !outermost || /[\r\n]/u.test(target)) {
       return undefined;
     }
     let current = normalizeContainerPathCore(outermost.containerRoot);
     const remaining = path.posix.relative(current, target).split("/").filter(Boolean);
     for (;;) {
-      const mount = this.resolveMountByContainerPath(current)!;
+      const mount = resolveSandboxFsMount(
+        this.mountsByContainer,
+        current,
+        this.containerOnlyMounts,
+        { containerOnlyAsUnmapped: true },
+      );
+      if (!mount) {
+        return undefined;
+      }
       let stat: fs.Stats;
       try {
         stat = await fs.promises.lstat(
