@@ -36,12 +36,11 @@ class MissingObservation extends ScanRequired {}
 type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 class RecentRecords {
-  omittedHistoricalLabel = false;
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
   private readonly unproven = new Set<LoadedRecord>();
   private readonly stored = new Map<
     string,
-    { path: string; raw: string; record?: LoadedRecord } | undefined
+    { path: string; raw: string | null; record?: LoadedRecord } | undefined
   >();
   private readonly present = new Map<string, LoadedRecord | undefined>();
   private readonly sizes = new Map<string, number>();
@@ -58,6 +57,7 @@ class RecentRecords {
     private readonly indexedAt: string,
     private readonly upper: number,
     private readonly at: string,
+    private readonly omittedHistoricalIds: Set<string>,
   ) {
     this.scopedRoot = path.join(files.root, scopeKey(scope));
     this.evidence = new EvidenceInspector(this.scopedRoot);
@@ -125,12 +125,17 @@ class RecentRecords {
         this.db,
         getNodeSqliteKysely<StorageTables>(this.db)
           .selectFrom("observations")
-          .select(["path", "raw"])
+          .select("path")
+          .select((eb) =>
+            eb.case().when("hash", "=", "").then(null).else(eb.ref("raw")).end().as("raw"),
+          )
           .where("scope", "=", scopeKey(this.scope))
-          .where("id", "=", id)
-          .where("hash", "!=", ""),
+          .where("id", "=", id),
       );
-      this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
+      this.stored.set(
+        id,
+        row?.raw == null ? row : { ...row, record: this.parse(row.path, row.raw) },
+      );
     }
     return this.stored.get(id);
   }
@@ -149,7 +154,7 @@ class RecentRecords {
       throw new ScanRequired();
     }
     const row = this.read(id);
-    if (!row) {
+    if (!row || row.raw === null) {
       throw new MissingObservation();
     }
     if (!this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
@@ -196,7 +201,7 @@ class RecentRecords {
       needsScan ||= this.unproven.has(current);
       const { metadata } = current;
       const problems = annotationProblems(metadata, (id) => {
-        const target = this.find(id);
+        const target = this.read(id) && this.find(id);
         return target ? [target] : [];
       });
       if (problems.length) {
@@ -236,24 +241,24 @@ class RecentRecords {
       return row && { record, label: record };
     }
     const label = this.parse(row.path, row.raw);
-    if (
-      !label ||
-      label.kind !== record.kind ||
-      !listable(label) ||
-      !this.isInTime(label) ||
-      !this.hasEvidence(label)
-    ) {
-      return undefined;
-    }
     try {
-      return this.supported(label) ? { record, label } : undefined;
+      if (
+        label &&
+        label.kind === record.kind &&
+        listable(label) &&
+        this.isInTime(label) &&
+        this.hasEvidence(label) &&
+        this.supported(label)
+      ) {
+        return { record, label };
+      }
     } catch (error) {
       if (!(error instanceof MissingObservation)) {
         throw error;
       }
-      this.omittedHistoricalLabel = true;
-      return undefined;
     }
+    this.omittedHistoricalIds.add(id);
+    return undefined;
   }
 }
 
@@ -315,6 +320,7 @@ export function readRecentIndex(
   scope: Scope,
   binding: string,
   asOf: number,
+  omittedHistoricalIds = new Set<string>(),
 ): string {
   const key = scopeKey(scope),
     at = new Date(asOf).toISOString();
@@ -359,6 +365,7 @@ export function readRecentIndex(
     state.indexed_at,
     rows[0]!.sequence,
     at,
+    omittedHistoricalIds,
   );
   const linked = new Set<string>();
   const add = (id: string) => {
@@ -379,7 +386,7 @@ export function readRecentIndex(
       break;
     }
     const observed = records.read(id);
-    if (!observed) {
+    if (!observed || observed.raw === null) {
       continue;
     }
     const { record } = observed;
@@ -405,9 +412,6 @@ export function readRecentIndex(
     }
   }
   if (!pages.size && !claims.size) {
-    if (records.omittedHistoricalLabel) {
-      return "";
-    }
     throw new ScanRequired();
   }
   return renderRecentIndex([...pages.values()], [...claims.values()], asOf);

@@ -603,13 +603,49 @@ it("takes a page's type from its folder when the page names none", async () => {
   expect(index).toContain("- person: Alex Rivera");
 });
 
-it.each([true, false])(
+it("omits a person with a never-observed identity candidate without scanning the vault", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const origin = await claim(f, "A possible name match.");
+  const { metadata } = await f.current(origin.id, { metadataView: "full" });
+  const dir = path.join(f.root, "private", "notes");
+  const candidate = randomUUID();
+  await writeFile(
+    path.join(dir, "candidate.md"),
+    record({ id: candidate, title: "Unverified name", type: "unknown_type" }),
+  );
+  await writeFile(
+    path.join(dir, "person.md"),
+    record({
+      id: randomUUID(),
+      title: "Harbour contact",
+      type: "person",
+      identity: {
+        status: "partial",
+        context: "Source name only",
+        candidates: [{ id: candidate, basis: "Name match", evidence: metadata!.evidence }],
+      },
+    }),
+  );
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain("Healthy page");
+  expect(index).toContain(RECENT);
+  expect(index).not.toContain("Harbour contact");
+  expect(index).not.toContain("Unverified name");
+  await writeFile(
+    path.join(dir, "candidate.md"),
+    record({ id: candidate, title: "Verified name", type: "person" }),
+  );
+  await search(f);
+  expect(await openChat(f)).toContain("Harbour contact");
+});
+
+it.each(["recent", "older", "none"])(
   "keeps a later title out of a rebuilt chat when the old revision needs a deleted page (other note: %s)",
   async (otherNote) => {
     const f = await memoryFixture(tempDirs);
-    if (otherNote) {
-      await f.save("Healthy page");
-    }
+    const healthy = otherNote === "none" ? undefined : await f.save("Healthy page");
     const project = await f.service.save_page(
       { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
       f.tool,
@@ -629,11 +665,14 @@ it.each([true, false])(
     await writeFile(note, record({ ...metadata, title: "New schedule", revision: 2 }));
     await rm(page);
     await search(f);
+    if (otherNote === "older") {
+      stateDb(f).prepare("UPDATE history SET sequence=-10001 WHERE id=?").run(healthy!.id);
+    }
     const rebuilt = await openChat(f, cutoff);
     expect(rebuilt).not.toContain("New schedule");
     expect(rebuilt).not.toContain("Old schedule");
-    if (otherNote) {
-      expect(rebuilt).toContain(RECENT);
+    if (otherNote !== "none") {
+      expect(rebuilt).toContain(otherNote === "recent" ? RECENT : FULL);
       expect(rebuilt).toContain("Healthy page");
     } else {
       expect(rebuilt).toBe("");
