@@ -85,8 +85,7 @@ export function projectRuntimeContextFragments(
   return fragments
     .map(({ kind, text }) => {
       const escaped = escapeInternalRuntimeContextDelimiters(text);
-      const label =
-        kind === "heartbeat-outcome" ? "Heartbeat outcome:\n" : CONVERSATION_DATA_LABEL;
+      const label = kind === "heartbeat-outcome" ? "Heartbeat outcome:\n" : CONVERSATION_DATA_LABEL;
       const rendered = kind === "runtime-instruction" ? escaped : label + JSON.stringify(escaped);
       if (kind === "conversation-data") {
         dataRanges?.push({ start: offset + label.length, end: offset + rendered.length });

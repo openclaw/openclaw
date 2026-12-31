@@ -442,9 +442,7 @@ describe("CLI durable session context", () => {
     expect(sent[1]?.promptContext?.prependContext).toContain(
       `Earlier assistant MEDIA: ${outboundPath}`,
     );
-    expect(sent[1]?.promptContext?.prependContext).toContain(
-      "Conversation data:",
-    );
+    expect(sent[1]?.promptContext?.prependContext).toContain("Conversation data:");
     expect(sent[1]?.prompt).not.toContain("Image turn:");
     await expect(
       fs.readFile(expectDefined(attachedPaths[2]?.[0], "quoted image")),
