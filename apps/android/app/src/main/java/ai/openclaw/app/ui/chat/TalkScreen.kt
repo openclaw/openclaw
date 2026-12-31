@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -102,6 +103,7 @@ internal fun TalkConversationPage(
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
           actionLabel = nativeString("Dismiss"),
           onAction = { viewModel.acknowledgeTalkModeFailure(it) },
+          actionPadding = 8.dp,
         )
       }
       TalkIdentity(viewModel, agentName, detail = if (talk.turnBased) nativeString("Turn-based Talk") else nativeString("Realtime Talk"))
@@ -157,19 +159,27 @@ private fun TalkIdentity(
   agentName: String,
   detail: String?,
 ) {
-  Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
     VoiceAgentAvatar(viewModel, agentName, size = 80.dp)
-    Spacer(Modifier.height(9.5.dp))
+    Spacer(Modifier.height(16.dp))
     VoiceAgentTitle(agentName)
-    detail?.let { Text(it, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted) }
+    detail?.let { Text(it, Modifier.padding(top = 4.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted) }
   }
 }
+
+/** Compose keeps the font's own height around a tighter line height; trimming it leaves the 30 sp line. */
+private val agentTitleOverflow = 1.4.sp
 
 @Composable
 internal fun VoiceAgentTitle(name: String) {
   Text(
     text = name,
-    modifier = Modifier.semantics { heading() },
+    modifier =
+      Modifier.semantics { heading() }.layout { measurable, constraints ->
+        val title = measurable.measure(constraints)
+        val overflow = agentTitleOverflow.roundToPx()
+        layout(title.width, title.height - 2 * overflow) { title.place(0, -overflow) }
+      },
     style = ClawTheme.type.display.copy(fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-0.6).sp),
     color = ClawTheme.colors.text,
     textAlign = TextAlign.Center,
