@@ -961,7 +961,9 @@ final class NodeAppModel {
         guard let captureId = self.chatDictationCaptureId else {
             return self.isChatDictationPending ? .starting : .idle
         }
-        guard self.talkMode.isActivePushToTalkCapture(captureId) else { return .processing }
+        guard self.talkMode.isActivePushToTalkCapture(captureId), !self.talkMode.isFinishingOnDeviceDictation else {
+            return .processing
+        }
         return self.talkMode.isListening ? .listening : .starting
     }
 

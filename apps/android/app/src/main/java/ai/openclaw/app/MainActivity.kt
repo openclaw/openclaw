@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
       LaunchedEffect(Unit) {
         withFrameNanos { }
         withContext(Dispatchers.Default) {
-          (application as NodeApp).prefs
+          (application as NodeApp).dictationPacks
         }
         val readyViewModel = viewModel
         screenshotScene?.let(readyViewModel::enterScreenshotFixtureMode)

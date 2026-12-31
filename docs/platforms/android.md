@@ -170,7 +170,9 @@ openclaw gateway call node.list --params "{}"
 
 ### Attachments and dictation
 
-Tap the microphone to dictate. Switching apps stops dictation and keeps the preview in your draft. Long-press for **Record voice note**. Attach files via **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
+Tap the microphone to dictate. Dictation ends when you stop speaking. Switching apps, or a call, stops dictation and keeps the preview in your draft. Long-press for **Record voice note**. Attach files via **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
+
+The first time you dictate in a supported language, OpenClaw offers a voice pack of about 35 MB that recognizes speech on this device, without a network connection. Until it finishes downloading, or if you choose **Not now**, dictation uses Android speech recognition. An interrupted download continues the next time you dictate. To change engines or download and remove voice packs, open **Settings → Voice → Dictation engine**.
 
 | Limit               | Value                                                                  |
 | ------------------- | ---------------------------------------------------------------------- |

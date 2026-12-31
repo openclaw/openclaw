@@ -135,6 +135,7 @@ local.chatMessageMaxWidth
 local.chatSendShortcut
 local.chatShowTaskProgress
 local.customTheme
+local.dictationEngine
 local.fontChat
 local.fontUi
 local.gatewayUrl
@@ -238,6 +239,7 @@ talk.realtime.model
 talk.realtime.provider
 talk.realtime.speakerVoice
 talkPage.microphoneTest
+talkPage.quickChatDictation
 talkPage.talkTranscription
 talkPage.triggerWords
 tools.codeMode.enabled

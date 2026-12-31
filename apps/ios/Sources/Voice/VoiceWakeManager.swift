@@ -249,11 +249,12 @@ final class VoiceWakeManager {
             throw VoiceWakeAudioError.invalidInputFormat
         }
 
+        nonisolated(unsafe) let tapRequest = request
         inputNode.installTap(
             onBus: 0,
             bufferSize: 1024,
             format: recordingFormat,
-            block: SpeechRecognitionAudioTap.make(request: request))
+            block: SpeechRecognitionAudioTap.make(append: { tapRequest.append($0) }))
 
         audioEngine.prepare()
         try audioEngine.start()

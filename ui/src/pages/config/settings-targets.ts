@@ -463,8 +463,9 @@ export const SETTINGS_SEARCH_TARGETS = {
       "chat.composer.systemDefaultCamera",
       "chat.composer.microphoneInput",
       "chat.composer.systemDefaultMicrophone",
+      "configView.chatPrefs.dictationEngine",
     ],
-    aliases: "voice audio input dictation dictate",
+    aliases: "voice audio input dictation dictate offline on-device",
   },
   gatewayConnection: {
     routeId: "connection",

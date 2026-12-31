@@ -305,6 +305,9 @@ cd ../..
 pnpm android:release:archive
 ```
 
+Local builds leave out the on-device dictation engine and use Android speech recognition. To include the engine,
+install Rust and Android NDK `28.2.13676358`, then set `OPENCLAW_TINYASR_NATIVE=1`. Release builds always include it.
+
 Third-party debug flavor:
 
 ```bash

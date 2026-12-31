@@ -5,6 +5,7 @@ import Observation
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
+import OpenClawTinyASR
 import os
 import OSLog
 import Speech
@@ -440,6 +441,10 @@ final class TalkModeManager {
     private var voiceAliases: [String: String] = [:]
     private var interruptOnSpeech: Bool = true
     private var gatewaySpeechLocaleID: String?
+    private var onDeviceDictation: OnDeviceDictation?
+    private var onDeviceDictationFailed = false
+    /// The microphone is closed and the on-device engine is correcting the text.
+    private(set) var isFinishingOnDeviceDictation = false
     private var mainSessionKey: String = "main"
     private var fallbackVoiceId: String?
     private var lastPlaybackWasPCM: Bool = false
@@ -1407,6 +1412,7 @@ final class TalkModeManager {
             captureId: captureId,
             gatewayContext: gatewayContext,
             transcriptionOnly: transcriptionOnly)
+        self.onDeviceDictationFailed = false
         // Reserve the capture mode before permission awaits so delayed continuous
         // starts cannot open a second microphone while PTT is preparing.
         self.captureMode = .pushToTalk
@@ -1492,6 +1498,10 @@ final class TalkModeManager {
         guard self.isPushToTalkActive else {
             self.stopPushToTalkRecognition()
             return self.finishCapturedPushToTalk(captureId, transcript: nil, status: "idle")
+        }
+        if let onDeviceDictation {
+            self.finishOnDeviceDictation(onDeviceDictation, captureId: captureId)
+            return OpenClawTalkPTTStopPayload(captureId: captureId, transcript: nil, status: "finishing")
         }
 
         self.stopPushToTalkRecognition()
@@ -1646,6 +1656,8 @@ final class TalkModeManager {
                 NSLocalizedDescriptionKey: "Microphone permission denied",
             ])
         }
+
+        guard self.onDeviceDictationFiles == nil else { return }
 
         let speechOk = await VoicePermissionSupport.requestSpeechPermission()
         try self.ensurePushToTalkStartCurrent(captureId: captureId, canStartCapture: canStartCapture)
@@ -1843,6 +1855,15 @@ final class TalkModeManager {
     {
         self.stopRecognition()
         let recognitionGeneration = self.recognitionGeneration
+        if let pttCaptureId, let files = self.onDeviceDictationFiles {
+            let dictation = self.makeOnDeviceDictation(
+                files: files,
+                captureId: pttCaptureId,
+                recognitionGeneration: recognitionGeneration)
+            self.onDeviceDictation = dictation
+            try self.startRecognitionInput(recognitionGeneration: recognitionGeneration, append: dictation.append)
+            return
+        }
         if Self.isSimulator {
             if self.allowSimulatorCapture {
                 self.recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
@@ -1870,6 +1891,32 @@ final class TalkModeManager {
         request.taskHint = .dictation
         self.recognitionRequest = request
 
+        nonisolated(unsafe) let tapRequest = request
+        try self.startRecognitionInput(
+            recognitionGeneration: recognitionGeneration,
+            chimeGate: chimeGate,
+            appendedInput: appendedInput,
+            append: { tapRequest.append($0) })
+        self.recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let transcript = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal == true
+            Task { @MainActor [weak self] in
+                await self?.handleRecognitionUpdate(
+                    transcript: transcript,
+                    isFinal: isFinal,
+                    error: error,
+                    pttCaptureId: pttCaptureId,
+                    recognitionGeneration: recognitionGeneration)
+            }
+        }
+    }
+
+    private func startRecognitionInput(
+        recognitionGeneration: UInt64,
+        chimeGate: OSAllocatedUnfairLock<Bool>? = nil,
+        appendedInput: OSAllocatedUnfairLock<Bool>? = nil,
+        append: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+    {
         let input = self.audioEngine.inputNode
         let format = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -1884,7 +1931,7 @@ final class TalkModeManager {
             }
         }
         let tapBlock = SpeechRecognitionAudioTap.make(
-            request: request,
+            append: append,
             acceptsInput: { !(chimeGate?.withLock { $0 } ?? false) },
             onBuffer: { buffer in
                 if buffer.frameLength > 0 {
@@ -1902,17 +1949,69 @@ final class TalkModeManager {
             self.stopRecognition()
             throw error
         }
-        self.recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            let transcript = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal == true
-            Task { @MainActor [weak self] in
-                await self?.handleRecognitionUpdate(
-                    transcript: transcript,
-                    isFinal: isFinal,
-                    error: error,
-                    pttCaptureId: pttCaptureId,
-                    recognitionGeneration: recognitionGeneration)
-            }
+    }
+
+    var dictationLocaleID: String {
+        TalkSpeechLocale.dictationLocaleID(
+            gatewaySelection: self.gatewaySpeechLocaleID,
+            automaticCandidates: TalkSpeechLocale.phoneAutomaticCandidates)
+    }
+
+    private var onDeviceDictationFiles: DictationPackStore.Files? {
+        guard self.activePushToTalk?.transcriptionOnly == true, !self.onDeviceDictationFailed else { return nil }
+        return DictationPackStore.shared.readyFiles(localeID: self.dictationLocaleID)
+    }
+
+    private func makeOnDeviceDictation(
+        files: DictationPackStore.Files,
+        captureId: String,
+        recognitionGeneration: UInt64) -> OnDeviceDictation
+    {
+        OnDeviceDictation(
+            files: files,
+            onTranscript: { [weak self] transcript in
+                Task { @MainActor in
+                    await self?.handleTranscript(
+                        transcript: transcript,
+                        isFinal: false,
+                        pttCaptureId: captureId,
+                        recognitionGeneration: recognitionGeneration)
+                }
+            },
+            onFailure: { [weak self] in
+                Task { @MainActor in
+                    await self?.continueWithSystemDictation(
+                        captureId: captureId,
+                        recognitionGeneration: recognitionGeneration)
+                }
+            })
+    }
+
+    private func continueWithSystemDictation(captureId: String, recognitionGeneration: UInt64) async {
+        guard self.recognitionGeneration == recognitionGeneration, self.activePTTCaptureId == captureId else { return }
+        self.onDeviceDictationFailed = true
+        self.stopRecognition()
+        do {
+            try await self.requestPushToTalkPermissions(captureId: captureId, canStartCapture: { true })
+            try self.startRecognition(pttCaptureId: captureId)
+        } catch {
+            _ = self.endPushToTalk(captureId: captureId)
+        }
+    }
+
+    private func finishOnDeviceDictation(_ dictation: OnDeviceDictation, captureId: String) {
+        self.onDeviceDictation = nil
+        self.isListening = false
+        self.isFinishingOnDeviceDictation = true
+        self.stopRecognitionInput()
+        let recognitionGeneration = self.recognitionGeneration
+        Task { @MainActor [weak self] in
+            let transcript = await dictation.finish()
+            guard let self, self.recognitionGeneration == recognitionGeneration,
+                  self.activePTTCaptureId == captureId
+            else { return }
+            if !transcript.isEmpty { self.lastTranscript = transcript }
+            _ = self.endPushToTalk(captureId: captureId)
         }
     }
 
@@ -2116,6 +2215,8 @@ final class TalkModeManager {
         }
         self.recognitionRequest = nil
         self.speechRecognizer = nil
+        self.onDeviceDictation = nil
+        self.isFinishingOnDeviceDictation = false
     }
 
     private func stopRecognitionInput() {

@@ -176,6 +176,21 @@ export const UI_APPEARANCE_DEFAULTS = {
   sessionDeleteConfirm: true,
 } as const;
 
+type DictationPackConsents = Partial<Record<string, "accepted" | "declined">>;
+
+export function normalizeDictationPacks(value: unknown): DictationPackConsents | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const packs: DictationPackConsents = {};
+  for (const [pack, consent] of Object.entries(value)) {
+    if (consent === "accepted" || consent === "declined") {
+      packs[pack] = consent;
+    }
+  }
+  return packs;
+}
+
 export type UiSettings = {
   gatewayUrl: string;
   token: string;
@@ -201,6 +216,8 @@ export type UiSettings = {
   catalogOpenTarget?: CatalogOpenTarget;
   realtimeTalkInputDeviceId?: string;
   realtimeTalkVideoDeviceId?: string;
+  dictationEngine?: "gateway";
+  dictationPacks?: DictationPackConsents;
   talkCameraAutoEnable?: boolean;
   talkChimeStart?: boolean;
   talkChimeEnd?: boolean;

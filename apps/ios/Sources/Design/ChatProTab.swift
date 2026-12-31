@@ -1400,7 +1400,14 @@ struct ChatProTab: View {
             level: 0,
             levelProvider: { appModel.chatDictationLevel },
             start: {
-                try await appModel.transcribeChatDraft()
+                let localeID = appModel.talkMode.dictationLocaleID
+                if let pack = DictationPackStore.shared.packToOffer(localeID: localeID),
+                   let accepted = await IOSDeviceSettingsConsentPresenter()
+                       .confirmDictationDownload(pack, languageID: localeID)
+                {
+                    DictationPackStore.shared.answerOffer(for: pack, accepted: accepted)
+                }
+                return try await appModel.transcribeChatDraft()
             },
             finish: {
                 appModel.finishChatDictation()

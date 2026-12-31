@@ -58,6 +58,7 @@ it("localizes unnamed themes and the system typeface inside the default option",
   });
 });
 import type { SelectPicker } from "../../components/select-picker.ts";
+import { dictationPacks } from "../../lib/dictation/dictation-packs.ts";
 import { warmJson5 } from "../../lib/json5-runtime.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
@@ -494,6 +495,28 @@ describe("config appearance preferences", () => {
       expect(onRefresh).toHaveBeenCalledOnce();
     },
   );
+
+  it("chooses the dictation engine and manages every downloaded voice pack", () => {
+    vi.spyOn(dictationPacks, "refresh").mockResolvedValue();
+    vi.spyOn(dictationPacks, "downloaded").mockReturnValue(["fr-de"]);
+    const remove = vi.spyOn(dictationPacks, "remove").mockResolvedValue();
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    const { container, props } = renderAppearance();
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    const engine = settingsRow(container, "Dictation engine");
+    required(engine, 'input[value="gateway"]', HTMLInputElement).click();
+    expect(props.onAppearanceChange).toHaveBeenCalledExactlyOnceWith({
+      dictationEngine: "gateway",
+    });
+    expect(settingsRow(container, "English, Spanish, Italian, Portuguese").textContent).toContain(
+      "Not downloaded · 35 MB",
+    );
+    required(settingsRow(container, "French, German"), "button", HTMLButtonElement).click();
+    expect(remove).toHaveBeenCalledExactlyOnceWith("fr-de");
+  });
 
   it("previews lobster sounds only when the user enables them", () => {
     const param = () => ({

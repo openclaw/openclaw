@@ -400,7 +400,7 @@ struct SettingsHubScreen: View {
         case .diagnostics: .diagnostics
         case .licenses: .licenses
         case .about: .about
-        case .aiSetup, .quickChatShortcut, .microphoneTest, .browserImport, .debug: nil
+        case .aiSetup, .quickChatShortcut, .quickChatDictation, .microphoneTest, .browserImport, .debug: nil
         }
     }
 }

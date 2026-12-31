@@ -69,7 +69,12 @@ export function createPcmAudioContext(
 }
 
 export class MockDictationAudioContext extends MockAudioContextBase {
-  readonly sampleRate = 8000;
+  readonly sampleRate: number;
+
+  constructor(options?: AudioContextOptions) {
+    super();
+    this.sampleRate = options?.sampleRate ?? 8000;
+  }
 
   createAnalyser() {
     return { ...mockAnalyser(0), connect: vi.fn() };

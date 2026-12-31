@@ -51,6 +51,11 @@ final class SpeechCaptureResources {
         return recognizer
     }
 
+    /// Captures the microphone for a recognizer other than the system's.
+    func start(append: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try self.startEngine { append(SpeechAudioBufferNormalizer.speechCompatibleBuffer(from: $0)) }
+    }
+
     func start(
         localeID: String,
         onAudioLevel: (@Sendable (Double) -> Void)? = nil,
@@ -66,6 +71,26 @@ final class SpeechCaptureResources {
             SpeechRecognitionRequestPolicy.configureInteractiveTranscription(request)
         }
 
+        nonisolated(unsafe) weak let tapRequest = request
+        try self.startEngine { buffer in
+            tapRequest?.append(SpeechAudioBufferNormalizer.speechCompatibleBuffer(from: buffer))
+            if let onAudioLevel { onAudioLevel(TalkAudioLevel.rms(buffer: buffer)) }
+        }
+
+        let mode = self.mode
+        self.task = recognizer.recognitionTask(with: request) { result, error in
+            let transcription = result?.bestTranscription
+            onUpdate(Update(
+                transcript: transcription?.formattedString,
+                segments: mode == .voiceWake ? transcription.map {
+                    WakeWordSpeechSegments.from(transcription: $0, transcript: $0.formattedString)
+                } ?? [] : [],
+                isFinal: result?.isFinal ?? false,
+                error: error))
+        }
+    }
+
+    private func startEngine(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         guard AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
             self.engine = nil
             throw NSError(domain: self.mode.rawValue, code: self.mode == .dictation ? 2 : 1, userInfo: [
@@ -81,26 +106,10 @@ final class SpeechCaptureResources {
                 NSLocalizedDescriptionKey: "No audio input available",
             ])
         }
-        input
-            .installTap(onBus: 0, bufferSize: 2048, format: format) { [weak request] buffer, _ in
-                request?.append(SpeechAudioBufferNormalizer.speechCompatibleBuffer(from: buffer))
-                if let onAudioLevel { onAudioLevel(TalkAudioLevel.rms(buffer: buffer)) }
-            }
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in onBuffer(buffer) }
         self.tapInstalled = true
         engine.prepare()
         try engine.start()
-
-        let mode = self.mode
-        self.task = recognizer.recognitionTask(with: request) { result, error in
-            let transcription = result?.bestTranscription
-            onUpdate(Update(
-                transcript: transcription?.formattedString,
-                segments: mode == .voiceWake ? transcription.map {
-                    WakeWordSpeechSegments.from(transcription: $0, transcript: $0.formattedString)
-                } ?? [] : [],
-                isFinal: result?.isFinal ?? false,
-                error: error))
-        }
     }
 
     func finishAudio() {

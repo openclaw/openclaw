@@ -224,8 +224,11 @@ To use different keys or clear the shortcut, choose **Change…** beside **Quick
   outside dismisses the bar.
 - The history button picks one of the five most recent sessions or **New message
   to &lt;agent&gt;**.
-- The microphone button dictates with Apple Speech. The first use asks for
-  Microphone and Speech Recognition access.
+- The microphone button dictates on this Mac. The first use offers a voice pack of
+  about 35 MB for your language. Once it is downloaded, audio stays on the Mac and
+  dictation works offline. Until then, or when your language has no pack, Apple Speech
+  runs and also needs Speech Recognition access. To switch engines or remove a pack,
+  open **Settings → Talk → Quick Chat dictation**.
 - The model control changes the session's model. **Effort** sets thinking for
   messages sent from this Quick Chat; **Use session default** resets it.
 - **+ → Capture a screenshot** offers **Capture Window…** or **Capture Area…**

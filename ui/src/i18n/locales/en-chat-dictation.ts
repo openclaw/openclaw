@@ -13,6 +13,20 @@ const enChatDictation = {
       busy: "Dictation is busy finishing earlier recordings. Try again in a moment.",
       notSetUp: "Dictation isn’t set up yet.",
       setUp: "Set up dictation",
+      offerTitle: "Dictate on this device?",
+      offerBody:
+        "Download the {language} voice pack ({size} MB). Once it is ready, your audio stays on this device. Until then, dictation uses the Gateway.",
+      offerDecline: "Not now",
+      packDownload: "Download",
+      packRemove: "Remove",
+      packMissing: "Not downloaded · {size} MB",
+      packDownloading: "Downloading… {percent}%",
+      packDownloaded: "Downloaded · {size} MB",
+      packUnavailable: "Not available in {language}",
+      packFailure: {
+        stopped: "Download stopped. Try again to continue.",
+        storage: "Not enough storage for this voice pack.",
+      },
     },
   },
 } satisfies TranslationMap;

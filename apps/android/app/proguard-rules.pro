@@ -8,6 +8,8 @@
 -keep class * extends com.sun.jna.* { *; }
 -keepclassmembers class * extends com.sun.jna.* { public *; }
 -keep interface ai.openclaw.app.gateway.CloudflareSodiumLibrary { *; }
+-keep interface ai.openclaw.app.voice.TinyAsrLibrary { *; }
+-keep interface ai.openclaw.app.voice.SchedulerLibrary { *; }
 -dontwarn javax.naming.**
 -dontwarn lombok.Generated
 -dontwarn org.slf4j.impl.StaticLoggerBinder

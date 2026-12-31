@@ -673,6 +673,7 @@ describe("Talk device and voice wake settings", () => {
   it("routes device voice changes to native owners and excludes the primary language from additions", async () => {
     const snapshot = createNativeDeviceSettingsSnapshot();
     snapshot.voice.supported = false;
+    snapshot.voice.dictationEngineAvailable = true;
     snapshot.voice.locale.additional = ["de-DE"];
     const { settings: nativeDeviceSettings, publish: publishSnapshot } = nativeVoice(snapshot);
     nativeDeviceSettings.set.mockImplementation(async (_key, _value, settle) => {
@@ -724,6 +725,8 @@ describe("Talk device and voice wake settings", () => {
     );
     row("Test microphone…").querySelector("button")?.click();
     expect(nativeDeviceSettings.openPanel).toHaveBeenCalledWith("microphone-test");
+    row("Quick Chat dictation").querySelector("button")?.click();
+    expect(nativeDeviceSettings.openPanel).toHaveBeenLastCalledWith("quick-chat-dictation");
     snapshot.voice.wakeEnabled = true;
     publishSnapshot();
     await waitForSolid(() => expectWakeDisabled(false));

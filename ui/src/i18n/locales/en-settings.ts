@@ -1984,6 +1984,8 @@ const enSettings = {
       addLanguage: "Add language…",
       removeLanguage: "Remove {name}",
       microphoneTest: "Test microphone…",
+      quickChatDictation: "Quick Chat dictation",
+      quickChatDictationChange: "Change…",
       triggerWords: "Trigger words",
       triggerWordsHint: "All devices on this Gateway",
       triggerWordsUnavailable: "Trigger words aren’t available with this connection.",
@@ -2373,6 +2375,9 @@ const enSettings = {
     chatPrefs: {
       title: "Chat",
       devices: "Microphone and camera",
+      dictationEngine: "Dictation engine",
+      dictationEngineDevice: "On this device",
+      dictationEngineGateway: "Gateway",
       messageWidth: "Message width",
       messageWidthHint:
         "Optional CSS width for the centered chat, such as 960px, 82%, or min(1280px, 82%).",

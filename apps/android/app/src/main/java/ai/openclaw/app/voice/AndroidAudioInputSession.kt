@@ -146,6 +146,9 @@ internal class AndroidAudioInputSession private constructor(
   val focusInterrupted: Boolean
     get() = communicationAudio?.interrupted == true
 
+  val silenced: Boolean
+    get() = audioRecord.activeRecordingConfiguration?.isClientSilenced == true
+
   private val deviceCallback = audioDeviceChanges(::refreshRouteSafely)
   private val routingChangedListener = AudioRouting.OnRoutingChangedListener { refreshActualRouteSafely() }
   internal val preferredInputType: Int?

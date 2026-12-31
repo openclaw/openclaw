@@ -161,6 +161,7 @@ jobs:
         uses: ./.github/actions/setup-android-toolchain
         with:
           cache-mode: read-write
+          install-dictation-toolchain: "true"
 
       - name: Create apps-signing read token
         if: ${{ steps.release_source.outputs.fallback_base_tag == '' }}

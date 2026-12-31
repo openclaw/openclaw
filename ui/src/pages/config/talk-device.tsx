@@ -404,6 +404,21 @@ function DeviceVoiceSettings(props: {
           }
         />
       )}
+      {voice().dictationEngineAvailable && (
+        <SettingsRow
+          setting="talkPage.quickChatDictation"
+          title={t("configPage.deviceTalk.quickChatDictation")}
+          control={
+            <button
+              class="btn btn--sm"
+              type="button"
+              onClick={() => props.capability.openPanel("quick-chat-dictation")}
+            >
+              {t("configPage.deviceTalk.quickChatDictationChange")}
+            </button>
+          }
+        />
+      )}
     </>
   );
 }

@@ -66,7 +66,9 @@ class AndroidLicenseNoticesTest {
         "nibor autolink",
         "OkHttp and Okio",
         "Pele",
+        "Silero VAD",
         "SLF4J API",
+        "TinyASR",
       ),
       licenses.map { license -> license.title },
     )

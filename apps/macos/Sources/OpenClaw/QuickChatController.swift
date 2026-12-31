@@ -1,6 +1,7 @@
 import AppKit
 import KeyboardShortcuts
 import Observation
+import OpenClawKit
 import SwiftUI
 
 private let quickChatLogger = Logger(subsystem: "ai.openclaw", category: "quickchat")
@@ -349,9 +350,48 @@ final class QuickChatController: NSObject {
 
     private func toggleDictation() {
         if self.model.isDictating || self.model.isStartingDictation {
-            self.stopDictation()
+            let requestID = self.dictationRequestID
+            let isCorrecting = self.dictation.finish { [weak self] event in
+                self?.handleDictation(event, requestID: requestID)
+            }
+            if !isCorrecting { self.stopDictation() }
             return
         }
+        self.startDictation(onDevice: QuickChatDictation.includesOnDeviceEngine)
+    }
+
+    private func offerDictationPack(localeID: String) async {
+        let store = DictationPackStore.shared
+        guard let pack = store.packToOffer(localeID: localeID), let panel = self.panel else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Dictate on this device?")
+        alert.informativeText = pack.offerText(localeID: localeID)
+        alert.addButton(withTitle: String(localized: "Download"))
+        alert.addButton(withTitle: String(localized: "Not now"))
+        let response = await alert.beginSheetModal(for: panel)
+        guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+        store.answerOffer(for: pack, accepted: response == .alertFirstButtonReturn)
+        if self.isVisible { AppActivation.shared.makeKeyAndOrderFront(window: panel) }
+    }
+
+    private func handleDictation(_ event: QuickChatDictation.Event, requestID: UUID) {
+        guard self.dictationRequestID == requestID, self.isVisible, self.model.isDictating else { return }
+        switch event {
+        case let .transcript(transcript):
+            self.model.applyDictationTranscript(transcript)
+        case .finished:
+            self.stopDictation()
+        case .onDeviceUnavailable:
+            self.stopDictation()
+            self.startDictation(onDevice: false)
+        case .failed:
+            self.stopDictation()
+            self.model.failDictation(message: String(
+                localized: "Dictation stopped because speech recognition failed."))
+        }
+    }
+
+    private func startDictation(onDevice: Bool) {
         guard self.isVisible, let textView = self.textView,
               self.model.prepareDictation(selection: textView.selectedRange())
         else { return }
@@ -362,15 +402,19 @@ final class QuickChatController: NSObject {
         self.dictationStartTask?.cancel()
         self.dictationStartTask = Task { [weak self] in
             guard let self else { return }
+            let localeID = Locale.current.identifier
+            if onDevice { await self.offerDictationPack(localeID: localeID) }
+            guard !Task.isCancelled else { return }
+            let files = onDevice ? DictationPackStore.shared.readyFiles(localeID: localeID) : nil
             let permissions = await PermissionManager.ensure(
-                [.microphone, .speechRecognition],
+                files == nil ? [.microphone, .speechRecognition] : [.microphone],
                 interactive: true)
             guard !Task.isCancelled,
                   self.dictationRequestID == requestID,
                   self.model.activePresentationID == presentationID,
                   self.isVisible
             else { return }
-            guard permissions[.microphone] == true, permissions[.speechRecognition] == true else {
+            guard permissions.values.allSatisfy(\.self) else {
                 self.model.failDictation(message: String(
                     localized: "Microphone and speech recognition permission required."))
                 self.dictationStartTask = nil
@@ -386,22 +430,8 @@ final class QuickChatController: NSObject {
 
             self.model.dictationDidStart()
             do {
-                try await self.dictation.start { [weak self] event in
-                    guard let self,
-                          self.dictationRequestID == requestID,
-                          self.isVisible,
-                          self.model.isDictating
-                    else { return }
-                    switch event {
-                    case let .transcript(transcript):
-                        self.model.applyDictationTranscript(transcript)
-                    case .finished:
-                        self.stopDictation()
-                    case .failed:
-                        self.stopDictation()
-                        self.model.failDictation(message: String(
-                            localized: "Dictation stopped because speech recognition failed."))
-                    }
+                try await self.dictation.start(onDevice: files) { [weak self] event in
+                    self?.handleDictation(event, requestID: requestID)
                 }
             } catch {
                 guard self.dictationRequestID == requestID else { return }

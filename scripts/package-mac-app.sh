@@ -341,6 +341,13 @@ NODE
 
 node "$ROOT_DIR/scripts/prepare-apple-mermaid.mjs"
 
+# Release apps always include on-device dictation. Debug apps include it when Rust is installed.
+if [[ "$BUILD_CONFIG" == "release" ]] || command -v rustup >/dev/null; then
+  /bin/bash "$ROOT_DIR/apps/shared/OpenClawTinyASR/build.sh" macosx \
+    "$ROOT_DIR/apps/shared/OpenClawTinyASR/.build/macos" "${BUILD_ARCHS[@]}"
+  export OPENCLAW_TINYASR_NATIVE=1
+fi
+
 
 
 mkdir -p "$(dirname "$APP_DESTINATION")" "$ROOT_DIR/.artifacts"

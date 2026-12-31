@@ -411,7 +411,7 @@ it("uses effective terminal availability instead of raw restart-pending config",
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
 });
 
-it("allows WebAssembly in the ML-DSA worker without allowing it on the page", async () => {
+it("allows WebAssembly in its workers without allowing it on the page", async () => {
   const tmp = await createControlUiRoot();
   await fs.mkdir(path.join(tmp, "assets"));
   const request = async (name: string) => {
@@ -422,7 +422,12 @@ it("allows WebAssembly in the ML-DSA worker without allowing it on the page", as
   const worker = await request("ml-dsa.worker-AbC_1-2.js");
   expect(worker).toContain("default-src 'none'");
   expect(worker).toContain("script-src 'self' 'wasm-unsafe-eval'");
-  expect(worker).toContain("connect-src 'self'");
+  expect(worker).toContain("connect-src 'self';");
+  const dictation = await request("dictation-engine.worker-AbC_1-2.js");
+  expect(dictation).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  expect(dictation).toContain(
+    "connect-src 'self' https://huggingface.co https://*.hf.co https://raw.githubusercontent.com;",
+  );
   expect(await request("index-AbC.js")).not.toContain("wasm-unsafe-eval");
 });
 

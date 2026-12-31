@@ -20,6 +20,7 @@ export function createComposerDictationOptions(
     connected: props.connected,
     enabled: true,
     readDictationReady: devicePicker.readDictationReady,
+    canDictateOnDevice: () => devicePicker.canDictate && (props.canCompose ?? props.canSend),
     realtimeTalkActive: props.realtimeTalkActive === true,
     recovery: props.dictationRecovery,
     canRestore: () => !state.composerComposing,

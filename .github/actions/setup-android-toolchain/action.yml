@@ -21,6 +21,10 @@ inputs:
     description: Install the pinned screenshot emulator images and enable Linux KVM access.
     required: false
     default: "false"
+  install-dictation-toolchain:
+    description: Install Rust and the pinned NDK needed to build the on-device dictation engine.
+    required: false
+    default: "false"
   install-native-deps:
     description: Install the frozen repository dependencies needed for native resource generation; Node and pnpm must already be prepared.
     required: false
@@ -202,6 +206,17 @@ runs:
           )
         fi
         bash "$GITHUB_ACTION_PATH/install-packages.sh" "${packages[@]}"
+
+    - name: Install dictation engine toolchain
+      if: inputs.install-dictation-toolchain == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+        fi
+        bash "$GITHUB_ACTION_PATH/install-packages.sh" 'ndk;28.2.13676358'
 
     - name: Install native generation dependencies
       if: inputs.install-native-deps == 'true'

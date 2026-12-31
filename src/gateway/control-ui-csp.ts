@@ -130,14 +130,14 @@ export function buildPdfPreviewWorkerCspHeader(remote?: RemoteControlUiIngressCo
   ].join("; ");
 }
 
-export function buildMlDsaWorkerCspHeader(): string {
+export function buildWasmWorkerCspHeader(connectSources: readonly string[]): string {
   return [
     "default-src 'none'",
     "base-uri 'none'",
     "object-src 'none'",
     "frame-ancestors 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
-    "connect-src 'self'",
+    ["connect-src 'self'", ...connectSources].join(" "),
     "form-action 'none'",
   ].join("; ");
 }

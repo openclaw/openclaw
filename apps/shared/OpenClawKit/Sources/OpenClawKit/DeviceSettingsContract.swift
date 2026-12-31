@@ -80,6 +80,7 @@ public enum DeviceSettingKey: String, CaseIterable, Sendable {
 public enum DeviceSettingsPanel: String, CaseIterable, Sendable {
     case quickChatShortcut = "quick-chat-shortcut"
     case microphoneTest = "microphone-test"
+    case quickChatDictation = "quick-chat-dictation"
     case browserImport = "browser-import"
     case aiSetup = "ai-setup"
     case connection, gateways, debug, diagnostics, licenses, about, watch
@@ -503,6 +504,8 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
         public let talkButtonEnabled: Bool?
         public let talkBackgroundEnabled: Bool?
         public let speakerphoneEnabled: Bool?
+        /// Quick Chat can choose between the on-device engine and the system recognizer.
+        public let dictationEngineAvailable: Bool?
 
         public init(
             supported: Bool,
@@ -523,7 +526,8 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
             talkEnabled: Bool? = nil,
             talkButtonEnabled: Bool? = nil,
             talkBackgroundEnabled: Bool? = nil,
-            speakerphoneEnabled: Bool? = nil)
+            speakerphoneEnabled: Bool? = nil,
+            dictationEngineAvailable: Bool? = nil)
         {
             self.supported = supported
             self.wakeEnabled = wakeEnabled
@@ -544,6 +548,7 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
             self.talkButtonEnabled = talkButtonEnabled
             self.talkBackgroundEnabled = talkBackgroundEnabled
             self.speakerphoneEnabled = speakerphoneEnabled
+            self.dictationEngineAvailable = dictationEngineAvailable
         }
 
         public struct Microphone: Encodable, Sendable {

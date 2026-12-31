@@ -530,7 +530,7 @@ export function createChatComposerContext(
         issue: devicePicker.issue,
         realtimeStatus: devicePicker.realtimeStatus,
         splitTalkMissing: devicePicker.splitTalkMissing,
-        dictationStatus: devicePicker.dictationStatus,
+        dictationStatus: devicePicker.menuDictationStatus,
         onOpen: devicePicker.handleOpen,
         onClose: devicePicker.handleClose,
         onSelect: (deviceId: string) => {

@@ -62,25 +62,54 @@ final class IOSDeviceSettingsConsentPresenter {
     private var continuation: CheckedContinuation<Bool, Never>?
 
     func confirm(_ consent: IOSDeviceSettingsConsent, from webView: UIView?) async -> Bool {
-        guard !Task.isCancelled, self.alert == nil,
-              var presenter = webView?.window?.rootViewController
-        else { return false }
+        await self.confirm(
+            title: consent.title,
+            detail: consent.detail,
+            declineLabel: String(localized: "Cancel"),
+            acceptLabel: String(localized: "Allow"),
+            from: webView?.window)
+    }
+
+    /// Nil when nothing was asked, so the caller can ask again later.
+    func confirmDictationDownload(_ pack: DictationPack, languageID: String) async -> Bool? {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard window != nil else { return nil }
+        return await self.confirm(
+            title: String(localized: "Dictate on this device?"),
+            detail: pack.offerText(localeID: languageID),
+            declineLabel: String(localized: "Not now"),
+            acceptLabel: String(localized: "Download"),
+            prefersAccept: true,
+            from: window)
+    }
+
+    private func confirm(
+        title: String,
+        detail: String,
+        declineLabel: String,
+        acceptLabel: String,
+        prefersAccept: Bool = false,
+        from window: UIWindow?) async -> Bool
+    {
+        guard !Task.isCancelled, self.alert == nil, var presenter = window?.rootViewController else { return false }
         while let presented = presenter.presentedViewController {
             presenter = presented
         }
         guard !presenter.isBeingDismissed else { return false }
         // UIAlertController owns system typography and keyboard-default behavior for native consent.
-        let alert = UIAlertController(title: consent.title, message: consent.detail, preferredStyle: .alert)
-        let cancel = UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { [weak self, weak alert] _ in
+        let alert = UIAlertController(title: title, message: detail, preferredStyle: .alert)
+        let cancel = UIAlertAction(title: declineLabel, style: .cancel) { [weak self, weak alert] _ in
             guard let self, self.alert === alert else { return }
             self.complete(false)
         }
         alert.addAction(cancel)
-        alert.addAction(UIAlertAction(title: String(localized: "Allow"), style: .default) { [weak self, weak alert] _ in
+        let accept = UIAlertAction(title: acceptLabel, style: .default) { [weak self, weak alert] _ in
             guard let self, self.alert === alert else { return }
             self.complete(true)
-        })
-        alert.preferredAction = cancel
+        }
+        alert.addAction(accept)
+        alert.preferredAction = prefersAccept ? accept : cancel
         self.alert = alert
         return await withCheckedContinuation { continuation in
             self.continuation = continuation

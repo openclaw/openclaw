@@ -11,8 +11,8 @@ title: "Voice wake (macOS)"
 Voice Wake and push-to-talk require macOS 26.2 or newer.
 
 Voice Wake also needs on-device speech recognition for the selected language and never
-uses network recognition. Push-to-talk, Talk Mode, and Quick Chat dictation may use Apple's
-network services.
+uses network recognition. Push-to-talk and Talk Mode may use Apple's network services. So may
+Quick Chat dictation until its [voice pack](/platforms/mac/webchat) is downloaded.
 
 ## Modes
 

@@ -295,6 +295,17 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ```
 
+## TinyASR
+
+On-device dictation uses an unmodified [TinyASR](https://github.com/dkaraush/tinyasr) by Dmytro Karaush and
+contributors. The iPhone, Mac and Android apps include the library compiled from the commit pinned in
+`apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/dictation-packs.json`. The Control UI downloads the same commit's
+WebAssembly build. Language packs are downloaded from https://huggingface.co/TelegramMessenger/TinyASR after the person
+accepts them.
+
+- License: Apache-2.0, reproduced in the libcrux section above.
+- Each download includes the Silero VAD model, Copyright (c) 2020-present Silero Team, under the MIT License.
+
 ## Pi / pi-mono
 
 Portions of OpenClaw were adapted from Pi / pi-mono, and OpenClaw also depends

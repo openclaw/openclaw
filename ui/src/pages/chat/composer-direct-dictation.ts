@@ -155,6 +155,7 @@ export class DirectDictationControl extends EventTarget {
           ? this.options.prepareSession
           : undefined,
       readDictationReady: this.devicePicker.readDictationReady,
+      canDictateOnDevice: () => this.devicePicker.canDictate && this.options.canCommit(),
       realtimeTalkActive: false,
       onCommit: (transcript: string, late?: true, preservePreview?: true) => {
         if (!ownsDraft() || !this.options.canCommit()) {
@@ -200,7 +201,7 @@ export class DirectDictationControl extends EventTarget {
           issue: this.devicePicker.issue,
           showRealtimeCapability: false,
           realtimeStatus: this.devicePicker.realtimeStatus,
-          dictationStatus: this.devicePicker.dictationStatus,
+          dictationStatus: this.devicePicker.menuDictationStatus,
           onOpen: this.devicePicker.handleOpen,
           onClose: this.devicePicker.handleClose,
           onSelect: (deviceId: string) => {

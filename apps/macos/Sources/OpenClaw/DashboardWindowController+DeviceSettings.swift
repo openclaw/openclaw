@@ -287,6 +287,9 @@ extension DashboardWindowController {
         case .microphoneTest:
             DeviceSettingsPanels.shared.showMicrophoneTest(
                 parentWindow: self.window, state: AppStateStore.shared, onClose: publish)
+        case .quickChatDictation:
+            guard QuickChatDictation.includesOnDeviceEngine else { return }
+            DeviceSettingsPanels.shared.showQuickChatDictation(parentWindow: self.window, onClose: publish)
         case .browserImport:
             let outcome = await BrowserProfileImportModel.shared.refresh(force: true)
             guard !Task.isCancelled, self.isWindowOpen else { return }
