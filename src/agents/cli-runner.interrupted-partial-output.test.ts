@@ -75,7 +75,52 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     claudeMessageStop(),
     claudeStopHookFeedback,
   ];
+  const adjacent = [
+    ...start,
+    claudeTextDelta(" More."),
+    { ...record(" More.", "first"), uuid: "more" },
+  ];
+  const protocol = 'Safe.\n<invoke name="Read">';
   it.each([
+    {
+      name: "the safe prefix of a rejected native record",
+      frames: [claudeMessageStart("bad"), claudeTextDelta(protocol), record(protocol, "bad")],
+      expected: ["Safe."],
+    },
+    {
+      name: "adjacent native blocks after a held prefix",
+      frames: [...adjacent, held("Opening.\n\nFirst. More.")],
+      expected: ["Opening.", "First.", " More."],
+    },
+    {
+      name: "a whole receipt covering two adjacent records",
+      frames: [...adjacent, claudeTextDelta(" Tail.")],
+      receipt: "First. More.",
+      expected: [" Tail."],
+    },
+    {
+      name: "a later identical occurrence without a receipt",
+      frames: [...start, held("First."), claudeMessageStart(), claudeTextDelta("First.")],
+      receipt: "First.",
+      expected: ["First."],
+    },
+    {
+      name: "an earlier native-only record after a rejected draft",
+      frames: [
+        record("Before.", "prior"),
+        claudeMessageStart("discard"),
+        claudeTextDelta("Rejected."),
+        record("Rejected.", "discard"),
+        ...reject,
+        ...done,
+      ],
+      expected: ["Before.", "Done."],
+    },
+    {
+      name: "pending text before a native-only block",
+      frames: [...opening, record("Done.", "opening")],
+      expected: ["Opening.", "Done."],
+    },
     {
       name: "uncovered paragraphs between held records",
       frames: [

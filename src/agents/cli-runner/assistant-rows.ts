@@ -62,37 +62,77 @@ export function resolveCliRestartRows(
   replies: ReadonlyMap<string, CliNativeReply>,
   replacements?: PluginTextReplacement[],
 ) {
-  const delivered = new Set(
-    output.messagingToolSourceReplyPayloads?.map((reply) => reply.text?.trim()),
-  );
+  const receipts = new Map<string, number>();
+  let maxLength = 0;
+  for (const payload of output.messagingToolSourceReplyPayloads ?? []) {
+    const text = payload.text?.trim();
+    if (text) {
+      receipts.set(text, (receipts.get(text) ?? 0) + 1);
+      maxLength = Math.max(maxLength, text.length);
+    }
+  }
+  const consume = (text: string) => {
+    const value = text.trim();
+    const count = receipts.get(value);
+    if (!count) {
+      return false;
+    }
+    if (count === 1) {
+      receipts.delete(value);
+    } else {
+      receipts.set(value, count - 1);
+    }
+    return true;
+  };
   if (!output.restartSegments) {
-    if (delivered.has(output.text.trim())) {
+    if (consume(output.text)) {
       return { text: "" };
     }
     const tail = replies.size ? (output.pendingNativeText ?? "") : output.text;
     return resolveCliAssistantRows({
       output: { ...output, text: tail },
       nativeReplies: replies.values(),
-      sourceReplyWasDelivered: delivered.has(tail.trim()),
+      sourceReplyWasDelivered: consume(tail),
     });
   }
   const rows: (CliNativeReply | CliRestartText)[] = [];
   const written = new Set<string>();
   for (const [index, segment] of output.restartSegments.entries()) {
-    if (delivered.has(applyPluginTextReplacements(segment.text, replacements).trim())) {
+    if (receipts.size && consume(applyPluginTextReplacements(segment.text, replacements))) {
       continue;
     }
-    for (const range of segment.ranges) {
+    const ranges = segment.ranges;
+    for (let i = 0; i < ranges.length; i++) {
+      const range = ranges[i]!;
+      let through = i;
+      if (receipts.size) {
+        let candidate = range.text;
+        for (let j = i + 1; j < ranges.length && candidate.trim().length <= maxLength; j++) {
+          const next = ranges[j]!;
+          if (ranges[j - 1]!.end !== next.start) {
+            break;
+          }
+          candidate += next.text;
+          if (consume(applyPluginTextReplacements(candidate, replacements))) {
+            through = j;
+            break;
+          }
+        }
+      }
+      if (through > i) {
+        i = through;
+        continue;
+      }
       if (range.kind === "native") {
         const reply = range.externalId && replies.get(range.externalId);
-        if (reply && !written.has(reply.externalId) && !delivered.has(reply.text.trim())) {
+        if (reply && !written.has(reply.externalId) && !consume(reply.text)) {
           rows.push(reply);
           written.add(reply.externalId);
         }
         continue;
       }
       const text = applyPluginTextReplacements(range.text, replacements);
-      if (text.trim() && !delivered.has(text.trim())) {
+      if (text.trim() && !consume(text)) {
         rows.push({
           text,
           position: `${index}:${range.start}`,

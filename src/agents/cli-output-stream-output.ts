@@ -42,8 +42,10 @@ function interruptedProtocolStart(text: string): number | undefined {
   return undefined;
 }
 
+type ObservedRange = CliReplyRange & { nativeOnly?: true };
+
 function heldSegments(
-  ranges: CliReplyRange[],
+  ranges: ObservedRange[],
   result: string,
   tainted?: boolean,
 ): CliReplySegment[] {
@@ -78,19 +80,44 @@ function heldSegments(
       });
     }
   };
-  for (const range of ranges) {
-    const aligned = range.start >= cursor && result.slice(range.start, range.end) === range.text;
-    const start = aligned
-      ? range.start
-      : boundaries.get(range.text)?.find((offset) => offset >= cursor);
+  for (let i = 0; i < ranges.length;) {
+    const first = ranges[i]!;
+    let last = i + 1;
+    while (
+      last < ranges.length &&
+      !ranges[last - 1]!.nativeOnly &&
+      !ranges[last]!.nativeOnly &&
+      ranges[last - 1]!.end === ranges[last]!.start &&
+      ranges[last]!.kind !== "commentary" &&
+      first.kind !== "commentary"
+    ) {
+      last++;
+    }
+    const group = ranges.slice(i, last);
+    i = last;
+    const text = group.map((range) => range.text).join("");
+    const aligned =
+      !first.nativeOnly &&
+      first.start >= cursor &&
+      result.slice(first.start, first.start + text.length) === text;
+    const start = aligned ? first.start : boundaries.get(text)?.find((offset) => offset >= cursor);
     if (start === undefined) {
       emitAnswer();
-      segments.push({ text: range.text, ranges: [{ ...range, start: 0, end: range.text.length }] });
+      for (const range of group) {
+        segments.push({
+          text: range.text,
+          ranges: [{ ...range, start: 0, end: range.text.length }],
+        });
+      }
       continue;
     }
     gap(start);
-    cursor = start + range.text.length;
-    answer.push({ ...range, start, end: cursor });
+    cursor = start;
+    for (const range of group) {
+      const end = cursor + range.text.length;
+      answer.push({ ...range, start: cursor, end });
+      cursor = end;
+    }
   }
   gap(result.length);
   emitAnswer();
@@ -99,7 +126,7 @@ function heldSegments(
 
 export function createClaudeReplyRanges() {
   const settled: CliReplySegment[] = [];
-  let ranges: CliReplyRange[] = [];
+  let ranges: ObservedRange[] = [];
   let origin = 0;
   let cursor = 0;
   const pending = (stream: string, kind: "commentary" | "pending", tainted?: boolean) => {
@@ -125,26 +152,30 @@ export function createClaudeReplyRanges() {
       const end = stream.trimEnd().length;
       const start = end - text.length;
       const covered = start >= cursor && stream.slice(start, end) === text;
-      if (covered) {
-        flush(stream.slice(0, start), "pending", tainted);
-        cursor = stream.length;
+      flush(covered ? stream.slice(0, start) : stream, "pending", tainted);
+      cursor = stream.length;
+      const cut = interruptedProtocolStart(text);
+      const valid = text.slice(0, cut).trimEnd();
+      if (!valid.trim()) {
+        return;
       }
-      const offset = (covered ? start : stream.length) - origin;
+      const offset = covered ? start - origin : 0;
       ranges.push({
-        kind: "native",
+        kind: cut === undefined ? "native" : "pending",
         start: offset,
-        end: offset + text.length,
-        text,
+        end: offset + valid.length,
+        text: valid,
         externalId,
         timestamp: Date.now(),
         tainted,
+        ...(!covered && { nativeOnly: true as const }),
       });
     },
     discard(externalId: string) {
       ranges = ranges.filter((range) => range.externalId !== externalId);
     },
     reject(end: number) {
-      ranges = ranges.filter((range) => range.end <= end - origin);
+      ranges = ranges.filter((range) => range.nativeOnly || range.end <= end - origin);
       cursor = Math.min(cursor, end);
     },
     hold(stream: string, result: string, tainted?: boolean) {
@@ -156,20 +187,24 @@ export function createClaudeReplyRanges() {
     snapshot(stream: string, tainted?: boolean): CliReplySegment[] {
       const tail = pending(stream, "pending", tainted);
       const current = tail ? [...ranges, tail] : ranges;
-      if (!current.length) {
-        return [...settled];
-      }
-      const text = stream.slice(origin, origin + current.at(-1)!.end);
-      if (current.every((piece) => text.slice(piece.start, piece.end) === piece.text)) {
-        return [...settled, { text, ranges: current }];
-      }
       const segments = [...settled];
-      for (const piece of current) {
-        segments.push({
-          text: piece.text,
-          ranges: [{ ...piece, start: 0, end: piece.text.length }],
-        });
+      let group: CliReplyRange[] = [];
+      const emit = () => {
+        if (group.length) {
+          const text = stream.slice(origin, origin + group.at(-1)!.end);
+          segments.push({ text, ranges: group });
+          group = [];
+        }
+      };
+      for (const range of current) {
+        if ("nativeOnly" in range && range.nativeOnly) {
+          emit();
+          segments.push({ text: range.text, ranges: [range] });
+        } else {
+          group.push(range);
+        }
       }
+      emit();
       return segments;
     },
   };
@@ -194,7 +229,11 @@ export function resolveCliStreamOutput(
     };
   }
   const current = output ?? resolveIncompleteCliStreamOutput(state);
-  const pending = claudeVisibleText(state.pendingNativeText ?? "");
+  const visible = claudeVisibleText(state.pendingNativeText ?? "");
+  const pending =
+    output && state.claudeStreamJson
+      ? visible.slice(0, interruptedProtocolStart(visible)).trimEnd()
+      : visible;
   return current && (diagnosticUsage || pending)
     ? {
         ...current,
