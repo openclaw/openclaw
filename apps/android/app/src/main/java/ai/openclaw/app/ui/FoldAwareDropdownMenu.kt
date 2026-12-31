@@ -57,6 +57,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -90,6 +91,7 @@ internal fun FoldAwareDropdownMenu(
   expanded: Boolean,
   onDismissRequest: () -> Unit,
   items: List<FoldAwareMenuItem>,
+  minWidth: Dp = 112.dp,
 ) {
   val activity = LocalActivity.current
   val host = LocalView.current
@@ -135,7 +137,7 @@ internal fun FoldAwareDropdownMenu(
       SideEffect { opening.popupRoot = popupView.rootView }
       // Popup's native layout direction is updated after its first composition.
       CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides direction) {
-        MenuBody(owner, opening, items)
+        MenuBody(owner, opening, items, minWidth)
       }
     }
   }
@@ -146,6 +148,7 @@ private fun MenuBody(
   owner: AnchoredMenuOwner,
   opening: MenuOpening,
   items: List<FoldAwareMenuItem>,
+  minWidth: Dp,
 ) {
   val density = LocalDensity.current
   val scroll = rememberScrollState()
@@ -206,7 +209,7 @@ private fun MenuBody(
       } else {
         val width =
           opening.bounds?.width
-            ?: measurables.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceIn(112.dp.roundToPx(), limit)
+            ?: measurables.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceIn(minOf(minWidth.roundToPx(), limit), limit)
         val rows = measurables.map { it.measure(Constraints.fixedWidth(width)) }
         val bodyHeight = rows.sumOf { it.height }
         val height = opening.bounds?.height ?: minOf(bodyHeight + padding, maxHeight)
