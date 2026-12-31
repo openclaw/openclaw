@@ -1318,6 +1318,7 @@
     {"path":"apps/ios/Sources/Settings/NativeCodingSettingsScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.21e2c4f7ede65cf6","source":"Coding"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatReplyViews.kt","kind":"ui-call","surface":"android","id":"native.android.4d88eda64f3fcab1","source":"Cancel reply"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatReplyViews.kt","kind":"ui-call","surface":"android","id":"native.android.a87ce2cd12048fa6","source":"Go to original from $author: $text"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatReplyViews.kt","kind":"ui-call","surface":"android","id":"native.android.b74d5156ad2eedd7","source":"Message actions"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatReplyViews.kt","kind":"ui-call","surface":"android","id":"native.android.32c49be9d2359d33","source":"Replying to $author"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatReplyViews.kt","kind":"ui-call","surface":"android","id":"native.android.feb6e006cf6f02b3","source":"Replying to $author. Go to original"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatReplyViews.kt","kind":"ui-call","surface":"android","id":"native.android.f3486faa8e0fcae0","source":"You"},

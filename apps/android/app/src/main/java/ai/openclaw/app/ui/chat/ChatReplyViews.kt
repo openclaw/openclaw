@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,11 +100,19 @@ internal fun ChatReplyReference(
   val author = reply.author?.takeIf(String::isNotBlank) ?: agentName
   val excerpt = reply.text?.let(::chatMarkdownExcerpt)?.takeIf(String::isNotEmpty)
   val description = nativeString("Go to original from \$author: \$text", author, excerpt.orEmpty())
+  val onHold = LocalChatHoldMessage.current
   Box(Modifier.padding(bottom = 6.dp)) {
     Row(
       modifier =
         Modifier
-          .clickable(interactionSource = null, indication = null, role = Role.Button) { onOpenOriginal(reply.entryId) }
+          .combinedClickable(
+            interactionSource = null,
+            indication = null,
+            role = Role.Button,
+            onLongClickLabel = if (onHold == null) null else nativeString("Message actions"),
+            onLongClick = onHold,
+            onClick = { onOpenOriginal(reply.entryId) },
+          )
           .semantics(mergeDescendants = true) { contentDescription = description }
           .heightIn(min = ClawTheme.spacing.touchTarget)
           .padding(vertical = 4.dp),
