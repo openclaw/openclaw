@@ -23,7 +23,11 @@ import {
   registerAgentRunContext,
 } from "../../../infra/agent-run-registry.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
-import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSource,
+  requestRpcSourceCancellation,
+  setRpcSourceProjectSessionActive,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { emitSessionIdentityMutation } from "../../../sessions/session-lifecycle-events.js";
 import { notifySessionRunStopped } from "../../../sessions/session-run-stopped.js";
@@ -1717,7 +1721,13 @@ describe("talk realtime gateway relay", () => {
           submitResult(fixture.session, callId, WORKING_RESULT, { willContinue: true }),
         timeOut: () =>
           submitResult(fixture.session, callId, { error: "OpenClaw tool call timed out" }),
-        fail: (error: string) => submitResult(fixture.session, callId, { error }),
+        fail: (error: string) => {
+          setRpcSourceProjectSessionActive(
+            expectDefined(getRpcSource("run-1"), "run source"),
+            false,
+          );
+          return submitResult(fixture.session, callId, { error });
+        },
         finalAnswer: (result = "Original done") =>
           submitResult(fixture.session, callId, { result }),
       };
