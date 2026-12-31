@@ -782,10 +782,10 @@ internal fun ChatScreen(
   DisposableEffect(viewModel) {
     onDispose(viewModel::stopChatMessageSpeech)
   }
+  val modelPickerSearch = remember(modelCatalog) { ChatModelPickerSearch(modelCatalog) }
   val modelChoices =
-    remember(modelCatalog, modelFavorites, modelRecents) {
-      chatModelPickerChoices(
-        catalog = modelCatalog,
+    remember(modelPickerSearch, modelFavorites, modelRecents) {
+      modelPickerSearch.blankChoices(
         favorites = modelFavorites,
         recents = modelRecents,
       )
@@ -1535,6 +1535,7 @@ internal fun ChatScreen(
         } else {
           ChatModelPickerContent(
             models = modelChoices,
+            search = modelPickerSearch,
             favorites = modelFavorites.toSet(),
             selectedModelLabel = selectedModelLabel,
             selectedModelRef = selectedModelRef,
@@ -4396,6 +4397,7 @@ internal fun branchMetadataText(branch: SessionBranch): String {
 @Composable
 private fun ChatModelPickerContent(
   models: List<GatewayModelSummary>,
+  search: ChatModelPickerSearch,
   favorites: Set<String>,
   selectedModelLabel: String,
   selectedModelRef: String?,
@@ -4408,64 +4410,61 @@ private fun ChatModelPickerContent(
 ) {
   var query by remember { mutableStateOf("") }
   var expandedProviders by remember { mutableStateOf(emptySet<String>()) }
-  val defaultModel = models.firstOrNull { it.providerQualifiedRef() == defaultModelRef }
 
-  val search = remember(models) { ChatModelSearch(models) }
-  var typedResults by remember(search) { mutableStateOf(models) }
+  if (modelSelectionLocked) {
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+      item {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(selectedModelLabel, style = ClawTheme.type.label)
+          Text(nativeString("Model selection is locked for this session."), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        }
+      }
+    }
+    return
+  }
+
+  val defaultModel = models.firstOrNull { it.providerQualifiedRef() == defaultModelRef }
+  var typedResults by remember(search) { mutableStateOf<Pair<String, List<GatewayModelSummary>>?>(null) }
   LaunchedEffect(search) {
     withContext(Dispatchers.Default) { search.prewarmIndex() }
   }
   LaunchedEffect(search, query) {
     if (query.isNotBlank()) {
-      typedResults = withContext(Dispatchers.Default) { search.search(query) }
+      typedResults = query to withContext(Dispatchers.Default) { search.search(query) }
     }
   }
-  val matchingModels = if (query.isBlank()) models else typedResults
+  val matchingModels = chatModelPickerMatchingModels(query, models, typedResults)
   val providerGroups =
-    remember(matchingModels, query.isBlank(), defaultModel?.provider, defaultModelRef) {
-      matchingModels
-        .groupBy { it.provider }
-        .entries
-        .sortedBy { if (query.isBlank() && it.key == defaultModel?.provider) 0 else 1 }
-        .map { (provider, entries) ->
-          provider to entries.sortedBy { if (query.isBlank() && it.providerQualifiedRef() == defaultModelRef) 0 else 1 }
-        }
+    remember(matchingModels, query.isBlank(), defaultModel?.provider) {
+      chatModelPickerProviderGroups(matchingModels, query.isBlank(), defaultModel?.provider)
     }
   LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
     item {
-      if (modelSelectionLocked) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(selectedModelLabel, style = ClawTheme.type.label)
-          Text(nativeString("Model selection is locked for this session."), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        }
-      } else {
-        BasicTextField(
-          value = query,
-          onValueChange = { if (admit()) query = it },
-          modifier =
-            Modifier
-              .padding(8.dp)
-              .fillMaxWidth()
-              .heightIn(min = 44.dp)
-              .background(ClawTheme.colors.surface, RoundedCornerShape(6.dp))
-              .border(1.dp, ClawTheme.colors.border, RoundedCornerShape(6.dp))
-              .semantics { contentDescription = nativeString("Search models") },
-          textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
-          cursorBrush = SolidColor(ClawTheme.colors.accent),
-          singleLine = true,
-          decorationBox = { editor ->
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Default.Search, contentDescription = null, tint = ClawTheme.colors.textSubtle, modifier = Modifier.size(18.dp))
-              Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text(nativeString("Search models"), color = ClawTheme.colors.textSubtle, style = ClawTheme.type.body)
-                editor()
-              }
+      BasicTextField(
+        value = query,
+        onValueChange = { if (admit()) query = it },
+        modifier =
+          Modifier
+            .padding(8.dp)
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .background(ClawTheme.colors.surface, RoundedCornerShape(6.dp))
+            .border(1.dp, ClawTheme.colors.border, RoundedCornerShape(6.dp))
+            .semantics { contentDescription = nativeString("Search models") },
+        textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
+        cursorBrush = SolidColor(ClawTheme.colors.accent),
+        singleLine = true,
+        decorationBox = { editor ->
+          Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Default.Search, contentDescription = null, tint = ClawTheme.colors.textSubtle, modifier = Modifier.size(18.dp))
+            Box(Modifier.weight(1f)) {
+              if (query.isEmpty()) Text(nativeString("Search models"), color = ClawTheme.colors.textSubtle, style = ClawTheme.type.body)
+              editor()
             }
-          },
-        )
-      }
+          }
+        },
+      )
     }
-    if (modelSelectionLocked) return@LazyColumn
 
     providerGroups.forEach { (provider, entries) ->
       val expanded = query.isNotBlank() || provider in expandedProviders
@@ -4490,7 +4489,8 @@ private fun ChatModelPickerContent(
         }
       }
       if (expanded) {
-        itemsIndexed(entries, key = { _, model -> model.providerQualifiedRef() }) { _, model ->
+        val visibleEntries = chatModelPickerExpandedEntries(entries, query.isBlank(), defaultModelRef)
+        itemsIndexed(visibleEntries, key = { _, model -> model.providerQualifiedRef() }) { _, model ->
           val ref = model.providerQualifiedRef()
           val isDefault = ref == defaultModelRef
           ChatModelPickerRow(
@@ -4505,7 +4505,7 @@ private fun ChatModelPickerContent(
         }
       }
     }
-    if (query.isNotBlank() && matchingModels.isEmpty()) {
+    if (chatModelPickerShowsNoMatches(query, typedResults)) {
       item { Text(nativeString("No matching models"), modifier = Modifier.padding(12.dp), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
     }
     item {

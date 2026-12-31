@@ -93,6 +93,56 @@ class ChatModelPickerTest {
   }
 
   @Test
+  fun typedResultsStayBoundToTheQueryThatProducedThem() {
+    val gpt = model(id = "gpt-5.2", provider = "openai").copy(name = "GPT-5.2")
+    val blank = listOf(gpt)
+    assertTrue(chatModelPickerMatchingModels("no-such-model", blank, null).isEmpty())
+    assertFalse(chatModelPickerShowsNoMatches("no-such-model", null))
+    val previous = "gpt" to listOf(gpt)
+    assertTrue(chatModelPickerMatchingModels("no-such-model", blank, previous).isEmpty())
+    assertFalse(chatModelPickerShowsNoMatches("no-such-model", previous))
+    val previousEmpty = "no-such-model" to emptyList<GatewayModelSummary>()
+    assertTrue(chatModelPickerMatchingModels("gpt", blank, previousEmpty).isEmpty())
+    assertFalse(chatModelPickerShowsNoMatches("gpt", previousEmpty))
+    assertEquals(listOf(gpt), chatModelPickerMatchingModels("gpt", blank, previous))
+    assertTrue(chatModelPickerShowsNoMatches("no-such-model", previousEmpty))
+    assertSame(blank, chatModelPickerMatchingModels("  ", blank, previousEmpty))
+  }
+
+  @Test
+  fun pinOrRecentReorderReusesIndexBuiltForSameCatalog() {
+    val catalog =
+      listOf(
+        model(id = "a", provider = "one"),
+        model(id = "b", provider = "two"),
+        model(id = "c", provider = "one"),
+      )
+    val pickerSearch = ChatModelPickerSearch(catalog)
+    val buildsBefore = ChatModelSearch.indexBuildCount
+    pickerSearch.prewarmIndex()
+    assertEquals(buildsBefore + 1, ChatModelSearch.indexBuildCount)
+    assertEquals(listOf("one/a", "two/b", "one/c"), pickerSearch.blankChoices(emptyList(), emptyList()).map { it.providerQualifiedRef() })
+    assertEquals(listOf("one/c", "one/a", "two/b"), pickerSearch.blankChoices(listOf("one/c"), emptyList()).map { it.providerQualifiedRef() })
+    assertEquals(listOf(catalog[2]), pickerSearch.search("one c"))
+    assertEquals(buildsBefore + 1, ChatModelSearch.indexBuildCount)
+    assertEquals(listOf("two/b", "one/a", "one/c"), pickerSearch.blankChoices(emptyList(), listOf("two/b")).map { it.providerQualifiedRef() })
+    assertEquals(listOf(catalog[1]), pickerSearch.search("two b"))
+    assertEquals(buildsBefore + 1, ChatModelSearch.indexBuildCount)
+  }
+
+  @Test
+  fun providerGroupingLeavesRowOrderUntilGroupExpands() {
+    val first = model(id = "a", provider = "one")
+    val default = model(id = "b", provider = "one")
+    val other = model(id = "c", provider = "two")
+    val groups = chatModelPickerProviderGroups(listOf(first, other, default), blankQuery = true, defaultProvider = "one")
+    assertEquals(listOf("one", "two"), groups.map { it.first })
+    assertEquals(listOf(first, default), groups.first().second)
+    assertEquals(listOf(default, first), chatModelPickerExpandedEntries(groups.first().second, blankQuery = true, defaultModelRef = "one/b"))
+    assertEquals(listOf(first, default), chatModelPickerExpandedEntries(groups.first().second, blankQuery = false, defaultModelRef = "one/b"))
+  }
+
+  @Test
   fun searchToleratesOneWordEditButRequiresEveryTermAndLiteralVersions() {
     val atlas = model(id = "atlas-chat-4.5", provider = "synthetic").copy(name = "Atlas Chat")
     val search = ChatModelSearch(listOf(atlas))
