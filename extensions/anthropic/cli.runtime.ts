@@ -13,6 +13,10 @@ import type {
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clampPositiveTimerTimeoutMs,
+  parseStrictPositiveInteger,
+} from "openclaw/plugin-sdk/number-runtime";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -27,8 +31,6 @@ import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transpo
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
-const MCP_STATUS_TIMEOUT_MS = 5_000;
-const MCP_STARTUP_TIMEOUT_MS = 30_000;
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
   prepareCredentialUse?: () => Promise<void>;
@@ -406,14 +408,18 @@ function openClawMcpStatus(servers: unknown) {
   return isRecord(server) ? String(server.status) : undefined;
 }
 
-async function waitForOpenClawMcp(transport: ClaudeCliTransport, signal: AbortSignal) {
-  const deadline = Date.now() + MCP_STARTUP_TIMEOUT_MS;
+async function waitForOpenClawMcp(
+  transport: ClaudeCliTransport,
+  signal: AbortSignal,
+  timeoutMs: number | undefined,
+) {
+  const deadline = Date.now() + (timeoutMs ?? 30_000);
   let status: string | undefined;
   let interval = 25;
   do {
     const reply = await raceWithTimeout(
       transport.mcpStatus(),
-      status === "pending" ? deadline - Date.now() : MCP_STATUS_TIMEOUT_MS,
+      status === "pending" ? deadline - Date.now() : (timeoutMs ?? 5_000),
       () => undefined,
       { signal },
     );
@@ -781,6 +787,9 @@ async function openSessionTransport(
   secretInput?: ClaudeCliSecretInput,
 ) {
   const { context } = turn;
+  const timeoutMs = clampPositiveTimerTimeoutMs(
+    parseStrictPositiveInteger(context.env.MCP_TIMEOUT),
+  );
   for (let attempt = 1; ; attempt++) {
     turn.controller.signal.throwIfAborted();
     context.assertCurrent?.();
@@ -794,7 +803,7 @@ async function openSessionTransport(
     }
     await transport.initialize();
     const status = context.args.includes("--mcp-config")
-      ? await waitForOpenClawMcp(transport, turn.controller.signal)
+      ? await waitForOpenClawMcp(transport, turn.controller.signal, timeoutMs)
       : undefined;
     if (status === undefined || status === "connected") {
       return transport;
