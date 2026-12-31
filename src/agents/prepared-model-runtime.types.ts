@@ -100,6 +100,7 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     ) => Promise<ModelCatalogSnapshot>;
     loadNativeModelCatalog?: (
       selection?: PreparedNativeModelSelection,
+      options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
     ) => Promise<ModelCatalogSnapshot>;
     configuredRuntimeModels: readonly PreparedConfiguredRuntimeModel[];
     fallbackRateLimitModels?: ReadonlyMap<string, Model | undefined>;
