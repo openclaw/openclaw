@@ -22,10 +22,8 @@ import {
 } from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
-import {
-  listAvailableManifestContractPlugins,
-  loadManifestContractSnapshot,
-} from "../../plugins/manifest-contract-eligibility.js";
+import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import {
   bindOperatorModelExecution,
@@ -64,7 +62,7 @@ export function resolveImageModelConfigForOverride(params: {
 function hasLocalImageProvider(
   provider: string,
   cfg?: OpenClawConfig,
-  workspaceDir?: string,
+  snapshot?: PluginMetadataSnapshot,
   runtime?: PreparedModelRuntimeSnapshot,
 ): boolean {
   if (cfg?.plugins?.enabled === false) {
@@ -79,10 +77,12 @@ function hasLocalImageProvider(
     });
     return Boolean(selected?.describeImage);
   }
+  if (!snapshot) {
+    return false;
+  }
   const id = normalizeMediaProviderId(provider);
   return listAvailableManifestContractPlugins({
-    snapshot:
-      runtime?.metadataSnapshot ?? loadManifestContractSnapshot({ config: cfg, workspaceDir }),
+    snapshot,
     config: cfg,
     contract: "mediaUnderstandingProviders",
     value: id,
@@ -92,7 +92,7 @@ function hasLocalImageProvider(
 }
 
 export async function prepareImageCompressionPolicy(params: {
-  localOnly?: boolean;
+  hintMetadata?: PluginMetadataSnapshot | null;
   abortSignal?: AbortSignal;
   cfg?: OpenClawConfig;
   imageModelConfig?: ImageModelConfig | null;
@@ -108,34 +108,43 @@ export async function prepareImageCompressionPolicy(params: {
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
+  const snapshot =
+    params.preparedModelRuntime?.metadataSnapshot ?? params.hintMetadata ?? undefined;
   const modelCandidates = resolveAllowedImageFallbackCandidates({
     cfg: effectiveCfg,
     modelOverride: params.modelOverride,
     operatorAuthority: params.operatorAuthority,
-    manifestPlugins: params.preparedModelRuntime?.metadataSnapshot,
+    manifestPlugins: params.hintMetadata === null ? [] : snapshot,
   });
   const quality = params.cfg?.agents?.defaults?.imageQuality;
-  if (params.localOnly) {
+  if (params.hintMetadata !== undefined) {
     const runtime = params.preparedModelRuntime;
     const catalog =
       runtime && (readCapturedPreparedModelRuntimeCatalog(runtime) ?? runtime.modelCatalog);
     let canView = false;
     const models = modelCandidates.map(({ provider, model }) => {
-      const configured = findConfiguredProviderModel(
-        findNormalizedProviderValue(params.cfg?.models?.providers, provider),
-        provider,
-        model,
-      );
+      const providerConfig = findNormalizedProviderValue(params.cfg?.models?.providers, provider);
+      const configured = findConfiguredProviderModel(providerConfig, provider, model);
       const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
-      const bundled = resolveBundledStaticCatalogModel({
-        provider,
-        modelId: model,
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        includeRuntimeDiscovery: true,
-        allowTransportDonors: false,
-        ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
-      });
+      const bundled =
+        snapshot &&
+        resolveBundledStaticCatalogModel({
+          provider,
+          modelId: model,
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          includeRuntimeDiscovery: true,
+          allowTransportDonors: false,
+          metadataSnapshot: snapshot,
+        });
+      if (
+        !configured &&
+        !prepared &&
+        !bundled &&
+        (!snapshot || (providerConfig?.api && providerConfig.baseUrl))
+      ) {
+        throw new Error("Image model limits are unavailable without provider discovery");
+      }
       const input = resolveProviderModelInput({
         provider,
         modelId: model,
@@ -144,8 +153,7 @@ export async function prepareImageCompressionPolicy(params: {
         fallbackInput: prepared?.input ?? bundled?.input,
       });
       canView ||=
-        input.includes("image") ||
-        hasLocalImageProvider(provider, params.cfg, params.workspaceDir, runtime);
+        input.includes("image") || hasLocalImageProvider(provider, params.cfg, snapshot, runtime);
       const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
       return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
     });

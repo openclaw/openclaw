@@ -24,7 +24,7 @@ import {
   resolveEnvApiKey,
   type RuntimeProviderAuthLookup,
 } from "../model-auth.js";
-import type { ModelRef } from "../model-ref-shared.js";
+import type { ModelManifestNormalizationContext, ModelRef } from "../model-ref-shared.js";
 import { resolveConfiguredModelRef } from "../model-selection.js";
 
 export type ToolModelConfig = Exclude<AgentToolModelConfig, string>;
@@ -66,8 +66,13 @@ export function hasToolModelConfig(model: ToolModelConfig | undefined): boolean 
   );
 }
 
-export function resolveDefaultModelRef(cfg?: OpenClawConfig): ModelRef | undefined {
-  return cfg ? resolveConfiguredModelRef({ cfg, defaultProvider: DEFAULT_PROVIDER }) : undefined;
+export function resolveDefaultModelRef(
+  cfg?: OpenClawConfig,
+  manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
+): ModelRef | undefined {
+  return cfg
+    ? resolveConfiguredModelRef({ cfg, defaultProvider: DEFAULT_PROVIDER, manifestPlugins })
+    : undefined;
 }
 
 export function hasAuthForProvider(params: {

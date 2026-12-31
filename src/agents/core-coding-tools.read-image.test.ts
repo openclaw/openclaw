@@ -5,6 +5,7 @@ import { createTinyJpegBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { encodePngRgba } from "../media/png-encode.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
@@ -101,14 +102,22 @@ function imageTools(
   });
   const read = tools.find((tool) => tool.name === "read");
   assert.isDefined(read);
-  const viewer = createImageTool({
-    agentDir: root,
-    workspaceDir: root,
-    modelHasVision: false,
-    config,
-    fsPolicy: { workspaceOnly: true },
-    sandbox: bridge ? { root, bridge } : undefined,
-  });
+  const makeViewer = () =>
+    createImageTool({
+      agentDir: root,
+      workspaceDir: root,
+      modelHasVision: false,
+      config,
+      fsPolicy: { workspaceOnly: true },
+      sandbox: bridge ? { root, bridge } : undefined,
+    });
+  const viewer = model
+    ? makeViewer()
+    : withPluginMetadataSnapshotScope(
+        loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+        makeViewer,
+        { config, workspaceDir: root, trustConfigIdentity: true },
+      );
   assert.isNotNull(viewer);
   const notice = async (file: string) => {
     const result = await read.execute("read-image", { path: file });
@@ -153,38 +162,47 @@ it.each(["global", "codex", "none"])(
     const root = tempDirs.make("read-cold-");
     await fs.writeFile(path.join(root, "pixel.png"), png);
     const { tools, notice } = imageTools(root);
-    const viewer = createImageTool({
-      agentDir: root,
-      workspaceDir: root,
-      modelHasVision: false,
-      config: {
-        agents: { defaults: { model: { primary: "openai/gpt-5.4" } } },
-        plugins:
-          disabled === "global"
-            ? { enabled: false }
-            : disabled === "codex"
-              ? { entries: { codex: { enabled: false } } }
-              : {},
-      },
-      authProfileStore: {
-        version: 1,
-        profiles: {
-          "openai:default": {
-            type: "oauth",
-            provider: "openai",
-            access: "test-access",
-            refresh: "test-refresh",
-            expires: 4102444800000,
+    const config = {
+      agents: { defaults: { model: { primary: "openai/gpt-5.4" } } },
+      plugins:
+        disabled === "global"
+          ? { enabled: false }
+          : disabled === "codex"
+            ? { entries: { codex: { enabled: false } } }
+            : {},
+    };
+    const viewer = withPluginMetadataSnapshotScope(
+      loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+      () =>
+        createImageTool({
+          agentDir: root,
+          workspaceDir: root,
+          modelHasVision: false,
+          config,
+          authProfileStore: {
+            version: 1,
+            profiles: {
+              "openai:default": {
+                type: "oauth",
+                provider: "openai",
+                access: "test-access",
+                refresh: "test-refresh",
+                expires: 4102444800000,
+              },
+            },
           },
-        },
-      },
-      fsPolicy: { workspaceOnly: true },
-    });
+          fsPolicy: { workspaceOnly: true },
+        }),
+      { config, workspaceDir: root, trustConfigIdentity: true },
+    );
     assert.isNotNull(viewer);
     finalizeAgentToolAvailability([...tools, viewer]);
     const runtime = await import("../plugins/capability-provider-runtime.js");
     using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
+    const manifest = await import("../plugins/manifest-contract-eligibility.js");
+    using metadata = vi.spyOn(manifest, "loadManifestMetadataSnapshot");
     expect((await notice("pixel.png")).includes("view_image")).toBe(disabled === "none");
+    expect(metadata).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
   },
 );
@@ -398,6 +416,75 @@ it("checks a wide PNG without a second encode for the viewer", async () => {
   expect(optimize).not.toHaveBeenCalled();
 });
 
+it("does not let a fallback hide an unresolved primary limit", async () => {
+  const root = tempDirs.make("read-primary-");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  gif.writeUInt16LE(1600, 6);
+  gif.writeUInt16LE(1000, 8);
+  await fs.writeFile(path.join(root, "wide.gif"), gif);
+  const { withViewer, notice } = imageTools(
+    root,
+    undefined,
+    undefined,
+    { maxBytes: 4096, fallbackBytes: 4096 },
+    root,
+    "proof/claude-haiku-4-5",
+  );
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("wide.gif")).not.toContain("view_image");
+});
+
+it.each(["explicit", "subscription"])(
+  "skips manifest discovery on a metadata miss (%s)",
+  async (mode) => {
+    const root = tempDirs.make("read-no-snapshot-");
+    await fs.writeFile(path.join(root, "pixel.png"), png);
+    const { tools, notice } = imageTools(root);
+    const current = await import("../plugins/current-plugin-metadata-snapshot.js");
+    using missing = vi
+      .spyOn(current, "getCurrentPluginMetadataSnapshot")
+      .mockReturnValue(undefined);
+    const viewer = createImageTool({
+      agentDir: root,
+      workspaceDir: root,
+      modelHasVision: false,
+      fsPolicy: { workspaceOnly: true },
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: "openai/gpt-5.4" },
+            imageModel: mode === "explicit" ? { primary: "proof/unknown" } : undefined,
+          },
+        },
+      },
+      authProfileStore: {
+        version: 1,
+        profiles: {
+          "openai:default": {
+            type: "oauth",
+            provider: "openai",
+            access: "test-access",
+            refresh: "test-refresh",
+            expires: 4102444800000,
+          },
+        },
+      },
+    });
+    assert.isNotNull(viewer);
+    finalizeAgentToolAvailability([...tools, viewer]);
+    const manifest = await import("../plugins/manifest-contract-eligibility.js");
+    using contracts = vi.spyOn(manifest, "loadManifestContractSnapshot");
+    using metadata = vi.spyOn(manifest, "loadManifestMetadataSnapshot");
+    const text = await notice("pixel.png");
+    expect(missing).toHaveBeenCalledWith(
+      expect.objectContaining({ allowSynchronousPolicyRead: false }),
+    );
+    expect(contracts).not.toHaveBeenCalled();
+    expect(metadata).not.toHaveBeenCalled();
+    expect(text).not.toContain("view_image");
+  },
+);
+
 it("does not resolve a donor transport to suggest a viewer for an unlisted model", async () => {
   const root = tempDirs.make("read-cold-transport-");
   await fs.writeFile(path.join(root, "pixel.png"), png);
@@ -462,35 +549,41 @@ it.each([true, false])(
     const config = {
       agents: { defaults: { imageModel: { primary: "anthropic/claude-haiku-4-5" } } },
     };
-    const viewer = createImageTool({
-      agentDir: root,
-      workspaceDir: root,
-      modelHasVision: false,
-      config,
-      fsPolicy: { workspaceOnly: true },
-      preparedModelRuntime: prepared
-        ? {
-            ...createEmptyPreparedModelRuntimeFixture({
-              agentDir: root,
-              config,
-              metadataSnapshot: loadManifestMetadataSnapshot({ config, workspaceDir: root }),
-              createStores: () => expect.fail("checking local limits must not open a model store"),
-            }),
-            modelCatalog: {
-              entries: [
-                {
-                  provider: "anthropic",
-                  id: "claude-haiku-4-5",
-                  name: "Haiku",
-                  input: ["text", "image"],
-                  mediaInput: { image: { preferredSidePx: 1024 } },
+    const viewer = withPluginMetadataSnapshotScope(
+      loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+      () =>
+        createImageTool({
+          agentDir: root,
+          workspaceDir: root,
+          modelHasVision: false,
+          config,
+          fsPolicy: { workspaceOnly: true },
+          preparedModelRuntime: prepared
+            ? {
+                ...createEmptyPreparedModelRuntimeFixture({
+                  agentDir: root,
+                  config,
+                  metadataSnapshot: loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+                  createStores: () =>
+                    expect.fail("checking local limits must not open a model store"),
+                }),
+                modelCatalog: {
+                  entries: [
+                    {
+                      provider: "anthropic",
+                      id: "claude-haiku-4-5",
+                      name: "Haiku",
+                      input: ["text", "image"],
+                      mediaInput: { image: { preferredSidePx: 1024 } },
+                    },
+                  ],
+                  routeVariants: [],
                 },
-              ],
-              routeVariants: [],
-            },
-          }
-        : undefined,
-    });
+              }
+            : undefined,
+        }),
+      { config, workspaceDir: root, trustConfigIdentity: true },
+    );
     assert.isNotNull(viewer);
     finalizeAgentToolAvailability([...tools, viewer]);
     const onePixelFrameOnLogicalScreen = Buffer.from(

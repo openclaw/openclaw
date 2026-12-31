@@ -25,10 +25,9 @@ import {
 } from "../../media/media-reference.js";
 import type { ImageCompressionPolicy, WebMediaResult } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
-import {
-  listAvailableManifestContractPlugins,
-  loadManifestContractSnapshot,
-} from "../../plugins/manifest-contract-eligibility.js";
+import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { bindLocalImageCheck } from "../agent-tool-availability.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
@@ -125,7 +124,7 @@ function resolveImageModelConfigForTool(params: {
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  localOnly?: boolean;
+  hintMetadata?: PluginMetadataSnapshot | null;
 }): ImageModelConfig | null {
   const explicit = coerceImageModelConfig(params.cfg);
   if (hasToolModelConfig(explicit)) {
@@ -135,27 +134,32 @@ function resolveImageModelConfigForTool(params: {
     });
   }
 
-  const primary = resolveDefaultModelRef(params.cfg);
-  const runtimeLookup = params.localOnly
-    ? {
-        envApiKey: createRuntimeProviderAuthLookup({
-          cfg: params.cfg,
-          workspaceDir: params.workspaceDir,
-          includePluginSyntheticAuth: false,
-        }).envApiKey,
-      }
-    : undefined;
+  const primary = resolveDefaultModelRef(
+    params.cfg,
+    params.hintMetadata === null ? [] : params.hintMetadata,
+  );
+  const runtimeLookup =
+    params.hintMetadata !== undefined
+      ? {
+          envApiKey: createRuntimeProviderAuthLookup({
+            cfg: params.cfg,
+            workspaceDir: params.workspaceDir,
+            includePluginSyntheticAuth: false,
+          }).envApiKey,
+        }
+      : undefined;
   let verifiedSubstituteProvider: string | undefined;
   const resolveCodexMediaRoute = () => {
     const preparedProviders =
       params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
-    if (params.localOnly && params.cfg?.plugins?.enabled === false) {
+    if (params.hintMetadata !== undefined && params.cfg?.plugins?.enabled === false) {
       return undefined;
     }
-    if (params.localOnly && !preparedProviders) {
-      const snapshot =
-        params.preparedModelRuntime?.metadataSnapshot ??
-        loadManifestContractSnapshot({ config: params.cfg, workspaceDir: params.workspaceDir });
+    if (params.hintMetadata !== undefined && !preparedProviders) {
+      const snapshot = params.hintMetadata;
+      if (!snapshot) {
+        return undefined;
+      }
       const eligible = listAvailableManifestContractPlugins({
         snapshot,
         config: params.cfg,
@@ -166,6 +170,7 @@ function resolveImageModelConfigForTool(params: {
         return undefined;
       }
       const model = resolveDefaultMediaModel({
+        metadataSnapshot: params.hintMetadata,
         cfg: params.cfg,
         workspaceDir: params.workspaceDir,
         providerId: "codex",
@@ -189,6 +194,7 @@ function resolveImageModelConfigForTool(params: {
       return undefined;
     }
     const model = resolveDefaultMediaModel({
+      metadataSnapshot: params.hintMetadata,
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
       providerId: "codex",
@@ -214,10 +220,9 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
-  const primaryVisionModelId = resolveCatalogVisionDefaultModel(
-    params.cfg,
-    params.preparedModelRuntime,
-  )?.model;
+  const primaryVisionModelId =
+    primary &&
+    resolveCatalogVisionDefaultModel(params.cfg, params.preparedModelRuntime, primary)?.model;
   const providerVisionFromConfig =
     primary &&
     resolveProviderVisionModelFromConfig({
@@ -229,6 +234,7 @@ function resolveImageModelConfigForTool(params: {
     : providerVisionFromConfig
       ? providerVisionFromConfig.slice(providerVisionFromConfig.indexOf("/") + 1)
       : resolveDefaultMediaModel({
+          metadataSnapshot: params.hintMetadata,
           cfg: params.cfg,
           workspaceDir: params.workspaceDir,
           providerId: primary.provider,
@@ -251,11 +257,13 @@ function resolveImageModelConfigForTool(params: {
       ];
 
   const rawAutoCandidates = resolveAutoMediaKeyProviders({
+    metadataSnapshot: params.hintMetadata,
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
     capability: "image",
   }).map((providerId) => {
     const modelId = resolveDefaultMediaModel({
+      metadataSnapshot: params.hintMetadata,
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
       providerId,
@@ -337,6 +345,14 @@ export function createImageTool(options?: {
           imageModelConfig: explicit,
         })
       : null;
+  const hintMetadata =
+    options?.preparedModelRuntime?.metadataSnapshot ??
+    getCurrentPluginMetadataSnapshot({
+      config: options?.config,
+      workspaceDir: options?.workspaceDir,
+      allowSynchronousPolicyRead: false,
+    }) ??
+    null;
   const remoteMediaSsrfPolicy = options?.config?.tools?.web?.fetch?.ssrfPolicy;
 
   const description = modelHasVision
@@ -406,7 +422,7 @@ export function createImageTool(options?: {
           : await prepareToolAuthProfileStore(options);
         assertCurrent();
         imageModelConfig = resolveImageModelConfigForTool({
-          localOnly,
+          hintMetadata: localOnly ? hintMetadata : undefined,
           cfg: options?.config,
           workspaceDir: options?.workspaceDir,
           authStore,
@@ -419,7 +435,7 @@ export function createImageTool(options?: {
         );
       }
       const imageCompression = await prepareImageCompressionPolicy({
-        localOnly,
+        hintMetadata: localOnly ? hintMetadata : undefined,
         abortSignal: signal,
         cfg: options?.config,
         imageModelConfig,
