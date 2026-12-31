@@ -2661,7 +2661,7 @@ async function runConfiguredTui(
           boundEditor.getExpandedText(),
           TUI_MAX_PENDING_IMAGES - getPendingImages(boundEditor).length,
         ) ??
-        (!hasEditorDraft() && recallInitialMessage());
+        (!hasEditorDraft() && !submitBurst.hasPending() && recallInitialMessage());
       if (!recalled) {
         return false;
       }

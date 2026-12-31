@@ -615,7 +615,11 @@ describe("runTui progressive non-blocking startup", () => {
       }));
     const ctrl = createControlledBackend({ loadHistory });
     const session = "agent:main:main";
-    const { term, close } = await startGatewayTui(ctrl, { session, message });
+    const { term, close } = await startGatewayTui(ctrl, {
+      session,
+      message,
+      ...(recall ? { submitBurstWindowMs: 50 } : {}),
+    });
     try {
       ctrl.resolveAgents();
       ctrl.backend.onConnected?.();
@@ -645,6 +649,11 @@ describe("runTui progressive non-blocking startup", () => {
       expect(ctrl.sendChat).not.toHaveBeenCalled();
       const beforeDraft = term.writes.length;
       term.emitInput("\r");
+      if (recall) {
+        // Up during buffered Enter must not fold the withheld launch into this draft.
+        term.emitInput("\u001b[A");
+        term.emitInput("\r");
+      }
       await vi.waitFor(() =>
         expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ sessionKey: session, message: "draft during recovery" }),
