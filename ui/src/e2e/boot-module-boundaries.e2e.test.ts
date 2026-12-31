@@ -1,3 +1,4 @@
+import { vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.ts";
 import { startProductionControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -18,6 +19,9 @@ const suite = createControlUiE2eSuite({
   startServer: async () => {
     moduleRequests.clear();
     buildRoot = tempDirs.make("openclaw-ui-module-boundaries-");
+    // The build-chip tooltip needs a non-release commit, even in a Git-free snapshot.
+    vi.stubEnv("GIT_COMMIT", "0123456789abcdef0123456789abcdef01234567");
+    vi.stubEnv("OPENCLAW_CONTROL_UI_RELEASE_BUILD", undefined);
     try {
       const server = await startProductionControlUiE2eServer(buildRoot, buildId, undefined, {
         includeBootGroups: false,
@@ -32,6 +36,8 @@ const suite = createControlUiE2eSuite({
     } catch (error) {
       tempDirs.cleanup();
       throw error;
+    } finally {
+      vi.unstubAllEnvs();
     }
   },
 });
