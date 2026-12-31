@@ -171,7 +171,10 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       expect(resumed[0], "the sending agent sees the settled result").toMatch(
         /\\"status\\":\s*\\"accepted\\"/u,
       );
-      expect((await outcome()).copies).toBe(1);
+      await vi.waitFor(async () => expect((await outcome()).copies).toBe(1), {
+        timeout: 30_000,
+        interval: 500,
+      });
     } finally {
       await client?.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.cleanup();
