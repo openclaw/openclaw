@@ -111,13 +111,13 @@ openclaw gateway discover --json
 
 ### 3. Connect from Android
 
-Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR or setup code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
+Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
 
 See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Creating a code does not test reachability.
 
-- Choose **Scan QR or setup code** or **Set up manually**. In **Settings → Gateway → Manual Gateway**, enter the full URL (including custom port and path), then **Save & Connect**. Use HTTPS for Tailscale and public hosts.
-- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
-- After pairing, choose phone permissions. Tap **Approve access and continue**, or run the displayed commands and tap **I have approved**. **Continue to chat** leaves optional node access pending.
+- Choose **Scan QR code**, **Choose an image**, **Enter setup code** or **Set up manually**. In **Settings → Gateway → Set up manually**, enter the full URL (including custom port and path), then **Save & connect**. Use HTTPS for Tailscale and public hosts.
+- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
+- After pairing, **Open chat** works right away. **Permissions** chooses what this phone can share. If node access is pending, tap **Allow node access**, or run the displayed commands and tap **Check again**. **Continue to chat** leaves it pending.
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
