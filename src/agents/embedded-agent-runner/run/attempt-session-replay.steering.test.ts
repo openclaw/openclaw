@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { recordDeliveredCommandExchange } from "../../../config/sessions/command-transcript.js";
 import type { Context } from "../../../llm/types.js";
+import { recordAcceptedSteeredInput } from "../../../sessions/reply-operation-steered-input.js";
+import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { resolveOpenClawPluginToolInputs } from "../../openclaw-tools.plugin-context.js";
 import {
@@ -12,6 +14,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
+import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
 
 registerAgentSessionLoopTestLifecycle();
 
@@ -226,6 +229,25 @@ it("quotes every committed message of a live turn after tool work and a text res
             await submit();
             await steering;
             expect(session.getLastAssistantText()).toBe("Done.");
+            const { runId } = fixture.attempt;
+            const replyOperation = createReplyOperation({
+              ...fixture.target,
+              resetTriggered: false,
+            });
+            await steered.confirmSteerTargetRunIdForPersistence!(runId);
+            recordAcceptedSteeredInput(replyOperation, steered);
+            const retry = createEmbeddedAttemptSessionResources(new AbortController().signal, {
+              runId,
+              replyOperation,
+              replayCurrentTranscript: true,
+            });
+            retry.resources.session = session;
+            const quote = resolveOpenClawPluginToolInputs({
+              options: { getCurrentUserMessages: retry.getCurrentUserMessages },
+            }).context.resolveUserMessageExcerpt!;
+            expect(quote("Attach the signed copy")).toBe("Attach the signed copy");
+            retry.takeForCleanup();
+            expect(quote("Attach the signed copy")).toBeUndefined();
           },
           {
             customTools: [

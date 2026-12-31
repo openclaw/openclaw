@@ -181,7 +181,7 @@ async function runEmbeddedAttemptOwned(
   let releasePreparedTools: ((reason: string) => Promise<void>) | undefined;
   let toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor | undefined;
   let unsubscribeYieldTurnEnd: (() => void) | undefined;
-  const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal);
+  const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal, params);
   const cleanupStep = (step: string, cleanup: () => Promise<void>) => {
     markReplyRunStep(params.replyOperation, step);
     return runOwnedAgentCleanup({
