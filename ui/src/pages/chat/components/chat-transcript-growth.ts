@@ -27,8 +27,8 @@ export class TranscriptGrowth {
     return this.#column?.playState === "running";
   }
 
-  offset(content: HTMLElement): number {
-    return this.running ? Number.parseFloat(getComputedStyle(content).top) || 0 : 0;
+  offset(element: Element): number {
+    return this.running ? Number.parseFloat(getComputedStyle(element).top) || 0 : 0;
   }
 
   forget(): void {
