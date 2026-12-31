@@ -8,7 +8,10 @@ import {
 const statusAuth = vi.hoisted(() => ({
   resolveClaudeCliStatusAuth: vi.fn(),
 }));
-vi.mock("../../status/status-model-auth.js", () => statusAuth);
+vi.mock("../../status/status-model-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../status/status-model-auth.js")>()),
+  resolveClaudeCliStatusAuth: statusAuth.resolveClaudeCliStatusAuth,
+}));
 
 describe("resolveChatAccountSelection", () => {
   it.each(["\ud83e", "\udd16"])("repairs a shared label ending in %j", (surrogate) => {
@@ -143,7 +146,7 @@ describe("prepareChatAccountSelection native Claude login", () => {
       authProfileId: "anthropic:claude-cli",
     });
     expect(statusAuth.resolveClaudeCliStatusAuth).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "main", agentDir: "/tmp/agent" }),
+      expect.objectContaining({ agentId: "main", agentDir: "/tmp/agent", authStore: emptyStore }),
       "anthropic",
       "claude-opus-5-6",
     );

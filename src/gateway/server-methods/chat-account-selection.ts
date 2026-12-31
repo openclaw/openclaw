@@ -86,6 +86,7 @@ async function usesNativeClaudeLogin(params: {
       agentDir: agent.agentDir,
       sessionEntry,
       metadataSnapshot: agent.metadataSnapshot,
+      authStore: params.authStore,
     },
     ref.provider,
     ref.model,

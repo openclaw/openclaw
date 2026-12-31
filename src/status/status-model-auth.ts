@@ -87,6 +87,7 @@ export async function resolveClaudeCliStatusAuth(
       | "cliSessionIds"
     >;
     metadataSnapshot?: PluginMetadataSnapshot;
+    authStore?: AuthProfileStore;
   },
   provider: string,
   modelId: string,
@@ -99,6 +100,7 @@ export async function resolveClaudeCliStatusAuth(
     sessionProfileId: params.sessionEntry?.authProfileOverride,
     sessionProfileSource: resolveSessionAuthProfileOverrideSource(params.sessionEntry),
   });
+  const preparedStore = params.authStore;
   try {
     const { selection, store } = await readCliExecutionAuthSelection({
       config: params.cfg,
@@ -108,6 +110,7 @@ export async function resolveClaudeCliStatusAuth(
       readinessMode: "read-only",
       metadataSnapshot: params.metadataSnapshot,
       sessionBinding: getCliSessionBinding(params.sessionEntry, "claude-cli"),
+      ...(preparedStore ? { loadAuthProfileStoreForRuntimeAsync: async () => preparedStore } : {}),
       selected: preference && {
         authProfileId: preference.profileId,
         authProfileIdSource: preference.source,
