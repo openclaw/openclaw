@@ -38,6 +38,7 @@ const attestNativeLogin: OpenClawConfig = {
 
 describe("native Claude login history on preparation", () => {
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
+  let profileUnavailable = false;
   const login = (expiresAt = Date.parse("2030-01-01T00:00:00Z"), account = "a") => {
     const dir = path.join(fixture.session.dir, "claude-config");
     const writeJson = (name: string, value: unknown) =>
@@ -54,6 +55,9 @@ describe("native Claude login history on preparation", () => {
     });
   };
   const profile = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    if (profileUnavailable) {
+      return new Response("{}", { status: 503 });
+    }
     const bearer = new Headers(init?.headers).get("authorization") ?? "";
     const match = /^Bearer synthetic-token-for-(.+)-[^-]+$/u.exec(bearer);
     return match
@@ -62,6 +66,7 @@ describe("native Claude login history on preparation", () => {
   });
 
   beforeEach(() => {
+    profileUnavailable = false;
     vi.stubGlobal("fetch", profile);
     setRawCliBackendForPrepareTest({
       ...buildDefaultTestCliBackend(),
@@ -101,6 +106,7 @@ describe("native Claude login history on preparation", () => {
     expiresAt?: number,
     firstConfig: OpenClawConfig = attestNativeLogin,
     forkAccount?: "a" | "b",
+    unavailableProfile = false,
   ) {
     const { dir, sessionTarget } = fixture.session;
     const runId = "native-history-run";
@@ -137,6 +143,7 @@ describe("native Claude login history on preparation", () => {
         message: { role: "user", content: "native canary", timestamp: 1 },
       });
       login(expiresAt, forkAccount);
+      profileUnavailable = unavailableProfile;
       profile.mockClear();
       const manager = forkAccount ? SessionManager.inMemory(dir) : undefined;
       if (manager) {
@@ -195,17 +202,20 @@ describe("native Claude login history on preparation", () => {
   });
 
   it.each([
-    { account: "a", known: true, refused: false },
-    { account: "b", known: true, refused: true },
-    { account: "b", known: false, refused: false },
+    { account: "a", known: true, unavailable: false, refused: false },
+    { account: "b", known: true, unavailable: false, refused: true },
+    { account: "b", known: false, unavailable: false, refused: false },
+    { account: "b", known: true, unavailable: true, refused: true },
+    { account: "b", known: false, unavailable: true, refused: false },
   ] as const)(
-    "checks selected native fork account $account with known owner $known",
-    async ({ account, known, refused }) => {
+    "checks selected native fork account $account with known owner $known and unavailable profile $unavailable",
+    async ({ account, known, unavailable, refused }) => {
       const prepared = prepareAfterTurn(
         attestNativeLogin,
         undefined,
         known ? attestNativeLogin : {},
         account,
+        unavailable,
       );
       if (refused) {
         await expect(prepared).rejects.toThrow(
