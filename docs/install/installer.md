@@ -85,6 +85,8 @@ Recommended for most interactive installs on macOS/Linux/WSL.
     <a id="ensure-a-supported-node-js-runtime" />
     Uses your Node if it qualifies. Otherwise it installs Node 26 with Homebrew on macOS, or Node 24 LTS from NodeSource on Linux.
 
+    On openSUSE with `zypper`, it installs Node under `~/.openclaw/tools/node` instead of using NodeSource. It uses `zypper` for missing Git and build tools.
+
     On Alpine, it uses `apk`. If Alpine's SQLite is not safe, the installer stops. Use the `node:26.15.1-alpine` container or a glibc-based host instead.
 
   </Step>
