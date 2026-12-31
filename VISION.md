@@ -83,6 +83,15 @@ The setup wizard offers optional anonymous feature statistics, with no selected 
 Requests to ClawHub carry a source label by default: a plugin install, and a plugin search from the Control UI, names the OpenClaw surface it started from, such as `openclaw-cli` or `openclaw-control-ui`. The label is a fixed value with no user, device, session, or conversation identifier, and `CLAWHUB_DISABLE_TELEMETRY=1` removes it.
 See [Usage telemetry and update checks](https://docs.openclaw.ai/gateway/telemetry).
 
+## Third-party hosting and model provider docs
+
+Document how to run OpenClaw and use its supported integrations. A listing is not an endorsement.
+When the same steps work across services, write one guide for the task and leave vendor-specific instructions to the vendor.
+Compatibility alone does not justify a dedicated page, provider listing, or one-click deployment link.
+
+Before adding one, [get maintainer agreement](CONTRIBUTING.md#how-to-contribute) on what users need beyond the shared instructions and who will verify the guide as the service changes.
+This applies to new listings, not corrections to existing guides or instructions needed to use a supported integration.
+
 ## Plugins & Memory
 
 OpenClaw has an extensive plugin API.
