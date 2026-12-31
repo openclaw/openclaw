@@ -15,6 +15,7 @@ import {
 import { trimSessionTranscriptForManualCompact } from "./session-accessor.transcript.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
+import * as historyNavigation from "./session-actor-memory-history-navigation.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import type { SessionActorStorageOutcome } from "./session-actor-storage-contract.js";
@@ -333,6 +334,53 @@ describe("memory transcript read adapters", () => {
       ]);
       expect(await latestAssistant(scope)).toMatchObject({ text: "Concurrent reply" });
     });
+  });
+
+  it("pages Files by matching edits and builds navigation once per unchanged reader", async () => {
+    const events = Array.from({ length: 32 }, (_, index) => {
+      const id = `row-${index}`;
+      const parent = `row-${index - 1}`;
+      return index === 8 || index === 24
+        ? control("message", id, parent, {
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", name: "write", arguments: { path: `${id}.ts` } }],
+            },
+          })
+        : message(id, index === 0 ? null : parent, "toolResult", "x".repeat(6_000));
+    });
+    const { scope, append } = await fixture("files", "main", events);
+    const build = vi.spyOn(historyNavigation, "createSessionActorMemoryHistoryNavigation");
+    try {
+      await withSessionTranscriptDeltaReader(scope, async (reader) => {
+        const limits = { projection: "touched-files", maxBytes: 8_192, maxMessages: 1 } as const;
+        const first = await reader.visible(limits);
+        assert(first.kind === "page");
+        expect(first.events.map((row) => row.seq)).toEqual([9]);
+        expect(first.hasMore).toBe(true);
+        const second = await reader.visible({ ...limits, cursor: first.cursor });
+        assert(second.kind === "page");
+        expect(second.events.map((row) => row.seq)).toEqual([25]);
+        expect(second.hasMore).toBe(false);
+        expect(await reader.visible({ cursor: second.cursor })).toMatchObject({
+          events: [],
+          cursor: second.cursor,
+          hasMore: false,
+        });
+        const all = await reader.visible({ ...limits, maxMessages: 32 });
+        assert(all.kind === "page");
+        expect(all.events.map((row) => row.seq)).toEqual([9, 25]);
+        expect(all.cursor).toBe(second.cursor);
+        expect(all.hasMore).toBe(false);
+        expect(build).toHaveBeenCalledTimes(1);
+        await append(message("next", "row-31", "user", "New turn"));
+        expect(await reader.visible({ cursor: second.cursor })).toMatchObject({
+          events: [{ seq: 33 }],
+        });
+      });
+    } finally {
+      build.mockRestore();
+    }
   });
 
   it("reads unbound actor writes through bounded generic readers without SQLite", async () => {

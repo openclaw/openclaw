@@ -51,6 +51,7 @@ import { readInheritedThrough } from "./transcript-header.js";
 import { readRecentTranscriptConversationText } from "./transcript-recent-text.js";
 
 export type SessionActorMemoryHistoryScope = {
+  readIdentity?: object;
   agentId: string;
   path: string;
   readFence?: { beforeRawSeq: number; beforeActiveMessagePosition: number };
