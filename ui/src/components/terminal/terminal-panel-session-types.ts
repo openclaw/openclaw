@@ -118,6 +118,18 @@ export function shellBasename(shell: string): string {
   return shell.split(/[\\/]/).pop()?.trim() || "shell";
 }
 
+export function terminalFolderName(
+  tab: TerminalPanelSessionTab,
+  tabs: readonly TerminalPanelSessionTab[],
+  title: string | undefined,
+): string {
+  const folder = tab.cwd?.split(/[\\/]/).findLast(Boolean);
+  const name = title?.trim() || folder || tab.cwd || shellBasename(tab.shell);
+  return tabs.some((entry) => entry !== tab && entry.folderName === name)
+    ? `${name} · ${tab.sequence}`
+    : name;
+}
+
 export function forceTerminalRender(controller: GhosttyTerminalController): void {
   const term = controller.terminal;
   if (term.renderer && term.wasmTerm) {

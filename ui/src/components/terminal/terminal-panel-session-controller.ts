@@ -19,6 +19,7 @@ import {
   focusTerminalSession,
   repaintTerminalSession,
 } from "./terminal-panel-session-rendering.ts";
+import { terminalFolderName } from "./terminal-panel-session-types.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
@@ -59,6 +60,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const ownedBootQueue = new TerminalTaskQueue();
   function updateState(next: Partial<TerminalPanelSessionState>): void {
     Object.assign(state, next);
+    const active = state.tabs.find((tab) => tab.id === state.activeId);
+    if (active) {
+      active.unread = false;
+    }
     host.publish();
   }
 
@@ -182,6 +187,12 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       isCurrent: () => isTerminalOperationCurrent(operation, restore),
       shouldFocusOnOpen: restore && (() => !restore.input.interacted),
       onReady: (tab) => ownedReadiness.markReady(tab),
+      onOutput: (tab) => {
+        if (!tab.unread && tab.id !== state.activeId && state.tabs.includes(tab)) {
+          tab.unread = true;
+          host.publish();
+        }
+      },
       onExit: (tab, info) => handleExit(tab.id, info),
       captureDeliveryError: (tab) => captureDeliveryError(tab),
     });
@@ -211,6 +222,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       readiness: ownedReadiness,
       onDeliveryError: reportDeliveryError,
     });
+    tab.folderName ??= terminalFolderName(tab, state.tabs, result.title);
     updateState({ tabs: [...state.tabs] });
     recovery.persist();
   }
