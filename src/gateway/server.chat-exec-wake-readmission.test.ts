@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import * as embeddedAgentModule from "../agents/embedded-agent.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
@@ -157,6 +158,126 @@ it(
               .map((message) => readRunFailureNotice(message, { audience: "desktop" }))
               .filter(Boolean),
           ).toEqual([]);
+        },
+        () => fixture.close(),
+      );
+    } finally {
+      runSpy.mockRestore();
+    }
+  },
+);
+
+it(
+  "keeps terminal failure notice visible when tools.deny config.patch hits a dedicated cron run command wake",
+  { timeout: 120_000 },
+  async () => {
+    let workspace = "";
+    let calls = 0;
+    let wakeStarts = 0;
+    let patchedDuringWake = false;
+    const failureFrames: Array<Record<string, unknown>> = [];
+
+    const fixture = createChatFixture("cron-exec-wake-config-refusal", {
+      onEvent: ({ event, payload }) => {
+        if (event === "chat" && payload && typeof payload === "object" && "state" in payload) {
+          const frame = payload as Record<string, unknown>;
+          if (frame.state === "error") {
+            failureFrames.push(frame);
+          }
+        }
+      },
+      configure: (config) => {
+        workspace = config.agents?.defaults?.workspace ?? "";
+        return {
+          ...config,
+          plugins: { slots: { memory: "none" } },
+          tools: {
+            allow: ["exec", "process"],
+            codeMode: false,
+            toolSearch: false,
+            exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: true },
+          },
+        };
+      },
+      respond: async (body, _session, response) => {
+        if (!body.includes('"tools"') || body.includes("conversationLabelSource")) {
+          return "Cron wake refusal";
+        }
+        switch (++calls) {
+          case 1:
+            writeToolCall(response, "exec", {
+              command: nodeCommand(`const fs = require("node:fs");
+              const timer = setInterval(() => {
+                if (fs.existsSync("release-cron")) { clearInterval(timer); console.log("cron job finished"); }
+              }, 50);`),
+              yieldMs: 10,
+              timeoutSeconds: 30,
+            });
+            return undefined;
+          case 2:
+            expect(body).toContain("Command still running");
+            return "Waiting for the cron job.";
+          default:
+            return "Unexpected wake completion.";
+        }
+      },
+    });
+
+    const originalRunEmbeddedAgent = embeddedAgentModule.runEmbeddedAgent;
+    const runSpy = vi
+      .spyOn(embeddedAgentModule, "runEmbeddedAgent")
+      .mockImplementation(async (params) => {
+        if (params.prompt?.includes("Exec completed (")) {
+          wakeStarts += 1;
+          if (!patchedDuringWake) {
+            patchedDuringWake = true;
+            const current = await fixture.client.request<{ hash: string }>("config.get", {});
+            await fixture.client.request("config.patch", {
+              baseHash: current.hash,
+              raw: JSON.stringify({ tools: { deny: ["exec"] } }),
+            });
+          }
+        }
+        return await originalRunEmbeddedAgent(params);
+      });
+
+    try {
+      await runQaGatewayFixture(
+        async () => {
+          await fixture.start();
+          const cronRunSessionKey = "agent:main:cron:job-1:run:run-1";
+          const { key: sessionKey } = await fixture.client.request<{ key: string }>(
+            "sessions.create",
+            { agentId: "main", key: cronRunSessionKey },
+          );
+          await sendChatAndWait(fixture.client, sessionKey, "Run the cron job and report back.");
+          expect(workspace).toBeTruthy();
+          const cronClaim = claimAgentRunContext(
+            "cron-run-context",
+            {
+              sessionKey,
+              agentId: "main",
+              cronRunsByJobId: new Map([["job-1", { nextCheckEnabled: false }]]),
+            },
+            { trackOwner: true },
+          );
+          try {
+            await fs.writeFile(path.join(workspace, "release-cron"), "");
+
+            await expect.poll(() => failureFrames.length, { timeout: 30_000 }).toBeGreaterThan(0);
+
+            expect(patchedDuringWake).toBe(true);
+            expect(wakeStarts).toBe(1);
+            expect(failureFrames).toHaveLength(1);
+            expect(failureFrames[0]).toMatchObject({
+              sessionKey,
+              state: "error",
+              errorMessage: "Session event configuration changed; inspect the run before retrying",
+            });
+            expect(failureFrames[0]).not.toHaveProperty("suppressErrorNotice");
+          } finally {
+            releaseAgentRunContext("cron-run-context", cronClaim);
+          }
         },
         () => fixture.close(),
       );

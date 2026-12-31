@@ -123,6 +123,7 @@ import {
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
+  isSessionEventConfigReadmissionEligible,
   resolveSessionEventTerminalOutcome,
   settleSessionEventAttempt,
   type SessionEventReadmission,
@@ -1073,24 +1074,36 @@ export function enqueueSessionEventForHost(
           shouldSuppressFailureNotice: (error) => {
             if (
               !(error instanceof SessionWorkStartChangedError) ||
-              !admissionPolicy.changed ||
-              signal.aborted ||
               operation?.abortSignal.aborted ||
-              abandoned ||
-              startedAtMs !== undefined ||
-              previouslyCommitted ||
               conversationResultCommitted ||
               delivery.delivered ||
-              delivery.deliveryAttempted ||
               delivery.deliveryAmbiguous ||
               isDeletionBlocked?.()
             ) {
               return false;
             }
-            if (options.execResultStored === true) {
-              return !isCronRunSessionKey(sessionKey) && !inputRecorder?.isPendingInputConsumed?.();
-            }
-            return admissionPolicy.canReadmit(retry.configAttempt);
+            const configPolicy =
+              options.execResultStored === true
+                ? {
+                    get changed() {
+                      return admissionPolicy.changed;
+                    },
+                    canReadmit: () =>
+                      !isCronRunSessionKey(sessionKey) &&
+                      !inputRecorder?.isPendingInputConsumed?.(),
+                  }
+                : admissionPolicy;
+            return isSessionEventConfigReadmissionEligible(
+              retry,
+              {
+                previouslyCommitted,
+                started: startedAtMs !== undefined,
+                delivery,
+                abandoned,
+                configPolicy,
+              },
+              signal,
+            );
           },
           onSuppressed: (reason) => {
             deliverySuppressionReason = reason === "silent" ? "silent" : undefined;

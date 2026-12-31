@@ -132,22 +132,47 @@ function isUndispatchedWorkspaceDisconnect(error: unknown): boolean {
   );
 }
 
+function isSessionEventReadmissionGateOpen(
+  facts: Pick<
+    SessionEventReadmissionFacts,
+    "previouslyCommitted" | "started" | "delivery" | "abandoned"
+  >,
+  signal: AbortSignal,
+): boolean {
+  return (
+    !facts.previouslyCommitted &&
+    !facts.started &&
+    !facts.delivery.deliveryAttempted &&
+    !signal.aborted &&
+    !facts.abandoned
+  );
+}
+
+export function isSessionEventConfigReadmissionEligible(
+  readmission: Pick<SessionEventReadmission, "configAttempt">,
+  facts: Pick<
+    SessionEventReadmissionFacts,
+    "previouslyCommitted" | "started" | "delivery" | "abandoned" | "configPolicy"
+  >,
+  signal: AbortSignal,
+): boolean {
+  return (
+    isSessionEventReadmissionGateOpen(facts, signal) &&
+    facts.configPolicy.changed &&
+    facts.configPolicy.canReadmit(readmission.configAttempt)
+  );
+}
+
 function resolveSessionEventReadmissionKind(
   readmission: SessionEventReadmission,
   facts: SessionEventReadmissionFacts,
   signal: AbortSignal,
   solePrivateExec: boolean,
 ): "config" | "reconnect" | "operator" | undefined {
-  if (
-    facts.previouslyCommitted ||
-    facts.started ||
-    facts.delivery.deliveryAttempted ||
-    signal.aborted ||
-    facts.abandoned
-  ) {
+  if (!isSessionEventReadmissionGateOpen(facts, signal)) {
     return undefined;
   }
-  if (facts.configPolicy.changed && facts.configPolicy.canReadmit(readmission.configAttempt)) {
+  if (isSessionEventConfigReadmissionEligible(readmission, facts, signal)) {
     return "config";
   }
   const untouched =
