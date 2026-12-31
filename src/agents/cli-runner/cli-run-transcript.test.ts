@@ -509,7 +509,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["partial", "overlap"] as const)(
+it.each(["partial", "overlap", "after"] as const)(
   "binds the delivered paragraph checkpoint: %s",
   async (kind) => {
     const { target, runParams, persist } = await transcriptFixture("bound-" + kind);
@@ -548,10 +548,33 @@ it.each(["partial", "overlap"] as const)(
       parser,
       native("earlier", text),
       held(text),
-      ...(kind === "partial"
-        ? [native("later", whole)]
-        : [native("later", text), native("tail", "Working.")]),
-      held(whole),
+      ...(kind === "after"
+        ? [
+            native("later", text),
+            {
+              type: "assistant",
+              uuid: "send-row",
+              session_id: "native",
+              message: {
+                id: "send",
+                role: "assistant",
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "send",
+                    name: "mcp__openclaw__message",
+                    input: { action: "send", message: text },
+                  },
+                ],
+              },
+            },
+          ]
+        : [
+            ...(kind === "partial"
+              ? [native("later", whole)]
+              : [native("later", text), native("tail", "Working.")]),
+            held(whole),
+          ]),
       {
         type: "user",
         uuid: "result-id",
@@ -560,6 +583,7 @@ it.each(["partial", "overlap"] as const)(
           content: [{ type: "tool_result", tool_use_id: "send", content: "sent" }],
         },
       },
+      ...(kind === "after" ? [claudeMessageStart("post-send"), claudeTextDelta(text)] : []),
     );
     const output = parser.getOutput();
     if (!output) {
@@ -591,6 +615,20 @@ it.each(["partial", "overlap"] as const)(
         content: [expect.objectContaining({ text })],
       }),
     );
+    if (kind === "overlap") {
+      expect(stored).toContainEqual(
+        expect.objectContaining({
+          idempotencyKey: "long",
+          __openclaw: expect.objectContaining({ cliCoveredExternalIds: ["tail"] }),
+        }),
+      );
+    }
+    if (kind === "after") {
+      expect(stored.at(-1)).toMatchObject({
+        idempotencyKey: expect.stringContaining(":restart:"),
+        content: [{ text }],
+      });
+    }
     if (kind === "partial") {
       expect(stored).toContainEqual(
         expect.objectContaining({

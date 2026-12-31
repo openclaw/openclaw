@@ -132,6 +132,7 @@ export function resolveCliRestartRows(
   }
   const receiptText = (segment: CliReplySegment, start = 0, end = segment.text.length) =>
     applyPluginTextReplacements(segment.text.slice(start, end).trimEnd(), replacements).trim();
+  const boundIds = new Set<string>();
   const bindReceipt = (
     receipt: NonNullable<typeof confirmed>,
     segment: CliReplySegment,
@@ -143,7 +144,8 @@ export function resolveCliRestartRows(
         if (range.start < start || range.end > end) {
           return [];
         }
-        return range.coveredExternalIds ?? (range.externalId ? [range.externalId] : []);
+        const covered = range.coveredExternalIds ?? (range.externalId ? [range.externalId] : []);
+        return covered.filter((id) => !boundIds.has(id));
       });
       const lastId =
         ids.at(-1) ??
@@ -152,6 +154,12 @@ export function resolveCliRestartRows(
           : undefined);
       const last = lastId && replies.get(lastId);
       if (last) {
+        const cliCoveredExternalIds = ids.filter(
+          (id) => replies.get(id)?.cliSessionId === last.cliSessionId,
+        );
+        for (const id of cliCoveredExternalIds) {
+          boundIds.add(id);
+        }
         rows.push({
           position: String(start),
           text: "",
@@ -159,9 +167,7 @@ export function resolveCliRestartRows(
           sourceReplyCheckpointKey: receipt.idempotencyKey,
           nativeIdentity: {
             cliSessionId: last.cliSessionId,
-            cliCoveredExternalIds: ids.filter(
-              (id) => replies.get(id)?.cliSessionId === last.cliSessionId,
-            ),
+            cliCoveredExternalIds,
             externalId:
               checkpoint?.mirrorKey === receipt.idempotencyKey
                 ? checkpoint.resultId
@@ -211,7 +217,11 @@ export function resolveCliRestartRows(
     return start;
   };
   if (deliveredText && boundary !== undefined && boundary >= 0) {
+    const resultRange = output.restartSegments[boundary]!.ranges.find(
+      (range) => range.deliveryResultId === checkpoint?.resultId,
+    );
     const matches = (segment: CliReplySegment, start = 0, end = segment.text.length) =>
+      (segment !== output.restartSegments?.[boundary] || !resultRange || end <= resultRange.end) &&
       receiptText(segment, start, end) === deliveredText;
     for (let index = boundary; index >= 0 && !delivered; index--) {
       const segment = output.restartSegments[index]!;
