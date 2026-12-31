@@ -239,6 +239,31 @@ it("reconciles a dirty projection while the parent retains serving Gateway owner
   }
 }, 30_000);
 
+it("finishes a rebuild that keeps advancing past the stall deadline", async () => {
+  const { stateDir, options } = fixture("slow-commits");
+  try {
+    await seed(options, "slow-commits", "still advancing");
+    const { database } = await openDirtyDatabase(options);
+    observer.onTask = ({ port }) => {
+      const post = port.postMessage.bind(port);
+      port.postMessage = (message: unknown, transferList) =>
+        void vi
+          .advanceTimersByTimeAsync(70_000)
+          .then(() =>
+            post(message, Array.isArray(transferList) ? { transfer: transferList } : transferList),
+          );
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await expectReconciled(options, 1);
+    vi.useRealTimers();
+    expectFts(database, "seed", "still advancing");
+  } finally {
+    vi.useRealTimers();
+    observer.onTask = undefined;
+    await cleanup(stateDir);
+  }
+}, 30_000);
+
 it.each(["complete", "native-exit"] as const)(
   "drains active and queued reconciliation through %s before retiring its lifecycle",
   async (ending) => {

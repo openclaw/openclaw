@@ -9,7 +9,7 @@ import { runWithSqliteDatabaseAdmissionTurn } from "../../infra/sqlite-database-
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { recordWorkerMessage, observeWorkerMessage } from "../../infra/worker-message-metrics.js";
 import { resolveWorkerPoolSize } from "../../infra/worker-pool-sizing.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -268,7 +268,9 @@ async function startReconcileWorkerTask(
   let released = false;
   let releaseFailed = false;
   let failure: Error | undefined;
+  let restartStallDeadline: (() => void) | undefined;
   port.on("message", (message: SessionTranscriptReconcileWorkerMessage) => {
+    restartStallDeadline?.();
     observeWorkerMessage(
       message,
       "from_worker",
@@ -305,17 +307,32 @@ async function startReconcileWorkerTask(
           abort[Symbol.dispose]();
           controller.signal.throwIfAborted();
           const execution = createDeferredCore();
-          const result = pool.run(
-            {
-              input,
-              port: port2,
-              coordination,
-              sourceIdentity,
+          let stallDeadline: NodeJS.Timeout | undefined;
+          return pool.run(
+            () => {
+              restartStallDeadline = () => {
+                clearTimeout(stallDeadline);
+                stallDeadline = setTimeout(() => {
+                  restartStallDeadline = undefined;
+                  watchSqliteWorkerSettlement(execution.promise);
+                  controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
+                }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+              };
+              restartStallDeadline();
+              return {
+                input,
+                port: port2,
+                coordination,
+                sourceIdentity,
+              };
             },
             {
               inputBytes,
-              timeoutMs: SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
-              onExecutionSettled: () => execution.resolve(),
+              onExecutionSettled: () => {
+                restartStallDeadline = undefined;
+                clearTimeout(stallDeadline);
+                execution.resolve();
+              },
               transferList: (task) => [
                 task.port,
                 ...(task.coordination?.databaseAdmission
@@ -325,8 +342,6 @@ async function startReconcileWorkerTask(
               signal: controller.signal,
             },
           );
-          watchSqliteWorkerSettlement(execution.promise, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
-          return result;
         }),
       waiting.signal,
     );
