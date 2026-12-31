@@ -4,9 +4,10 @@ import {
   type RootWalkEntry,
   type RootWalkOptions,
 } from "openclaw/plugin-sdk/root-walk";
+import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const MEMORY_WIKI_WALK_MAX_DEPTH = 128;
-const MEMORY_WIKI_WALK_MAX_ENTRIES = 20_000;
+export const MEMORY_WIKI_WALK_MAX_ENTRIES = 20_000;
 
 type MemoryWikiWalkLimits = {
   maxDepth?: number;
@@ -40,6 +41,34 @@ export async function walkMemoryWikiDirectory(
     throw error;
   }
   return entries;
+}
+
+export async function countMemoryWikiDirectoryEntries(
+  rootDir: string,
+  relativeDir: string,
+  limits: Pick<MemoryWikiWalkLimits, "maxDepth" | "maxEntries"> = {},
+): Promise<number> {
+  const entries: { relativePath: string }[] = [];
+  try {
+    for await (const entry of walkRootDirectory(rootDir, relativeDir, {
+      maxDepth: limits.maxDepth ?? MEMORY_WIKI_WALK_MAX_DEPTH,
+      maxEntries: limits.maxEntries ?? MEMORY_WIKI_WALK_MAX_ENTRIES,
+      symlinkPolicy: "include",
+      limitBehavior: "throw",
+    })) {
+      entries.push(entry);
+    }
+  } catch (error) {
+    const code = asNullableRecord(error)?.code;
+    if (code === "not-file" || code === "not-found") {
+      return 0;
+    }
+    if (code === "too-large" && error instanceof Error) {
+      error.message = `${relativeDir}/ is larger or deeper than \`wiki compile\` can walk (${error.message}). Move entries out of it or flatten its folders, then retry.`;
+    }
+    throw error;
+  }
+  return entries.length;
 }
 
 export async function listMemoryWikiPageFiles(rootDir: string, relativeDir: string) {

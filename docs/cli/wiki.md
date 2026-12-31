@@ -76,11 +76,38 @@ Create the vault layout and starter pages.
 ### `wiki ingest <path>`
 
 Import a local Markdown or text file as a source page, then recompile the vault.
-URLs and binary files are not supported. `--title <title>` overrides the title,
-which otherwise comes from the file name.
+URLs and binary files are not supported.
+
+| Flag              | Default            | Description                                                               |
+| ----------------- | ------------------ | ------------------------------------------------------------------------- |
+| `--title <title>` | from the file name | Source title. Not with `--batch`.                                         |
+| `--batch <file>`  | none               | Ingest every file listed in `<file>` and compile once. Not with `<path>`. |
+| `--json`          | `false`            | Print JSON.                                                               |
 
 If a file is rejected as not valid UTF-8, save it as UTF-8 and retry. Ingest waits up
 to five minutes when the vault is busy.
+
+Each line of a `--batch` list is a path, optionally followed by a tab and a title. The
+path is used as written, and relative paths resolve against the current directory.
+Blank lines and lines starting with `#` are skipped. The list must be a regular UTF-8
+file. A page is named after its title, lowercased, with spaces and punctuation
+collapsed to hyphens. Two listed files whose titles give the same name, such as
+`Week 1` and `week-1`, or `a/notes.md` and `b/notes.md` without titles, write the
+same page: give them titles that differ in letters or digits.
+
+```bash
+openclaw wiki ingest --batch ./chapters.tsv
+```
+
+Files are saved in list order. The batch stops at the first file that fails, or before
+`sources/` would hold more than the 20,000 entries that `wiki compile` reads. Files
+saved before that stay saved and are compiled. If the compile fails, the command says
+so and names the `wiki compile` command to run. A batch that stops or cannot compile
+exits non-zero, and with `--json` it lists each write under `results`, so a page two
+files share appears twice. A batch
+that has held the vault for 30 seconds releases it between two files, so that other
+writers can take a turn. Ctrl+C stops the batch: the files already written stay, and
+`openclaw wiki compile` indexes them.
 
 ### `wiki okf import <path>`
 

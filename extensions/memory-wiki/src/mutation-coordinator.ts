@@ -52,6 +52,13 @@ export async function resolveMemoryWikiVaultMutationKey(vaultPath: string): Prom
   return await canonical;
 }
 
+export const MEMORY_WIKI_MUTATION_LOCK_RETRIES = {
+  retries: 600,
+  factor: 1,
+  minTimeout: 500,
+  maxTimeout: 500,
+};
+
 export async function withMemoryWikiVaultMutation<T>(
   vaultPath: string,
   mutation: () => Promise<T>,
@@ -69,7 +76,7 @@ export async function withMemoryWikiVaultMutation<T>(
     withFileLock(
       path.join(key, ".openclaw-wiki", "mutation"),
       {
-        retries: { retries: 600, factor: 1, minTimeout: 500, maxTimeout: 500 },
+        retries: MEMORY_WIKI_MUTATION_LOCK_RETRIES,
         stale: 60_000,
         staleRecovery: "remove-if-definitely-stale",
       },

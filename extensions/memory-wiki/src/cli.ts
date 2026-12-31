@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import type { Command } from "commander";
+import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
@@ -33,7 +34,13 @@ import {
   type WikiSearchBackend,
   type WikiSearchCorpus,
 } from "./config.js";
-import { ingestMemoryWikiSource } from "./ingest.js";
+import {
+  ingestMemoryWikiSource,
+  ingestMemoryWikiSources,
+  parseMemoryWikiIngestBatch,
+  readIngestFile,
+  type IngestMemoryWikiSourcesResult,
+} from "./ingest.js";
 import { lintMemoryWikiVault } from "./lint.js";
 import {
   probeObsidianCli,
@@ -68,6 +75,7 @@ const ANSI_ESCAPE_SEQUENCE_PATTERN = new RegExp(
 );
 const TERMINAL_CONTROL_CHARACTER_PATTERN = new RegExp(String.raw`[\x00-\x1F\x7F-\x9F]+`, "g");
 const UNICODE_FORMAT_CONTROL_PATTERN = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const DELETE_AND_C1_CONTROL_PATTERN = new RegExp(String.raw`[\x7F-\x9F]`, "g");
 
 type WikiJsonOptions = {
   json?: boolean;
@@ -75,6 +83,7 @@ type WikiJsonOptions = {
 
 type WikiIngestCommandOptions = WikiJsonOptions & {
   title?: string;
+  batch?: string;
 };
 
 type WikiSearchCommandOptions = WikiJsonOptions & {
@@ -135,10 +144,13 @@ function sanitizeGatewayStringForTerminal(value: string): string {
 }
 
 function escapeGatewayJsonForTerminal(json: string): string {
-  return json.replace(UNICODE_FORMAT_CONTROL_PATTERN, (char) => {
+  const escape = (char: string) => {
     const codePoint = char.codePointAt(0);
     return typeof codePoint === "number" ? `\\u${codePoint.toString(16).padStart(4, "0")}` : "";
-  });
+  };
+  return json
+    .replace(UNICODE_FORMAT_CONTROL_PATTERN, escape)
+    .replace(DELETE_AND_C1_CONTROL_PATTERN, escape);
 }
 
 function writeOutput(output: string) {
@@ -398,6 +410,68 @@ function parseWikiPositiveIntegerOption(value: string, flag: string): number {
   return parsed;
 }
 
+async function readWikiIngestBatch(listPath: string) {
+  try {
+    const bytes = await readIngestFile(listPath);
+    if (!isUtf8(bytes)) {
+      throw new Error(`Batch list must be valid UTF-8: ${listPath}. Save it as UTF-8 and retry.`);
+    }
+    const items = parseMemoryWikiIngestBatch(bytes.toString("utf8"));
+    if (items.length === 0) {
+      throw new Error(`--batch file ${listPath} lists no files.`);
+    }
+    return items;
+  } catch (error) {
+    throw invalidCliArgument(sanitizeTerminalText(formatErrorMessage(error)));
+  }
+}
+
+function describeSharedPages(results: IngestMemoryWikiSourcesResult["results"]): string {
+  const pages = new Set(results.map((result) => result.pagePath)).size;
+  return pages < results.length ? ` into ${pages} page${pages === 1 ? "" : "s"}` : "";
+}
+
+function describeIngestBatchFailure(
+  batch: IngestMemoryWikiSourcesResult,
+  total: number,
+  compileCommand: string,
+): string {
+  const { results, failed, staleIndexError, compileSkipped, vaultError, unlockError } = batch;
+  const saved = results.length;
+  const reason = (error: unknown) => sanitizeTerminalText(formatErrorMessage(error));
+  const lines: string[] = [];
+  if (failed) {
+    const file = sanitizeTerminalText(failed.inputPath);
+    lines.push(
+      failed.saved
+        ? `Batch ingest stopped after saving ${file}, whose log entry failed: ${reason(failed.error)}`
+        : `Batch ingest stopped at ${file}: ${reason(failed.error)}`,
+    );
+  }
+  if (vaultError !== undefined) {
+    lines.push(`Batch ingest stopped: ${reason(vaultError)}`);
+  }
+  if (unlockError !== undefined) {
+    lines.push(`The vault lock could not be released: ${reason(unlockError)}`);
+  }
+  if (saved === 0) {
+    lines.push("No source was saved.");
+  } else if (!compileSkipped && staleIndexError === undefined) {
+    lines.push(
+      `Saved ${saved} of ${total} listed sources${describeSharedPages(results)}, in list order, and recompiled the vault.`,
+    );
+  } else {
+    const written = `Saved ${saved} of ${total} listed sources${describeSharedPages(results)}`;
+    lines.push(
+      staleIndexError === undefined
+        ? `${written}, but the vault was not recompiled.`
+        : `${written}, but the vault compile did not finish: ${reason(staleIndexError)}`,
+      `After fixing the error, run \`${compileCommand}\`.`,
+    );
+  }
+  return lines.join("\n");
+}
+
 function addWikiApplyMutationOptions<T extends Command>(command: T): T {
   return command
     .option("--source-id <id>", "Source id", collectCliValues)
@@ -640,11 +714,78 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     });
 
   vaultCommand(wiki, "ingest", "Ingest a local file into the wiki sources folder")
-    .argument("<path>", "Local file path to ingest")
+    .argument("[path]", "Local file path to ingest")
     .option("--title <title>", "Override the source title")
+    .option(
+      "--batch <file>",
+      "Ingest every file listed in <file> (<path>[<TAB><title>] per line) with one vault compile",
+    )
     .option("--json", "Print JSON")
-    .action(async (inputPath: string, opts: WikiIngestCommandOptions) => {
-      const { config } = requireCommandContext();
+    .action(async (inputPath: string | undefined, opts: WikiIngestCommandOptions) => {
+      const { agentId, config } = requireCommandContext();
+      if (opts.batch !== undefined) {
+        if (inputPath !== undefined || opts.title !== undefined) {
+          throw invalidCliArgument("--batch cannot be combined with <path> or --title.");
+        }
+        if (!opts.batch.trim()) {
+          throw invalidCliArgument("--batch needs the path of a list file.");
+        }
+        const items = await readWikiIngestBatch(opts.batch);
+        const signal = getAsyncWorkSignal();
+        const batch = await ingestMemoryWikiSources({
+          config,
+          items,
+          ...(signal ? { signal } : {}),
+        }).catch((error: unknown) => {
+          signal?.throwIfAborted();
+          throw new Error(sanitizeTerminalText(formatErrorMessage(error)));
+        });
+        const report = {
+          count: batch.results.length,
+          results: batch.results,
+          indexUpdatedFiles: batch.indexUpdatedFiles,
+        };
+        if (
+          !batch.failed &&
+          batch.staleIndexError === undefined &&
+          batch.vaultError === undefined &&
+          batch.unlockError === undefined
+        ) {
+          writeOutput(
+            formatGatewayJsonOrText(
+              report,
+              opts.json,
+              (value) =>
+                `Ingested ${value.count} source${value.count === 1 ? "" : "s"}${describeSharedPages(value.results)} with one compile. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
+            ),
+          );
+          return;
+        }
+        const message = describeIngestBatchFailure(
+          batch,
+          items.length,
+          formatCliCommand(
+            config.vault.scope === "agent" && agentId
+              ? `openclaw wiki compile --agent ${agentId}`
+              : "openclaw wiki compile",
+          ),
+        );
+        if (!opts.json) {
+          throw new Error(message);
+        }
+        process.exitCode = 1;
+        writeOutput(
+          formatGatewayJsonOrText(
+            { ok: false, error: { type: "cli_error", message }, ...report },
+            true,
+            () => message,
+          ),
+        );
+        return;
+      }
+      if (!inputPath) {
+        throw invalidCliArgument("Provide a <path> to ingest, or --batch <file>.");
+      }
       printWikiResult(
         await ingestMemoryWikiSource({ config, inputPath, title: opts.title }),
         opts.json,
