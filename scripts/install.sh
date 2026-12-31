@@ -5022,7 +5022,9 @@ main() {
         exit 2
     fi
 
-    validate_install_version || return $?
+    if [[ "$INSTALL_METHOD" != npm || "$USE_BETA" != 1 ]]; then
+        validate_install_version || return $?
+    fi
     local final_git_dir=""
     if [[ "$INSTALL_METHOD" == "git" ]]; then
         final_git_dir="$GIT_DIR"

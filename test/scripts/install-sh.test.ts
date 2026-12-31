@@ -361,6 +361,14 @@ describe("install.sh", () => {
     expect(result.stdout + result.stderr).toContain(message);
   });
 
+  it("keeps the npm beta channel when the supplied version is blank", () => {
+    const result = runSuccessfulInstall(`${strictInstaller}
+      parse_args --npm --version "" --beta --dry-run
+      main
+    `);
+    expect(result.stdout).toContain("Beta channel");
+  });
+
   it("preserves a Git ref that npm would trim when the checkout prompt selects Git", () => {
     const result = runSuccessfulInstall(`unset OPENCLAW_INSTALL_METHOD
       ${strictInstaller}
