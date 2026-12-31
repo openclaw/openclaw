@@ -27,6 +27,8 @@ import {
   captureOlderHistoryWindow,
   chatHistoryOlderSelector,
   readOlderHistoryWindow,
+  readerOlderHistoryRead,
+  type OlderHistoryRead,
   type StagedOlderHistory,
   stageNextOlderPage,
 } from "./chat-history-request.ts";
@@ -81,6 +83,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     page: null,
     load: null,
   };
+
+  #olderRead(
+    state: NonNullable<typeof this.state>,
+    readerIntent = true,
+    compactFill = false,
+  ): OlderHistoryRead {
+    if (compactFill) {
+      return "compact";
+    }
+    return readerIntent && !this.currentReplyNavigationId(state.sessionKey)
+      ? readerOlderHistoryRead(state)
+      : "bulk";
+  }
 
   #registerOlderReads(state: NonNullable<typeof this.state>): void {
     chatHistoryRequests(state).retireOlderPages = () => {
@@ -306,7 +321,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       if (!toStart && transcript.startDistance > reach) {
         if (upwardInput && !this.#activeOlder && !parseCatalogSessionKey(state.sessionKey)) {
           this.#registerOlderReads(state);
-          stageNextOlderPage(state, this.stagedOlder);
+          stageNextOlderPage(state, this.stagedOlder, this.#olderRead(state));
         }
         return;
       }
@@ -502,6 +517,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         }
         this.#registerOlderReads(state);
         const staged = this.stagedOlder;
+        const olderRead = () => this.#olderRead(state, readerIntent, compactFill);
         history.loadingOlder = !staged.page?.isCurrent();
         let first;
         if (history.loadingOlder && !staged.load) {
@@ -519,7 +535,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
               }
             }, COMPACT_FILL_RELEASE_MS);
           }
-          first = await readOlderHistoryWindow(window, signal, compactFill);
+          first = await readOlderHistoryWindow(window, signal, olderRead());
           if (!first) {
             return false;
           }
@@ -527,7 +543,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const { prependNativeHistoryPage } = await loadOlderHistoryPage();
         prepended = await prependNativeHistoryPage(this, state, staged, read, window, first, {
           readerIntent,
-          compactFill,
+          olderRead,
           isCurrent,
           clearStaged: () => this.#clearStagedOlder(),
         });

@@ -49,19 +49,15 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { usesProfileLauncher } from "./attach-launcher.js";
+import { readGitCommonDir, shellQuote } from "./git-wrapper.js";
 import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
 async function resolveUpdateGitCommonDir(root: string) {
-  if ((await resolveUpdateInstallKind(root)) !== "git") {
-    return undefined;
-  }
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch(ignoreMissingPath);
-  return git?.code === 0 ? git.stdout.trim() : undefined;
+  return (await resolveUpdateInstallKind(root)) === "git"
+    ? await readGitCommonDir(root, 10_000).catch(ignoreMissingPath)
+    : undefined;
 }
 
 export async function detectUpdateInstall(
@@ -115,8 +111,7 @@ export async function updateInstallationMismatch(
   const owner = marker ? path.dirname(marker) : resolveServingGitReleasePrefix(installedRoot);
   const own = installedRoot.startsWith(path.join(prefix, "releases", path.sep));
   const entry = path.join(own ? prefix : installedRoot, `openclaw${own ? "-launcher" : ""}.mjs`);
-  const quote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
-  const command = `${quote(process.execPath)} ${quote(entry)}`;
+  const command = `${shellQuote(process.execPath)} ${shellQuote(entry)}`;
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 

@@ -229,6 +229,12 @@ function updateChatScrollPosition(
   if (host.chatIsProgrammaticScroll?.() && takeover === undefined) {
     if (distanceFromBottom <= CHAT_TRANSCRIPT_END_THRESHOLD_PX) {
       host.chatNewMessagesBelow = false;
+    } else if (
+      host.chatFollowLocked &&
+      host.chatReadingHistory &&
+      !host.chatIsTranscriptFiltered?.()
+    ) {
+      host.chatNewMessagesBelow = true;
     }
     return;
   }

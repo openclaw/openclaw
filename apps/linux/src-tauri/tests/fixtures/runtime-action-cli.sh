@@ -19,6 +19,11 @@ case "$*" in
     if test -f "$root/setup-state.json"; then /bin/cp "$root/setup-state.json" "$root/state.json"; fi
     printf '{"ok":true}\n' ;;
   *'gateway status'*)
+    if test -f "$root/calls" && test -f "$root/startup-refusal"; then
+      /bin/cat "$root/startup-refusal"
+      /bin/mv "$root/startup-refusal" "$root/observed-refusal"
+      exit 1
+    fi
     /bin/cat "$root/state.json"
     if test -f "$root/next.json"; then /bin/mv "$root/next.json" "$root/state.json"; fi ;;
   *'gateway install'*)
