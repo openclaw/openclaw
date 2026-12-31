@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { addSession, deleteSession } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as cliRunner from "../agents/cli-runner.js";
 import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
@@ -593,9 +595,11 @@ it.each([
   },
 );
 
-it.each(["spoken", "refused", "failed"] as const)(
+it.each(["spoken", "spoken with a command pending", "refused", "failed"] as const)(
   "settles a steered follow-up only once the running task's answer reaches the voice (%s)",
   async (mode) => {
+    const spoken = mode.startsWith("spoken");
+    const command = createProcessSessionFixture({ id: "storage-command", backgrounded: true });
     await prepare({});
     const started = createDeferredCore<string>();
     const finish = createDeferredCore();
@@ -610,6 +614,7 @@ it.each(["spoken", "refused", "failed"] as const)(
     const bridge = makeRelayTransport({
       supportsToolResultContinuation: true,
       supportsToolResultSuppression: mode === "failed",
+      sendUserMessage: vi.fn(),
       submitToolResult: vi.fn(
         (_callId: string, _result: unknown, options?: { willContinue?: boolean }) => {
           if (mode === "refused" && options?.willContinue) {
@@ -675,6 +680,9 @@ it.each(["spoken", "refused", "failed"] as const)(
     try {
       await ask("storage", "Run the storage check");
       const runId = await started.promise;
+      if (mode === "spoken with a command pending") {
+        addSession(Object.assign(command, { startedByRunId: runId, notifyOnExit: true }));
+      }
       gatewayReplyMock.mockImplementationOnce(async (_ctx, options) => {
         expectDefined(resolveReplyOperationRunState(options), "steered run state").admission = {
           status: "accepted",
@@ -702,11 +710,11 @@ it.each(["spoken", "refused", "failed"] as const)(
             progressText: "The guest network is Blue Pelican.",
           },
         });
-        await vi.waitFor(() => expect(sent()).toHaveLength(mode === "spoken" ? 2 : 1));
+        await vi.waitFor(() => expect(sent()).toHaveLength(spoken ? 2 : 1));
       }
       const wifi = () => sent().filter(({ callId }) => callId === "wifi");
       expect(wifi()).toEqual(
-        mode === "spoken" ? [{ callId: "wifi", text: "already_delivered", continues: false }] : [],
+        spoken ? [{ callId: "wifi", text: "already_delivered", continues: false }] : [],
       );
       finish.resolve();
       await vi.waitFor(() => expect(wifi()).toHaveLength(1));
@@ -715,11 +723,23 @@ it.each(["spoken", "refused", "failed"] as const)(
           ? "OpenClaw stopped without an answer. Details are in the chat."
           : "already_delivered",
       );
+      const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
+      expect(asOptionalRecord(wifiCall?.[1])?.reason).toBe(
+        spoken ? "steered_follow_up" : undefined,
+      );
+      if (mode === "spoken with a command pending") {
+        await submit("storage", "OpenClaw finished with no text.");
+        expect(sent().at(-1)).toEqual({
+          callId: "storage",
+          text: expect.stringContaining("still working"),
+          continues: false,
+        });
+      }
       if (mode === "failed") {
-        const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
         expect(wifiCall?.[2]?.suppressResponse).not.toBe(true);
       }
     } finally {
+      deleteSession(command.id);
       finish.resolve();
       await stopTalkRealtimeRelaySession(relay);
     }

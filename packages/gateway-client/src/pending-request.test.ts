@@ -268,6 +268,41 @@ it("carries the request tracer's traceparent and ends its span at settlement", a
   expectSettled(requests);
 });
 
+it("prefers a per-invocation parent without starting an unrelated connection trace", async () => {
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  const traceRequest = vi.fn(() => ({
+    traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    end: vi.fn(),
+  }));
+  const { requests, sender, frame, accept } = fixture({ traceRequest });
+  const result = requests.request(sender, "node.invoke.result", {}, { traceparent });
+  accept(frame(), "done");
+  await result;
+  expect(frame().traceparent).toBe(traceparent);
+  expect(traceRequest).not.toHaveBeenCalled();
+});
+
+it("drops only optional node trace metadata at the negotiated byte limit", async () => {
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  const { requests, sender, frames, frame, accept } = fixture({
+    traceRequest: () => ({ traceparent, end: vi.fn() }),
+  });
+  const method = "node.invoke";
+  const params = { command: "example", value: "é" };
+  const original = JSON.stringify({ type: "req", id: "1:0", method, params });
+  requests.maxPayloadBytes = Buffer.byteLength(original);
+  const result = requests.request(sender, method, params);
+  if (frames.length) {
+    accept(frame(), "done");
+  }
+  await expect(result).resolves.toEqual({ runId: "done" });
+  expect(frames).toEqual([original]);
+  requests.maxPayloadBytes -= 1;
+  await expect(requests.request(sender, method, params)).rejects.toThrow(/payload limit/);
+  expect(frames).toHaveLength(1);
+  expectSettled(requests);
+});
+
 it("serves the request when the tracer throws", async () => {
   const onCallbackError = vi.fn();
   const { requests, sender, frame } = fixture({

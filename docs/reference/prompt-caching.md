@@ -93,7 +93,11 @@ Automations and subagents get this view too when they can use `sessions_history`
 
 ### Summary before the limit
 
-When a turn leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. This includes turns that wait for helpers and turns without a visible reply. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
+When a turn leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. This includes turns that wait for helpers and turns without a visible reply.
+
+A session can also need compaction because its stored history is large, for example from saved reasoning or images, while it still has room for tokens. OpenClaw compacts at 80% of 16 MiB or 10,000 entries, and starts the background summary once a request finds the history at 70%. If the recent messages alone take up more than half of that limit, OpenClaw compacts in front of the request instead.
+
+The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
 
 - **Below the limit:** requests keep sending the full history, so the cache stays useful.
 - **At the limit:** OpenClaw compacts with that summary and keeps the messages sent after it. If the summary is still being written, the request waits for it. If it failed, OpenClaw compacts as usual.
