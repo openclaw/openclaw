@@ -126,6 +126,7 @@ export async function prepareBeforeToolCallExecutionParams(params: {
   if (
     params.ctx?.settleSandboxWorkspace &&
     !isCodeModeControlTool(params.tool) &&
+    getPluginToolMeta(params.tool)?.workspaceAccess !== false &&
     !TOOLS_WITHOUT_PROJECT_FOLDER.has(normalizeToolPolicyName(params.tool.name || "tool"))
   ) {
     await params.ctx.settleSandboxWorkspace();

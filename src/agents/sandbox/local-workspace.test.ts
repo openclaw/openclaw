@@ -303,6 +303,7 @@ describe("deferred workspace sync", () => {
   const setup = (
     checkpoint: () => Promise<void>,
     reportSyncFailure = vi.fn(async (_error: unknown) => {}),
+    unsaved = false,
   ) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const root = dirs.make("sandbox-deferred-sync-");
@@ -311,7 +312,7 @@ describe("deferred workspace sync", () => {
       finalizeExec: async () => {},
       buildExecSpec: async () => ({ argv: ["true"], env: {}, stdinMode: "pipe-closed" }),
     });
-    local.bind({ checkpoint, reportSyncFailure, retain: () => released });
+    local.bind({ checkpoint, reportSyncFailure, retain: () => released, unsaved });
     const sync = local.sandbox.workspaceSync!;
     sync.defer();
     const exec = async () => {
@@ -376,6 +377,16 @@ describe("deferred workspace sync", () => {
     await sync.finish();
     expect(checkpoint).toHaveBeenCalledTimes(4);
     expect(reportSyncFailure).not.toHaveBeenCalled();
+  });
+
+  it("copies changes left by an earlier turn before the first reader", async () => {
+    const checkpoint = vi.fn(async () => {});
+    checkpoint.mockRejectedValueOnce(new Error("copy refused"));
+    const { sync } = setup(checkpoint, undefined, true);
+    await expect(sync.settle()).rejects.toThrow("copy refused");
+    await sync.settle();
+    await sync.settle();
+    expect(checkpoint).toHaveBeenCalledTimes(2);
   });
 
   it("does not copy during a short command", async () => {

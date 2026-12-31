@@ -6,6 +6,7 @@ import { localWorkspaceProjectionPath } from "../../gateway/worker-environments/
 import { reportLocalWorkspaceNote } from "../../gateway/worker-environments/local-workspace-checkpoint.js";
 import {
   checkpointLocalWorkspace,
+  hasUnsavedLocalWorkspaceChanges,
   readSettledLocalWorkspaceProjection,
   resolveLocalWorkspaceOwner,
   reuseLocalWorkspaceProjection,
@@ -240,10 +241,12 @@ export async function prepareLocalSandboxWorkspace(params: {
       });
     }
     const workspaceDir = settledDir ?? (await prepareProjection());
+    const unsaved = !settledDir && (await hasUnsavedLocalWorkspaceChanges(executionOwner));
     assertCurrent();
     return {
       workspaceDir,
       workspaceCwd: path.join(workspaceDir, relativeCwd),
+      unsaved,
       assertCurrent,
       reuseChecked: async () => (await reuseCheck) !== undefined,
       protectRuntimeScope: async (scopeKey: string) => {
@@ -312,6 +315,7 @@ export async function prepareLocalSandboxWorkspace(params: {
 function createWorkspaceSync(projection: {
   checkpoint: () => Promise<void>;
   retain: () => () => void;
+  unsaved?: boolean;
   reportSyncFailure?: (error: unknown) => Promise<void>;
 }) {
   const quietMs = resolveTimeoutMs("sandbox.workspace-sync-quiet", 500);
@@ -320,7 +324,9 @@ function createWorkspaceSync(projection: {
   let noticed = false;
   let changed: Array<() => void> = [];
   let running: Promise<void> | undefined;
-  let failure: { error: unknown; reported: boolean } | undefined;
+  let failure: { error: unknown; reported: boolean } | undefined = projection.unsaved
+    ? { error: new Error("Earlier sandbox changes are not saved yet"), reported: true }
+    : undefined;
   let timer: NodeJS.Timeout | undefined;
   const synchronize = async () => {
     const releases = changed;
@@ -423,8 +429,8 @@ export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
     NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
-    "protectRuntimeScope" | "reuseChecked"
-  >,
+    "protectRuntimeScope" | "reuseChecked" | "unsaved"
+  > & { unsaved?: boolean },
 ) {
   const backend = sandbox.backend;
   if (!backend) {

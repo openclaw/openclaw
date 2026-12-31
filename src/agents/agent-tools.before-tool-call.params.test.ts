@@ -6,6 +6,7 @@ import {
 } from "../plugins/hook-runner-global.js";
 import { addTestHook } from "../plugins/hooks.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { mergeParamsWithApprovalOverrides } from "./agent-tools.before-tool-call.approval.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
@@ -221,7 +222,7 @@ it("waits for sandbox changes only before tools that read the project folder", a
   let settle = async () => {
     order.push("copied");
   };
-  const run = async (name: string) => {
+  const run = async (name: string, workspaceAccess?: boolean) => {
     const tool: AnyAgentTool = {
       name,
       label: name,
@@ -232,6 +233,9 @@ it("waits for sandbox changes only before tools that read the project folder", a
         return { content: [], details: {} };
       },
     };
+    if (workspaceAccess !== undefined) {
+      setPluginToolMeta(tool, { pluginId: "fixture", optional: false, workspaceAccess });
+    }
     await wrapToolWithBeforeToolCallHook(
       tool,
       {
@@ -250,8 +254,10 @@ it("waits for sandbox changes only before tools that read the project folder", a
   settle = async () => {
     throw new Error("copy refused");
   };
+  await run("remote_search", false);
+  await expect(run("local_lint", true)).rejects.toThrow("copy refused");
   await run("dispatch_action");
   await run("subagents");
   await expect(run("sessions_spawn")).rejects.toThrow("copy refused");
-  expect(order.slice(-2)).toEqual(["dispatch_action", "subagents"]);
+  expect(order.slice(-3)).toEqual(["remote_search", "dispatch_action", "subagents"]);
 });
