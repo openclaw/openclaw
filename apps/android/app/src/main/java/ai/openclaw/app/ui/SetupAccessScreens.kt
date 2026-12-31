@@ -15,10 +15,14 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -147,7 +151,10 @@ internal fun NodeApprovalScreen(
     } else {
       ConnectLabel(nativeString("List pending requests"))
       ConnectCommand("openclaw nodes pending")
-      approvalRequestId(approval)?.let { requestId ->
+      val requestId = approvalRequestId(approval)
+      if (requestId == null) {
+        ConnectNote(nativeString("Then run openclaw nodes approve with the request ID from the list."))
+      } else {
         ConnectLabel(nativeString("Approve this phone"))
         ConnectCommand(recoveryNodeApprovalCommand(requestId))
       }

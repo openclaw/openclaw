@@ -73,6 +73,9 @@ class OnboardingFlowLogicTest {
     form.editAddress("192.168.1.20:18789")
     form.chooseTls(false)
     assertTrue(form.local && !form.secure && !form.blocked)
+    form.editAddress("gateway.example.com")
+    assertTrue("Leaving a private host restores encryption", form.secure && !form.blocked)
+    assertTrue(ManualGatewayFormState(secureByDefault = true).apply { editAddress("192.168.1.20:18789") }.secure)
 
     form.editSecret("synthetic-token")
     assertEquals("synthetic-token" to "", form.token to form.password)

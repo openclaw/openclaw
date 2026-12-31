@@ -33,7 +33,9 @@ internal fun GatewayTrustDialog(
   val previous = prompt.previousFingerprintSha256?.takeIf { it.isNotBlank() }
   val systemTrust = prompt.systemTrustAvailable
   val changed = !systemTrust && (previous != null || prompt.systemTrustLost)
-  var pinned by rememberSaveable(prompt.endpoint.stableId) { mutableStateOf(!systemTrust) }
+  // Android trusting a new certificate is no reason to drop the saved one without being asked.
+  val replacesPin = systemTrust && previous != null
+  var pinned by rememberSaveable(prompt.endpoint.stableId) { mutableStateOf(if (replacesPin) null else !systemTrust) }
   var typed by rememberSaveable(prompt.endpoint.stableId, prompt.probeFailure) { mutableStateOf("") }
   val entered = normalizeGatewayTlsFingerprintInput(typed)
   val host = formatGatewayAuthority(prompt.endpoint.host, prompt.endpoint.port).removeSuffix(":443") + prompt.endpoint.contextPath
@@ -46,7 +48,8 @@ internal fun GatewayTrustDialog(
       primary = { modifier ->
         when {
           changed -> ClawPrimaryButton(text = nativeString("Cancel"), onClick = onDecline, modifier = modifier)
-          systemTrust && !pinned -> ClawPrimaryButton(text = nativeString("Connect"), onClick = onUseSystemTrust, modifier = modifier)
+          pinned == null -> ClawSecondaryButton(text = nativeString("Connect"), onClick = {}, modifier = modifier, enabled = false)
+          systemTrust && pinned == false -> ClawPrimaryButton(text = nativeString("Connect"), onClick = onUseSystemTrust, modifier = modifier)
           presented == null && entered == null -> ClawSecondaryButton(text = nativeString("Trust and connect"), onClick = {}, modifier = modifier, enabled = false)
           else -> ClawPrimaryButton(text = if (systemTrust) nativeString("Connect") else nativeString("Trust and connect"), onClick = accept, modifier = modifier)
         }
@@ -62,6 +65,8 @@ internal fun GatewayTrustDialog(
       if (changed) {
         val danger = ClawTheme.colors.danger
         ConnectHeading(ImageVector.vectorResource(R.drawable.ic_symbol_warning), nativeString("Certificate changed"), host, tint = danger, titleColor = danger)
+      } else if (replacesPin) {
+        ConnectHeading(ImageVector.vectorResource(R.drawable.ic_symbol_warning), nativeString("Certificate changed"), host)
       } else {
         ConnectHeading(ImageVector.vectorResource(R.drawable.ic_symbol_verified_user), nativeString("Trust this Gateway?"), host)
       }
@@ -69,6 +74,7 @@ internal fun GatewayTrustDialog(
         text =
           when {
             presented == null -> nativeString("OpenClaw couldn’t read the certificate. Get its SHA-256 fingerprint from the Gateway computer.")
+            replacesPin -> nativeString("This is not the certificate you saved. Android trusts the new one. Choose how to continue.")
             systemTrust -> nativeString("Android now trusts this certificate.")
             changed -> nativeString("Someone could be intercepting this connection. Cancel unless the new fingerprint matches the one on the Gateway computer.")
             else -> nativeString("Compare this SHA-256 fingerprint with the one on the Gateway computer.")
@@ -79,18 +85,17 @@ internal fun GatewayTrustDialog(
         ConnectLabel(nativeString("Trust method"))
         ConnectChoices(
           listOf(
-            ConnectChoice(nativeString("Use Android system trust"), selected = !pinned) { pinned = false },
-            ConnectChoice(nativeString("Trust only this certificate"), selected = pinned, detail = nativeString("You’ll need to verify it again if the certificate changes.")) { pinned = true },
+            ConnectChoice(nativeString("Use Android system trust"), selected = pinned == false) { pinned = false },
+            ConnectChoice(nativeString("Trust only this certificate"), selected = pinned == true, detail = nativeString("You’ll need to verify it again if the certificate changes.")) { pinned = true },
           ),
         )
       }
-      val shown = presented ?: entered
       when {
-        shown != null -> {
-          ConnectFingerprint(if (changed) nativeString("New SHA-256") else "SHA-256", shown)
+        presented != null -> {
+          ConnectFingerprint(if (changed || replacesPin) nativeString("New SHA-256") else "SHA-256", presented)
         }
 
-        pinned -> {
+        pinned == true -> {
           ConnectField(
             label = nativeString("SHA-256 fingerprint"),
             value = typed,

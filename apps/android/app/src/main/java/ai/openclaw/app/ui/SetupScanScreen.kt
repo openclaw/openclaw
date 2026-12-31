@@ -116,8 +116,16 @@ internal fun SetupImageScreen(
   ) {
     ConnectHeading(
       ImageVector.vectorResource(R.drawable.ic_symbol_image_not_supported),
-      if (rejection?.text == null) nativeString("No setup code found") else setupCodeNotAccepted.resolveNativeText(),
-      rejection?.text?.resolveNativeText() ?: nativeString("Choose a clear image that shows the entire QR code."),
+      when {
+        rejection?.text != null -> setupCodeNotAccepted.resolveNativeText()
+        rejection?.otherCode == true -> nativeString("Not an OpenClaw code")
+        else -> nativeString("No setup code found")
+      },
+      when {
+        rejection?.text != null -> rejection.text.resolveNativeText()
+        rejection?.otherCode == true -> nativeString("Run openclaw qr on the Gateway computer and choose an image of the code it shows.")
+        else -> nativeString("Choose a clear image that shows the entire QR code.")
+      },
     )
     EnterSetupCodeRow(onEnterCode)
   }
