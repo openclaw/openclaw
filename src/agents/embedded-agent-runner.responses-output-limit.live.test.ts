@@ -82,6 +82,10 @@ function observeTerminalResponse(
   trace.eventStream =
     response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ===
     "text/event-stream";
+  if (!response.ok) {
+    trace.stream = "http-error";
+    return response;
+  }
   if (!response.body) {
     trace.stream = "missing-body";
     throw new Error("Live Responses request returned no stream body");
