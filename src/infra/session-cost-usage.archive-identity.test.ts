@@ -2260,7 +2260,7 @@ describe("usage archive identity", () => {
         });
       } else if (change === "busy") {
         spy.mockImplementationOnce(async (...args) => {
-          await using _lock = await acquireUsageLock("main");
+          await using _ = await acquireUsageLock("main");
           return await run(...args);
         });
         const onBusyContinuation = vi.fn();
