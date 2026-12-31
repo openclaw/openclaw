@@ -596,7 +596,7 @@ it.each<[name: string, frames: unknown[], expected: string, commentary?: boolean
 });
 
 it("judges post-interim-result segments on their own stream state", () => {
-  const deltas: Array<{ text: string; delta: string }> = [];
+  const deltas: Cli.CliStreamingDelta[] = [];
   const parser = createParser({ onAssistantDelta: (delta) => deltas.push(delta) });
   finishFrames(
     parser,
@@ -609,6 +609,7 @@ it("judges post-interim-result segments on their own stream state", () => {
   );
   expect(parser.getOutput()?.text).toBe("Interim answer.\nPre-tool follow-up.\n\nDONE");
   expect(deltas.at(-1)?.text).toBe("Interim answer.\n\nPre-tool follow-up.\n\nDONE");
+  expect(deltas.at(-1)?.currentReplyText?.trim()).toBe("Pre-tool follow-up.\n\nDONE");
   expect(deltas.map((entry) => entry.delta).join("")).toBe(
     "Interim answer.\n\nPre-tool follow-up.\n\nDONE",
   );

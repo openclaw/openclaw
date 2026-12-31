@@ -393,7 +393,7 @@ function createTelegramDispatchReplyOptions(
             if (turn.answerLane.finalized) {
               await rotateLaneForNewMessage(turn, turn.answerLane);
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (previousAnswerDelivered) {
+            } else if (previousAnswerDelivered || turn.answerLane.stream?.isStopped()) {
               turn.answerLane.stream?.forceNewMessage();
               resetLaneState(turn, turn.answerLane);
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;

@@ -769,11 +769,19 @@ describe("CLI prepared live output", () => {
     const { handlers, events } = eventFixture(context);
     handlers.emitCliCommentaryText("MARKER");
     context.backendResolved.textTransforms = { output: [{ from: /MARKER/g, to: "second" }] };
-    handlers.emitCliAssistantDelta({ text: "MARKER", delta: "MARKER" });
+    handlers.emitCliAssistantDelta({
+      text: "Earlier. MARKER",
+      delta: "MARKER",
+      currentReplyText: "MARKER",
+    });
     handlers.emitCliCompletedReply("MARKER", 0);
     expect(events.map((event) => event.data)).toEqual([
       expect.objectContaining({ progressText: "first" }),
-      expect.objectContaining({ text: "second", delta: "second" }),
+      expect.objectContaining({
+        text: "Earlier. second",
+        delta: "Earlier. second",
+        currentReplyText: "second",
+      }),
       expect.objectContaining({ completedText: "second" }),
     ]);
   });
@@ -813,5 +821,21 @@ describe("CLI prepared live output", () => {
         data: expect.objectContaining({ text: "  Answer.\n", delta: "  Answer.\n" }),
       }),
     ]);
+    handlers.emitCliCompletedReply("  Answer.", 0);
+    handlers.emitCliAssistantDelta({
+      text: "  Answer.\nno",
+      delta: "no",
+      currentReplyText: "no",
+    });
+    expect(events.at(-1)?.data).toMatchObject({
+      text: "  Answer.\nno",
+      currentReplyText: "",
+    });
+    handlers.emitCliAssistantDelta({
+      text: "  Answer.\nnormal.",
+      delta: "rmal.",
+      currentReplyText: "normal.",
+    });
+    expect(events.at(-1)?.data).toMatchObject({ currentReplyText: "normal." });
   });
 });

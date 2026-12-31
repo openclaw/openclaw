@@ -352,13 +352,19 @@ async function runCliAgentWithLifecycleInternal(
           typeof evt.data.completedText === "string" &&
           typeof evt.data.assistantMessageIndex === "number"
         ) {
+          lastAssistantText = undefined;
           return {
             text: evt.data.completedText,
             completed: true,
             assistantMessageIndex: evt.data.assistantMessageIndex,
           };
         }
-        const text = typeof evt.data.text === "string" ? evt.data.text : undefined;
+        const text =
+          typeof evt.data.currentReplyText === "string"
+            ? evt.data.currentReplyText
+            : typeof evt.data.text === "string"
+              ? evt.data.text
+              : undefined;
         if (text === undefined || text === lastAssistantText) {
           return undefined;
         }

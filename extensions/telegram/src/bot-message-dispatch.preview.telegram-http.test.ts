@@ -91,48 +91,69 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     return context;
   }
 
-  it("delivers a completed answer before the continuing run settles, without replaying it", async () => {
-    const first = setReplyPayloadMetadata({ text: "First answer." }, { assistantMessageIndex: 0 });
-    const finalReply: ReplyPayload[] = [first, { text: "Second answer." }];
-    const directBlockDeliveries: DirectBlockDelivery[] = [];
-    const typing = createTypingController({ typingIntervalSeconds: 0 });
-    try {
-      await runTurn(
-        async (options) => {
-          const handler = createBlockReplyDeliveryHandler({
-            onBlockReply: async (payload, context) => options?.onBlockReply?.(payload, context),
-            normalizeStreamingText: (payload) => ({ text: payload.text, skip: false }),
-            applyReplyToMode: (payload) => payload,
-            typingSignals: createTypingSignaler({ typing, mode: "never" }),
-            blockStreamingEnabled: false,
-            blockReplyPipeline: null,
-            directBlockDeliveries,
-          });
-          await options?.onBlockReply?.({ text: "Still checking." });
-          await handler(first, { completed: true });
-          expect(http.texts()).toContain("First answer.");
-          expect(http.texts()).not.toContain("Still checking.");
-          await options?.onAssistantMessageStart?.();
-          await tool(options, "exec", "next-tool", "start", { command: "printf continued-work" });
-          await http.waitForContaining("continued-work", "sendMessage");
-          expect(http.texts()).toContain("First answer.");
-          const { replyPayloads } = await buildReplyPayloads({
-            payloads: finalReply,
-            blockStreamingEnabled: false,
-            blockReplyPipeline: null,
-            directBlockDeliveries,
-            replyToMode: "off",
-          });
-          finalReply.splice(0, finalReply.length, ...replyPayloads);
-        },
-        { mode: "progress", toolProgress: true, finalReply },
+  it.each([false, true])(
+    "delivers completed answers while work continues (refused=%s)",
+    async (refused) => {
+      const first = setReplyPayloadMetadata(
+        { text: "First answer." },
+        { assistantMessageIndex: 0 },
       );
-      expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(1);
-      expect(http.texts()).toEqual(["First answer.", "Second answer."]);
-    } finally {
-      typing.cleanup();
-    }
-  });
+      const finalReply: ReplyPayload[] = [first, { text: "Second answer." }];
+      const directBlockDeliveries: DirectBlockDelivery[] = [];
+      let attempts = 0;
+      if (refused) {
+        http.respondToCall = (call) => {
+          if (
+            call.method === "sendMessage" &&
+            call.fields.text === "First answer." &&
+            ++attempts === 1
+          ) {
+            return { error_code: 400, description: "Bad Request: synthetic proof refusal" };
+          }
+        };
+      }
+      const typing = createTypingController({ typingIntervalSeconds: 0 });
+      try {
+        await runTurn(
+          async (options) => {
+            const handler = createBlockReplyDeliveryHandler({
+              onBlockReply: async (payload, context) => options?.onBlockReply?.(payload, context),
+              normalizeStreamingText: (payload) => ({ text: payload.text, skip: false }),
+              applyReplyToMode: (payload) => payload,
+              typingSignals: createTypingSignaler({ typing, mode: "never" }),
+              blockStreamingEnabled: false,
+              blockReplyPipeline: null,
+              directBlockDeliveries,
+            });
+            await options?.onBlockReply?.({ text: "Still checking." });
+            await handler(first, { completed: true });
+            expect(http.texts().includes("First answer.")).toBe(!refused);
+            expect(http.texts()).not.toContain("Still checking.");
+            await options?.onAssistantMessageStart?.();
+            await tool(options, "exec", "next-tool", "start", { command: "printf continued-work" });
+            await http.waitForContaining("continued-work", "sendMessage");
+            expect(http.texts().includes("First answer.")).toBe(!refused);
+            const { replyPayloads } = await buildReplyPayloads({
+              payloads: finalReply,
+              blockStreamingEnabled: false,
+              blockReplyPipeline: null,
+              directBlockDeliveries,
+              replyToMode: "off",
+            });
+            finalReply.splice(0, finalReply.length, ...replyPayloads);
+          },
+          { mode: "progress", toolProgress: true, finalReply, allowErrors: refused },
+        );
+        expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(1);
+        expect(http.texts()).toEqual(["First answer.", "Second answer."]);
+        if (refused) {
+          expect(attempts).toBe(2);
+        }
+      } finally {
+        typing.cleanup();
+      }
+    },
+  );
 
   it.each([
     ["partial", ""],

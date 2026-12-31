@@ -394,6 +394,8 @@ async function deliverReplyWithNormalization(
       : effectivePayload;
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
+  const isCompletedAnswerBlock =
+    info.kind === "block" && info.completedReply === true && segment?.lane === "answer";
   if (info.kind === "final" && hasContent) {
     turn.previewLifecycle.beginFinalDelivery();
   }
@@ -497,6 +499,7 @@ async function deliverReplyWithNormalization(
       info.assistantMessageIndex,
     );
     const skipTextOnlyBlock =
+      !isCompletedAnswerBlock &&
       turn.streamMode === "partial" &&
       info.kind === "block" &&
       payload.textMode !== "delta" &&
@@ -507,6 +510,7 @@ async function deliverReplyWithNormalization(
       !ownedByQueuedRotation &&
       segment.text.trimEnd() === turn.answerLane.lastPartialText.trimEnd();
     const suppressProgressAnswerBlock =
+      !isCompletedAnswerBlock &&
       turn.streamMode === "progress" &&
       Boolean(turn.answerLane.stream) &&
       info.kind === "block" &&
@@ -584,7 +588,8 @@ async function deliverReplyWithNormalization(
             payload: lanePayload,
             infoKind: info.kind,
             buttons: telegramButtons,
-            ...(isAskUserPayload ? { finalizePreview: true } : {}),
+            ...(isAskUserPayload || isCompletedAnswerBlock ? { finalizePreview: true } : {}),
+            ...(isCompletedAnswerBlock ? { allowStream: turn.streamMode !== "progress" } : {}),
             onPlatformSendDispatch: info.onPlatformSendDispatch,
             assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
             bindPendingFinalDelivery: info.bindPendingFinalDelivery,

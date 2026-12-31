@@ -171,7 +171,8 @@ function buildReplyDispatchRuntimeInfo(
   const assistantMessageIndex = metadata?.assistantMessageIndex;
   const participant = getGroupThreadParticipant();
   return {
-    kind: kind === "block" && metadata?.completedReply ? "final" : kind,
+    kind,
+    ...(metadata?.completedReply ? { completedReply: true } : {}),
     ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
     ...(participant ? { participant } : {}),
   };

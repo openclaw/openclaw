@@ -547,7 +547,17 @@ export function createCliEventHandlers(params: {
       progressText: visibleText,
     }));
   };
-  const emitCliAssistantDelta = ({ text, delta, replace }: CliStreamingDelta) => {
+  const normalizeAssistantText = (text: string) => {
+    const candidate = text.trimStart();
+    const stripped = stripMixedSilentReplyTokens(text);
+    const hidden =
+      stripped === null &&
+      (isSilentReplyText(candidate) ||
+        (candidate.length <= SILENT_REPLY_TOKEN.length &&
+          SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())));
+    return { hidden, text: hidden ? "" : (stripped ?? text) };
+  };
+  const emitCliAssistantDelta = ({ text, delta, replace, currentReplyText }: CliStreamingDelta) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
@@ -556,17 +566,10 @@ export function createCliEventHandlers(params: {
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }
-    const candidate = text.trimStart();
-    const stripped = stripMixedSilentReplyTokens(text);
-    const hidden =
-      stripped === null &&
-      (isSilentReplyText(candidate) ||
-        (candidate.length <= SILENT_REPLY_TOKEN.length &&
-          SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())));
+    const { hidden, text: sourceText } = normalizeAssistantText(text);
     if (hidden && !replace) {
       return;
     }
-    const sourceText = hidden ? "" : (stripped ?? text);
     if (replace && sourceText === assistantVisibleText) {
       return;
     }
@@ -578,11 +581,23 @@ export function createCliEventHandlers(params: {
       sourceText,
       context.backendResolved.textTransforms?.output,
     );
+    const currentReply =
+      currentReplyText === undefined ? undefined : normalizeAssistantText(currentReplyText);
     emitLiveEvent(
       "assistant",
       () => ({
         itemId: assistantSource.itemId,
         text: preparedText,
+        ...(currentReply
+          ? {
+              currentReplyText: currentReply.hidden
+                ? ""
+                : applyPluginTextReplacements(
+                    currentReply.text,
+                    context.backendResolved.textTransforms?.output,
+                  ),
+            }
+          : {}),
         delta: replace
           ? ""
           : applyPluginTextReplacements(

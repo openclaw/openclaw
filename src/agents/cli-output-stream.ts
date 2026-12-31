@@ -119,9 +119,19 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let taggedReasoningRouter = createLeadingTaggedReasoningRouter();
   let currentTaggedReasoningText = "";
 
+  const emitAssistantDelta = (delta: string, replace?: true) => {
+    params.onAssistantDelta({
+      text: assistantText,
+      delta,
+      ...(segmentStart > 0 ? { currentReplyText: assistantText.slice(segmentStart) } : {}),
+      ...(replace ? { replace } : {}),
+      sessionId,
+      usage,
+    });
+  };
   const appendAssistantText = (delta: string) => {
     assistantText += delta;
-    params.onAssistantDelta({ text: assistantText, delta, sessionId, usage });
+    emitAssistantDelta(delta);
   };
 
   const flushPendingClaudeText = (kind: "assistant" | "commentary") => {
@@ -426,7 +436,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       coveredThrough = Math.min(coveredThrough, assistantText.length);
       const retained = preToolText?.filter((part) => part.offset < assistantText.length);
       preToolText = retained?.length ? retained : undefined;
-      params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
+      emitAssistantDelta("", true);
       resumeCheckpointId = undefined;
       pendingNativeText = "";
     }

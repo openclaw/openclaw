@@ -51,8 +51,10 @@ it.each([false, true])(
     mockCliEvents(
       [
         ["item", { kind: "preamble", itemId: "prior-commentary", progressText: "Checking." }],
+        ["assistant", { text: "Done.", delta: "Done." }],
         ["assistant", { completedText: "Done.", assistantMessageIndex: 0 }],
         ["tool", { phase: "start", name: "Bash", toolCallId: "next-tool", args: {} }],
+        ["assistant", { text: "Done.Done.", delta: "Done.", currentReplyText: "Done." }],
       ],
       [{ text: "Done." }],
     );
@@ -61,6 +63,8 @@ it.each([false, true])(
     const completedStarted = createDeferred();
     const releaseCompleted = createDeferred();
     const order: string[] = [];
+    let boundaries = 0;
+    const previews: Array<[string, number]> = [];
     const onBlockReply: NonNullable<GetReplyOptions["onBlockReply"]> = async (payload) => {
       order.push(payload.text ?? "");
       if (payload.isCommentary) {
@@ -77,7 +81,11 @@ it.each([false, true])(
       onBlockReply,
       commentaryPayloadsEnabled: true,
       preserveProgressCallbackStartOrder,
+      onPartialReply: (payload) => {
+        previews.push([payload.text ?? "", boundaries]);
+      },
       onAssistantMessageStart: () => {
+        boundaries += 1;
         order.push("next answer");
       },
       onToolStart: () => {
@@ -113,6 +121,10 @@ it.each([false, true])(
       "answer delivered",
       "next answer",
       "next tool",
+    ]);
+    expect(previews).toEqual([
+      ["Done.", 0],
+      ["Done.", 1],
     ]);
   },
 );
