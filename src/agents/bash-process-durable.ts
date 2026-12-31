@@ -642,16 +642,14 @@ function bind(
     if (terminal) {
       return;
     }
-    const observed = record.result
-      ? { state: "missing" as const }
-      : await racePromiseWithAbortSignal(
-          () => supervisor().read(record.unitName, signal),
-          signal,
-          () =>
-            createAbortError(
-              "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
-            ),
-        );
+    const observed = await racePromiseWithAbortSignal(
+      () => supervisor().read(record.unitName, signal),
+      signal,
+      () =>
+        createAbortError(
+          "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
+        ),
+    );
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -692,7 +690,6 @@ function bind(
       if (observed.state === "exited" && observed.note) {
         appendOutput(session, "stderr", observed.note);
       }
-      survivors = (observed.state === "exited" && observed.survivors) || [];
       const result = {
         reason:
           stopReason ?? (observed.state === "exited" ? observed.reason : ("spawn-error" as const)),
@@ -707,6 +704,7 @@ function bind(
       record.result = result;
       record.endedAt = endedAt;
     }
+    survivors = (observed.state === "exited" && observed.survivors) || [];
     session.endedAt = record.endedAt;
     appendOutput(
       session,

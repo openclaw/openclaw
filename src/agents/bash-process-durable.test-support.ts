@@ -31,6 +31,7 @@ import {
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { shutdownProcessSupervisor } from "../process/supervisor/index.js";
+import { forgetReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { SecretEgressProxyHandle } from "../secrets/egress-proxy/proxy-server.js";
 import {
   clearSecretEgressProxy,
@@ -882,6 +883,68 @@ void it("keeps child output readable after clearing the finished root", async (t
     assert.match(await fs.readFile(record!.logPath, "utf8"), /written after clear/);
   });
 });
+
+void it(
+  "re-adopts a finished durable command's surviving child after restart",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    await scenario(async (state) => {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false);
+      const session = getSession(id)!;
+      using child = spawn("cat", { stdio: ["pipe", "ignore", "ignore"] });
+      const closed = once(child, "close");
+      await once(child, "spawn");
+      const pid = child.pid;
+      assert.ok(pid);
+      t.mock.method(systemdDurableSupervisor, "read", async () => ({
+        state: "exited" as const,
+        reason: "exit" as const,
+        exitCode: 7,
+        exitSignal: null,
+        result: "success",
+        survivors: [{ pid, command: "cat" }],
+      }));
+      t.mock.method(
+        systemdDurableSupervisor,
+        "cleanup",
+        async () => child.exitCode !== null || child.signalCode !== null,
+      );
+      try {
+        await session.durable!.observe();
+        await waitForExecSession(session);
+        const store = createDurableProcessStore();
+        const [record] = await store.list();
+        assert.equal(record?.result?.exitCode, 7);
+        const scope = { scopeKeys: [sessionKey], agentId: "main" };
+        const survivors = () =>
+          readBackgroundProcesses(scope).processes.filter(
+            (process) => process.processId !== id && process.status === "running",
+          );
+        assert.equal(survivors().length, 1);
+        await disposeDurableProcesses();
+        await forgetReleasedProcesses(sessionKey);
+        resetProcessRegistryForTests();
+        await initializeDurableProcesses();
+        const restored = getSession(id)!;
+        await restored.durable!.observe();
+        await waitForExecSession(restored);
+        const [survivor] = survivors();
+        assert.ok(survivor, "the live child must be tracked after restoring its finished root");
+        assert.equal(getSession(survivor.processId)?.pid, pid);
+        const [saved] = await store.list();
+        assert.deepEqual(saved?.result, record?.result);
+        assert.equal(saved?.endedAt, record?.endedAt);
+        const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+        await tool.execute("kill", { action: "kill", sessionId: survivor.processId });
+        await closed;
+      } finally {
+        child.kill();
+        await closed;
+      }
+    });
+  },
+);
 
 void it("reports a restored follow-up exit without calling a polled result unread", async () => {
   await scenario(async (state, managerFile) => {
