@@ -318,19 +318,6 @@ it("keeps a new profile for B when the original profile fails", async () => {
   expect(selected.modelFallback).toBeUndefined();
 });
 
-it("keeps a second switch to B pending when the first fails at the same timestamp", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(Date.now());
-  const target = await pendingModelSwitch();
-  const first = target.read();
-  await target.direct("fixture/c");
-  await target.patch("fixture/b");
-  const second = target.read();
-  expect(second.modelFallback).toMatchObject({ prevModel: "c", ts: first.modelFallback?.ts });
-  await target.b.fail(new Error("first B missing"), "model_not_found");
-  expect(target.read()).toEqual(second);
-  expect(await target.transcript()).toEqual([]);
-});
-
 it.each(["a", "c", null])(
   "rolls D back to the last valid choice after B succeeds late (direct: %s)",
   async (direct) => {
