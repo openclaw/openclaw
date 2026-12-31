@@ -385,7 +385,7 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
-    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
+    : `Exec ${status} (${session.id}, ${renderExecExitLabel(session)}, ${duration})`;
   const imageLines = new Set(session.mcpTaskImages?.split("\n"));
   const textLines = session.mcpTaskImages
     ? session.aggregated.split("\n").filter((line) => !imageLines.has(line))

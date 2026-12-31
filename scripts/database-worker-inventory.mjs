@@ -689,7 +689,7 @@ const reviewedOperations = new Map([
       {
         tier: "W",
         operations: [
-          "readDisplayableActiveEventById",
+          "readDisplayableActiveEventsById",
           "readDisplayableActiveEventMetadataById",
           "countHistoricalDisplayEvents",
           "readHistoricalDisplayEventRange",
