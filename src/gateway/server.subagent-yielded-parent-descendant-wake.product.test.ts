@@ -174,6 +174,7 @@ it("delivers a nested subagent's answer written after its workers finish when th
     token: "descendant-wake-token",
   });
   let stopRows: (() => void) | undefined;
+  let handoffTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     await gateway.server.startupSettled;
     await gateway.client.request("chat.send", {
@@ -189,13 +190,17 @@ it("delivers a nested subagent's answer written after its workers finish when th
     );
     const releaseWhenHeld = () => {
       const run = getSubagentRunByRunId(coordinatorRunId);
-      if (
-        run?.execution.status === "terminal" &&
-        (run.wakeOnDescendantSettle === true ||
-          (run.requesterSettleWake?.requesterYieldBatch === true &&
-            run.delivery?.status === "pending"))
-      ) {
+      if (run?.execution.status !== "terminal") {
+        return;
+      }
+      if (run.wakeOnDescendantSettle === true) {
         model.releaseBravo();
+      } else if (
+        !handoffTimer &&
+        run.requesterSettleWake?.requesterYieldBatch === true &&
+        run.delivery?.status === "pending"
+      ) {
+        handoffTimer = setTimeout(model.releaseBravo, 3_000);
       }
     };
     stopRows = subscribeSubagentRunChanges("persistence", releaseWhenHeld);
@@ -213,6 +218,7 @@ it("delivers a nested subagent's answer written after its workers finish when th
     expect(model.rootInputs.filter((input) => input.includes(FINAL))).toHaveLength(1);
     expect(model.rootInputs.filter((input) => input.includes(INTERIM))).toEqual([]);
   } finally {
+    clearTimeout(handoffTimer);
     stopRows?.();
     model.releaseBravo();
     await disconnectGatewayClient(gateway.client);
