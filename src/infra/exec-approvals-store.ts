@@ -11,7 +11,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { AgentDeletionWorkerAuthority } from "../state/agent-deletion-worker.types.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import {
+  getOpenClawDatabaseMaintenanceScope,
+  isStateDatabaseReadAdmissionInvalidatedError,
+} from "../state/openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStateDatabaseLifecycleListener } from "../state/openclaw-state-db-cache.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import {
@@ -170,6 +173,22 @@ export async function readExecApprovalsSnapshotAsync(
   }
 }
 
+function failClosedAfterRead(reader: string, error: unknown): ExecApprovalsFile {
+  const cause = error instanceof ExecApprovalsStoreUnavailableError ? error.cause : error;
+  if (isStateDatabaseReadAdmissionInvalidatedError(cause)) {
+    warnFailClosed(
+      `${reader}: exec approvals database read scope is no longer current; denying host execution`,
+      cause,
+    );
+  } else {
+    warnFailClosed(
+      `${reader}: exec approvals SQLite state is unavailable; denying host execution`,
+      error,
+    );
+  }
+  return createFailClosedExecApprovalsFallback();
+}
+
 export function loadExecApprovals(): ExecApprovalsFile {
   try {
     return readExecApprovalsSnapshot().file;
@@ -177,8 +196,7 @@ export function loadExecApprovals(): ExecApprovalsFile {
     if (!(error instanceof ExecApprovalsStoreUnavailableError)) {
       throw error;
     }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return createFailClosedExecApprovalsFallback();
+    return failClosedAfterRead("loadExecApprovals", error);
   }
 }
 
@@ -194,8 +212,7 @@ export function loadExecApprovalsReadOnly(): ExecApprovalsFile {
     if (error instanceof ExecApprovalsMigrationRequiredError) {
       throw error;
     }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return createFailClosedExecApprovalsFallback();
+    return failClosedAfterRead("loadExecApprovalsReadOnly", error);
   }
 }
 
@@ -235,8 +252,7 @@ export async function readExecApprovalsPolicyReadOnlyAsync(
     if (error instanceof ExecApprovalsMigrationRequiredError) {
       throw error;
     }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return { file: createFailClosedExecApprovalsFallback() };
+    return { file: failClosedAfterRead("readExecApprovalsPolicyReadOnlyAsync", error) };
   }
 }
 

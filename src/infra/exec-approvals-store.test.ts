@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +14,7 @@ import {
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { publishAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
+import { withDisposableOpenClawStateReads } from "../state/openclaw-state-db-readonly.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -184,8 +186,12 @@ afterEach(async () => {
 });
 
 const readOnlyLoaders = [
-  { name: "synchronous", load: loadExecApprovalsReadOnly },
-  { name: "asynchronous", load: loadExecApprovalsReadOnlyAsync },
+  { name: "synchronous", reader: "loadExecApprovalsReadOnly", load: loadExecApprovalsReadOnly },
+  {
+    name: "asynchronous",
+    reader: "readExecApprovalsPolicyReadOnlyAsync",
+    load: loadExecApprovalsReadOnlyAsync,
+  },
 ];
 
 describe("exec approvals SQLite store", () => {
@@ -250,6 +256,20 @@ describe("exec approvals SQLite store", () => {
 
       expect(await load()).toMatchObject({ version: 1, agents: {} });
       expect(fs.existsSync(statePath)).toBe(false);
+    },
+  );
+
+  it.each(readOnlyLoaders)(
+    "identifies the expired read scope in $reader and still denies execution",
+    async ({ reader, load }) => {
+      const lateRead = await withDisposableOpenClawStateReads(
+        resolveOpenClawStateSqlitePath(),
+        async () => AsyncLocalStorage.bind(() => load()),
+      );
+      expect((await lateRead()).defaults).toMatchObject({ security: "deny", ask: "off" });
+      expect(loggerWarn.mock.calls[0]?.[0]).toBe(
+        `${reader}: exec approvals database read scope is no longer current; denying host execution`,
+      );
     },
   );
 
@@ -389,7 +409,9 @@ describe("exec approvals SQLite store", () => {
     expect(loadExecApprovals().defaults?.security).toBe("deny");
     expect(loadExecApprovals().defaults?.security).toBe("deny");
     expect(loggerWarn).toHaveBeenCalledTimes(1);
-    expect(loggerWarn.mock.calls[0]?.[0]).toContain("unavailable");
+    expect(loggerWarn.mock.calls[0]?.[0]).toBe(
+      "loadExecApprovals: exec approvals SQLite state is unavailable; denying host execution",
+    );
   });
 
   it("aborts agent deletion before commit when policy storage disappears", async () => {
