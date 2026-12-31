@@ -104,13 +104,17 @@ export async function atomicWrite(file: string, data: string, mode = 0o600): Pro
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
   const handle = await fs.open(temporary, "wx", mode);
   try {
-    await handle.writeFile(data);
-    await handle.sync();
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(temporary, file);
+    await syncDirectoryIfSupported(path.dirname(file));
   } finally {
-    await handle.close();
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
-  await fs.rename(temporary, file);
-  await syncDirectoryIfSupported(path.dirname(file));
 }
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
