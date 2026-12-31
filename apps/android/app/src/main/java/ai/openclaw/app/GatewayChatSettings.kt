@@ -74,13 +74,14 @@ internal class GatewayChatSettings(
   }
 
   /** Returns whether the Gateway now uses [value]. A failed save reloads what it really has. */
-  suspend fun saveVerbosity(value: ChatVerbosity): Boolean =
-    writes.withLock {
-      val connection = connect()?.takeIf { it.canEdit } ?: return false
+  suspend fun saveVerbosity(value: ChatVerbosity): Boolean {
+    // The choice belongs to the Gateway and value on screen, even if either changes while an earlier save finishes.
+    val connection = connect()?.takeIf { it.canEdit } ?: return false
+    val shown = _verbosity.value.value
+    return writes.withLock {
       val saved =
         attempt {
           val snapshot = read(connection)
-          val shown = _verbosity.value.value
           // Someone else changed it since it was shown; let the person decide again.
           if (snapshot.verbosity() != shown) return@attempt false
           patch(connection, snapshot, listOf("agents", "defaults", "verboseDefault"), JsonPrimitive(value.rawValue))
@@ -89,11 +90,12 @@ internal class GatewayChatSettings(
       refresh()
       saved && _verbosity.value.value == value
     }
+  }
 
-  /** Shares a choice already applied on this phone. Without permission or a connection it stays on this phone only. */
+  /** Shares a choice already applied on this phone with the Gateway it was made for. Until that Gateway accepts it, it stays on this phone only. */
   suspend fun share(preference: ChatDisplayPreference) =
     writes.withLock {
-      val connection = connect()?.takeIf { it.canEdit } ?: return@withLock
+      val connection = connect()?.takeIf { it.canEdit && prefs.chatDisplayPreferenceOwedTo(preference) == it.stableId } ?: return@withLock
       val value = prefs.chatDisplayPreference(preference)
       attempt {
         patch(connection, read(connection), listOf("ui", "prefs", preference.key), JsonPrimitive(value))
@@ -103,10 +105,7 @@ internal class GatewayChatSettings(
     }
 
   /** Shares the choices made for this Gateway while it could not be reached. */
-  suspend fun shareOwed() {
-    val connection = connect() ?: return
-    ChatDisplayPreference.entries.filter { prefs.chatDisplayPreferenceOwedTo(it) == connection.stableId }.forEach { share(it) }
-  }
+  suspend fun shareOwed() = ChatDisplayPreference.entries.forEach { share(it) }
 
   /** Adopts choices made on other clients, except those this phone keeps for itself. */
   fun adopt(config: JsonObject?) {
