@@ -135,15 +135,19 @@ export function registerSystemCli(program: Command) {
           if (method !== "set-heartbeats" || ok) {
             return res;
           }
+          const inspectCommand = formatCliCommand("openclaw automations list --all --json");
           if (isRecord(res) && res.ok === false) {
-            const reason = normalizeOptionalString(res.reason);
+            const rawReason = normalizeOptionalString(res.reason);
+            const reason = rawReason
+              ? normalizeOptionalString(sanitizeTerminalText(rawReason))
+              : undefined;
+            const change = params.enabled ? "enable" : "disable";
             return throwExpectedCliError(
-              (reason ? normalizeOptionalString(sanitizeTerminalText(reason)) : undefined) ??
-                "The Gateway rejected the heartbeat change.",
+              `The Gateway rejected the request to ${change} heartbeats${reason ? ` (${reason})` : ""}. Run \`${inspectCommand}\` against the same Gateway to check heartbeat automations before retrying.`,
             );
           }
           return throwExpectedCliError(
-            `The Gateway didn’t confirm the requested heartbeat state. Some automations may already have changed. Before retrying, run \`${formatCliCommand("openclaw automations list --all --json")}\` against the same Gateway.`,
+            `The Gateway didn’t confirm the requested heartbeat state. Some automations may already have changed. Before retrying, run \`${inspectCommand}\` against the same Gateway.`,
           );
         },
         undefined,

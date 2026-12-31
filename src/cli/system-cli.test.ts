@@ -116,8 +116,10 @@ describe("system-cli", () => {
     expect(runtimeLogs).toEqual(output ? [output] : []);
   });
 
-  const rejected = "The Gateway rejected the heartbeat change.";
-  const unconfirmed = `The Gateway didn’t confirm the requested heartbeat state. Some automations may already have changed. Before retrying, run \`${formatCliCommand("openclaw automations list --all --json")}\` against the same Gateway.`;
+  const inspectCommand = formatCliCommand("openclaw automations list --all --json");
+  const rejected = (change: "enable" | "disable", reason?: string) =>
+    `The Gateway rejected the request to ${change} heartbeats${reason ? ` (${reason})` : ""}. Run \`${inspectCommand}\` against the same Gateway to check heartbeat automations before retrying.`;
+  const unconfirmed = `The Gateway didn’t confirm the requested heartbeat state. Some automations may already have changed. Before retrying, run \`${inspectCommand}\` against the same Gateway.`;
 
   it.each([
     [["enable"], true],
@@ -142,12 +144,22 @@ describe("system-cli", () => {
     [["enable", "--json"], true, [{ ok: "true", enabled: true }, { ok: true }], unconfirmed],
     [["disable"], false, [null, { ok: true }, { ok: true, enabled: true }], unconfirmed],
     [["disable", "--json"], false, [{ ok: true }, { ok: true, enabled: "true" }], unconfirmed],
-    [["enable"], true, [{ ok: false }, { ok: false, enabled: true }], rejected],
-    [["enable", "--json"], true, [{ ok: false, reason: "   " }], rejected],
-    [["disable"], false, [{ ok: false, reason: 123 }], rejected],
-    [["disable", "--json"], false, [{ ok: false, reason: "\x1b[31m" }], rejected],
-    [["disable"], false, [{ ok: false, reason: "heartbeats-disabled" }], "heartbeats-disabled"],
-    [["enable", "--json"], true, [{ ok: false, reason: "\x1b[31mhi\nnext" }], "hi\\nnext"],
+    [["enable"], true, [{ ok: false }, { ok: false, enabled: true }], rejected("enable")],
+    [["enable", "--json"], true, [{ ok: false, reason: "   " }], rejected("enable")],
+    [["disable"], false, [{ ok: false, reason: 123 }], rejected("disable")],
+    [["disable", "--json"], false, [{ ok: false, reason: "\x1b[31m" }], rejected("disable")],
+    [
+      ["disable"],
+      false,
+      [{ ok: false, reason: "heartbeats-disabled" }],
+      rejected("disable", "heartbeats-disabled"),
+    ],
+    [
+      ["enable", "--json"],
+      true,
+      [{ ok: false, reason: "\x1b[31mhi\nnext" }],
+      rejected("enable", "hi\\nnext"),
+    ],
   ] as const)("rejects invalid heartbeat %j replies", async (args, enabled, replies, message) => {
     for (const reply of replies) {
       callGatewayFromCli.mockClear().mockResolvedValueOnce(reply);
