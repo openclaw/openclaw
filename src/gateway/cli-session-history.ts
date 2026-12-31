@@ -3,7 +3,6 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
-import { claudeReplyParagraphs } from "../agents/cli-output-stream-output.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -86,7 +85,6 @@ function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
   const textRecords = new Map<string, number>();
-  const nativeParts = new Map<number, { digest: string; length: number }>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
   let current:
     | {
@@ -122,8 +120,6 @@ function nativeAnswerCoverage() {
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
       if (text && supported && !thinking) {
         textRecords.set(key, index);
-        const value = text.trimEnd();
-        nativeParts.set(index, { digest: hash(value).digest("hex"), length: value.length });
       }
       if (!responseId) {
         flush(index - 1);
@@ -162,65 +158,8 @@ function nativeAnswerCoverage() {
       if (
         key &&
         meta?.importedFrom === "claude-cli" &&
-        isOpenClawDeliveryMirrorAssistantMessage(row)
-      ) {
-        const last = textRecords.get(key);
-        if (last !== undefined) {
-          const source = readClaudeReplyContent(row.content).text;
-          const paragraphs = claudeReplyParagraphs(source);
-          let index = last;
-          for (let p = paragraphs.length - 1; p >= 0;) {
-            const part = nativeParts.get(index);
-            if (!part) {
-              break;
-            }
-            const paragraph = paragraphs[p]!;
-            const end = paragraph.start + paragraph.source.length;
-            const start = end - part.length;
-            let first = p;
-            while (first > 0 && paragraphs[first]!.start > start) {
-              first--;
-            }
-            if (
-              paragraphs[first]!.start === start &&
-              hash(source.slice(start, end)).digest("hex") === part.digest
-            ) {
-              index--;
-              p = first - 1;
-              continue;
-            }
-            if (
-              paragraph.text !== paragraph.source &&
-              hash(paragraph.text).digest("hex") === part.digest
-            ) {
-              index--;
-              p--;
-              continue;
-            }
-            const labels = paragraph.labels;
-            const offset = index - labels.length + 1;
-            if (
-              !labels.length ||
-              !labels.every(
-                (label, i) => nativeParts.get(offset + i)?.digest === hash(label).digest("hex"),
-              )
-            ) {
-              break;
-            }
-            index = offset - 1;
-            p--;
-          }
-          for (let i = index + 1; i <= last; i++) {
-            covered.set(i, localId);
-          }
-        }
-      }
-      if (
-        row.stopReason === "aborted" &&
-        key &&
-        textRecords.has(key) &&
-        meta?.importedFrom === "claude-cli" &&
-        Array.isArray(meta.cliCoveredExternalIds)
+        Array.isArray(meta.cliCoveredExternalIds) &&
+        (row.stopReason === "aborted" || isOpenClawDeliveryMirrorAssistantMessage(row))
       ) {
         for (const externalId of meta.cliCoveredExternalIds) {
           const identity = resolveImportedExternalIdentityKey({ ...meta, externalId });
@@ -229,6 +168,7 @@ function nativeAnswerCoverage() {
             covered.set(index, localId);
           }
         }
+        return;
       }
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);

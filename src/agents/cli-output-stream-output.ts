@@ -59,10 +59,7 @@ export function* cliReplyReceiptEnds(range: CliReplyRange) {
   yield range.end;
 }
 
-export function claudeReplyParagraphs(
-  result: string,
-  boundaries = [0, ...paragraphStarts(result)],
-) {
+function claudeReplyParagraphs(result: string, boundaries: number[]) {
   return boundaries.map((offset, index) => {
     const end = boundaries[index + 1] ?? result.length;
     const paragraph = result.slice(offset, end).trimEnd();
@@ -73,7 +70,7 @@ export function claudeReplyParagraphs(
         (span, i, all) => !i || span.start !== all[i - 1]!.start || span.end !== all[i - 1]!.end,
       )
       .map((span) => ir.text.slice(span.start, span.end));
-    return { start: offset, end, labels, text: ir.text, source: paragraph };
+    return { end, labels, text: ir.text, source: paragraph };
   });
 }
 
@@ -244,6 +241,7 @@ export function createClaudeReplyRanges() {
           ...range,
           kind: "pending",
           externalId: undefined,
+          coveredExternalIds: range.externalId ? [range.externalId] : undefined,
           text: prefix,
           end: range.start + prefix.length,
         });
@@ -336,6 +334,8 @@ export function createClaudeReplyRanges() {
       ) {
         if (cut === undefined) {
           previous.externalId = externalId;
+        } else {
+          previous.coveredExternalIds = [externalId];
         }
         return;
       }
@@ -346,6 +346,7 @@ export function createClaudeReplyRanges() {
         end: offset + valid.length,
         text: valid,
         externalId,
+        ...(cut !== undefined && { coveredExternalIds: [externalId] }),
         timestamp: Date.now(),
         tainted,
         ...(!covered && { detached: true as const }),

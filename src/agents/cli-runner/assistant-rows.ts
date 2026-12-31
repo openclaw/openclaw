@@ -103,19 +103,21 @@ export function resolveCliRestartRows(
   }
   const rows: (CliNativeReply | CliRestartText)[] = [];
   const written = new Set<string>();
-  const heldAnswers = new Map<number, { text: string; lastId?: string }>();
+  const heldAnswers = new Map<number, { text: string; ids: string[] }>();
   if (receipts.size) {
     for (const { heldIndex, text, ranges } of output.restartSegments) {
-      if (heldIndex !== undefined) {
-        const answer = heldAnswers.get(heldIndex) ?? { text };
-        for (const range of ranges) {
-          answer.lastId =
-            range.coveredExternalIds?.at(-1) ??
-            (range.kind === "native" ? range.externalId : undefined) ??
-            answer.lastId;
-        }
-        heldAnswers.set(heldIndex, answer);
+      if (heldIndex === undefined) {
+        continue;
       }
+      const answer = heldAnswers.get(heldIndex) ?? { text, ids: [] };
+      for (const range of ranges) {
+        if (range.kind === "native" && range.externalId) {
+          answer.ids.push(range.externalId);
+        } else if (range.coveredExternalIds) {
+          answer.ids.push(...range.coveredExternalIds);
+        }
+      }
+      heldAnswers.set(heldIndex, answer);
     }
   }
   const receiptEnd = (segment: CliReplySegment, i: number, start: number) => {
@@ -145,7 +147,8 @@ export function resolveCliRestartRows(
     const receipt = answer && consume(applyPluginTextReplacements(answer.text, replacements));
     if (receipt) {
       deliveredHeld = index;
-      const last = answer.lastId && replies.get(answer.lastId);
+      const lastId = answer.ids.at(-1);
+      const last = lastId && replies.get(lastId);
       if (last && receipt.transcriptOwner && receipt.idempotencyKey) {
         const checkpoint = output.sourceReplyCheckpoint;
         rows.push({
@@ -155,6 +158,9 @@ export function resolveCliRestartRows(
           sourceReplyCheckpointKey: receipt.idempotencyKey,
           nativeIdentity: {
             cliSessionId: last.cliSessionId,
+            cliCoveredExternalIds: answer.ids.filter(
+              (id) => replies.get(id)?.cliSessionId === last.cliSessionId,
+            ),
             externalId:
               checkpoint?.mirrorKey === receipt.idempotencyKey
                 ? checkpoint.resultId

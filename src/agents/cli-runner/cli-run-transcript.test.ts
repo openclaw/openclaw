@@ -23,7 +23,14 @@ import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { transformCliResultText } from "../cli-output-results.js";
-import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeTextDelta,
+  createClaudeParser,
+  finishCliFrames,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliAssistantRows, resolveCliRestartRows } from "./assistant-rows.js";
@@ -442,6 +449,45 @@ it.each([
     ]);
   },
 );
+
+it("excludes recovered commentary from the next model turn", async () => {
+  const { runParams, target, persist } = await transcriptFixture("restart-note");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  finishCliFrames(
+    parser,
+    claudeMessageStart("note"),
+    claudeTextDelta("Reading the file."),
+    claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+    claudeMessageStart("answer"),
+    claudeTextDelta("Done."),
+  );
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected restart snapshot");
+  }
+  const rows = resolveCliRestartRows(output, collector.replies);
+  await persist({ ...rows, stopReason: "aborted" });
+  await persist({ ...rows, stopReason: "aborted" });
+  const context = await loadCliSessionContextEngineMessages({ sessionTarget: target });
+  expect(context.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+    "Done.",
+  ]);
+  expect(await transcriptMessages(target)).toMatchObject([
+    {
+      endTurn: false,
+      excludeFromContext: true,
+      idempotencyKey: expect.stringContaining(":restart:"),
+      content: [
+        {
+          text: "Reading the file.",
+          textSignature: expect.stringContaining('"phase":"commentary"'),
+        },
+      ],
+    },
+    { content: [{ text: "Done." }] },
+  ]);
+});
 
 it("keeps a post-tool answer visible after restart with commentary off", async () => {
   const { runParams, target, persist } = await transcriptFixture("post-tool-answer");

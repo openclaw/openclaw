@@ -388,7 +388,10 @@ export async function persistCliAssistantTranscript(params: {
           ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
           : cliAssistantItemId(runParams.runId);
   const narration =
-    params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
+    params.narrationOffset !== undefined ||
+    (params.restartPosition !== undefined && params.phase === "commentary")
+      ? { endTurn: false, excludeFromContext: true }
+      : undefined;
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };

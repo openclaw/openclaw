@@ -159,6 +159,77 @@ function readPreparedPage(
   });
 }
 
+it("keeps independent native replies beside a legacy delivery mirror", async () => {
+  await withPagingHistory("cli-legacy-mirror", async (fixture) => {
+    const saved = local("legacy", null, "Status.\n\n**Ready.**", 3000);
+    await fixture.setEvents([
+      {
+        ...saved,
+        message: {
+          ...saved.message,
+          provider: "openclaw",
+          model: "delivery-mirror",
+          __openclaw: cliMeta("ready", fixture.nativeId),
+        },
+      },
+    ]);
+    await fs.writeFile(
+      fixture.filePath,
+      [native("status", "Status.", 1000), native("ready", "Ready.", 2000)].join("\n"),
+    );
+    const page = await fixture.owner.run(fixture.target.database, () =>
+      readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+    );
+    expect(page.messages.map(readChatHistoryMessageId)).toEqual(["status", "ready", "legacy"]);
+  });
+});
+
+it("keeps clipped native markup out of reopened history", async () => {
+  await withPagingHistory("cli-clipped", async (fixture) => {
+    const frame = {
+      type: "assistant",
+      uuid: "draft",
+      session_id: fixture.nativeId,
+      timestamp: new Date(1000).toISOString(),
+      message: {
+        role: "assistant",
+        id: "draft",
+        stop_reason: null,
+        content: [{ type: "text", text: 'Safe.\n<invoke name="Read">' }],
+      },
+    };
+    await fs.writeFile(fixture.filePath, JSON.stringify(frame) + "\n");
+    const runParams = {
+      ...fixture.scope,
+      sessionFile: fixture.target.transcript.sessionFile,
+      provider: "claude-cli",
+      runId: "clipped",
+      config: {},
+      workspaceDir: fixture.homeDir,
+      prompt: "hi",
+      timeoutMs: 1000,
+      persistAssistantTranscript: true,
+    };
+    const collector = collectCliNativeReplies(runParams, "fixture-model");
+    const parser = createClaudeParser(collector.callbacks);
+    finishCliFrames(parser, frame);
+    const output = expectDefined(parser.getOutput(), "clipped restart snapshot");
+    await persistCliAssistantTranscript({
+      runParams,
+      modelId: "fixture-model",
+      stopReason: "aborted",
+      ...resolveCliRestartRows(output, collector.replies),
+    });
+    await waitForSessionTranscriptProjection(fixture.scope);
+    const page = await fixture.owner.run(fixture.target.database, () =>
+      readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+    );
+    expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+      "Safe.",
+    ]);
+  });
+});
+
 it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
   "does not reimport native labels after a formatted restart: %s",
   async (count) => {
@@ -242,6 +313,7 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
             model: "delivery-mirror",
             __openclaw: expect.objectContaining({
               externalId: `label-${labels.length - 1}`,
+              cliCoveredExternalIds: labels.map((_, i) => `label-${i}`),
               cliSessionId: fixture.nativeId,
             }),
           }),
