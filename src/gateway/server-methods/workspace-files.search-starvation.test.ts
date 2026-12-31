@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { DirectoryEntry } from "../../infra/directory-entries.js";
 import { MAX_SEARCH_ENTRIES, searchWorkspaceEntries } from "./workspace-file-search.js";
 import type { WorkspaceRoot } from "./workspace-fs.js";
@@ -103,7 +104,7 @@ describe("searchWorkspaceEntries budget fairness", () => {
     isFile: false,
   });
   function remoteRoot(
-    readDirectory: (relativePath: string) => Promise<DirectoryEntry[]>,
+    readDirectory: (relativePath: string, signal?: AbortSignal) => Promise<DirectoryEntry[]>,
     stat: () => Promise<{ type: "file"; size: number; mtimeMs: number }> = async () => {
       throw new Error("unexpected stat");
     },
@@ -116,8 +117,8 @@ describe("searchWorkspaceEntries budget fairness", () => {
       rootReal,
       access: {
         bridge: {
-          readDirectory: ({ filePath }) =>
-            readDirectory(path.relative(rootReal, filePath).split(path.sep).join("/")),
+          readDirectory: ({ filePath, signal }) =>
+            readDirectory(path.relative(rootReal, filePath).split(path.sep).join("/"), signal),
           stat,
           readFile: unsupported,
           readFileWithSource: unsupported,
@@ -210,11 +211,34 @@ describe("searchWorkspaceEntries budget fairness", () => {
     expect(stats).toBe(finishedAt);
   });
 
+  it("cancels an unused directory listing when the search ends", async () => {
+    const matches = Array.from({ length: MAX_SEARCH_ENTRIES }, (_, index) =>
+      file(`match-${index}`),
+    );
+    let unused: AbortSignal | undefined;
+    const root = remoteRoot(async (dir, signal) => {
+      if (dir === "unused") {
+        unused = signal;
+        await new Promise(() => {});
+      }
+      return dir ? matches : [directory("a"), directory("unused")];
+    });
+
+    await searchWorkspaceEntries(root, ["match"]);
+
+    expect(unused?.aborted).toBe(true);
+  });
+
   it("stops before using listings read ahead when access ends", async () => {
     let current = true;
+    const nextListed = createDeferred();
     const root = remoteRoot(async (dir) => {
       if (dir === "a") {
+        await nextListed.promise;
         current = false;
+      }
+      if (dir === "b") {
+        nextListed.resolve();
       }
       return dir ? [file("needle.txt")] : [directory("a"), directory("b")];
     });

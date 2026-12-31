@@ -96,6 +96,7 @@ export async function listWorkspacePath(
   rootDir: string | WorkspaceRoot,
   browserPath: string,
   assertCurrent?: () => void,
+  signal?: AbortSignal,
 ): Promise<WorkspaceDirEntry[] | undefined> {
   const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
   if (!workspaceRoot) {
@@ -108,7 +109,7 @@ export async function listWorkspacePath(
       throw new Error("Workspace host does not support directory browsing");
     }
     const filePath = remoteFilePath(workspaceRoot, browserPath);
-    const entries = await list({ filePath });
+    const entries = await list({ filePath, signal });
     const result: WorkspaceDirEntry[] = [];
     for (const entry of entries) {
       let stat: WorkspacePathStat | undefined;

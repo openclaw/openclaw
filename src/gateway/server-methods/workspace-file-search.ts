@@ -53,14 +53,17 @@ export async function searchWorkspaceEntries(
   };
   const concurrency =
     typeof readRoot !== "string" && "access" in readRoot ? REMOTE_LIST_CONCURRENCY : 1;
-  let searching = true;
+  const search = new AbortController();
   const list = (dir: string) => {
-    const listing = listWorkspacePath(readRoot, dir, () => {
-      if (!searching) {
-        throw new Error("Workspace search already finished");
-      }
-      assertCurrent?.();
-    });
+    const listing = listWorkspacePath(
+      readRoot,
+      dir,
+      () => {
+        search.signal.throwIfAborted();
+        assertCurrent?.();
+      },
+      search.signal,
+    );
     void listing.catch(() => {});
     return listing;
   };
@@ -106,7 +109,7 @@ export async function searchWorkspaceEntries(
       }
     }
   } finally {
-    searching = false;
+    search.abort();
   }
   return results.map(({ entries, truncated }) => ({ entries, truncated }));
 }
