@@ -143,9 +143,8 @@ describe("entry run-main boundary", () => {
     // mock-isolation: This command runs on the fixture program, not the real CLI runtime.
     vi.doMock("./cli/run-main.js", async () => ({ runCli }));
     const argv = ["node", "openclaw", "fail", ...(json ? ["--json"] : [])];
-    await runMainOrRootHelp(argv, { entryProfile: "work" });
+    await runMainOrRootHelp(argv);
     expect(runCli).toHaveBeenCalledWith(argv, {
-      entryProfile: "work",
       additionalStartupTrace: expect.any(Object),
       runtimeRecoveryEnv: expect.any(Object),
       retainConsoleRoutingUntilProcessExit: true,

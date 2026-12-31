@@ -33,7 +33,11 @@ vi.mock("./cli/dotenv.js", () => ({
   loadCliDotEnv: () => boundary.events.push("dotenv"),
 }));
 vi.mock("./cli/startup-trace.js", () => ({
-  createGatewayDispatchStartupTrace: () => ({ enabled: boundary.trace, mark: vi.fn() }),
+  createGatewayDispatchStartupTrace: () => ({
+    enabled: boundary.trace,
+    mark: vi.fn(),
+    measure: (_name: string, run: () => unknown) => run(),
+  }),
   configureGatewayStartupTraceConsoleFormatting: async () => {
     boundary.events.push("trace formatting");
   },
@@ -64,7 +68,7 @@ vi.mock("./entry.respawn.js", async (importOriginal) => ({
   },
 }));
 vi.mock("./entry.version-fast-path.js", () => ({
-  tryHandleRootVersionFastPath: () => boundary.mode === "none",
+  tryHandleRootVersionFastPath: () => process.argv.includes("--version"),
 }));
 vi.mock("./cli/update-cli/update-command-admit.js", () => ({
   updateAdmitCommand: async (contextPath: string) => {
@@ -160,6 +164,24 @@ it("names the final executing CLI after startup respawn decisions", async () => 
 
   expect(boundary.spawnTitle).toBeUndefined();
   expect(process.title).toBe("openclaw");
+});
+
+it("passes the selected profile to runCli after removing its flag", async () => {
+  boundary.mode = "none";
+  boundary.trace = false;
+  for (const key of ["OPENCLAW_PROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
+    vi.stubEnv(key, undefined);
+  }
+  const runCli = vi.spyOn(await import("./cli/run-main.js"), "runCli").mockResolvedValue(undefined);
+  const launcher = [process.execPath, "/fixture/openclaw/dist/entry.js"];
+  process.argv = [...launcher, "--profile", "work", "status", "--all"];
+
+  await import("./entry.js");
+
+  expect(runCli).toHaveBeenCalledWith(
+    [...launcher, "status", "--all"],
+    expect.objectContaining({ entryProfile: "work" }),
+  );
 });
 
 it("runs internal admission with root options before runtime recovery, cache activation, or respawn", async () => {
