@@ -92,19 +92,22 @@ internal fun ChatPeopleSheet(
     val here = people.people.filter { it.viewing }
     val away = people.people.filterNot { it.viewing }
     if (here.isNotEmpty()) {
-      ChatPeopleLabel(nativeString("Viewing now"))
+      ChatPeopleLabel(nativeString("Viewing now"), first = true)
       here.forEach { ChatPersonRow(it, onOpenPerson) }
     }
     if (away.isNotEmpty()) {
-      ChatPeopleLabel(nativeString("With access"))
+      ChatPeopleLabel(nativeString("With access"), first = here.isEmpty())
       away.sortedByDescending { it.isYou }.forEach { ChatPersonRow(it, onOpenPerson) }
     }
   }
 }
 
 @Composable
-private fun ChatPeopleLabel(text: String) {
-  ClawSectionLabel(text, Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+private fun ChatPeopleLabel(
+  text: String,
+  first: Boolean,
+) {
+  ClawSectionLabel(text, Modifier.padding(start = 12.dp, top = if (first) 8.dp else 20.dp, end = 12.dp, bottom = 6.dp))
 }
 
 @Composable
