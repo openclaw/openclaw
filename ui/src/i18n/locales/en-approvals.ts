@@ -31,6 +31,7 @@ const enApprovals = {
     viewOnly: "View only",
     offline: "Disconnected",
     gone: "Expired or no longer available",
+    decisionNotSaved: "Your decision wasn’t saved. Choose again.",
     decisionUnconfirmed:
       "Couldn’t confirm your decision. Refresh to check its status before trying again.",
     deny: "Deny",

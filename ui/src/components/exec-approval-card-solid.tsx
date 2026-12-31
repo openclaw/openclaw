@@ -197,7 +197,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
   const expiryUrgent = () => expired() || approval().expiresAtMs - nowMs() < 60_000;
   const expiryLabel = () => approvalRemainingLabel(approval().expiresAtMs, nowMs());
   const reviewOnlyMessage = () => t("execApproval.reviewOnly");
-  const grantError = () => !canGrant() && props.error === reviewOnlyMessage();
+  const grantError = () => props.error === reviewOnlyMessage();
   return (
     <openclaw-sidebar-approval-row style={{ display: "contents" }}>
       <article
@@ -358,11 +358,8 @@ function ExecApprovalCardContent(
     return order ? order.filter((item) => eligible.includes(item)) : eligible;
   });
   const reviewOnlyMessage = () => t("execApproval.reviewOnly");
-  const grantError = () => !canGrant() && props.error === reviewOnlyMessage();
-  const offlineError = () =>
-    !props.connected && props.error === t("sessionsView.actionRequiresConnection");
-  const decisionError = () =>
-    props.error && !grantError() && !offlineError() ? props.error : undefined;
+  const grantError = () => props.error === reviewOnlyMessage();
+  const decisionError = () => (props.error && !grantError() ? props.error : undefined);
   const rawSeverity = () => active().pluginSeverity?.trim().toLowerCase();
   const severity = () =>
     active().kind === "exec" || rawSeverity() === "warning" || rawSeverity() === "warn"
@@ -673,7 +670,7 @@ function ExecApprovalCardContent(
       <Show when={active().kind === "exec"} fallback={footer()}>
         <Show when={decisionError()}>
           <div class="exec-approval-error" role="alert">
-            {t("execApproval.decisionUnconfirmed")}
+            {decisionError()}
           </div>
         </Show>
         <div class="exec-approval-footer">

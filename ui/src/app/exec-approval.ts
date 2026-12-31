@@ -10,6 +10,9 @@ import type {
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import { t } from "../i18n/index.ts";
+import { formatUiError } from "../lib/format-error.ts";
 import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
 export type ExecApprovalRequestPayload = {
@@ -70,7 +73,7 @@ export function canDecideApproval(approval: ExecApprovalRequest, canGrantApprova
 
 export type ExecApprovalPromptState = {
   client: {
-    request(method: string, params?: unknown): Promise<unknown>;
+    request(method: string, params?: unknown, options?: { timeoutMs: number }): Promise<unknown>;
   } | null;
   execApprovalQueue: ExecApprovalRequest[];
   execApprovalBusy: boolean;
@@ -296,15 +299,20 @@ export function parseApprovalRequestedEvent(
 }
 
 export const APPROVAL_OUTCOME_LABELS = {
-  pending: "approvalPage.pending",
   allowed: "approvalHistory.statuses.allowed",
   denied: "approvalHistory.statuses.denied",
   expired: "approvalHistory.statuses.expired",
   cancelled: "approvalHistory.statuses.cancelled",
   gone: "execApproval.gone",
-} satisfies Record<ApprovalSnapshot["status"] | "gone", string>;
+} satisfies Record<Exclude<ApprovalSnapshot["status"], "pending"> | "gone", string>;
 
-export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
+export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS | "pending";
+
+export function describeUnsavedDecision(error?: unknown): string {
+  return error instanceof GatewayRequestError && error.gatewayCode !== "UNAVAILABLE"
+    ? formatUiError(error)
+    : t("execApproval.decisionNotSaved");
+}
 
 function parseApprovalOutcome(
   result: unknown,
@@ -329,7 +337,8 @@ export async function readApprovalOutcome(
   id: string,
 ): Promise<ApprovalOutcome> {
   try {
-    const recorded = parseApprovalOutcome(await client.request("approval.get", { id }), id);
+    const result = await client.request("approval.get", { id }, { timeoutMs: 2_000 });
+    const recorded = parseApprovalOutcome(result, id);
     if (!recorded) {
       throw new Error("The Gateway returned an invalid approval record");
     }

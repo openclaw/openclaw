@@ -28,6 +28,7 @@ type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
     requestError: "access" | "connection" | "unavailable" | null;
+    decisionError?: string | null;
     canDecide?: boolean;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
@@ -369,6 +370,11 @@ export function ApprovalContent(props: {
           </div>
         }
       >
+        <Show when={!props.page.resolvingDecision() && props.page.read().decisionError}>
+          <div class="approval-page__callout" role="alert">
+            {props.page.read().decisionError}
+          </div>
+        </Show>
         <div
           class="approval-page__actions"
           role="group"

@@ -13,6 +13,7 @@ import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
   APPROVAL_OUTCOME_LABELS,
   canDecideApproval,
+  describeUnsavedDecision,
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
   enqueueExecApprovalPrompt,
@@ -81,7 +82,8 @@ export function createApplicationOverlays(
     grantGeneration: number;
     id: string;
   } | null = null;
-  let unsettledApproval: ExecApprovalRequest | null = null;
+  type UnsettledApproval = { approval: ExecApprovalRequest; error?: unknown };
+  let unsettledApproval: UnsettledApproval | null = null;
   type PairingModule = typeof import("./overlays-pairing.ts");
   let pairing: ReturnType<PairingModule["createOverlayPairing"]> | null = null;
   const promptState: ExecApprovalPromptState = {
@@ -125,10 +127,12 @@ export function createApplicationOverlays(
     gateway.snapshot.client === client &&
     gateway.snapshot.phase === "connected";
 
-  const presentApprovalOutcome = (approval: ExecApprovalRequest, outcome: ApprovalOutcome) => {
-    if (outcome !== "pending") {
-      clearResolvedExecApprovalPrompt(promptState, approval.id);
+  const presentOutcome = ({ approval, error }: UnsettledApproval, outcome: ApprovalOutcome) => {
+    if (outcome === "pending") {
+      promptState.execApprovalErrors.set(approval.id, describeUnsavedDecision(error));
+      return;
     }
+    clearResolvedExecApprovalPrompt(promptState, approval.id);
     showToast({
       severity: "info",
       message: t("execApproval.decisionRequest", {
@@ -139,28 +143,31 @@ export function createApplicationOverlays(
   };
 
   const readBackDecision = async () => {
-    const approval = unsettledApproval;
+    const unsettled = unsettledApproval;
     const client = activeClient;
     const epoch = connectedEpoch;
-    if (!approval || !client) {
+    if (!unsettled || !client) {
       return;
     }
     const isCurrent = () =>
-      unsettledApproval === approval && epoch === connectedEpoch && isCurrentClient(client);
+      unsettledApproval === unsettled && epoch === connectedEpoch && isCurrentClient(client);
     for (const retryDelayMs of [1_000, 2_000, 0]) {
       if (!isCurrent()) {
         return;
       }
-      const outcome = await readApprovalOutcome(client, approval.id).catch(() => null);
+      const outcome = await readApprovalOutcome(client, unsettled.approval.id).catch(() => null);
       if (!isCurrent()) {
         return;
       }
       if (outcome || !retryDelayMs) {
         unsettledApproval = null;
         if (outcome) {
-          presentApprovalOutcome(approval, outcome);
+          presentOutcome(unsettled, outcome);
         } else {
-          promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionUnconfirmed"));
+          promptState.execApprovalErrors.set(
+            unsettled.approval.id,
+            t("execApproval.decisionUnconfirmed"),
+          );
         }
         publish();
         return;
@@ -458,8 +465,6 @@ export function createApplicationOverlays(
         return;
       }
       if (!client || gateway.snapshot.phase !== "connected") {
-        promptState.execApprovalErrors.set(active.id, t("sessionsView.actionRequiresConnection"));
-        publish();
         return;
       }
       if (
@@ -471,7 +476,7 @@ export function createApplicationOverlays(
       }
       promptState.execApprovalBusy = true;
       promptState.execApprovalErrors.delete(active.id);
-      if (unsettledApproval?.id === active.id) {
+      if (unsettledApproval?.approval.id === active.id) {
         unsettledApproval = null;
       }
       const operation = {
@@ -496,18 +501,18 @@ export function createApplicationOverlays(
           return;
         }
         if (outcome) {
-          presentApprovalOutcome(active, outcome);
+          presentOutcome({ approval: active }, outcome);
         } else {
           clearResolvedExecApprovalPrompt(promptState, active.id);
         }
-      } catch {
+      } catch (error) {
         if (
           !disposed &&
           activeClient === client &&
           operation.accessGeneration === approvalAccessGeneration &&
           operation.grantGeneration === approvalGrantGeneration
         ) {
-          unsettledApproval = active;
+          unsettledApproval = { approval: active, error };
           await readBackDecision();
         }
       } finally {

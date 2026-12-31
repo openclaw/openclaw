@@ -22,7 +22,10 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { loadSystemAgentApprovalEvidence } from "../../app/exec-approval.ts";
+import {
+  describeUnsavedDecision,
+  loadSystemAgentApprovalEvidence,
+} from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { controlUiPublicAssetPath } from "../../app/public-assets.ts";
 import {
@@ -91,6 +94,7 @@ function createApprovalPage(
     canDecide: boolean | undefined;
     resolvingDecision: ApprovalDecision | null;
     requestError: ApprovalRequestError;
+    decisionError: string | null;
     resolutionOrigin: ResolutionOrigin;
   } = {
     approval: null,
@@ -103,6 +107,7 @@ function createApprovalPage(
     canDecide: undefined,
     resolvingDecision: null,
     requestError: null,
+    decisionError: null,
     resolutionOrigin: "observed",
   };
   let completion = Promise.withResolvers<void>();
@@ -177,6 +182,7 @@ function createApprovalPage(
       }
       state.resolvingDecision = null;
       state.requestError = id ? null : "unavailable";
+      state.decisionError = null;
       state.resolutionOrigin = "observed";
       if (id && state.connected && clientOwner) {
         const generation = operationGeneration;
@@ -403,6 +409,7 @@ function createApprovalPage(
     clearPollTimer();
     state.resolvingDecision = decision;
     state.requestError = null;
+    state.decisionError = describeUnsavedDecision();
     notify();
     const pending = applyDecision(client);
     await Promise.resolve();
@@ -452,11 +459,8 @@ function createApprovalPage(
         if (!isCurrentDecision()) {
           return;
         }
-        if (isUnavailableApprovalError(error)) {
-          state.requestError = "unavailable";
-        } else {
-          shouldRecoverCanonicalState = true;
-        }
+        state.decisionError = describeUnsavedDecision(error);
+        shouldRecoverCanonicalState = true;
       } finally {
         if (isCurrentDecision() && !shouldRecoverCanonicalState) {
           state.resolvingDecision = null;
