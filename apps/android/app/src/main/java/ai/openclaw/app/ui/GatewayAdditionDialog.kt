@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -28,7 +29,7 @@ internal fun GatewayAdditionDialog(
 ) {
   val active = remember(request) { AtomicBoolean(true) }
   val methods =
-    remember(request) {
+    rememberSaveable(request, saver = GatewaySetupMethodsState.Saver) {
       val pickImage = request.start == SetupMethodPage.Image
       GatewaySetupMethodsState(listOf(if (pickImage) SetupMethodPage.Methods else request.start), pickImage)
     }
