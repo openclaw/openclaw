@@ -40,6 +40,9 @@ describe("parseMd", () => {
     ["&ids  !!seq # reviewers\n  [Alice, Bob]", "&ids  !!seq\n  [Alice, Bob]"],
     ["# reviewers\n  # team\n  [Alice, Bob]", "# team\n  [Alice, Bob]"],
     ["# reviewers\n- Alice\n- Bob", "- Alice\n- Bob"],
+    ["&team\u00a0 # reviewers\n  [Alice, Bob]", "&team\u00a0\n  [Alice, Bob]"],
+    ["# reviewers\n  [Alice, Bob\n]", "[Alice, Bob\n]"],
+    ["# reviewers\n  {team: [Alice, Bob]\n}", "{team: [Alice, Bob]\n}"],
     ["&ids [alice, bob]", "&ids [alice, bob]", "inline"],
     ["!!seq [alice, bob]", "!!seq [alice, bob]", "inline"],
     ["alpha\n  beta", "alpha beta", "inline"],
@@ -66,6 +69,11 @@ describe("parseMd", () => {
     expect(parseMd("---\nnote: # staff\n" + field + "\n- stray\n---\n").frontmatter).toEqual([
       { key: "note", value, line: 2 },
     ]);
+  });
+
+  it("keeps the fallback serialization of a flow list without a key-line comment", () => {
+    const raw = "---\nowners:\n  [Alice, Bob] # team\nstatus: [unclosed\n---\n";
+    expect(parseMd(raw).frontmatter[0]?.value).toBe("[ Alice, Bob ] # team");
   });
 
   it("reads nested flow collections through their outer delimiter across line endings", () => {

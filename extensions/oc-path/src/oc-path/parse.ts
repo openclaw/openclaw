@@ -128,25 +128,37 @@ function readIndentedValue(lines: readonly string[], keyIndex: number): string |
   const sequenceItem = /^-(?:\s|$)/;
   const first = rest.find((line) => !/^\s*(?:#|$)/.test(line));
   const indentless = first !== undefined && sequenceItem.test(first);
+  const flow = first?.trimStart().startsWith("[") || first?.trimStart().startsWith("{");
   const stop = rest.findIndex(
-    (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
+    (next) =>
+      next !== "" &&
+      !/^[\s#]/.test(next) &&
+      !(indentless && sequenceItem.test(next)) &&
+      !(flow && /^[}\]]/.test(next)),
   );
   const tail = stop === -1 ? rest : rest.slice(0, stop);
   const source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
   const doc = parseDocument(source, { prettyErrors: false, keepSourceTokens: true });
   const pair = doc.errors.length === 0 && isMap(doc.contents) ? doc.contents.items[0] : undefined;
-  return pair?.value == null ? undefined : frontmatterText(pair, source, "");
+  return pair?.value == null ? undefined : frontmatterText(pair, source);
 }
 
-function frontmatterText({ key, value, srcToken }: Pair, source: string, capture: string): string {
+function frontmatterText({ key, value, srcToken }: Pair, source: string, capture?: string): string {
   if (isScalar(value)) {
     return scalarText(value);
   }
   const firstBreak = srcToken?.sep?.find((t) => t.type === "comment" || t.type === "newline");
   const comment = firstBreak?.type === "comment" ? firstBreak : undefined;
-  if (isCollection(value) && value.flow && value.range && isScalar(key) && key.range) {
+  if (
+    isCollection(value) &&
+    value.flow &&
+    (comment || capture !== undefined) &&
+    value.range &&
+    isScalar(key) &&
+    key.range
+  ) {
     const raw = comment
-      ? source.slice(key.range[1], comment.offset).trimEnd() +
+      ? source.slice(key.range[1], comment.offset).replace(/[ \t]+$/, "") +
         source.slice(comment.offset + comment.source.length, value.range[1])
       : source.slice(key.range[1], value.range[1]);
     return raw.replace(/^\s*:\s*/, "").trimEnd();
@@ -161,7 +173,7 @@ function frontmatterText({ key, value, srcToken }: Pair, source: string, capture
   } catch {
     return isCollection(value) && value.range
       ? source.slice(value.range[0], value.range[1]).trimEnd()
-      : unquote(capture);
+      : unquote(capture ?? "");
   }
 }
 
