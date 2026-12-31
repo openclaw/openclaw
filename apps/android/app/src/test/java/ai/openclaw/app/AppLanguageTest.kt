@@ -8,13 +8,13 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.node.NodePresenceAliveBeacon
 import ai.openclaw.app.ui.chat.chatThinkingOptionLabel
-import ai.openclaw.app.ui.formatApprovalDuration
 import ai.openclaw.app.ui.formatCronWake
 import ai.openclaw.app.ui.formatUsageUpdated
 import android.content.res.Configuration
 import android.os.Build
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.os.LocaleListCompat
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,7 +26,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.xmlpull.v1.XmlPullParser
-import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -138,7 +137,6 @@ class AppLanguageTest {
         "Impossible de charger les approbations.",
         gatewayExecApprovalTextForDisplay("Could not load approvals."),
       )
-      assertEquals("1 min", formatApprovalDuration(60_000))
       assertEquals("2 min", formatUsageUpdated(updatedAtMs = 0, nowMs = 120_000))
       assertEquals("3 h", formatCronWake(timeMs = 10_800_000, nowMs = 0))
     } finally {

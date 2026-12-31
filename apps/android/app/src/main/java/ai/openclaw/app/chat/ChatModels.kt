@@ -226,6 +226,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
+  val reviews: List<ChatCommandReview> = emptyList(),
 )
 
 @Serializable
@@ -274,6 +275,7 @@ data class ChatPendingToolCall(
   val runId: String? = null,
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
+  val reviews: List<ChatCommandReview> = emptyList(),
 )
 
 data class ChatDiffStat(

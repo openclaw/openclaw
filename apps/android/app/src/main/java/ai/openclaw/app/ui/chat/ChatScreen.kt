@@ -4,6 +4,7 @@ import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
+import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
@@ -39,17 +40,18 @@ import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
-import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
+import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
+import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import android.os.SystemClock
 import android.widget.Toast
@@ -344,12 +346,15 @@ internal fun ChatScreen(
       providerSignIn = null
     }
   }
-  val pendingApproval =
-    approvalInbox.approvals.firstOrNull { approval ->
-      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
-      approval.kind == GatewayApprovalKind.Exec &&
-        sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
-    }
+  val belongsToChat = { approval: GatewayExecApprovalSummary ->
+    val key = approval.sessionKey?.takeIf { it.isNotBlank() }
+    approval.kind == GatewayApprovalKind.Exec && key != null &&
+      sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
+  }
+  val pendingApproval = approvalInbox.approvals.firstOrNull(belongsToChat)
+  val approvalRecords = approvalInbox.records.filter { belongsToChat(it.request) }
+  var reviewedApproval by rememberSaveable(composerOwner.sessionKey) { mutableStateOf<String?>(null) }
+  var automaticReview by remember(composerOwner) { mutableStateOf<ChatCommandReceipt.Automatic?>(null) }
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
@@ -854,10 +859,29 @@ internal fun ChatScreen(
       },
     )
   }
+  findCommandApproval(reviewedApproval, approvalInbox.approvals, approvalInbox.records)?.let { approval ->
+    ChatCommandReviewSheet(
+      approval = approval,
+      agentName = viewModel.chatComposerAgentName(composerOwner),
+      gatewayName = settingsGatewayName(viewModel),
+      chatTitle = activeSessionTitle,
+      onResolve = { viewModel.resolveExecApproval(approval.request.id, it) },
+      onDismiss = { reviewedApproval = null },
+    )
+  }
+  automaticReview?.let { receipt ->
+    ChatAutomaticReviewSheet(receipt, viewModel.chatComposerAgentName(composerOwner), activeSessionTitle) { automaticReview = null }
+  }
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
-        ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
+        ChatApprovalCard(
+          approval = pendingApproval,
+          agentName = viewModel.chatComposerAgentName(composerOwner),
+          gatewayName = settingsGatewayName(viewModel),
+          onReview = { reviewedApproval = pendingApproval.id },
+          onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
+        )
       }
     }
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
@@ -941,6 +965,13 @@ internal fun ChatScreen(
     activeRunOutputTokens = selectedActiveRun.outputTokens,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
+    approvals = approvalRecords,
+    onReviewCommand = { receipt ->
+      when (receipt) {
+        is ChatCommandReceipt.Approval -> reviewedApproval = receipt.record.request.id
+        is ChatCommandReceipt.Automatic -> automaticReview = receipt
+      }
+    },
     streamingAssistant = streamingAssistant,
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,

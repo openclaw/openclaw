@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayExecApprovalRecord
+import ai.openclaw.app.chat.ChatCommandReviewStatus
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxItem
@@ -62,6 +64,10 @@ internal sealed class ChatTimelineItem {
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
+  ) : ChatTimelineItem()
+
+  data class CommandReceipt(
+    val receipt: ChatCommandReceipt,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -172,6 +178,10 @@ internal fun prepareChatHistory(
   )
 }
 
+/** Newest rows come first, so a decision goes just below the last message sent before it. */
+private fun List<ChatTimelineItem>.decisionIndex(created: Long): Int =
+  indexOfFirst { item -> ((item as? ChatTimelineItem.Message)?.message?.timestampMs ?: Long.MAX_VALUE) <= created }.takeIf { it >= 0 } ?: size
+
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -180,6 +190,7 @@ internal fun PreparedChatHistory.buildTimeline(
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
   expandedWorkKeys: Set<String> = emptySet(),
+  approvals: List<GatewayExecApprovalRecord> = emptyList(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
 ): ChatTimeline {
@@ -209,6 +220,7 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
+            if (span.key !in expandedWorkKeys) addAll(span.workRowIndexes.asReversed().flatMap { rows[it].stoppedReviews() })
             add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
           }
           rowIndex = span.start - 1
@@ -217,8 +229,13 @@ internal fun PreparedChatHistory.buildTimeline(
           add(rows[rowIndex--])
         }
       }
+      approvals
+        .sortedBy { it.request.createdAtMs ?: it.resolvedAtMs }
+        .map { decisionIndex(it.request.createdAtMs ?: it.resolvedAtMs) to ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Approval(it)) }
+        .sortedByDescending { it.first }
+        .forEach { (index, receipt) -> add(index, receipt) }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls).withAutomaticReviews()
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -247,6 +264,19 @@ internal fun PreparedChatHistory.buildTimeline(
       },
   )
 }
+
+/** A command stopped by its reviewer keeps that decision under the work it belongs to. */
+private fun List<ChatTimelineItem>.withAutomaticReviews(): List<ChatTimelineItem> = flatMap { it.stoppedReviews() + it }
+
+private fun ChatTimelineItem.stoppedReviews(): List<ChatTimelineItem.CommandReceipt> =
+  (this as? ChatTimelineItem.ToolActivity)
+    ?.tools
+    .orEmpty()
+    .mapNotNull { tool ->
+      val review = tool.activity.reviews.lastOrNull()?.takeUnless { it.status == ChatCommandReviewStatus.Allowed || it.status == ChatCommandReviewStatus.Reviewing } ?: return@mapNotNull null
+      val command = completedCommandText(tool.activity) ?: readableToolName(tool.activity.name)
+      ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Automatic("${tool.identity.first}:${tool.identity.second}:${review.id}", command, review))
+    }.asReversed()
 
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
@@ -507,6 +537,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.CommandReceipt -> "command-review:${item.receipt.key}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
     is ChatTimelineItem.SystemNotice -> item.key
@@ -703,6 +734,7 @@ private fun mergeToolActivity(
     result = next.result ?: previous.result,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
+    reviews = next.reviews.ifEmpty { previous.reviews },
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )

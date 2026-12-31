@@ -606,6 +606,16 @@ class GatewayExecApprovalParsingTest {
       attribution = attribution,
     )
 
+  @Test
+  fun historyRestoresFinishedRequestsAndSkipsUnreadableOnes() {
+    val denied = terminalApproval("denied", "user", "deny")
+    val mine = denied.trimEnd().removeSuffix("}") + ""","source":{"sessionKey":"agent:main:main"},"resolver":{"kind":"device","id":"phone"}}"""
+    val records = parseGatewayExecApprovalHistory("""{"items":[$mine,{"id":"broken"},${pendingApproval()}]}""", Json, deviceId = "phone")
+    assertEquals(GatewayApprovalTerminalStatus.Denied, records.single().status)
+    assertEquals("agent:main:main", records.single().request.sessionKey)
+    assertTrue(records.single().resolvedHere)
+  }
+
   private fun terminal(
     status: GatewayApprovalTerminalStatus,
     decision: String? = null,
