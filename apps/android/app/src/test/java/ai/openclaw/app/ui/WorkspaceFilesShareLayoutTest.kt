@@ -279,6 +279,7 @@ class WorkspaceFilesShareLayoutTest {
     gateway.encoding = "base64"
     gateway.body = Base64.encodeToString(bytes, Base64.NO_WRAP)
     leavePreview()
+    composeRule.onNodeWithContentDescription("Refresh folder").performClick()
     openPreview()
     val first = shareUri("image/png")
     assertArrayEquals(bytes, readExport(first))
