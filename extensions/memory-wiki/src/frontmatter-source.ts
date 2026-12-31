@@ -1,50 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import YAML, { type Document, type Scalar, type ScalarTag } from "yaml";
-import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
 
-const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-const CR_FRONTMATTER_PATTERN =
-  /^\uFEFF?---(?:\r\n|\r(?!\n)|\n)([\s\S]*?)(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/;
+export const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const NUMERIC_FRONTMATTER_TAGS = new Set(["tag:yaml.org,2002:int", "tag:yaml.org,2002:float"]);
 type FrontmatterNumericSource = { value: number; source: string };
-
-export function matchWikiFrontmatter(content: string) {
-  const match = content.match(FRONTMATTER_PATTERN);
-  if (!/^\uFEFF?---[\r\n]/.test(content)) {
-    return null;
-  }
-  if (match && (!/\r(?!\n)/.test(match[1]!) || YAML.parseDocument(match[1]!).errors.length === 0)) {
-    return match;
-  }
-  const candidate = content.match(CR_FRONTMATTER_PATTERN);
-  if (!candidate) {
-    return match;
-  }
-  const source = candidate[1]!.replace(/\r\n?/g, "\n");
-  if (/^[ \t]*(?:\n|#{1,6}(?:[ \t]|\n|$))/.test(source)) {
-    return match;
-  }
-  const doc = YAML.parseDocument(source);
-  if (doc.errors.length || !YAML.isMap(doc.contents)) {
-    return match;
-  }
-  const pageType = doc.get("pageType");
-  if (typeof pageType === "string" && pageType.trim()) {
-    return [candidate[0], source] as const;
-  }
-  const id = doc.get("id");
-  if (typeof id !== "string" || !WIKI_PAGE_GROUPS.some(({ kind }) => id.startsWith(kind + "."))) {
-    return match;
-  }
-  return [candidate[0], source] as const;
-}
 
 export function renderWikiFrontmatter(
   frontmatter: Record<string, unknown>,
   original?: string,
 ): string {
-  const source = original === undefined ? null : (matchWikiFrontmatter(original)?.[1] ?? null);
+  const source = original === undefined ? null : (original.match(FRONTMATTER_PATTERN)?.[1] ?? null);
   const document = source === null ? null : readFrontmatterDocument(source);
   if (!document) {
     return YAML.stringify(frontmatter).trimEnd();

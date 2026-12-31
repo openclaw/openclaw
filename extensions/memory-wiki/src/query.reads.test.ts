@@ -155,6 +155,8 @@ describe("wiki query page reads", () => {
 
   it.each([
     "# Release handoff\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "id: source.release\rstatus: Copperleaf is ready.\r",
+    "pageType: source\rstatus: Copperleaf is ready.\r",
     "\rid: TICKET-417\rstatus: Copperleaf is ready.\r",
     "id: TICKET-417\rstatus: Copperleaf is ready.",
     "\rid: source.report\rstatus: Copperleaf is ready.\r",
@@ -183,31 +185,6 @@ describe("wiki query page reads", () => {
     });
   });
 
-  it.each([
-    ["import-42", "id: import-42\rpageType: source"],
-    ["source.imported", "id: source.imported"],
-    ["person.alice", "id: person.alice\rpageType: person"],
-  ])("looks up a CR wiki page without a title by ID %s", async (id, header) => {
-    const { get, targetPath } = await createReadVault();
-    await fs.writeFile(targetPath, "---\r" + header + "\r---\rBody");
-    await expect(get(id)).resolves.toMatchObject({ content: "Body" });
-  });
-
-  it("reads an explicitly typed CR wiki page without an ID", async () => {
-    const { get, targetPath, relativePath } = await createReadVault();
-    await fs.writeFile(targetPath, "---\rpageType: source\rtitle: Alice\r---\r# Alice");
-    await expect(get(relativePath)).resolves.toMatchObject({ title: "Alice", content: "# Alice" });
-  });
-
-  it("reads a CR wiki header with a custom ID and explicit page type", async () => {
-    const { get, targetPath } = await createReadVault();
-    await fs.writeFile(
-      targetPath,
-      "---\rid: import-42\rpageType: source\r# Imported report\rtitle: Report\r\rstatus: active\r---\rBody",
-    );
-    await expect(get("import-42")).resolves.toMatchObject({ title: "Report", content: "Body" });
-  });
-
   it.each(["\n", "\r\n"])("reads a wiki header with a leading YAML comment (%j)", async (eol) => {
     const { get, targetPath, relativePath } = await createReadVault();
     await fs.writeFile(
@@ -220,7 +197,7 @@ describe("wiki query page reads", () => {
     await expect(get(relativePath)).resolves.toMatchObject({ title: "Report", content: "Body" });
   });
 
-  it.each(["\r\n", "\r", "\n"])(
+  it.each(["\r\n", "\n"])(
     "reads IDs and claims after a dash-prefixed key with body-only snippets (%j)",
     async (eol) => {
       const { config, get, search, targetPath, relativePath } = await createReadVault();

@@ -37,22 +37,6 @@ it.each([
   expect(slugifyWikiSegment(input)).toBe(expected);
 });
 
-it("preserves a literal CR in an existing LF-framed plain YAML value", () => {
-  const { frontmatter } = parseWikiMarkdown("---\ntitle: Alpha\r  Beta\nid: x\n---");
-  expect(frontmatter.title).toBe("Alpha\r  Beta");
-});
-
-it.each([
-  "---\rtitle: Example\nid: entity.example\n---\n# Report",
-  "---\ntitle: Example\rid: entity.example\n---\n# Report",
-])("reads a mixed CR and LF header in %j", (raw) => {
-  expect(parseWikiMarkdown(raw)).toEqual({
-    hasFrontmatter: true,
-    frontmatter: { title: "Example", id: "entity.example" },
-    body: "# Report",
-  });
-});
-
 it.each(["\n", "\r\n"])("requires a complete closing frontmatter line with %j", (eol) => {
   const header = ["---", "id: entity.example", "---draft: true", "title: Example"].join(eol);
   expect(parseWikiMarkdown(header)).toEqual({
