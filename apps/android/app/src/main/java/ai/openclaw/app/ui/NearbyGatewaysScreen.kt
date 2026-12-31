@@ -5,6 +5,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.formatGatewayAuthority
+import ai.openclaw.app.gateway.isTailscaleGatewayHost
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
@@ -47,12 +48,13 @@ internal fun NearbyGatewaysScreen(
   var search by remember { mutableIntStateOf(0) }
   var searching by remember { mutableStateOf(true) }
   var reviewedStableId by rememberSaveable { mutableStateOf<String?>(null) }
-  DisposableEffect(viewModel, search) {
+  DisposableEffect(viewModel) {
     val discovery = viewModel.startGatewayDiscovery()
     onDispose { discovery.cancel() }
   }
   LaunchedEffect(search) {
     searching = true
+    if (search > 0) viewModel.rescanGateways()
     delay(SEARCH_FEEDBACK_MS)
     searching = false
   }
@@ -91,7 +93,9 @@ internal fun NearbyGatewaysScreen(
             SettingsRow(
               title = name(endpoint),
               icon = ImageVector.vectorResource(R.drawable.ic_symbol_dns),
-              detail = nativeString("Local network · \$address", nearbyAddress(endpoint)),
+              detail =
+                // Wide-area discovery can also list a tailnet address.
+                if (isTailscaleGatewayHost(endpoint.host)) nearbyAddress(endpoint) else nativeString("Local network · \$address", nearbyAddress(endpoint)),
               onClick = { reviewedStableId = endpoint.stableId },
               trailing = { Text(nativeString("Connect"), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text) },
             )

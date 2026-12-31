@@ -317,6 +317,9 @@ class GatewaySettingsScreenTest {
     composeRule.onNodeWithText("Workshop will replace Local QA Gateway", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText("ws://127.0.0.2:18789").assertIsDisplayed()
     capture("change-gateway")
+    composeRule.runOnIdle { prefs.gatewayRegistry.upsert(other.copy(port = 18790)) }
+    composeRule.onNodeWithText("ws://127.0.0.2:18790").assertIsDisplayed()
+    composeRule.onNodeWithText("The address changed. Check it again.").assertIsDisplayed()
     composeRule.onNodeWithText("Cancel").performClick()
     composeRule.runOnIdle {
       assertEquals(currentId, prefs.gatewayRegistry.activeStableId.value)
@@ -526,6 +529,7 @@ class GatewaySettingsScreenTest {
     showGateway(connected = true)
     openPage("Set up manually")
     val address = composeRule.onNodeWithTag("gateway-address")
+    address.assert(hasText("127.0.0.1:18789"))
     address.performTextReplacement("http://gateway.example.test")
     composeRule.onNodeWithText("Turn on TLS for a remote Gateway.").assertIsDisplayed()
     composeRule.onNodeWithText("Save & connect").assertIsNotEnabled()

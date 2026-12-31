@@ -937,8 +937,9 @@ class MainViewModel internal constructor(
     stableId: String,
     runtime: NodeRuntime,
     operation: NodeRuntime.GatewayConnectionOperation,
+    reviewed: GatewayEndpoint? = null,
   ): Boolean {
-    val selected = runtime.switchToGateway(stableId, operation)
+    val selected = runtime.switchToGateway(stableId, operation, reviewed)
     if (selected == GatewayTargetSelection.Unavailable) showUnavailableGateway(operation)
     return selected is GatewayTargetSelection.Selected
   }
@@ -1511,6 +1512,10 @@ class MainViewModel internal constructor(
 
   fun loadGatewaySettings(): Unit = queueRuntimeStartup()
 
+  fun rescanGateways() {
+    viewModelScope.launch(Dispatchers.Default) { ensureRuntime().rescanGateways() }
+  }
+
   fun startGatewayDiscovery(): Job =
     viewModelScope.launch(Dispatchers.Default) {
       ensureRuntime().discoverGateways()
@@ -1544,12 +1549,15 @@ class MainViewModel internal constructor(
     _requestedHomeDestination.value = HomeDestination.Settings
   }
 
-  internal fun switchGatewayFromSidebar(stableId: String) {
+  internal fun switchGatewayFromSidebar(
+    stableId: String,
+    reviewed: GatewayEndpoint? = null,
+  ) {
     val runtime = ensureRuntime()
     // Read owners now; Compose's last enabled state is not admission authority.
     if (stableId == runtime.gatewayConnectionHandoff.value.focusedStableId) return
     if (!canBeginQuickGatewayConnection(runtime)) return
-    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation) }
+    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation, reviewed) }
   }
 
   private fun canBeginQuickGatewayConnection(runtime: NodeRuntime): Boolean {
@@ -1561,8 +1569,11 @@ class MainViewModel internal constructor(
     return true
   }
 
-  fun switchToGateway(stableId: String) {
-    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation) }
+  fun switchToGateway(
+    stableId: String,
+    reviewed: GatewayEndpoint? = null,
+  ) {
+    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation, reviewed) }
   }
 
   /** Switches only if [address] is still where [stableId] would connect, so a late change cannot redirect a confirmed review. */
@@ -1572,8 +1583,10 @@ class MainViewModel internal constructor(
     fromSidebar: Boolean = false,
   ): Boolean {
     val entry = pairedGateways.value.firstOrNull { it.stableId == stableId } ?: return false
-    if (savedGatewayAddress(gatewaySettingsEntry(entry, gateways.value)) != address) return false
-    if (fromSidebar) switchGatewayFromSidebar(stableId) else switchToGateway(stableId)
+    val target = gatewaySettingsEntry(entry, gateways.value)
+    if (savedGatewayAddress(target) != address) return false
+    val reviewed = GatewayEndpoint(stableId, target.displayName, target.host ?: return false, target.port ?: return false, tlsEnabled = target.tls, contextPath = target.contextPath)
+    if (fromSidebar) switchGatewayFromSidebar(stableId, reviewed) else switchToGateway(stableId, reviewed)
     return true
   }
 

@@ -4,8 +4,10 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
+import ai.openclaw.app.manualGatewayEndpoint
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
@@ -98,7 +100,8 @@ internal fun GatewaySettingsScreen(
   }
   BackHandler(enabled = pages.isNotEmpty()) { back() }
 
-  val currentName = gateways.firstOrNull { it.stableId == currentStableId }?.displayName
+  val currentGateway = gateways.firstOrNull { it.stableId == currentStableId }
+  val currentName = currentGateway?.displayName
   val page = pages.lastOrNull()
   when (page) {
     GatewayPage.Pairing -> {
@@ -109,7 +112,7 @@ internal fun GatewaySettingsScreen(
       return GatewaySetupCodeScreen(
         viewModel,
         gateways,
-        currentName,
+        currentGateway,
         onOpenSaved = {
           selectedStableId = it
           pages = listOf(GatewayPage.Saved)
@@ -120,7 +123,7 @@ internal fun GatewaySettingsScreen(
     }
 
     GatewayPage.Manual -> {
-      return GatewayManualScreen(viewModel, currentName, onUseSetupCode = { pages = listOf(GatewayPage.SetupCode) }, onConnecting = { pages = emptyList() }, onBack = ::back)
+      return GatewayManualScreen(viewModel, currentGateway, onUseSetupCode = { pages = listOf(GatewayPage.SetupCode) }, onConnecting = { pages = emptyList() }, onBack = ::back)
     }
 
     GatewayPage.Nearby -> {
@@ -268,7 +271,7 @@ private fun GatewayNetworkHelp(display: GatewayConnectionDisplay) {
 @Composable
 private fun rememberGatewayConnect(
   viewModel: MainViewModel,
-  currentName: String?,
+  current: GatewayRegistryEntry?,
   onConnecting: () -> Unit,
 ): (GatewayConnectPlan) -> Unit {
   var review by remember { mutableStateOf<GatewayConnectPlan?>(null) }
@@ -277,7 +280,10 @@ private fun rememberGatewayConnect(
       viewModel = viewModel,
       plan = plan,
       onCancel = { review = null },
-      note = currentName?.let { nativeString("This will replace \$currentName as the active connection on this phone.", it) },
+      note =
+        current
+          ?.takeIf { it.stableId != plan.config.endpoint.stableId }
+          ?.let { nativeString("This will replace \$currentName as the active connection on this phone.", it.displayName) },
     ) { confirmed, browser ->
       review = null
       viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser)
@@ -291,7 +297,7 @@ private fun rememberGatewayConnect(
 private fun GatewaySetupCodeScreen(
   viewModel: MainViewModel,
   gateways: List<GatewayRegistryEntry>,
-  currentName: String?,
+  current: GatewayRegistryEntry?,
   onOpenSaved: (String) -> Unit,
   onConnecting: () -> Unit,
   onBack: () -> Unit,
@@ -301,7 +307,7 @@ private fun GatewaySetupCodeScreen(
   var rejection by remember { mutableStateOf<SetupCodeRejection?>(null) }
   var showGuide by rememberSaveable { mutableStateOf(false) }
   var confirmReplacement by remember { mutableStateOf(false) }
-  val connect = rememberGatewayConnect(viewModel, currentName, onConnecting)
+  val connect = rememberGatewayConnect(viewModel, current, onConnecting)
   val config = remember(code) { resolveScannedSetupCodeResult(code).setupCode?.let { resolveGatewayConnectConfig(true, it, "", "", false, "", "", "") } }
   val saved = config?.let { target -> gateways.firstOrNull { it.stableId == target.endpoint.stableId } }
 
@@ -384,7 +390,7 @@ private fun GatewaySetupCodeScreen(
 @Composable
 private fun GatewayManualScreen(
   viewModel: MainViewModel,
-  currentName: String?,
+  current: GatewayRegistryEntry?,
   onUseSetupCode: () -> Unit,
   onConnecting: () -> Unit,
   onBack: () -> Unit,
@@ -392,8 +398,16 @@ private fun GatewayManualScreen(
   val savedHost by viewModel.manualHost.collectAsState()
   val savedPort by viewModel.manualPort.collectAsState()
   val savedTls by viewModel.manualTls.collectAsState()
-  val form = rememberSaveable(saver = ManualGatewayFormState.Saver) { ManualGatewayFormState() }
-  val connect = rememberGatewayConnect(viewModel, currentName, onConnecting)
+  val form =
+    rememberSaveable(saver = ManualGatewayFormState.Saver) {
+      ManualGatewayFormState(secureByDefault = true).apply {
+        // Without a scheme the parser reads only host and port, so an address with a path keeps its scheme.
+        current?.let(::manualGatewayEndpoint)?.let {
+          prefill(if (it.contextPath.isEmpty()) formatGatewayAuthority(it.host, it.port) else gatewayDisplayAddress(it), it.tlsEnabled)
+        }
+      }
+    }
+  val connect = rememberGatewayConnect(viewModel, current, onConnecting)
   SettingsPage(
     title = nativeString("Manual Gateway"),
     onBack = onBack,
