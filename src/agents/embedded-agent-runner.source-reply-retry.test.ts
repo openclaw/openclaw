@@ -125,9 +125,11 @@ it.each([
     runtime.registry.setActivePluginRegistry(createTestRegistry([]));
     runtime.config.setRuntimeConfigSnapshot(config);
     const admission = runtime.prepare(config, id, "test", "source-reply-retry-test");
+    const onAgentEvent = vi.fn();
     try {
       const before = Date.now();
       const result = await run(id, config, {
+        onAgentEvent,
         sessionKey: `agent:test:${id}`,
         preparedRunAdmission: admission,
         terminalReplyExpectation: "required",
@@ -140,6 +142,20 @@ it.each([
       });
       expect(result.meta.error?.rateLimitResetAt).toBeGreaterThanOrEqual(before + retryAfterMs);
       expect(result.meta.error?.rateLimitResetAt).toBeLessThanOrEqual(Date.now() + retryAfterMs);
+      expect(onAgentEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stream: "lifecycle",
+          data: expect.objectContaining({
+            phase: "error",
+            replayInvalid: true,
+            errorObservation: expect.objectContaining({
+              provider: "openai",
+              failoverReason: "rate_limit",
+              rateLimitResetAt: result.meta.error?.rateLimitResetAt,
+            }),
+          }),
+        }),
+      );
       expect(runtime.classifyFallback({ provider: "openai", model: "mock-1", result })).toBeNull();
     } finally {
       admission.close();

@@ -10,7 +10,10 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import * as providerFailover from "../../plugins/provider-failover.js";
-import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import {
+  createAgentLifecycleTerminalBackstop,
+  resolveDeferredLifecycleTerminal,
+} from "./agent-lifecycle-terminal.js";
 
 const { emitAgentEvent } = vi.hoisted(() => ({ emitAgentEvent: vi.fn() }));
 
@@ -43,6 +46,43 @@ describe("createAgentLifecycleTerminalBackstop", () => {
   function finishing(terminal: ReturnType<typeof createTerminal>, data: Record<string, unknown>) {
     terminal.note({ stream: "lifecycle", data: { phase: "finishing", ...data } });
   }
+
+  it("preserves the reset on a deferred post-tool rate limit without replacing a selected observation", () => {
+    const rateLimitResetAt = Date.now() + 3_200_000;
+    const error = new Error("quota reached");
+    const result = {
+      meta: {
+        durationMs: 1,
+        agentMeta: { provider: "fixture", model: "fixture-model", sessionId: "session" },
+        replayInvalid: true,
+        error: {
+          kind: "incomplete_turn" as const,
+          reason: "rate_limit" as const,
+          fallbackSafe: false,
+          message: error.message,
+          rateLimitResetAt,
+        },
+      },
+    };
+    const deferred = resolveDeferredLifecycleTerminal(result, undefined, error.message, {
+      replayInvalid: true,
+    });
+    createTerminal().emit("error", error, deferred.metadata);
+    expect(emitted().data).toMatchObject({
+      phase: "error",
+      replayInvalid: true,
+      errorObservation: {
+        provider: "fixture",
+        model: "fixture-model",
+        failoverReason: "rate_limit",
+        rateLimitResetAt,
+      },
+    });
+    const selected = { errorObservation: { provider: "other", failoverReason: "auth" } };
+    expect(
+      resolveDeferredLifecycleTerminal(result, undefined, error.message, selected).metadata,
+    ).toEqual(selected);
+  });
 
   it.each([
     {

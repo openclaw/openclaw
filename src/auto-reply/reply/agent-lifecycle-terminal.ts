@@ -92,6 +92,32 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
   return metadata;
 }
 
+export function resolveEmbeddedLifecycleTerminalMetadata(
+  meta: EmbeddedAgentRunResult["meta"],
+  metadata = resolveAgentLifecycleTerminalMetadata(meta),
+): Record<string, unknown> {
+  const { error, agentMeta } = meta;
+  if (
+    meta.replayInvalid !== true ||
+    error?.kind !== "incomplete_turn" ||
+    error.reason !== "rate_limit" ||
+    error.rateLimitResetAt === undefined ||
+    !agentMeta ||
+    Object.hasOwn(metadata, "errorObservation")
+  ) {
+    return metadata;
+  }
+  const observation = projectChatErrorDetail({
+    provider: agentMeta.provider,
+    model: agentMeta.model,
+    failoverReason: error.reason,
+    rateLimitResetAt: error.rateLimitResetAt,
+  });
+  return observation?.provider && observation.rateLimitResetAt
+    ? { ...metadata, errorObservation: observation }
+    : metadata;
+}
+
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
@@ -121,7 +147,7 @@ export function resolveDeferredLifecycleTerminal(
   }
   return {
     error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
-    metadata,
+    metadata: resolveEmbeddedLifecycleTerminalMetadata(result.meta, metadata),
   };
 }
 
