@@ -81,6 +81,10 @@ internal fun rememberChatGoal(
   val goal = session?.goal ?: return null
   val sessionId = session.sessionId
   val change = sessionId?.let(changes::get)?.takeIf { it.goalId == goal.id }
+  // The refreshed session can confirm a change whose reply was lost.
+  LaunchedEffect(change, goal) {
+    if (change?.state == ChatGoalChangeState.Unconfirmed && change.action.isSavedIn(goal)) viewModel.dismissChatGoalChange(sessionId)
+  }
   val actions =
     ChatGoalActions(
       connected = connected,
