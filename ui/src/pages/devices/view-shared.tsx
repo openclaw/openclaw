@@ -42,6 +42,21 @@ export function resolveConfigAgents(config: Record<string, unknown> | null): Con
   return agents;
 }
 
+function readMachineList(scope: Record<string, unknown> | null): string[] | undefined {
+  const tools = isRecord(scope?.tools) ? scope.tools : {};
+  const exec = isRecord(tools.exec) ? tools.exec : {};
+  return Array.isArray(exec.allowMachines)
+    ? exec.allowMachines.filter((name): name is string => typeof name === "string")
+    : undefined;
+}
+
+export function readAllowedSshMachines(
+  config: Record<string, unknown> | null,
+  agent?: Record<string, unknown>,
+): string[] {
+  return (agent && readMachineList(agent)) ?? readMachineList(config) ?? [];
+}
+
 export function resolveNodeTargets(
   nodes: readonly NodeListNode[],
   requiredCommands: string[],

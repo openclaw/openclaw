@@ -9,9 +9,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import {
   type ReplyMessageInjectionTarget,
   type SessionControllerInput,
+  type SessionControllerMailbox,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
+  holdsSessionControllerTurnOrder,
   inputCancellation,
   replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
@@ -21,6 +23,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { unindexProtocolInput } from "./session-controller.storage.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
@@ -33,6 +36,7 @@ export function bindSessionControllerSource(
     input.injection ||
     (input.source && input.source !== source)
   ) {
+    input.abortSignal.throwIfAborted();
     throw new Error("Source binding no longer current");
   }
   input.sourceAdapter?.authority?.assertCurrent?.();
@@ -50,15 +54,26 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
-export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+export function hasEarlierWaitingInput(input: SessionControllerInput, fromPerson = false): boolean {
   return input.mailbox.entries.some(
     (earlier) =>
       earlier.sequence < input.sequence &&
       isSessionControllerSourceQueued(earlier) &&
       !earlier.claim &&
+      !earlier.injection?.submitted &&
       !earlier.injection?.accepted &&
       !earlier.retirementRequested &&
-      !earlier.abortSignal.aborted,
+      !earlier.abortSignal.aborted &&
+      (!fromPerson || (earlier.fromPerson ?? earlier.phase !== "waiting")),
+  );
+}
+
+export function hasEarlierTurnInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      earlier.phase !== "consumed" &&
+      holdsSessionControllerTurnOrder(earlier),
   );
 }
 
@@ -122,6 +137,17 @@ export function markSessionControllerInputQueuedBehindStuckRun(
   });
 }
 
+export function resolveSessionControllerInjectionSignal(
+  input: SessionControllerInput,
+  signal?: AbortSignal,
+): AbortSignal {
+  return AbortSignal.any(
+    [input.abortSignal, input.injection?.withdrawal.signal, signal].filter(
+      (candidate) => candidate !== undefined,
+    ),
+  );
+}
+
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
   options: {
@@ -164,6 +190,7 @@ export function beginSessionControllerSourceInjection(
     predecessor,
     settled: predecessor.then(() => outcome.promise),
     settle: outcome.resolve,
+    withdrawal: new AbortController(),
   };
   input.injectionAttempted = true;
   input.injection = pending;
@@ -205,6 +232,11 @@ export function beginSessionControllerSourceInjection(
     });
     input.injection = undefined;
     input.phase = phase;
+    if (!consumed && pending.withdrawal.signal.aborted) {
+      input.injectionWithdrawn = true;
+      input.steer = undefined;
+      input.steerNow = undefined;
+    }
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
@@ -244,6 +276,7 @@ export function beginSessionControllerSourceInjection(
           started ||
           finished ||
           input.injection !== pending ||
+          pending.withdrawal.signal.aborted ||
           input.phase !== "injecting" ||
           input.withdrawalHolds ||
           input.claim ||
@@ -277,6 +310,7 @@ export function beginSessionControllerSourceInjection(
     },
     submitted() {
       if (started && !finished && input.injection === pending) {
+        pending.submitted = true;
         input.injectionOrder.submit();
       }
     },
@@ -306,12 +340,7 @@ export function updateSessionControllerSourcePolicy(
   requestedPolicy: QueueSettings,
 ): void {
   const assertConfigurable = () => {
-    if (
-      input.phase === "consumed" ||
-      input.retirementRequested ||
-      input.injection ||
-      input.withdrawalHolds
-    ) {
+    if (input.phase === "consumed" || input.retirementRequested || input.injection) {
       throw new Error("Source policy is no longer configurable");
     }
     input.abortSignal.throwIfAborted();
@@ -350,7 +379,10 @@ export function trackSessionControllerSourceWork(
     }
   };
   void work.then(settled, (error: unknown) => {
-    input.custody.failure ??= error;
+    const { custody } = input;
+    if (custody.failure === undefined || custody.failure === custody.retryFailure) {
+      custody.failure = error;
+    }
     settled();
   });
 }
@@ -362,6 +394,14 @@ export function markSessionControllerInputRetiring(input: SessionControllerInput
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
   }
+}
+
+export function wakeSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
+  if (mailbox.stalled) {
+    mailbox.stalled = false;
+    mailbox.dispatchEnabled = true;
+  }
+  mailbox.wake();
 }
 
 export function retireSessionControllerInput(input: SessionControllerInput): void {
@@ -423,6 +463,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     const index = input.mailbox.entries.indexOf(input);
     if (index >= 0) {
       input.mailbox.entries.splice(index, 1);
+      unindexProtocolInput(input);
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
     if (error !== undefined) {
@@ -434,7 +475,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     } else {
       input.settlement.resolve();
     }
-    input.mailbox.wake();
+    wakeSessionControllerMailbox(input.mailbox);
   };
   void input.settlement.promise.catch(() => {});
   try {
@@ -550,6 +591,12 @@ export function captureSessionControllerSourceSettlement(
   return input.settlement.promise;
 }
 
+function clearReturnedClaimFailure(custody: SessionControllerSourceCustody) {
+  if (custody.retryFailure !== undefined && custody.failure === custody.retryFailure) {
+    custody.failure = undefined;
+  }
+}
+
 export function holdSessionControllerSourceWithdrawal(
   input: SessionControllerInput,
 ): SessionControllerWithdrawalHold {
@@ -586,6 +633,7 @@ export function holdSessionControllerSourceWithdrawal(
     if (released || input.cancelling) {
       return false;
     }
+    clearReturnedClaimFailure(input.custody);
     markSessionControllerInputRetiring(input);
     input.cancelling = true;
     try {
@@ -659,6 +707,9 @@ export function completeSessionControllerSourceLifecycle(
     return;
   }
   state.completed = true;
+  if (typeof disposition === "object" && disposition.reason === "queue-cap-old") {
+    clearReturnedClaimFailure(state);
+  }
   state.stopHeartbeat?.();
   const finish = (): void | Promise<void> => {
     const settle = () => run.turnAdoptionLifecycle?.onSettled?.();
@@ -706,13 +757,7 @@ export function completeSessionControllerSourceLifecycle(
     }
   };
   try {
-    const completion = state.adopting
-      ? state.adopting
-          .catch((error: unknown) => {
-            state.failure = error;
-          })
-          .then(finish)
-      : finish();
+    const completion = state.adopting ? state.adopting.then(finish, finish) : finish();
     if (completion) {
       state.settling = Promise.resolve(completion);
       void state.settling.then(

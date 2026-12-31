@@ -466,6 +466,9 @@ function isRootOwnedArray(authored: unknown, baseline: unknown, sourceBeforeMigr
 }
 
 function projectRootAuthoredIncludeSibling(params: {
+  path: string[];
+  removed: string[][];
+  removalsOnly?: boolean;
   authored: unknown;
   baseline: unknown;
   sourceBeforeMigrations: unknown;
@@ -481,15 +484,21 @@ function projectRootAuthoredIncludeSibling(params: {
     return { ok: true, present: true, value: params.authored };
   }
   if (!params.nextPresent) {
-    return collectIncludeOwnedPaths(params.authored).length > 0
-      ? { ok: false }
-      : { ok: true, present: false };
+    if (collectIncludeOwnedPaths(params.authored).length > 0) {
+      return { ok: false };
+    }
+    params.removed.push(params.path);
+    return { ok: true, present: false };
+  }
+  const removalsOnly = params.removalsOnly || hasOwnValidIncludeDirective(params.authored);
+  if (
+    removalsOnly &&
+    (!isRecord(params.authored) || !isRecord(params.baseline) || !isRecord(params.next))
+  ) {
+    return { ok: false };
   }
   if (!params.baselinePresent) {
     return { ok: true, present: true, value: params.next };
-  }
-  if (hasOwnValidIncludeDirective(params.authored)) {
-    return { ok: false };
   }
   if (Array.isArray(params.authored)) {
     return (
@@ -525,6 +534,15 @@ function projectRootAuthoredIncludeSibling(params: {
     const authoredPresent = Object.hasOwn(params.authored, key);
     const baselinePresent = Object.hasOwn(params.baseline, key);
     const nextPresent = Object.hasOwn(params.next, key);
+    if (removalsOnly && (key === "$include" || !authoredPresent)) {
+      if (
+        baselinePresent !== nextPresent ||
+        !isDeepStrictEqual(params.baseline[key], params.next[key])
+      ) {
+        return { ok: false };
+      }
+      continue;
+    }
     if (!authoredPresent) {
       if (
         baselinePresent &&
@@ -545,6 +563,9 @@ function projectRootAuthoredIncludeSibling(params: {
       }
     }
     const projected = projectRootAuthoredIncludeSibling({
+      path: [...params.path, key],
+      removed: params.removed,
+      removalsOnly,
       authored: authoredPresent ? params.authored[key] : {},
       baseline: params.baseline[key],
       sourceBeforeMigrations: getPathValue(params.sourceBeforeMigrations, [key]),
@@ -576,6 +597,7 @@ function includeOwnershipError(rootAuthoredConfig: unknown, includePath: string[
 }
 
 function preserveUntouchedIncludes(params: {
+  removedIncludeOverrides?: string[][];
   runtimeConfig: unknown;
   sourceConfig: unknown;
   sourceConfigBeforeMigrations?: unknown;
@@ -625,8 +647,12 @@ function preserveUntouchedIncludes(params: {
     for (const siblingPath of mutableSiblingPaths) {
       const relativeSiblingPath = siblingPath.slice(includePath.length);
       const nextPresent = hasPathValue(params.persistedCandidate, siblingPath);
-      const projectAgainst = (baselineConfig: unknown) =>
-        projectRootAuthoredIncludeSibling({
+      const removed: string[][] = [];
+      const projectAgainst = (baselineConfig: unknown) => {
+        removed.length = 0;
+        return projectRootAuthoredIncludeSibling({
+          path: siblingPath,
+          removed,
           authored: getPathValue(params.rootAuthoredConfig, siblingPath),
           baseline: getPathValue(baselineConfig, siblingPath),
           sourceBeforeMigrations: getPathValue(params.sourceConfigBeforeMigrations, siblingPath),
@@ -634,6 +660,7 @@ function preserveUntouchedIncludes(params: {
           baselinePresent: hasPathValue(baselineConfig, siblingPath),
           nextPresent,
         });
+      };
       const sourceProjection = projectAgainst(params.sourceConfig);
       const projection = sourceProjection.ok
         ? sourceProjection
@@ -641,6 +668,7 @@ function preserveUntouchedIncludes(params: {
       if (!projection.ok) {
         throw includeOwnershipError(params.rootAuthoredConfig, includePath);
       }
+      params.removedIncludeOverrides?.push(...removed);
       authoredIncludeValue = projection.present
         ? setPathValue(authoredIncludeValue, relativeSiblingPath, projection.value)
         : deletePathValue(authoredIncludeValue, relativeSiblingPath);
@@ -1464,6 +1492,7 @@ export function projectConfigWriteSource(params: ConfigWriteSourceProjectionPara
 
 export function resolvePersistCandidateForWrite(
   params: ConfigWriteSourceProjectionParams & {
+    removedIncludeOverrides?: string[][];
     sourceConfigValid?: boolean;
     sourceConfigBeforeMigrations?: unknown;
     rootAuthoredConfig?: unknown;

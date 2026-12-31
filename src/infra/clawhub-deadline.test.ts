@@ -59,6 +59,10 @@ function createResponseSource(params: { status: number; headersAfterMs?: number 
   return { fetchImpl, connected: connected.promise, aborted, cancelled };
 }
 
+function deferredResponse() {
+  return { started: createDeferred(), response: createDeferred<Response>() };
+}
+
 function observe<T>(operation: Promise<T>) {
   const settled = vi.fn();
   const result = operation.then(
@@ -218,12 +222,16 @@ describe("ClawHub response deadlines", () => {
     fixture.expectSettled();
   });
 
+  const match = {
+    name: "reader",
+    displayName: "Reader",
+    family: "code-plugin",
+    capabilities: ["web-fetch"],
+  };
+
   it("returns a sparse scan at 25 seconds and resumes only the unfinished page", async () => {
     const cursors: Array<string | null> = [];
-    const pages = Array.from({ length: 4 }, () => ({
-      started: createDeferred(),
-      response: createDeferred<Response>(),
-    }));
+    const pages = Array.from({ length: 4 }, deferredResponse);
     const read = (cursor?: string) =>
       fetchClawHubPluginCatalog({
         baseUrl: "https://example.com",
@@ -232,12 +240,6 @@ describe("ClawHub response deadlines", () => {
         capabilities: "web-fetch",
         cursor,
       });
-    const match = {
-      name: "reader",
-      displayName: "Reader",
-      family: "code-plugin",
-      capabilities: ["web-fetch"],
-    };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const page = pages[cursors.length]!;
       cursors.push(
@@ -334,30 +336,22 @@ describe("ClawHub response deadlines", () => {
   );
 
   it("keeps verified matches from a completed page when vocabulary verification hits the scan deadline", async () => {
-    const pageStarted = createDeferred();
-    const page = createDeferred<Response>();
-    const lookupStarted = createDeferred();
-    const lookup = createDeferred<Response>();
-    const match = {
-      name: "reader",
-      displayName: "Reader",
-      family: "code-plugin",
-      capabilities: ["web-fetch"],
-    };
+    const page = deferredResponse();
+    const lookup = deferredResponse();
     const cursors: Array<string | null> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.pathname.endsWith("/capabilities")) {
-        lookupStarted.resolve();
-        return await lookup.promise;
+        lookup.started.resolve();
+        return await lookup.response.promise;
       }
       const cursor = url.searchParams.get("cursor");
       cursors.push(cursor);
       if (cursor === "after-reader") {
         return Response.json({ items: [{ ...match, name: "next-reader" }] });
       }
-      pageStarted.resolve();
-      return await page.promise;
+      page.started.resolve();
+      return await page.response.promise;
     });
     const opts = {
       baseUrl: "https://late-vocabulary.example",
@@ -366,15 +360,15 @@ describe("ClawHub response deadlines", () => {
     };
     const reading = fetchClawHubPluginCatalog(opts);
     const first = observe(reading);
-    await pageStarted.promise;
+    await page.started.promise;
     await vi.advanceTimersByTimeAsync(24_000);
-    page.resolve(
+    page.response.resolve(
       Response.json({
         items: [match, { ...match, name: "unknown", capabilities: undefined }],
         nextCursor: "after-reader",
       }),
     );
-    await lookupStarted.promise;
+    await lookup.started.promise;
     try {
       await vi.advanceTimersByTimeAsync(1000);
       expect(first.settled).toHaveBeenCalledOnce();
@@ -389,7 +383,7 @@ describe("ClawHub response deadlines", () => {
       expect(next.items.map((i) => i.packageName)).toEqual(["next-reader"]);
       expect(cursors).toEqual([null, "after-reader"]);
     } finally {
-      lookup.resolve(Response.json({ capabilities: [] }));
+      lookup.response.resolve(Response.json({ capabilities: [] }));
       await first.result;
     }
   });

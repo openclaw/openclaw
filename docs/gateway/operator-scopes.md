@@ -180,7 +180,7 @@ Set `accessPolicyPlugin` to a plugin that must confirm each person's current acc
 
 ### Live reload
 
-Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Work already running continues. Reduced access applies from the person's next message or run.
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without restarting. Affected clients reconnect, and running work continues. Reduced access applies from the next message or run, except to [automations without roles](/automation/cron-jobs/how-it-works#who-a-job-runs-as).
 
 ### Other people's sessions
 
@@ -453,11 +453,11 @@ Without `operator.admin`, paired devices see and manage only their own entry.
 
 `node.pair.approve` needs more scopes when the node declares commands. See [Gateway pairing](/gateway/pairing).
 
-| Declared commands                                                                                                                               | Required scopes                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| none                                                                                                                                            | `operator.pairing`                    |
-| ordinary node commands                                                                                                                          | `operator.pairing` + `operator.write` |
-| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
+| Declared commands                                                                                                                                                  | Required scopes                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| none                                                                                                                                                               | `operator.pairing`                    |
+| ordinary node commands                                                                                                                                             | `operator.pairing` + `operator.write` |
+| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, `terminal.upload`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
 
 A node offers `computer.act` only when Computer Control is on. Calling it needs `operator.write`. Dangerous or privacy-heavy commands also need an entry in `gateway.nodes.commands.allow`. Pairing does not replace the node's own `system.run` approval policy.
 
