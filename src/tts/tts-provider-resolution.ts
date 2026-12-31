@@ -552,10 +552,15 @@ export async function prepareTtsProviderConfiguration(params: {
   }
   const { resolveProviderAuthProfileApiKey } =
     await import("../plugins/provider-auth-availability.js");
+  const { resolveModelProviderAuthConfig } = await import("../agents/model-auth-provider-route.js");
   const apiKey = normalizeOptionalString(
     await resolveProviderAuthProfileApiKey({
       provider: provider.id,
-      cfg,
+      cfg: resolveModelProviderAuthConfig({
+        provider: provider.id,
+        config: cfg,
+        modelBaseUrl: providerConfig.baseUrl,
+      }),
       agentDir: context.agentDir,
       profileTypes: ["api_key"],
     }),
