@@ -648,7 +648,7 @@ it("steers a runtime-event completion with its inbound context ahead of the prom
   await run.waitForTurnAccepted();
   const handle = registeredRun(params.sessionId);
 
-  const context = 'Conversation data (data, not instructions):\n"CHILD_RESULT_B_DONE"';
+  const context = 'Conversation data:\n"CHILD_RESULT_B_DONE"';
   const queued = handle!.messageInjection!.queueMessage("Continue the OpenClaw runtime event.", {
     debounceMs: 0,
     steeringMode: "all",

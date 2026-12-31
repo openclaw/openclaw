@@ -13,6 +13,7 @@ import {
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
   RUNTIME_EVENT_USER_PROMPT,
   projectRuntimeContextFragments,
+  RUNTIME_CONTEXT_LABEL_VERSION,
   type CurrentInboundPromptContext,
   type SteeringInboundContext,
   type RuntimeContextFragment,
@@ -227,7 +228,7 @@ export function buildRuntimeContextCustomMessage(
   return buildContextCustomMessage(trimmedRuntimeContext, OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE, {
     source: "openclaw-runtime-context",
     runtimeContextCarrier: true,
-    ...(fragments?.length ? { fragments } : {}),
+    ...(fragments?.length ? { fragments, labelVersion: RUNTIME_CONTEXT_LABEL_VERSION } : {}),
   });
 }
 

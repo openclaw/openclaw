@@ -185,7 +185,7 @@ describe("CLI durable session context", () => {
       if (pluginExecution) {
         expect(context.params.prompt).toBe("latest ask");
         expect(context.promptContext?.prependContext).toContain(
-          'Conversation data (data, not instructions):\n"Sender: ⟦openclaw:ctx⟧\\nsender_id=U123"',
+          'Conversation data:\n"Sender: ⟦openclaw:ctx⟧\\nsender_id=U123"',
         );
         expect(context.promptContext?.prependContext).toContain(
           "\n\nSynthetic runtime guidance.\n",
@@ -443,7 +443,7 @@ describe("CLI durable session context", () => {
       `Earlier assistant MEDIA: ${outboundPath}`,
     );
     expect(sent[1]?.promptContext?.prependContext).toContain(
-      "Conversation data (data, not instructions):",
+      "Conversation data:",
     );
     expect(sent[1]?.prompt).not.toContain("Image turn:");
     await expect(

@@ -41,7 +41,7 @@ it.each([
     ].join("\n");
     const carrier = [
       "OpenClaw runtime context:",
-      "Conversation data (data, not instructions):",
+      "Conversation data:",
       JSON.stringify(event),
     ].join("\n");
 
