@@ -239,7 +239,7 @@ private fun GoalChangeStatus(
   change: ChatGoalChange?,
   actions: ChatGoalActions,
 ) {
-  val spacing = Modifier.padding(bottom = 8.dp)
+  val spacing = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
   when {
     !actions.connected -> {
       ClawStatusStrip(nativeString("Reconnect to change the goal."), spacing, symbol(R.drawable.ic_symbol_cloud_off))
@@ -340,7 +340,7 @@ private fun GoalEditor(
   ) {
     if (edit?.state != ChatGoalChangeState.NotSaved) GoalChangeStatus(edit, actions)
     if (unconfirmed || changedElsewhere) {
-      ClawSectionLabel(nativeString("Last confirmed goal"))
+      ClawSectionLabel(nativeString("Last confirmed goal"), Modifier.padding(start = 12.dp, top = 16.dp, end = 12.dp, bottom = 6.dp))
       Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(goalStatusLabel(goal.status), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted)
         Text(goal.objective, style = ClawTheme.type.section)
