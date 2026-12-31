@@ -442,9 +442,9 @@ private fun ChatInfoManagement(
 internal fun chatInfoContextDetail(usage: ChatContextUsage?): String? {
   val used = usage?.totalTokens?.takeIf { it >= 0 } ?: return null
   val approximate = if (usage.totalTokensFresh == false) "~" else ""
-  val total = approximate + formatCompactTokenCount(used)
+  val total = approximate + formatCompactTokenCount(used).uppercase()
   val limit = usage.contextTokens?.takeIf { it > 0 } ?: return nativeString("\${tokens} tokens", total)
-  return nativeString("\${used} of \${limit} tokens", total, formatCompactTokenCount(limit))
+  return nativeString("\${used} of \${limit} tokens", total, formatCompactTokenCount(limit).uppercase())
 }
 
 /** Usage can pass the limit, so the number is not capped. Without a limit there is no percentage to show. */
