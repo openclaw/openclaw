@@ -331,7 +331,11 @@ export async function withCodexAppServerJsonClient<T>(
   run: (
     request: CodexAppServerScopedRequest,
     client: CodexAppServerClient,
-    scope: { assertCurrent: () => void; abort: (reason: Error) => void },
+    scope: {
+      assertCurrent: () => void;
+      abort: (reason: Error) => void;
+      deadline?: number;
+    },
   ) => Promise<T>,
 ): Promise<T> {
   const timeoutMs =
@@ -488,6 +492,7 @@ export async function withCodexAppServerJsonClient<T>(
             timeoutMessage,
             signal: timeoutController.signal,
             promise: run(scopedRequest, client, {
+              deadline,
               assertCurrent,
               abort: (reason) => {
                 if (scopeActive) {

@@ -261,6 +261,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         return { entries: [] };
       }
       const { start } = options;
+      let deadline: number | undefined;
       const result = await withCodexAppServerJsonClient(
         {
           startOptions: start,
@@ -280,6 +281,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             : {}),
         },
         async (request, client, requestScope): Promise<Discovery> => {
+          deadline = requestScope.deadline;
           try {
             const startupIsCurrent = captureSharedCodexAppServerCatalogLifetime(client);
             let current = await request<CodexGetAccountResponse>({
@@ -346,6 +348,9 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           }
         },
       );
+      if (deadline !== undefined && performance.now() >= deadline) {
+        throw new Error("codex app-server request timed out");
+      }
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }

@@ -278,6 +278,42 @@ describe("Codex catalog refresh deadline", () => {
     },
   );
 
+  it.each([
+    { cached: false, releasedAt: 749 },
+    { cached: false, releasedAt: 750 },
+    { cached: false, releasedAt: 751 },
+    { cached: true, releasedAt: 749 },
+    { cached: true, releasedAt: 750 },
+    { cached: true, releasedAt: 751 },
+  ])(
+    "checks the catalog deadline after release at $releasedAt ms (cached=$cached)",
+    async ({ cached, releasedAt }) => {
+      const owner = createCodexAppServerModelCatalog("codex");
+      const configured = { ...pluginConfig, discovery: { timeoutMs: 750 } };
+      using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      waitForListing = async () => {};
+      if (cached) {
+        await owner.load(params, configured);
+        expect(owner.read(readParams, configured)).toEqual({ accountType: "chatgpt" });
+        transport.request.mockClear();
+        transport.release.mockClear();
+      }
+      transport.release.mockImplementationOnce(() => clock.mockReturnValue(releasedAt));
+      const result = owner.load(params, configured);
+      if (releasedAt < 750) {
+        await expect(result).resolves.toMatchObject({ entries: [{ id: model.id }] });
+        expect(owner.read(readParams, configured)).toEqual({ accountType: "chatgpt" });
+      } else {
+        await expect(result).rejects.toThrow(/timed out/);
+        expect(owner.read(readParams, configured)).toBeUndefined();
+      }
+      expectReleasedAfter(
+        "account/read",
+        ...(cached ? [] : ["config/read", "model/list", "account/read"]),
+      );
+    },
+  );
+
   it("allows the same native fallback for standalone listing", async () => {
     const result = expect(listAllCodexAppServerModels()).resolves.toMatchObject({
       models: [{ id: model.id }],
