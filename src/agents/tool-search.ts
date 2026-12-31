@@ -193,11 +193,11 @@ function formatToolSearchBatchResponse(
   let truncated = bounded.some((result) => result.truncated);
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
+  const fits = (value: string) =>
+    value.length <= MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS &&
+    (!networkContent || toolResultFitsBudget(value, budget));
   let text = JSON.stringify(payload);
-  while (
-    text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS ||
-    (networkContent && !toolResultFitsBudget(text, budget))
-  ) {
+  while (!fits(text)) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
