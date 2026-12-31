@@ -111,12 +111,13 @@ limit.
 
 ### In ACP agent chats
 
-[ACP agents](/tools/acp-agents-setup) keep their own prompt. OpenClaw adds its standard rules, the
-skills list, guidance for the available tools, and the workspace files once, with the first message.
+When you pick an [ACP agent](/tools/acp-agents-setup) as a chat's model, the agent keeps its own
+prompt. OpenClaw adds its standard rules, the skills list, guidance for the available tools, and the workspace files once, with the first message.
 Later messages stay small, and the agent can reuse its cached prompt.
 
-- Google Antigravity gets only the skills list and the workspace files, in its system prompt. Google's service refuses requests that carry OpenClaw's standard rules.
+- Google Antigravity gets only the skills list and the workspace files, in its system prompt when it supports that, otherwise in the first message. Google's service refuses requests that carry OpenClaw's standard rules.
 - A changed skill, rule, or workspace file reaches the chat when a new session starts.
+- Sessions started with `/acp` don't get these instructions.
 - A restricted Antigravity chat gets the skills list only when it can read skill files.
 
 To replace or change these files from code, use the `agent:bootstrap` hook event.

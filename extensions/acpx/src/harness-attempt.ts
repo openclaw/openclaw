@@ -1001,6 +1001,13 @@ export async function runAcpHarnessAttempt(params: {
       detailCode: AcpRuntimeError.sessionChangedBeforeSend,
     });
   }
+  function buildToolDispatchGuidance() {
+    const listed = loopback?.toolNames ?? [];
+    return listed.includes("dispatch_action") &&
+      loopback?.targetToolNames?.some((name) => !listed.includes(name))
+      ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
+      : undefined;
+  }
   function buildSessionInstructions(workspace: WorkspaceContext, contained: unknown): string {
     const callable = new Set(loopback?.targetToolNames ?? loopback?.toolNames ?? []);
     const promptMode =
@@ -1025,6 +1032,7 @@ export async function runAcpHarnessAttempt(params: {
     return [
       buildAgentHarnessBasePrompt({ config: input.config, toolNames: callable, promptMode }),
       promptMode !== "none" && ACP_FILE_DELIVERY,
+      buildToolDispatchGuidance(),
       skills,
       input.delegationCapability !== "report_only" &&
         buildDelegationGuidanceSection({
@@ -1368,8 +1376,10 @@ export async function runAcpHarnessAttempt(params: {
     }
     const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
     const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
+    const appended =
+      systemPromptContext && buildSessionInstructions(systemPromptContext, contained);
     const bootstrapAppended =
-      systemPromptContext !== undefined &&
+      Boolean(appended) &&
       !lastRequestId &&
       !resumed &&
       (await runtime.advertisesSystemPromptAppend({ handle: prepared.handle }));
@@ -1399,11 +1409,7 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
-      params.agent === "antigravity" &&
-      toolNames.includes("dispatch_action") &&
-      targetToolNames.some((name) => !toolNames.includes(name))
-        ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
-        : undefined,
+      params.agent === "antigravity" ? buildToolDispatchGuidance() : undefined,
       contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
       input.extraSystemPrompt,
     ]
@@ -1455,9 +1461,7 @@ export async function runAcpHarnessAttempt(params: {
     const inputImages = input.images ?? [];
     const windowTokens =
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
-      (bootstrapAppended && systemPromptContext
-        ? estimateTextTokens(buildSessionInstructions(systemPromptContext, contained))
-        : 0);
+      (bootstrapAppended && systemPromptContext && appended ? estimateTextTokens(appended) : 0);
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
     const measured =
       previousEntry?.type === "message" && previousEntry.message.role === "assistant"
