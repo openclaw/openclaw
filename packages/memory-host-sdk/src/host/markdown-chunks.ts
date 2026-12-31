@@ -69,12 +69,16 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
-function endBeforeSplitWord(text: string, end: number): number {
-  if (end >= text.length || /\s/u.test(text[end] ?? "")) {
+const WORD_CHARACTER = /[\p{L}\p{N}\p{M}\uD800-\uDFFF]/u;
+
+function endBeforeSplitWord(text: string, start: number, end: number): number {
+  const splitsWord = (index: number) =>
+    WORD_CHARACTER.test(text[index - 1] ?? "") && WORD_CHARACTER.test(text[index] ?? "");
+  if (end >= text.length || !splitsWord(end)) {
     return end;
   }
-  for (let index = end; index > end / 2; index -= 1) {
-    if (/\s/u.test(text[index - 1] ?? "")) {
+  for (let index = end - 1; index > start + (end - start) / 2; index -= 1) {
+    if (!splitsWord(index)) {
       return index;
     }
   }
@@ -171,29 +175,34 @@ export function createMarkdownChunker(
             pendingLine = line.slice(start);
             break;
           }
-          const rest = line.slice(start);
-          const coarse = truncateUtf16Safe(rest, maxChars);
-          let end = coarse.length;
-          let chars = estimateStringChars(coarse);
-          if (chars > maxChars) {
-            end = 0;
-            chars = 0;
+          const coarse = truncateUtf16Safe(line.slice(start), maxChars);
+          const coarseChars = estimateStringChars(coarse);
+          if (coarseChars > maxChars) {
+            let partStart = 0;
+            let partEnd = 0;
+            let partChars = 0;
             for (const character of coarse) {
-              const characterChars = estimateStringChars(character);
-              if (chars + characterChars > maxChars) {
-                break;
+              const chars = estimateStringChars(character);
+              if (partChars + chars > maxChars) {
+                appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
+                partStart = partEnd;
+                partChars = 0;
               }
-              end += character.length;
-              chars += characterChars;
+              partEnd += character.length;
+              partChars += chars;
             }
+            appendSegment(coarse.slice(partStart), lineNo, partChars);
+            start += coarse.length;
+          } else {
+            const end = endBeforeSplitWord(line, start, start + coarse.length);
+            const piece = line.slice(start, end);
+            appendSegment(
+              piece,
+              lineNo,
+              end === start + coarse.length ? coarseChars : estimateStringChars(piece),
+            );
+            start = end;
           }
-          const wordEnd = endBeforeSplitWord(rest, end);
-          if (wordEnd < end) {
-            end = wordEnd;
-            chars = estimateStringChars(coarse.slice(0, end));
-          }
-          appendSegment(coarse.slice(0, end), lineNo, chars);
-          start += end;
         }
       }
     },

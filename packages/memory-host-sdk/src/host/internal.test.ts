@@ -774,6 +774,25 @@ describe("memory host SDK package internals", () => {
     expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
   });
 
+  it.each([
+    {
+      label: "a line that grows past a second full chunk",
+      line: `${"note ".repeat(319)}Silverbrook was chosen. ${"agenda ".repeat(240)}`,
+    },
+    {
+      label: "a later cut in punctuated text",
+      line: `${"note ".repeat(300)}${"y".repeat(1594)}.Silverbrook.${"z".repeat(1700)}`,
+    },
+    {
+      label: "weighted text before the word",
+      line: `${"中".repeat(401)}${"x".repeat(1590)}.Silverbrook.${"x".repeat(2000)}`,
+    },
+  ])("keeps a word whole in one chunk for $label", ({ line }) => {
+    const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
+
+    expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
+  });
+
   it("keeps chunks within budget for mixed short and long lines", () => {
     const content = ["intro line", "b".repeat(3000), "outro line"].join("\n");
 

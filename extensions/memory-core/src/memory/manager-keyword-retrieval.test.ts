@@ -456,12 +456,17 @@ describe("memory index", () => {
 
   it("still finds a split word after the long line grows past another chunk", async () => {
     const manager = await keywordManager();
-    const sentence = "Silverbrook was chosen for the next workshop. ";
-    await writeFiles({ "plan.md": `${"note ".repeat(319)}${sentence}${"agenda ".repeat(240)}\n` });
+    const note = `${"note ".repeat(319)}Silverbrook was chosen for the next workshop. `;
+    await writeFiles({ "plan.md": `${note}\n` });
     await manager.sync({ reason: "test" });
+    expect(
+      (await manager.search("Silverbrook", { minScore: 0 })).map((entry) => entry.path),
+    ).toContain("memory/plan.md");
+
+    await writeFiles({ "plan.md": `${note}${"agenda ".repeat(240)}\n` });
+    await manager.sync({ reason: "test", force: true });
 
     const results = await manager.search("Silverbrook", { minScore: 0 });
-
     expect(results.map((entry) => entry.path)).toContain("memory/plan.md");
   });
 
