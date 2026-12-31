@@ -10,8 +10,6 @@ export type CostBreakdown = Partial<Usage["cost"]>;
 export type UsageCostTranscriptFile = {
   filePath: string;
   sourcePath: string;
-  kind: "jsonl" | "sqlite";
-  size: number;
   mtimeMs: number;
   sessionId?: string;
   device?: number;
@@ -21,7 +19,7 @@ export type UsageCostTranscriptFile = {
   generation?: string | null;
   rewriteUpdatedAtMs?: number;
   cold?: boolean;
-};
+} & ({ kind: "jsonl"; size: number } | { kind: "sqlite"; size: number | undefined });
 
 export type ParsedTranscriptEntry = {
   role?: "user" | "assistant";

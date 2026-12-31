@@ -146,7 +146,7 @@ export async function replayUsageCostReportEntry(params: {
       ? checkpoint
       : undefined;
   const snapshotFile = prefix
-    ? { ...file, maxSeq: cached.appliedSeq }
+    ? { ...file, maxSeq: cached.appliedSeq, size: prefix.size }
     : checkpoint.kind === "sqlite"
       ? {
           ...file,
@@ -171,7 +171,13 @@ export async function replayUsageCostReportEntry(params: {
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
     ...(prefix
-      ? { verifyPrefix: prefix, maxReplayBytes: budget.remainingBytes + snapshotFile.size }
+      ? {
+          verifyPrefix: prefix,
+          replayBudget: {
+            remainingBytes: budget.remainingBytes + snapshotFile.size,
+            allowOversize: false,
+          },
+        }
       : {}),
     file: snapshotFile,
     sqliteRollup: { kind: "exact", startMs, endMs },

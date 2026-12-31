@@ -411,8 +411,9 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     messageThreadId: ctx.MessageThreadId,
     groupId: resolveGroupSessionKey(ctx)?.id,
     groupParentId: normalizeOptionalString(ctx.ThreadParentId),
-    groupChannel:
-      normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
+    groupChannel: normalizeOptionalString(
+      ctx.GroupPolicyChannel ?? normalizeOptionalString(ctx.GroupChannel) ?? ctx.GroupSubject,
+    ),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
     memberRoleIds: normalizeArrayBackedTrimmedStringList(ctx.MemberRoleIds),
     spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,

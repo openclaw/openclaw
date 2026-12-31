@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
@@ -9,7 +10,10 @@ import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { getHeapStatistics } from "node:v8";
+import { isMainThread, Worker } from "node:worker_threads";
 import type { UsageCostSqliteCheckpoint } from "../../src/infra/session-cost-usage-rollup-codec.js";
+import type { UsageCostWorkerHostEffects } from "../../src/infra/session-cost-usage-worker.types.js";
 import { readThreadDiskReadBytes } from "../../src/infra/thread-disk-io.js";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { evictLinuxFilePageCache } from "../lib/linux-page-cache.ts";
@@ -35,7 +39,69 @@ const { values } = parseArgs({
 });
 assert(values.root, "--root must name a synthetic fixture directory");
 assert(["timing", "allocation", "profile", "sql"].includes(values.mode));
-assert(["stats", "unchanged", "dirty", "append", "summary"].includes(values.scenario));
+assert(["stats", "unchanged", "dirty", "append", "summary", "absent"].includes(values.scenario));
+const absent = values.scenario === "absent";
+if (absent && !values.prepare && isMainThread) {
+  const sampleCount = Number(values.samples);
+  assert(Number.isSafeInteger(sampleCount) && sampleCount > 0);
+  if (sampleCount === 1) {
+    const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2) });
+    const [code] = await once(worker, "exit");
+    assert.equal(code, 0);
+    process.exit(0);
+  }
+  const childArgv: string[] = [];
+  for (let i = 2; i < process.argv.length; i++) {
+    const arg = process.argv[i]!;
+    if (arg === "--samples") {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--samples=")) {
+      continue;
+    }
+    childArgv.push(arg);
+  }
+  childArgv.push("--samples", "1");
+  let combined: Record<string, unknown> | undefined;
+  const collected: unknown[] = [];
+  const childArgvNoLabel: string[] = [];
+  for (let i = 0; i < childArgv.length; i++) {
+    const arg = childArgv[i]!;
+    if (arg === "--label") {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--label=")) {
+      continue;
+    }
+    childArgvNoLabel.push(arg);
+  }
+  for (let sample = 0; sample < sampleCount; sample++) {
+    const worker = new Worker(new URL(import.meta.url), {
+      argv: [...childArgvNoLabel, "--label", `${values.label}-s${sample}`],
+      stdout: true,
+    });
+    let out = "";
+    worker.stdout.setEncoding("utf8");
+    worker.stdout.on("data", (chunk: string) => {
+      out += chunk;
+    });
+    const [code] = await once(worker, "exit");
+    assert.equal(code, 0);
+    const lines = out.trim().split("\n").filter(Boolean);
+    const report = JSON.parse(lines.at(-1)!) as Record<string, unknown> & {
+      samples: Array<Record<string, unknown>>;
+    };
+    if (!combined) {
+      combined = report;
+    }
+    const entry = report.samples[0]!;
+    collected.push({ ...entry, sample });
+  }
+  console.log(JSON.stringify({ ...combined, samples: collected }));
+  process.exit(0);
+}
 assert(!values.cold || process.platform === "linux", "--cold requires Linux posix_fadvise");
 const positive = (value: string) => {
   const number = Number(value);
@@ -69,12 +135,14 @@ const source = values.revision
     })()
   : readFileSync(ownerPath, "utf8");
 const pinnedSources = new Map([[ownerUrl, source]]);
-if (values.revision && values.scenario === "summary") {
+if (values.revision && (values.scenario === "summary" || absent)) {
   for (const file of [
     "src/infra/session-cost-usage-worker.ts",
     "src/infra/session-cost-usage-worker-refresh.ts",
     "src/infra/session-cost-usage-refresh-inputs.worker.ts",
     "src/infra/session-cost-usage-collection.ts",
+    "src/infra/session-cost-usage-rollup-codec.ts",
+    "src/infra/session-cost-usage-worker-prune.ts",
   ]) {
     const result: SpawnSyncReturns<string> = spawnSync(
       "git",
@@ -113,10 +181,16 @@ const { readTranscriptStatsBatchFromDatabase } =
 const { createUsageCostCollectionAccess } =
   await import("../../src/infra/session-cost-usage-refresh-inputs.worker.js");
 const { executeUsageCostWorker } = await import("../../src/infra/session-cost-usage-worker.js");
+const { writeSessionCostUsageRollupsInDatabase } =
+  await import("../../src/infra/session-cost-usage-cache.kernel.js");
+const { formatSqliteSessionFileMarker } =
+  await import("../../src/config/sessions/legacy-sqlite-marker.js");
 const { OpenClawAgentDatabaseReadOnlyScope } =
   await import("../../src/state/openclaw-agent-db-readonly-scope.js");
 const { withOpenClawAgentDatabaseReadOnly } =
   await import("../../src/state/openclaw-agent-db-readonly.js");
+const { ensureSessionUsageTables } =
+  await import("../../src/state/openclaw-agent-session-usage-schema.js");
 
 const sessionId = (index: number) => `synthetic-usage-${String(index).padStart(5, "0")}`;
 type TranscriptShape = { events: number; maxSeq: number; bytes: number; lastBytes: number };
@@ -164,9 +238,10 @@ if (values.prepare) {
   let totalUtf8Bytes = 0;
   let compressedRows = 0;
   let insertedRows = sessions;
+  const sequence = (index: number) => (absent ? index * 200 : index);
   const shapes: TranscriptShape[] = Array.from({ length: sessions }, (_, index) => ({
     events: (index < largeSessions ? largeEvents : events) + 1,
-    maxSeq: index < largeSessions ? largeEvents : events,
+    maxSeq: sequence(index < largeSessions ? largeEvents : events),
     bytes: 0,
     lastBytes: 0,
   }));
@@ -191,14 +266,15 @@ if (values.prepare) {
       .update(Buffer.alloc(Math.ceil((bodyBytes * 3) / 4)))
       .toString("base64")
       .slice(0, bodyBytes);
+    const tool = absent && seq % 8 === 1;
     const event = {
       type: "message",
       id: `event-${seq}`,
       parentId: seq > 1 ? `event-${seq - 1}` : null,
       timestamp: new Date(now).toISOString(),
       message: {
-        role: seq % 2 ? "user" : "assistant",
-        content: [{ type: "text", text }],
+        role: tool ? "toolResult" : seq % 2 ? "user" : "assistant",
+        content: [{ type: "text", text: absent ? text.slice(0, bodyBytes / 2).repeat(2) : text }],
         ...(seq % 2 ? {} : { usage: { input: 100, output: 25, cost: { total: 0.001 } } }),
       },
     };
@@ -217,7 +293,7 @@ if (values.prepare) {
         const compressed = index % 2 === 1;
         insert.run(
           sessionId(index),
-          seq,
+          sequence(seq),
           compressed ? null : json,
           now,
           compressed ? payload.event_zstd : null,
@@ -232,8 +308,8 @@ if (values.prepare) {
           payload.navigation_valid,
         );
         compressedRows += Number(compressed);
-        identity.run(sessionId(index), event.id, seq, event.parentId, now);
-        active.run(sessionId(index), seq - 1, seq, seq - 1);
+        identity.run(sessionId(index), event.id, sequence(seq), event.parentId, now);
+        active.run(sessionId(index), seq - 1, sequence(seq), seq - 1);
       }
       db.exec("COMMIT");
     }
@@ -249,9 +325,9 @@ if (values.prepare) {
     projection.run(
       sessionId(index),
       shape.maxSeq,
-      `event-${shape.maxSeq}`,
-      shape.maxSeq,
-      shape.maxSeq,
+      `event-${shape.events - 1}`,
+      shape.events - 1,
+      shape.events - 1,
       now,
     );
   }
@@ -287,8 +363,6 @@ if (values.prepare) {
   } = JSON.parse(readFileSync(manifestPath, "utf8"));
   assert.equal(fixture.format, "openclaw-usage-refresh-stats-v1");
   if (values["seed-summary"]) {
-    const { formatSqliteSessionFileMarker } =
-      await import("../../src/config/sessions/legacy-sqlite-marker.js");
     const { createUsageRollupScan } =
       await import("../../src/infra/session-cost-usage-rollup-scan.js");
     const { parseUsageCostTranscriptRecord } =
@@ -400,9 +474,14 @@ if (values.prepare) {
       assert(path.resolve(fixture.databasePath).startsWith(`${root}${path.sep}`));
       evictLinuxFilePageCache(fixture.databasePath);
     }
-    using db = openNodeSqliteDatabase(fixture.databasePath, { readOnly: true });
+    using db = openNodeSqliteDatabase(fixture.databasePath, { readOnly: !absent });
     db.exec("PRAGMA cache_size=-2048; PRAGMA mmap_size=0");
     admitSqliteSchema(db);
+    if (absent) {
+      ensureSessionUsageTables(db);
+      assert.equal(db.prepare("SELECT 1 FROM session_usage_sources LIMIT 1").get(), undefined);
+      db.exec("BEGIN IMMEDIATE");
+    }
     const database = { agentId: "main", path: fixture.databasePath };
     const scope = new OpenClawAgentDatabaseReadOnlyScope();
     if (values.scenario !== "stats") {
@@ -415,12 +494,42 @@ if (values.prepare) {
       });
     }
     const statements: string[] = [];
+    let aggregateQueries = 0;
+    let headerQueries = 0;
+    let payloadQueries = 0;
     // oxlint-disable-next-line typescript/unbound-method -- Proxy preserves the native database receiver.
     const originalPrepare = DatabaseSync.prototype.prepare;
-    if (values.mode === "sql") {
+    if (values.mode === "sql" || absent) {
       DatabaseSync.prototype.prepare = new Proxy(originalPrepare, {
         apply(prepare, receiver, args) {
           const statement: StatementSync = Reflect.apply(prepare, receiver, args);
+          if (absent) {
+            const sql = statement.sourceSQL;
+            if (!sql.includes('"transcript_events"')) {
+              return statement;
+            }
+            if (sql.includes('as "event_bytes"') || sql.includes('as "maxSeq"')) {
+              const aggregate = sql.includes('as "event_bytes"');
+              statement.get = new Proxy(statement.get.bind(statement), {
+                apply(execute, target, bindings) {
+                  if (aggregate) {
+                    aggregateQueries++;
+                  } else {
+                    headerQueries++;
+                  }
+                  return Reflect.apply(execute, target, bindings);
+                },
+              });
+            } else if (sql.includes('as "text_bytes"')) {
+              statement.iterate = new Proxy(statement.iterate.bind(statement), {
+                apply(iterate, target, bindings) {
+                  payloadQueries++;
+                  return Reflect.apply(iterate, target, bindings);
+                },
+              });
+            }
+            return statement;
+          }
           const capture = <T extends StatementSync["all"] | StatementSync["get"]>(read: T) =>
             new Proxy(read, {
               apply(execute, target, bindings) {
@@ -452,7 +561,7 @@ if (values.prepare) {
     const { shapes } = fixture;
     assert.equal(shapes.length, fixture.sessions, "Use a freshly prepared fixture");
     const checkpoints = new Map(
-      ids.map((id, index) => {
+      (absent ? [] : ids).map((id, index) => {
         const shape = shapes[index]!;
         const append = Number(values.scenario === "append");
         const checkpoint: UsageCostSqliteCheckpoint = {
@@ -496,6 +605,11 @@ if (values.prepare) {
       sessionId: id,
       storePath: fixture.databasePath,
     }));
+    const sessionFiles = absent ? markers.map(formatSqliteSessionFileMarker) : undefined;
+    let peakHeapBytes = 0;
+    const measureHeap = () => {
+      peakHeapBytes = Math.max(peakHeapBytes, getHeapStatistics().used_heap_size);
+    };
     global.gc?.();
     const inspector = new Session();
     if (values.mode === "allocation") {
@@ -505,11 +619,12 @@ if (values.prepare) {
       await inspector.post("Profiler.enable");
       await inspector.post("Profiler.start");
     }
+    measureHeap();
     const cpu = process.threadCpuUsage();
     const readBefore = readThreadDiskReadBytes();
     const started = performance.now();
     const result =
-      values.scenario === "summary"
+      values.scenario === "summary" || absent
         ? await executeUsageCostWorker(
             {
               kind: "usage-cost",
@@ -522,19 +637,47 @@ if (values.prepare) {
                 storePath: fixture.databasePath,
                 env: process.env,
               },
-              operation: {
-                kind: "summary",
-                pricingFingerprint: "synthetic",
-                startMs: Date.UTC(2026, 10, 1),
-                endMs: Date.UTC(2026, 11, 1) - 1,
-                dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
-              },
+              operation: absent
+                ? { kind: "refresh", pricingFingerprint: "synthetic", sessionFiles }
+                : {
+                    kind: "summary",
+                    pricingFingerprint: "synthetic",
+                    startMs: Date.UTC(2026, 10, 1),
+                    endMs: Date.UTC(2026, 11, 1) - 1,
+                    dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+                  },
             },
             {
               consumeInput() {},
               notify() {},
-              async request() {
-                throw new Error("Aligned summary must not replay transcript or write");
+              async request(value) {
+                assert(absent, "Aligned summary must not replay transcript or write");
+                assert(value && typeof value === "object" && "kind" in value && "input" in value);
+                if (value.kind === "refresh-session") {
+                  return { input: undefined, consumed() {} };
+                }
+                assert(Array.isArray(value.input));
+                if (value.kind === "pricing") {
+                  return { input: value.input.map(() => undefined), consumed() {} };
+                }
+                assert.equal(value.kind, "write");
+                const batch: UsageCostWorkerHostEffects["write"]["input"] = value.input;
+                const written = writeSessionCostUsageRollupsInDatabase(
+                  db,
+                  batch.map((row) => ({
+                    rollupId: row.key,
+                    valueJson: row.value,
+                    blob: row.blob,
+                    updatedAt: row.updatedAt,
+                    partitions: row.partitions,
+                    removedDates: row.removedDates,
+                    replacePartitions: row.replacePartitions,
+                    usage: row.usage,
+                    recount: row.recount,
+                  })),
+                );
+                measureHeap();
+                return { input: written, consumed() {} };
               },
             },
             {
@@ -542,7 +685,13 @@ if (values.prepare) {
               runNativeSection: async (run) => run(),
               throwIfCancelled() {},
             },
-            async (target, read) => scope.run(target, read),
+            async (target, read) => {
+              const rows = scope.run(target, read);
+              if (absent) {
+                measureHeap();
+              }
+              return rows;
+            },
           )
         : values.scenario === "stats"
           ? readTranscriptStatsBatchFromDatabase({ db }, ids, { includeGeneration: true })
@@ -550,6 +699,7 @@ if (values.prepare) {
     const elapsedMs = performance.now() - started;
     const used = process.threadCpuUsage(cpu);
     const readAfter = readThreadDiskReadBytes();
+    measureHeap();
     let allocatedBytes: number | undefined;
     let cpuProfilePath: string | undefined;
     if (values.mode === "allocation") {
@@ -562,7 +712,28 @@ if (values.prepare) {
       writeFileSync(cpuProfilePath, JSON.stringify(profile));
       inspector.disconnect();
     }
-    if (!Array.isArray(result)) {
+    if (!Array.isArray(result) && result.kind === "refresh") {
+      assert(result.changed && !result.remainingFiles);
+      assert(headerQueries > 0 && payloadQueries > 0);
+      const stored = db
+        .prepare(`SELECT session_id,
+        json_extract(rollup_facts, '$.checkpoint.maxSeq') AS maxSeq,
+        json_extract(rollup_facts, '$.checkpoint.eventCount') AS eventCount,
+        json_extract(rollup_facts, '$.checkpoint.size') AS bytes,
+        (SELECT sum(total_tokens) FROM session_usage_quarters q WHERE q.source_id = s.source_id) AS tokens
+        FROM session_usage_sources s ORDER BY session_id`)
+        .all();
+      assert.equal(stored.length, selected);
+      for (const [index, row] of stored.entries()) {
+        const shape = shapes[index]!;
+        assert.equal(row.session_id, ids[index]);
+        assert.equal(row.maxSeq, shape.maxSeq);
+        assert.equal(row.eventCount, shape.events);
+        assert.equal(row.bytes, shape.bytes + shape.events - 1);
+        assert.equal(row.tokens ?? 0, Math.floor((shape.events - 1) / 2) * 125);
+      }
+      db.exec("ROLLBACK");
+    } else if (!Array.isArray(result)) {
       assert.equal(result.kind, "summary");
       assert(result.kind === "summary");
       const messages = fixture.shapes.reduce((sum, shape) => sum + Math.floor(shape.maxSeq / 2), 0);
@@ -572,18 +743,21 @@ if (values.prepare) {
       assert.equal(result.staleSessionFiles.length, 0);
     } else {
       assert.equal(result.length, selected);
-      assert(result.every((row, index) => row?.eventCount === shapes[index]!.events));
       assert(result.every((row, index) => row?.maxSeq === shapes[index]!.maxSeq));
-      assert(
-        result.every(
-          (row, index) => row?.sizeBytes === shapes[index]!.bytes + shapes[index]!.events - 1,
-        ),
-      );
+      for (const [index, row] of result.entries()) {
+        const shape = shapes[index]!;
+        const append = values.scenario === "append";
+        assert.equal(row?.eventCount, shape.events - Number(append));
+        assert.equal(
+          row?.sizeBytes,
+          shape.bytes + shape.events - 1 - (append ? shape.lastBytes + 1 : 0),
+        );
+      }
     }
     DatabaseSync.prototype.prepare = originalPrepare;
     scope.close();
     let pager: { pageMisses: number; logicalBytes: number; plans: string } | undefined;
-    if (values.mode === "sql") {
+    if (values.mode === "sql" && !absent) {
       assert(statements.length > 0);
       const sql = statements.map((statement) => `${statement};`).join("\n");
       writeFileSync(path.join(root, `${values.label}-${sample}.sql`), sql);
@@ -609,6 +783,7 @@ if (values.prepare) {
       sample,
       elapsedMs,
       cpuMs: (used.user + used.system) / 1000,
+      ...(absent ? { aggregateQueries, headerQueries, payloadQueries, peakHeapBytes } : {}),
       allocatedBytes,
       cpuProfilePath,
       readBytes:
