@@ -14,10 +14,13 @@ import {
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 import { resolveDatabasePathKey } from "../infra/sqlite-worker-identity.js";
+import { readGlobalSingleton } from "../shared/global-singleton.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db-lifecycle.js";
+import type { StateDatabaseLifecycle } from "../state/openclaw-state-db-cache.types.js";
+import { STATE_DATABASE_LIFECYCLE_KEY } from "../state/openclaw-state-db-contract.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest } from "./database-cleanup.js";
@@ -50,10 +53,35 @@ export async function cleanupSessionStateForTest(
   closeAuthProfileReadPool({ kind: "root", rootPath });
   await closeOpenClawAgentDatabasesAsync(rootPath);
   closeOpenClawAgentDatabasesForTest(rootPath);
-  await closeOpenClawStateDatabaseByPathAsync(
-    resolveOpenClawStateSqlitePath({ ...process.env, OPENCLAW_STATE_DIR: options.stateDir }),
-  );
+  // A case can override the state directory or open a database by path. Agent
+  // retirement can use shared state, so collect its owners only after that drain.
   const admittedRoot = resolveDatabasePathKey(rootPath);
+  const paths = new Set([
+    resolveOpenClawStateSqlitePath({ ...process.env, OPENCLAW_STATE_DIR: options.stateDir }),
+  ]);
+  const state = readGlobalSingleton(STATE_DATABASE_LIFECYCLE_KEY) as
+    | StateDatabaseLifecycle
+    | undefined;
+  if (state) {
+    for (const { db, path: location } of [
+      ...state.cachedDatabases.values(),
+      ...state.retainedDatabaseHandles.values(),
+    ]) {
+      const identity = state.databaseIdentities.get(db);
+      if (isPathInside(admittedRoot, identity?.canonicalPath ?? resolveDatabasePathKey(location))) {
+        paths.add(location);
+      }
+    }
+    // A worker can own an admission without a cached native handle here.
+    for (const { location } of captureSqliteDatabaseAdmissions()) {
+      if (isPathInside(admittedRoot, location) && state.asyncResources.knownIdentity(location)) {
+        paths.add(location);
+      }
+    }
+  }
+  for (const location of paths) {
+    await closeOpenClawStateDatabaseByPathAsync(location);
+  }
   for (const { location } of captureSqliteDatabaseAdmissions()) {
     if (isPathInside(admittedRoot, location)) {
       retireSqliteDatabaseAdmissionForPath(location);

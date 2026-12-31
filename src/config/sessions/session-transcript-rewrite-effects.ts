@@ -102,31 +102,48 @@ export function transcriptRewritePreservesAdmission(
   return isDeepStrictEqual(before, after);
 }
 
-export type TranscriptSearchChange = { messageId: string; text: string | null };
+export function isRecordingConfirmation(beforeJson: string, afterJson: string): boolean {
+  const before: unknown = JSON.parse(beforeJson);
+  if (
+    !isRecord(before) ||
+    before.type !== "message" ||
+    !isUserMessage(before.message) ||
+    before.message.excludeFromContext !== true ||
+    !before.message["__openclaw"]?.chatSendRuntime?.recordingRevision
+  ) {
+    return false;
+  }
+  delete before.message.excludeFromContext;
+  return isDeepStrictEqual(before, JSON.parse(afterJson));
+}
 
-export function transcriptRewriteProjectionEffect(
+export function transcriptRewritePreservesProjection(
   beforeJson: string,
   afterJson: string,
-): "rebuild" | "unchanged" | TranscriptSearchChange {
+): boolean {
+  return (
+    transcriptRewritePreservesActivePath(beforeJson, afterJson) &&
+    isDeepStrictEqual(
+      extractTranscriptIndexEntry(JSON.parse(beforeJson), 0),
+      extractTranscriptIndexEntry(JSON.parse(afterJson), 0),
+    )
+  );
+}
+
+export function transcriptRewritePreservesActivePath(
+  beforeJson: string,
+  afterJson: string,
+): boolean {
   const before: unknown = JSON.parse(beforeJson);
   const after: unknown = JSON.parse(afterJson);
   if (!isRecord(before) || !isRecord(after)) {
-    return "rebuild";
+    return false;
   }
-  const { message: previous, ...beforeEnvelope } = before;
-  const { message: next, ...afterEnvelope } = after;
-  if (
-    !isDeepStrictEqual(beforeEnvelope, afterEnvelope) ||
-    hasTranscriptMessage(before) !== hasTranscriptMessage(after) ||
-    transcriptEventContextEligibility(before) !== transcriptEventContextEligibility(after) ||
-    asOptionalRecord(previous)?.role !== asOptionalRecord(next)?.role
-  ) {
-    return "rebuild";
-  }
-  const prior = extractTranscriptIndexEntry(before, Number.NaN);
-  const entry = extractTranscriptIndexEntry(after, Number.NaN);
-  const messageId = entry?.messageId ?? prior?.messageId;
-  return messageId && prior?.text !== entry?.text
-    ? { messageId, text: entry?.text ?? null }
-    : "unchanged";
+  const { message: _beforeMessage, ...beforeEnvelope } = before;
+  const { message: _afterMessage, ...afterEnvelope } = after;
+  return (
+    isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
+    hasTranscriptMessage(before) === hasTranscriptMessage(after) &&
+    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after)
+  );
 }

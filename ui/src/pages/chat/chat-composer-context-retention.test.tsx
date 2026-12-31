@@ -116,9 +116,9 @@ it("keeps the context counter exempt and usage-link focus during refreshes", asy
   await waitForSolid(() =>
     expect(details.querySelector("[popover]")?.matches(":popover-open")).toBe(true),
   );
+  await waitForSolid(() => expect(metrics.started).toBe(true));
   const usageLink = query<HTMLAnchorElement>("[data-chat-provider-usage]")!;
   expect(query(".context-usage__open")).not.toBeNull();
-  await waitForSolid(() => expect(metrics.started).toBe(true));
   expect(details.querySelectorAll(".context-usage__limit")).toHaveLength(1);
   expect(details.querySelector('[role="progressbar"]')).toBeNull();
   usageLink.focus();

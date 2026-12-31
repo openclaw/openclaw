@@ -52,7 +52,9 @@ export function ChatContextReport(
       agentId: props.agentId,
       sessionId: props.session.sessionId,
       model: props.session.activeModel || props.session.model,
-      provider: props.session.modelProvider,
+      provider:
+        (props.session.activeModel && props.session.activeModelProvider) ||
+        props.session.modelProvider,
     }),
     {
       equals: (a, b) =>

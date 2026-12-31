@@ -22,7 +22,10 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
-import type { TranscriptSearchChange } from "./session-transcript-rewrite-effects.js";
+import {
+  extractTranscriptIndexEntry,
+  type TranscriptIndexEntry,
+} from "./session-transcript-projection-append.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 
 type TranscriptFtsDatabase = Pick<DB, "session_transcript_fts_rows"> & {
@@ -332,10 +335,10 @@ export function deleteSessionTranscriptFtsRowsInTransaction(
   );
 }
 
-export function rewriteSessionTranscriptFtsRowsInTransaction(
+export function updateTranscriptSearchTextInTransaction(
   db: EngineConnection,
   sessionId: string,
-  changes: readonly TranscriptSearchChange[],
+  rewrites: readonly { expectedEventJson: string; eventJson: string }[],
 ): boolean {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   const eb = expressionBuilder<TranscriptFtsDatabase, "session_transcript_fts_rows">();
@@ -345,19 +348,27 @@ export function rewriteSessionTranscriptFtsRowsInTransaction(
       .select(eb.fn.min("id").as("id"))
       .where("session_id", "=", sessionId)
       .where("message_id", "=", messageId);
-  const update = prepareSqliteQuerySync<TranscriptSearchChange>(db, (parameter) =>
+  const update = prepareSqliteQuerySync<TranscriptIndexEntry>(db, (parameter) =>
     kysely
       .updateTable("session_transcript_fts")
       .set({ text: parameter((row) => row.text) })
       .where("rowid", "=", firstId(parameter((row) => row.messageId))),
   );
-  for (const change of changes) {
-    if (change.text !== null && update(change).numAffectedRows !== 1n) {
+  for (const row of rewrites) {
+    const before = extractTranscriptIndexEntry(JSON.parse(row.expectedEventJson), 0);
+    const after = extractTranscriptIndexEntry(JSON.parse(row.eventJson), 0);
+    if (after && before?.role !== after.role) {
+      return false;
+    }
+    if (!before || before.text === after?.text) {
+      continue;
+    }
+    if (after && update(after).numAffectedRows !== 1n) {
       return false;
     }
     deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
-      messageIds: [change.messageId],
-      condition: change.text === null ? undefined : eb("id", ">", firstId(change.messageId)),
+      messageIds: [before.messageId],
+      condition: after ? eb("id", ">", firstId(before.messageId)) : undefined,
     });
   }
   return true;

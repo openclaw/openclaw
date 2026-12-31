@@ -36,7 +36,7 @@ extension ChatTranscriptRow {
                 else { return }
             }
             let model = role == "assistant" ? group.reversed().compactMap {
-                ChatPayloadDecoding.trimmedNonEmptyString($0.model)
+                $0.provider == "openclaw" ? nil : ChatPayloadDecoding.trimmedNonEmptyString($0.model)
             }.first { $0 != "gateway-injected" } : nil
             // Forwarded replies belong to another session's run; their duration is not this turn's.
             let duration = role == "assistant" && !first.isForwardedTurnBoundary

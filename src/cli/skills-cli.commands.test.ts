@@ -362,6 +362,29 @@ describe("skills cli commands", () => {
     expectUnused(mocks.install, mocks.sourceInstall);
   });
   it.each([
+    ["./local-skill", ""],
+    ["@owner/calendar", "   "],
+  ])("rejects a blank --version before a forced install of %s", async (spec, version) => {
+    await expectFailure(
+      ["install", spec, "--version", version, "--force"],
+      "--version must not be blank",
+    );
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
+  it.each([
+    ["@owner/calendar", "--version", ""],
+    ["@owner/calendar", "--version", "   "],
+    ["@owner/calendar", "--tag", ""],
+    ["@owner/calendar", "--tag", "   "],
+  ])("rejects a blank %s %s before verifying a skill", async (slug, flag, value) => {
+    const expected =
+      flag === "--version" ? "--version must not be blank" : "--tag must not be blank";
+    await expectFailure(["verify", slug, flag, value]);
+    expect(stdout.join("\n")).toContain(expected);
+    expectUnused(mocks.target, mocks.verify);
+  });
+
+  it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
     ["..", "path"],
@@ -692,7 +715,7 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       }
       const before = await fs.readFile(databasePath);
       const { readBestEffortConfig } =

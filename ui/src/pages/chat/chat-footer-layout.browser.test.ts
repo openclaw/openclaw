@@ -311,7 +311,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         `<!doctype html><html><head><style>${readUiCss()}</style></head><body>
           <div class="chat-thread" style="width: 500px; height: 200px; --accent: rgb(255, 0, 0);">
             ${nest(
-              "chat-thread-inner chat-thread-inner--virtual > chat-virtual-sizer > chat-virtual-block",
+              "chat-thread-content > chat-thread-inner",
               `<div class="chat-virtual-row" data-focused-row>${nest(
                 "chat-group assistant chat-group--with-footer",
                 `${nest("chat-group-messages > chat-bubble", "Message")}${nest(

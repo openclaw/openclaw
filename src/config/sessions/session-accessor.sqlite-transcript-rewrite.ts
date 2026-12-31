@@ -7,6 +7,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { carryVisibleBoundaryCountAcrossRewrite } from "./session-accessor.sqlite-history-projection.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { readTranscriptEventId } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -22,21 +23,19 @@ import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.j
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import {
-  createSessionTranscriptActiveFactsInserter,
-  type SessionTranscriptActiveFactsRow,
-} from "./session-transcript-active-facts.js";
-import { rewriteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
+import { updateTranscriptSearchTextInTransaction } from "./session-transcript-fts.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
+  replaceTranscriptSearchTextInTransaction,
   sessionTranscriptIndexNeedsReconcile,
   shouldRebuildSessionTranscriptIndexSynchronously,
 } from "./session-transcript-index.js";
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
 import {
+  isRecordingConfirmation,
+  transcriptRewritePreservesActivePath,
   transcriptRewritePreservesAdmission,
-  transcriptRewriteProjectionEffect,
-  type TranscriptSearchChange,
+  transcriptRewritePreservesProjection,
 } from "./session-transcript-rewrite-effects.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import {
@@ -46,6 +45,8 @@ import {
   transcriptEventJsonSql,
   transcriptSerializedBytes,
 } from "./transcript-payload.js";
+import { isolateTranscriptEvents } from "./transcript-v2-ranges.js";
+import { isTranscriptV2 } from "./transcript-v2-read.js";
 
 export function rewriteSqliteTranscriptEventRowsInTransaction(
   database: OpenClawAgentDatabase,
@@ -66,55 +67,67 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     firstChangedSeq = Math.min(firstChangedSeq, row.seq);
     writeScopes.add(modelContextPageWriteScope(resolved.sessionId, row.seq));
     const eventJson = JSON.stringify(canonicalizeTranscriptEventMedia(row.event));
-    return {
-      ...row,
-      eventJson,
-      payload: options.legacyTextStorage
-        ? undefined
-        : prepareTranscriptPayload(database.db, eventJson),
-    };
+    const payload = options.legacyTextStorage
+      ? undefined
+      : prepareTranscriptPayload(database.db, eventJson);
+    return { ...row, eventJson, payload };
   });
-  const searchChanges = new Map<
-    number,
-    TranscriptSearchChange & { active?: SessionTranscriptActiveFactsRow }
-  >();
-  let projectionReady =
-    (options.projectionCurrent ||
-      !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId)) &&
-    rewrites.every((row) => {
-      const effect = transcriptRewriteProjectionEffect(row.expectedEventJson, row.eventJson);
-      if (effect === "unchanged") {
-        return true;
-      }
-      if (effect === "rebuild" || options.legacyTextStorage) {
-        return false;
-      }
-      searchChanges.set(row.seq, effect);
-      return true;
-    });
-  const projectionUnchanged = projectionReady && searchChanges.size === 0;
-  const refreshSearch = projectionReady && searchChanges.size > 0;
-  const rebuildSynchronously =
-    !options.legacyTextStorage &&
+  const projectionCurrent =
+    options.projectionCurrent ||
+    !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId);
+  const projectionUnchanged =
+    projectionCurrent &&
+    rewrites.every((row) =>
+      transcriptRewritePreservesProjection(row.expectedEventJson, row.eventJson),
+    );
+  const onlySearchTextChanged =
     !projectionUnchanged &&
-    shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
+    projectionCurrent &&
+    !options.legacyTextStorage &&
+    rewrites.every((row) =>
+      transcriptRewritePreservesActivePath(row.expectedEventJson, row.eventJson),
+    );
+  const single = rewrites.length === 1 ? rewrites[0] : undefined;
+  const confirmation =
+    options.confirmRecording &&
+    projectionCurrent &&
+    !projectionUnchanged &&
+    single?.payload &&
+    isRecordingConfirmation(single.expectedEventJson, single.eventJson)
+      ? { ...single, update: options.confirmRecording }
+      : undefined;
+  const replaceV2Search = onlySearchTextChanged && isTranscriptV2(database.db, resolved.sessionId);
   const admissionUnchanged = rewrites.every((row) =>
     transcriptRewritePreservesAdmission(row.expectedEventJson, row.eventJson),
   );
   const run = () =>
     withSqliteDatabaseWriteScope(database.db, [...writeScopes], () => {
+      const projectionReady =
+        projectionUnchanged ||
+        confirmation !== undefined ||
+        replaceV2Search ||
+        (onlySearchTextChanged &&
+          updateTranscriptSearchTextInTransaction(database.db, resolved.sessionId, rewrites));
+      const rebuildSynchronously =
+        !options.legacyTextStorage &&
+        !projectionReady &&
+        shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
       const priorWorkspace =
         admissionUnchanged || options.legacyTextStorage
           ? undefined
           : preparePriorWorkspaceRewriteInTransaction(database, resolved);
+      isolateTranscriptEvents(
+        database.db,
+        resolved.sessionId,
+        rewrites.map((row) => row.seq),
+      );
       const db = getSessionKysely(database.db);
       const captureGeneration =
         options.previousGeneration == null && !admissionUnchanged && !options.legacyTextStorage;
       let previousGeneration = options.previousGeneration;
-      const sequence = (row: (typeof rewrites)[number]) => row.seq;
       const rewrite = prepareSqliteQuerySync<
         (typeof rewrites)[number],
-        { generation?: string | null; context_eligible?: number | null }
+        { generation?: string | null }
       >(database.db, (parameter) =>
         db
           .updateTable("transcript_events")
@@ -138,21 +151,15 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
                 },
           )
           .where("session_id", "=", resolved.sessionId)
-          .where("seq", "=", parameter(sequence))
+          .where(
+            "seq",
+            "=",
+            parameter((row) => row.seq),
+          )
           .where(
             options.legacyTextStorage ? "event_json" : transcriptEventJsonSql(database.db),
             "=",
             parameter((row) => row.expectedEventJson),
-          )
-          .$if(refreshSearch, (query) =>
-            query.returning([
-              db
-                .selectFrom("session_transcript_active_events")
-                .select((eb) => eb.fn.coalesce("context_eligible", eb.val(1)).as("eligible"))
-                .where("session_id", "=", resolved.sessionId)
-                .where("event_seq", "=", parameter(sequence))
-                .as("context_eligible"),
-            ]),
           )
           .$if(captureGeneration, (query) =>
             query.returning((eb) =>
@@ -171,45 +178,20 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
             ),
           ),
       );
-      const returnsRows = captureGeneration || refreshSearch;
       for (const row of rewrites) {
         const result = rewrite(row);
-        if (returnsRows ? result.rows.length !== 1 : result.numAffectedRows !== 1n) {
+        if (captureGeneration ? result.rows.length !== 1 : result.numAffectedRows !== 1n) {
           throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
         }
-        const stored = result.rows[0];
-        previousGeneration ??= stored?.generation;
-        if (row.payload) {
+        previousGeneration ??= result.rows[0]?.generation;
+        if (!options.legacyTextStorage) {
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
-          const change = searchChanges.get(row.seq);
-          if (change && stored?.context_eligible != null) {
-            change.active = {
-              eventSeq: row.seq,
-              contextEligible: stored.context_eligible,
-              facts: {
-                payload: row.payload,
-                serializedBytes: transcriptSerializedBytes(database.db, row.eventJson),
-              },
-            };
-          }
         }
       }
-      const active = refreshSearch
-        ? [...searchChanges.values()].filter((change) => change.active)
-        : [];
-      if (active.length) {
-        const { sessionId } = resolved;
-        createSessionTranscriptActiveFactsInserter(
-          database.db,
-          sessionId,
-        )(active.map((change) => change.active!));
-        projectionReady = rewriteSessionTranscriptFtsRowsInTransaction(
-          database.db,
-          sessionId,
-          active,
-        );
+      if (confirmation?.payload) {
+        confirmation.update(confirmation.seq, confirmation.eventJson, confirmation.payload);
       }
-      rewriteSessionActorContextStats(database, resolved, rewrites, projectionReady);
+      rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
       if (admissionUnchanged && !options.legacyTextStorage) {
         // Metadata edits keep the generation but can change the byte count of any earlier page.
         executeSqliteQuerySync(
@@ -236,6 +218,12 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           rewrites,
         );
       }
+      if (generation && previousGeneration && projectionUnchanged) {
+        carryVisibleBoundaryCountAcrossRewrite(database.db, resolved.sessionId, {
+          previous: previousGeneration,
+          next: generation,
+        });
+      }
       if (
         priorWorkspace &&
         generation &&
@@ -247,7 +235,13 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       ) {
         priorWorkspace.commit(generation);
       }
-      if (!projectionReady) {
+      if (replaceV2Search) {
+        replaceTranscriptSearchTextInTransaction(
+          database.db,
+          resolved.sessionId,
+          rewrites.map((row) => row.seq),
+        );
+      } else if (!projectionReady) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
         } else {
@@ -300,9 +294,15 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       !options.indexUnchanged &&
       shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
     const update = createTranscriptPayloadUpdater(database.db, sessionId);
+    isolateTranscriptEvents(
+      database.db,
+      sessionId,
+      updates.map((row) => row.seq),
+    );
     for (const row of updates) {
       const eventJson = typeof row.eventJson === "string" ? row.eventJson : row.eventJson();
-      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, eventJson) });
+      const payload = prepareTranscriptPayload(database.db, eventJson);
+      update({ seq: row.seq, ...payload });
     }
     const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
     priorWorkspace?.commit(generation);

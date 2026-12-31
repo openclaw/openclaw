@@ -1,9 +1,5 @@
 import { sql } from "kysely";
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQueryTakeFirstSync,
-} from "../../infra/kysely-sync.js";
+import { prepareSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   getSqliteReadScopeRevision,
@@ -22,6 +18,7 @@ import {
   sessionEntrySnapshotColumnsForKeys,
 } from "./session-entry-snapshots.js";
 import type { ResolvedSessionEntryRow } from "./session-entry-storage.types.js";
+import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 const MAX_EXACT_ROW_STRING_BYTES = 1024 * 1024;
@@ -57,58 +54,63 @@ function createSessionEntryQueryCache(database: EngineConnection) {
   };
 }
 
-export const getExactSessionEntryQueries = createSqliteQueryCache((database: EngineConnection) => {
-  const cacheQuery = createSessionEntryQueryCache(database);
-  const rowQueries = new Map<string, (key: string) => ResolvedSessionEntryRow["row"] | undefined>();
-  const canonicalQueries = new Map<
-    string,
-    (key: string) => (CanonicalSessionValidationRow & ResolvedSessionEntryRow["row"]) | undefined
-  >();
-  return {
-    row: (key: string, projection: SessionEntryProjection = "full") => {
-      const shape = `${JSON.stringify(projection)}:${hasSqliteSessionOwnerColumns(database)}`;
-      let query = rowQueries.get(shape);
-      if (!query) {
-        query = cacheQuery(
-          prepareSqliteQueryTakeFirstSync<string, ResolvedSessionEntryRow["row"]>(
-            database,
-            (parameter) =>
-              selectReadableSessionEntryRows({ db: database }, projection, "exact").where(
-                "session_key",
-                "=",
-                parameter((value) => value),
-              ),
-          ),
-        );
-        rowQueries.set(shape, query);
-      }
-      return query(key);
-    },
-    canonical: (key: string, projection: SessionEntryProjection, includeOwner = true) => {
-      const shape = `${JSON.stringify(projection)}:${includeOwner}:${includeOwner && hasSqliteSessionOwnerColumns(database)}`;
-      let query = canonicalQueries.get(shape);
-      if (!query) {
-        query = cacheQuery(
-          prepareSqliteQueryTakeFirstSync<
-            string,
-            CanonicalSessionValidationRow & ResolvedSessionEntryRow["row"]
-          >(database, (parameter) =>
-            canonicalSessionValidationQuery({ db: database }, { metadata: includeOwner })
-              .$if(!includeOwner, (builder) => builder.select("session_nodes.updated_at"))
-              .select(sessionEntrySnapshotColumnsForKeys(undefined, projection))
-              .where(
-                "session_nodes.session_key",
-                "=",
-                parameter((value) => value),
-              ),
-          ),
-        );
-        canonicalQueries.set(shape, query);
-      }
-      return query(key);
-    },
-  };
-});
+export const getExactSessionEntryQueries = createTranscriptQueryCache(
+  (database: EngineConnection) => {
+    const cacheQuery = createSessionEntryQueryCache(database);
+    const rowQueries = new Map<
+      string,
+      (key: string) => ResolvedSessionEntryRow["row"] | undefined
+    >();
+    const canonicalQueries = new Map<
+      string,
+      (key: string) => (CanonicalSessionValidationRow & ResolvedSessionEntryRow["row"]) | undefined
+    >();
+    return {
+      row: (key: string, projection: SessionEntryProjection = "full") => {
+        const shape = `${JSON.stringify(projection)}:${hasSqliteSessionOwnerColumns(database)}`;
+        let query = rowQueries.get(shape);
+        if (!query) {
+          query = cacheQuery(
+            prepareSqliteQueryTakeFirstSync<string, ResolvedSessionEntryRow["row"]>(
+              database,
+              (parameter) =>
+                selectReadableSessionEntryRows({ db: database }, projection, "exact").where(
+                  "session_key",
+                  "=",
+                  parameter((value) => value),
+                ),
+            ),
+          );
+          rowQueries.set(shape, query);
+        }
+        return query(key);
+      },
+      canonical: (key: string, projection: SessionEntryProjection, includeOwner = true) => {
+        const shape = `${JSON.stringify(projection)}:${includeOwner}:${includeOwner && hasSqliteSessionOwnerColumns(database)}`;
+        let query = canonicalQueries.get(shape);
+        if (!query) {
+          query = cacheQuery(
+            prepareSqliteQueryTakeFirstSync<
+              string,
+              CanonicalSessionValidationRow & ResolvedSessionEntryRow["row"]
+            >(database, (parameter) =>
+              canonicalSessionValidationQuery({ db: database }, { metadata: includeOwner })
+                .$if(!includeOwner, (builder) => builder.select("session_nodes.updated_at"))
+                .select(sessionEntrySnapshotColumnsForKeys(undefined, projection))
+                .where(
+                  "session_nodes.session_key",
+                  "=",
+                  parameter((value) => value),
+                ),
+            ),
+          );
+          canonicalQueries.set(shape, query);
+        }
+        return query(key);
+      },
+    };
+  },
+);
 
 function selectSessionEntryFieldRows(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -124,7 +126,7 @@ function selectSessionEntryFieldRows(
       THEN json_group_object(key, json(entry_json -> fullkey)) ELSE entry_json END
       FROM json_each(entry_json) WHERE key IN (${sql.join(fields)}))
     ELSE entry_json END`.as("entry_json");
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  return getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .select(["session_key", "current_session_id", "updated_at", entryJson]);
 }
@@ -143,7 +145,7 @@ export function selectReadableSessionEntryRows(
       "updated_at",
     ]);
   }
-  const nodes = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  const nodes = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .selectAll("session_nodes");
   return selection === "exact"

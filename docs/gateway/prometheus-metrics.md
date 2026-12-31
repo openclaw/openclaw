@@ -17,8 +17,10 @@ parentheses, then the `# HELP` text from the scrape.
 
 - **Type** is the Prometheus metric type. A histogram also exposes `_bucket`,
   `_sum`, and `_count` series.
-- **Label-set ceiling** is the maximum number of label sets the exporter keeps
-  for the family. All families also share a total cap of 16,576 label sets. See
+- **Label-set ceiling** is the maximum number of label sets per family within
+  the shared cap of 16,576. For the model-call counter and histogram, the listed
+  ceiling applies separately to ordinary calls and to all utility purposes combined.
+  The two utility allowances sit outside the shared cap. See
   [Series cap and overflow](/gateway/prometheus#series-cap-and-overflow).
 
 A family appears in a scrape only after its first observation. Labels appear in
@@ -79,6 +81,7 @@ the scrape output for each series. Plugin metric families
 - `openclaw_gateway_main_thread_stalls_dropped_total` (counter, 128): Main-thread stall records dropped because the attribution buffer was full.
 - `openclaw_gateway_rpc_admission_seconds` (histogram, 256): Elapsed time from Gateway RPC receipt until handler invocation.
 - `openclaw_gateway_rpc_client_requests_total` (counter, 512): Gateway RPC requests by bounded handshake client kind.
+- `openclaw_gateway_rpc_failures_total` (counter, 256): Gateway RPC error responses sent, by method and error code.
 - `openclaw_gateway_rpc_first_response_seconds` (histogram, 256): Elapsed time until the first Gateway RPC response is sent.
 - `openclaw_gateway_rpc_handler_heap_delta_bytes` (histogram, 256): Exclusive RPC handler heap change; background work and GC can affect signed samples.
 - `openclaw_gateway_rpc_handler_heap_delta_exclusive_total` (counter, 256): Gateway RPC handlers with an exclusive main-thread heap-change sample.

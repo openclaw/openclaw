@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { DEFAULT_WORKER_PENDING_TASKS } from "@openclaw/worker-runtime";
 import type {
   WorkspaceFilesystemCommand,
   WorkspaceFilesystemReadCommand,
@@ -41,8 +43,126 @@ type Runtime = {
 type Options = Pick<
   WorkerTaskOptions<FsSafeFilesystemCommand>,
   "onNotification" | "inputBytes" | "signal"
->;
+> & {
+  beforeDispatch?: () => void;
+};
 const sessionMemoryWrites = new Map<string, Promise<void>>();
+type WorkspaceProbeInput = FsSafeFilesystemCommand | (() => FsSafeFilesystemCommand);
+type WorkspaceProbeWaiter = {
+  input: WorkspaceProbeInput;
+  options: Options;
+  resolve: (reply: FsSafeFilesystemReply) => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  started: boolean;
+};
+type WorkspaceProbeQueue = {
+  active: boolean;
+  waiters: WorkspaceProbeWaiter[];
+};
+const workspaceProbeQueues = new Map<string, WorkspaceProbeQueue>();
+let workspaceProbeAdmissions = 0;
+
+function workspaceProbeAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  return reason instanceof Error
+    ? reason
+    : new WorkerTaskError("Workspace file probe expired while queued", "timeout");
+}
+
+function workspaceProbeError(error: unknown): Error {
+  return error instanceof Error ? error : new WorkerTaskError(String(error), "unavailable");
+}
+
+function pumpWorkspaceProbeQueue(workspaceKey: string, queue: WorkspaceProbeQueue) {
+  if (queue.active) {
+    return;
+  }
+  const waiter = queue.waiters.shift();
+  if (!waiter) {
+    workspaceProbeQueues.delete(workspaceKey);
+    return;
+  }
+  waiter.started = true;
+  if (waiter.signal && waiter.onAbort) {
+    waiter.signal.removeEventListener("abort", waiter.onAbort);
+  }
+  if (waiter.signal?.aborted) {
+    waiter.reject(workspaceProbeAbortError(waiter.signal));
+    pumpWorkspaceProbeQueue(workspaceKey, queue);
+    return;
+  }
+  queue.active = true;
+  let task: Promise<FsSafeFilesystemReply>;
+  try {
+    task = getFsSafeFilesystemObservationPool().run(waiter.input, waiter.options);
+  } catch (error) {
+    queue.active = false;
+    waiter.reject(error);
+    pumpWorkspaceProbeQueue(workspaceKey, queue);
+    return;
+  }
+  task.then(waiter.resolve, waiter.reject).finally(() => {
+    queue.active = false;
+    pumpWorkspaceProbeQueue(workspaceKey, queue);
+  });
+}
+
+function runWorkspaceProbe(
+  workspaceKey: string,
+  input: WorkspaceProbeInput,
+  options: Options,
+): Promise<FsSafeFilesystemReply> {
+  if (options.signal?.aborted) {
+    return Promise.reject(workspaceProbeAbortError(options.signal));
+  }
+  if (workspaceProbeAdmissions >= DEFAULT_WORKER_PENDING_TASKS) {
+    return Promise.reject(
+      new WorkerTaskError("Workspace file probe capacity is full", "overloaded"),
+    );
+  }
+  workspaceProbeAdmissions++;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (complete: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      workspaceProbeAdmissions--;
+      complete();
+    };
+    const queue = workspaceProbeQueues.get(workspaceKey) ?? { active: false, waiters: [] };
+    const waiter: WorkspaceProbeWaiter = {
+      input,
+      options,
+      resolve: (reply) => settle(() => resolve(reply)),
+      reject: (error) => settle(() => reject(workspaceProbeError(error))),
+      signal: options.signal,
+      started: false,
+    };
+    if (options.signal) {
+      waiter.onAbort = () => {
+        if (waiter.started) {
+          return;
+        }
+        const index = queue.waiters.indexOf(waiter);
+        if (index >= 0) {
+          queue.waiters.splice(index, 1);
+        }
+        waiter.reject(workspaceProbeAbortError(options.signal));
+        if (!queue.active && queue.waiters.length === 0) {
+          workspaceProbeQueues.delete(workspaceKey);
+        }
+      };
+      options.signal.addEventListener("abort", waiter.onAbort, { once: true });
+    }
+    queue.waiters.push(waiter);
+    workspaceProbeQueues.set(workspaceKey, queue);
+    pumpWorkspaceProbeQueue(workspaceKey, queue);
+  });
+}
 
 export function runFsSafeFilesystemTask(
   command: FsSafeCanonicalPathsCommand,
@@ -77,12 +197,39 @@ export function runFsSafeFilesystemTask(
   command: FsSafeFilesystemCommand,
   options: Options = {},
 ): Promise<FsSafeFilesystemReply> {
-  return getFsSafeFilesystemPool().run(command, options);
+  const beforeDispatch = options.beforeDispatch;
+  const input = beforeDispatch
+    ? () => {
+        beforeDispatch();
+        return command;
+      }
+    : command;
+  if (command.type === "probe-workspace-file") {
+    const workspaceKey = path.resolve(
+      command.workspaceKey ?? command.rootDir ?? path.dirname(command.path),
+    );
+    return runWorkspaceProbe(workspaceKey, input, options);
+  }
+  return getFsSafeFilesystemPool().run(input, options);
 }
 
 function getFsSafeFilesystemPool(): WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply> {
+  return getFsSafeFilesystemPoolFor(Symbol.for("openclaw.workspaceFilesystem"), 2);
+}
+
+function getFsSafeFilesystemObservationPool(): WorkerTaskPool<
+  FsSafeFilesystemCommand,
+  FsSafeFilesystemReply
+> {
+  return getFsSafeFilesystemPoolFor(Symbol.for("openclaw.workspaceFileObservations"), 2);
+}
+
+function getFsSafeFilesystemPoolFor(
+  symbol: symbol,
+  maxWorkers: number,
+): WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply> {
   const runtime = resolveGlobalSingleton<Runtime>(
-    Symbol.for("openclaw.workspaceFilesystem"),
+    symbol,
     () => ({ draining: new Set() }),
     async (owned) => {
       if (owned.pool) {
@@ -109,7 +256,7 @@ function getFsSafeFilesystemPool(): WorkerTaskPool<FsSafeFilesystemCommand, FsSa
   }
   return (runtime.pool ??= new WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>({
     workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
-    maxWorkers: 2,
+    maxWorkers,
     idleTimeoutMs: 30_000,
   }));
 }

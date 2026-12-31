@@ -6,6 +6,7 @@ import SwiftUI
 struct ChatReplyLine: Equatable {
     let name: String
     let targetID: UUID?
+    var avatar: ChatReplyAvatarSource?
 }
 
 enum ChatReplyAttribution {
@@ -36,13 +37,20 @@ enum ChatReplyAttribution {
             }
         }
         var lines: [UUID: ChatReplyLine] = [:]
+        // A message split around its tool calls shows the line over its first visible text or media.
+        func attach(_ line: ChatReplyLine, to message: OpenClawChatMessage) {
+            lines[message.presentationID] = line
+            if let part = message.workPresentationParts.first(where: \.hasWorkReplyContent) {
+                lines[part.presentationID] = line
+            }
+        }
         var prompt: OpenClawChatMessage?
         var answered = true
         for case let .message(message) in rows {
             if let id = message.sourceMetadata?.replyToId,
                let line = self.explicitLine(for: message, original: originals[id].flatMap { rows[$0].workMessage })
             {
-                lines[message.presentationID] = line
+                attach(line, to: message)
                 if shared, message.role.lowercased() == "assistant" {
                     if ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
                     continue
@@ -58,9 +66,15 @@ enum ChatReplyAttribution {
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
             guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
-            lines[message.presentationID] = ChatReplyLine(name: sender.name, targetID: prompt.presentationID)
+            attach(ChatReplyLine(
+                name: sender.name, targetID: prompt.presentationID, avatar: ChatReplyAvatarSource(prompt)), to: message)
         }
         return lines
+    }
+
+    /// The first row that now shows a message; one split around its tool calls has several.
+    static func displayedRow(for messageID: UUID, in rows: [ChatTranscriptRow]) -> UUID {
+        rows.lazy.compactMap(\.workMessage).first { $0.id == messageID }?.presentationID ?? messageID
     }
 
     private static func explicitLine(
@@ -68,13 +82,22 @@ enum ChatReplyAttribution {
         original: OpenClawChatMessage?) -> ChatReplyLine?
     {
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
-        guard let name = recorded ?? original?.chatSender?.name else { return nil }
-        return ChatReplyLine(name: name, targetID: original?.presentationID)
+        let avatar = original.flatMap(ChatReplyAvatarSource.init)
+        let sender = original?.chatSender?.name
+        let name = if case .profile = avatar {
+            sender ?? recorded
+        } else {
+            recorded ?? sender
+        }
+        guard let name else { return nil }
+        return ChatReplyLine(name: name, targetID: original?.presentationID, avatar: avatar)
     }
 }
 
 /// The reply line itself, when the row has one. With its original loaded, tapping it shows that message.
 struct ChatReplyAttributionLine: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     let line: ChatReplyLine?
     let showsAssistantAvatar: Bool
@@ -85,7 +108,7 @@ struct ChatReplyAttributionLine: View {
         if let line {
             Group {
                 if let target = line.targetID, let open {
-                    Button { open(target) } label: { self.label(line) }
+                    Button { open(target) } label: { self.label(line, isLink: true) }
                         .buttonStyle(.plain)
                         .accessibilityHint(Text("Shows the original message"))
                 } else {
@@ -100,19 +123,20 @@ struct ChatReplyAttributionLine: View {
         }
     }
 
-    private func label(_ line: ChatReplyLine) -> some View {
-        HStack(spacing: 5) {
+    private func label(_ line: ChatReplyLine, isLink: Bool = false) -> some View {
+        #if os(iOS)
+        let accent = isLink ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent) : nil
+        #else
+        let accent: Color? = nil
+        #endif
+        return HStack(spacing: 5) {
             Image(systemName: "arrow.turn.up.left")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(OpenClawChatTheme.muted)
-            Text(verbatim: String(line.name.prefix(1)).uppercased())
-                .font(OpenClawChatTypography.avatar(size: 9))
-                .foregroundStyle(.white)
-                .frame(width: 16, height: 16)
-                .background(Circle().fill(OpenClawChatTheme.muted))
+                .font(.system(size: 11, weight: accent == nil ? .semibold : .regular))
+                .foregroundStyle(accent ?? OpenClawChatTheme.muted)
+            ChatReplyAvatar(source: line.avatar, name: line.name)
             Text(verbatim: line.name)
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .foregroundStyle(.primary)
+                .font(accent == nil ? OpenClawChatTypography.footnoteSemiBold : OpenClawChatTypography.footnote)
+                .foregroundStyle(accent ?? .primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -121,13 +145,97 @@ struct ChatReplyAttributionLine: View {
     }
 }
 
+struct ChatReplyAvatar: View {
+    let source: ChatReplyAvatarSource?
+    let name: String
+
+    var body: some View {
+        Group {
+            switch self.source {
+            case .assistant:
+                ChatReplyAssistantAvatar(name: self.name)
+            case let .profile(id, revision):
+                ChatReplyProfileAvatar(id: id, revision: revision, name: self.name)
+            case nil:
+                Self.initial(self.name)
+            }
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
+    }
+
+    static func initial(_ name: String) -> some View {
+        Text(verbatim: String(name.prefix(1)).uppercased())
+            .font(OpenClawChatTypography.avatar(size: 9))
+            .foregroundStyle(.white)
+            .frame(width: 16, height: 16)
+            .background(Circle().fill(OpenClawChatTheme.muted))
+    }
+}
+
+private struct ChatReplyAssistantAvatar: View {
+    @Environment(\.openClawAssistantIdentity) private var identity
+    let name: String
+
+    var body: some View {
+        if self.identity.avatarImage != nil || self.identity.avatarText?.unicodeScalars.contains(where: {
+            $0.value > 127 && $0.properties.isEmoji
+        }) == true {
+            ChatAssistantAvatar(size: 16)
+        } else {
+            ChatReplyAvatar.initial(self.name)
+        }
+    }
+}
+
+private struct ChatReplyProfileAvatar: View {
+    @Environment(\.openClawChatGateway) private var gateway
+    @State private var portrait: (request: Request, image: CGImage)?
+    let id: String
+    let revision: String
+    let name: String
+
+    private struct Request: Hashable {
+        let owner: ObjectIdentifier?
+        let id: String
+        let revision: String
+        let ready: Bool
+    }
+
+    var body: some View {
+        let request = Request(
+            owner: self.gateway?.owner,
+            id: self.id,
+            revision: self.revision,
+            ready: self.gateway?.isResolverReady() == true)
+        Group {
+            if let portrait, portrait.request == request {
+                Image(decorative: portrait.image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 16, height: 16)
+                    .clipShape(Circle())
+            } else {
+                ChatReplyAvatar.initial(self.name)
+            }
+        }
+        .task(id: request) {
+            guard request.ready, let image = await self.gateway?.loadProfileAvatar(self.id, self.revision),
+                  !Task.isCancelled else { return }
+            self.portrait = (request, image)
+        }
+    }
+}
+
 extension ChatScrollFollowState {
     /// Stops following the end. True when the reading position already brought the original into view.
-    func revealReplyOriginal(_ messageID: UUID) -> Bool {
+    func revealReplyOriginal(_ messageID: UUID, in session: OpenClawChatSessionTarget) -> Bool {
         self.followTarget = nil
         self.hasNewerContentBelow = true
         #if os(iOS)
-        return self.readingPosition.reveal(messageID)
+        guard !self.readingPosition.reveal(messageID) else { return true }
+        self.fullyListedSession = session
+        return false
         #else
         return false
         #endif

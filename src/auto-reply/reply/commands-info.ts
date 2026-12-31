@@ -14,6 +14,7 @@ import {
   prepareSkillCommandsForAgents,
   resolveSkillCommandInvocation,
 } from "../../skills/discovery/chat-commands.js";
+import { buildSkillsMessagePaginated } from "../command-status-builders.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   buildCommandsMessage,
@@ -62,26 +63,36 @@ export const handleHelpCommand: CommandHandler = defineAuthorizedTextCommand(
 export const handleCommandsListCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: "/commands",
-    match: (body) => (body === "/commands" ? true : null),
+    match: (body) => matchCommandPrefix(body, "/commands"),
   },
-  async (params) => {
-    const skillCommands = await resolveSkillCommands(params);
+  async (params, query) => {
+    const skillCommands = await resolveSkillCommands(params, true);
     const surface = params.ctx.Surface;
     const commandPlugin = surface ? getChannelPlugin(surface) : null;
     const paginated = buildCommandsMessagePaginated(params.cfg, skillCommands, {
       page: 1,
+      query,
       surface,
     });
     const channelData = commandPlugin?.commands?.buildCommandsListChannelData?.({
       currentPage: paginated.currentPage,
       totalPages: paginated.totalPages,
       agentId: params.agentId,
+      cfg: params.cfg,
+      accountId: resolveChannelAccountId(params),
+      isGroup: params.isGroup,
     });
     if (channelData) {
       return commandReply({ text: paginated.text, channelData });
     }
 
-    return commandReply(buildCommandsMessage(params.cfg, skillCommands, { surface }));
+    return commandReply(
+      buildCommandsMessage(params.cfg, skillCommands, {
+        query,
+        surface,
+        ...(paginated.totalPages > 1 ? { forcePaginatedList: false } : {}),
+      }),
+    );
   },
 );
 
@@ -90,7 +101,7 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
     label: "/skill",
     match: (body) => matchCommandPrefix(body, "/skill"),
   },
-  async (params) => {
+  async (params, query) => {
     const normalized = params.command.commandBodyNormalized;
     const [, rawName] = normalized.match(/^\/skill(?:\s+([^\s]+))?/u) ?? [];
     const skillCommands = await resolveSkillCommands(params, true);
@@ -99,6 +110,24 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
       resolveSkillCommandInvocation({ commandBodyNormalized: normalized, skillCommands })
     ) {
       return null;
+    }
+    const commandPlugin = params.ctx.Surface ? getChannelPlugin(params.ctx.Surface) : null;
+    const buildChannelData = commandPlugin?.commands?.buildSkillsListChannelData;
+    if (buildChannelData && skillCommands.length > 0) {
+      const list = buildSkillsMessagePaginated(skillCommands, { query });
+      const channelData = buildChannelData({
+        skills: list.skills,
+        currentPage: list.currentPage,
+        totalPages: list.totalPages,
+        cfg: params.cfg,
+        accountId: resolveChannelAccountId(params),
+        isGroup: params.isGroup,
+      });
+      return commandReply(
+        channelData
+          ? { text: list.text, channelData }
+          : buildSkillsMessagePaginated(skillCommands, { query, buttons: false }).text,
+      );
     }
     const prefix = rawName ? `Unknown skill: ${rawName}\n\n` : "";
     const lines = ["Usage: /skill <name> [input]"];

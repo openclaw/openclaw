@@ -268,6 +268,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
           if (opts.as !== undefined && !opts.as.trim()) {
             throw new Error("--as must not be blank");
           }
+          if (opts.version !== undefined && !opts.version.trim()) {
+            throw new Error("--version must not be blank");
+          }
           const target = await resolveClawHubTargetWorkspace(command, opts, reportInstallError);
           if (!target) {
             return;
@@ -530,6 +533,12 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             ? (message: string) => defaultRuntime.writeJson(formatCliJsonFailure(message))
             : defaultRuntime.error;
         try {
+          if (opts.version !== undefined && !opts.version.trim()) {
+            throw new Error("--version must not be blank");
+          }
+          if (opts.tag !== undefined && !opts.tag.trim()) {
+            throw new Error("--tag must not be blank");
+          }
           const workspace = await resolveClawHubTargetWorkspace(command, opts, reportError);
           if (!workspace || signal?.aborted) {
             return;

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptNotContinuableError } from "../../packages/agent-core/src/errors.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -563,6 +564,20 @@ describe("runWithModelFallback", () => {
     ],
     ["transcript continuation", () => new TranscriptNotContinuableError("assistant")],
     [
+      "transcript projection rebuild",
+      () => new SessionTranscriptProjectionUnavailableError("synthetic-session"),
+    ],
+    [
+      "transcript projection rebuild inside a provider-looking wrapper",
+      () =>
+        Object.assign(
+          new Error("provider request failed", {
+            cause: new SessionTranscriptProjectionUnavailableError("synthetic-session"),
+          }),
+          { status: 503 },
+        ),
+    ],
+    [
       "abortable client disconnect",
       async () => {
         const controller = new AbortController();
@@ -753,6 +768,29 @@ describe("runWithModelFallback", () => {
       } else {
         expect((await pending).result).toBe("backup");
       }
+    },
+  );
+
+  it.each(["timeout", "tls_certificate"] as const)(
+    "tries every model again after a %s without leaving the session suspended",
+    async (reason) => {
+      using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+      let online = false;
+      const startsOver = vi.fn(async () => (online = true));
+      const result = await runWithModelFallback({
+        ...configuredFallback("openai/gpt-5.4", ["openai/gpt-5.4-mini"]),
+        sessionId: "offline-session",
+        startsOver,
+        run: async (provider, model) => {
+          if (!online) {
+            throw new FailoverError("Connection failed", { reason, provider, model });
+          }
+          return model;
+        },
+      });
+      expect(result).toMatchObject({ outcome: "completed", result: "gpt-5.4", attempts: [] });
+      expect(startsOver).toHaveBeenCalledOnce();
+      expect(suspend).not.toHaveBeenCalled();
     },
   );
 

@@ -230,6 +230,13 @@ describe("mimeTypeFromFilePath", () => {
     ["https://cdn.example.com/render.mp4%2Fpreview", undefined],
     ["https://cdn.example.com/render.mp4%5Cpreview", undefined],
     ["https://cdn.example.com/bad%E0%A4%A%2Emp4", undefined],
+    ["assembly.glb", "model/gltf-binary"],
+    ["gear.stl", "model/stl"],
+    ["housing.obj", "model/obj"],
+    ["board.step", "model/step"],
+    ["board.stp", "model/step"],
+    ["board.kicad_pcb", "application/x-kicad-pcb"],
+    ["filter.kicad_sch", "application/x-kicad-schematic"],
     ["unknown.bin", undefined],
   ])("maps %s", (filePath, expected) => {
     expect(mimeTypeFromFilePath(filePath)).toBe(expected);
@@ -320,6 +327,12 @@ describe("prototype-named mime keys", () => {
 describe("mediaKindFromMime", () => {
   it.each([
     ["text/html; charset=utf-8", "document"],
+    ["model/gltf-binary", "document"],
+    ["model/stl", "document"],
+    ["model/obj", "document"],
+    ["model/step", "document"],
+    ["application/x-kicad-pcb", "document"],
+    ["application/x-kicad-schematic", "document"],
     ["model/gltf+json", undefined],
     [undefined, undefined],
   ])("classifies %s", (mime, expected) => {
@@ -328,6 +341,8 @@ describe("mediaKindFromMime", () => {
 
   it.each([
     [" Audio/Ogg; codecs=opus ", "audio"],
+    ["model/gltf-binary", "document"],
+    ["model/step", "document"],
     [undefined, undefined],
     ["model/gltf+json", undefined],
   ])("maps kindFromMime(%s) => %s", (mime, expected) => {

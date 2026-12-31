@@ -53,15 +53,24 @@ export async function captureLocalReadFile(
   filePath: string,
   params: ReadFilePageParams,
   signal?: AbortSignal,
+  reserveAudio?: (size: number) => boolean,
 ): Promise<ReadFilePage> {
   if (!(await requiresIsolatedRead(filePath))) {
-    return captureReadFilePage(filePath, params, signal);
+    return captureReadFilePage(filePath, params, signal, reserveAudio);
   }
   const broker = getSpawnBroker();
-  if (broker) {
-    return broker.readFilePage(filePath, params, resolveCommandProcessSignal(signal));
+  const read = (page: ReadFilePageParams) =>
+    broker
+      ? broker.readFilePage(filePath, page, resolveCommandProcessSignal(signal))
+      : readFileInWorker(filePath, signal, page);
+  if (!reserveAudio || !params.audioLimit) {
+    return read(params);
   }
-  return readFileInWorker(filePath, signal, params);
+  const first = await read({ ...params, audioLimit: 0 });
+  const size = first.omittedAudioBytes;
+  return size && size <= params.audioLimit && reserveAudio(size)
+    ? read({ ...params, audioLimit: size })
+    : first;
 }
 
 async function readFileInWorker(

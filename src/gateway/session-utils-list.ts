@@ -7,6 +7,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { createSubagentReadRequesterResolver } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -726,6 +727,47 @@ export async function prepareSessionSearchIdentityNames(
   };
 }
 
+function createGlobalRequesterReader(
+  projection: SessionRowProjection,
+  runs: SessionListRowContext["subagentRuns"],
+) {
+  let parents: Map<string, { agentId: string; revision?: string } | undefined> | undefined;
+  const readRequester = createSubagentReadRequesterResolver(projection.state.cfg);
+  return (target: SelectionTarget) => {
+    const run = runs.latestRunsByChildSessionKey.get(target.key);
+    if (run && run.requesterSessionKey !== "global") {
+      return undefined;
+    }
+    if (run?.requesterAgentId !== undefined) {
+      return readRequester(run);
+    }
+    const { entry } = target;
+    const parentId =
+      entry.spawnedBySessionId ??
+      (entry.parentSessionKey === "global" ? entry.parentSessionId : undefined);
+    if (!parentId) {
+      return readRequester({ requesterSessionKey: "global" });
+    }
+    if (!parents) {
+      parents = new Map();
+      for (const row of projection.selectEntries({ key: "global", sortBy: null })) {
+        const id = row.entry.sessionId;
+        parents.set(
+          id,
+          parents.has(id)
+            ? undefined
+            : { agentId: row.agentId, revision: row.entry.lifecycleRevision },
+        );
+      }
+    }
+    const parent = parents.get(parentId);
+    return entry.parentSessionLifecycleRevision &&
+      parent?.revision !== entry.parentSessionLifecycleRevision
+      ? undefined
+      : parent?.agentId;
+  };
+}
+
 export function prepareProjectedSessionList(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
@@ -764,6 +806,11 @@ export function prepareProjectedSessionList(params: {
     params.personalPins !== undefined &&
     (!opts.activeOnly || !params.personalPins?.size) &&
     (opts.sortBy ?? "updatedAt") === "updatedAt";
+  const globalParent = opts.subagentRequesterAgentId?.trim().toLowerCase();
+  const readRequester =
+    globalParent !== undefined
+      ? createGlobalRequesterReader(projection, presentation.rowContext.subagentRuns)
+      : undefined;
   const prepared = prepareSessionRowSelection(projection, opts, {
     key: exactKey,
     candidateKeys: params.candidateKeys,
@@ -786,6 +833,7 @@ export function prepareProjectedSessionList(params: {
   const personalPinRank = createPersonalSessionPinRank(personalPins, now);
   const entriesSorted =
     ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
+  const readRun = prepared.readPartitions ? presentation.activeCandidate : presentation.active;
   const filters: SessionListFilterParams = {
     ...prepared,
     deviceFilter: params.deviceFilter,
@@ -822,6 +870,9 @@ export function prepareProjectedSessionList(params: {
       ? (key, includeDisplayDeadline) => {
           const target = prepared.getTarget(key)!;
           if (!isSubagentSessionKey(target.key)) {
+            return undefined;
+          }
+          if (readRequester && readRequester(target) !== globalParent) {
             return undefined;
           }
           const { fields, directActive } = projectGatewaySessionRunState({
@@ -871,9 +922,7 @@ export function prepareProjectedSessionList(params: {
       const reply = facts ? facts.transcriptAssistantMessage : row?.lastAssistantMessage;
       return reply && reply !== "unknown" ? { key: target.key, ...reply } : undefined;
     },
-    projectActiveRun: projectRun
-      ? (key) => presentation.active(prepared.getTarget(key)!)!
-      : undefined,
+    projectActiveRun: projectRun ? (key) => readRun(prepared.getTarget(key)!)! : undefined,
     entryFilter:
       !disclose && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined

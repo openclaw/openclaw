@@ -9,6 +9,7 @@ import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.gateway.ChatSendAck
+import ai.openclaw.app.gateway.GatewayHelloSummary
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -88,6 +89,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
+internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
@@ -528,6 +530,11 @@ class ChatController internal constructor(
     val readerKey: String? = owner?.runId,
   )
 
+  internal data class ReplyRefresh(
+    val run: ChatRunOwner,
+    val readerKey: String,
+  )
+
   private data class RunLifecycleOwner(
     val identity: ChatRunOwner,
     val awaitingCanonicalTerminal: Boolean = true,
@@ -560,6 +567,10 @@ class ChatController internal constructor(
 
   @Volatile
   private var liveHistoryMarker: LiveHistoryMarker? = null
+    set(value) {
+      field = value
+      historyAccessMutable.value = if (value != null) ChatHistoryAccess.Loaded else ChatHistoryAccess.Unknown
+    }
   private var lastVerifiedDefaultAgentId = currentDefaultAgentId()?.trim()?.ifEmpty { null }
   private var lastVerifiedDefaultAgentGatewayId = currentCacheScope()?.gatewayId
   private val composerDefaultAgentOwnerMutable =
@@ -572,6 +583,9 @@ class ChatController internal constructor(
 
   private val _historyLoading = MutableStateFlow(false)
   val historyLoading: StateFlow<Boolean> = _historyLoading.asStateFlow()
+
+  private val historyAccessMutable = MutableStateFlow(ChatHistoryAccess.Unknown)
+  internal val historyAccess: StateFlow<ChatHistoryAccess> = historyAccessMutable.asStateFlow()
 
   private val _isCreatingSession = MutableStateFlow(false)
   val isCreatingSession: StateFlow<Boolean> = _isCreatingSession.asStateFlow()
@@ -612,6 +626,8 @@ class ChatController internal constructor(
 
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
+  private val refreshingRepliesState = MutableStateFlow<List<ReplyRefresh>>(emptyList())
+  internal val refreshingReplies = refreshingRepliesState.asStateFlow()
 
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
@@ -866,8 +882,10 @@ class ChatController internal constructor(
     val liveMessages: List<ChatMessage> = emptyList(),
     val needsDefaults: Boolean = false,
     val paging: Boolean = false,
+    val disconnectedHello: GatewayHelloSummary? = null,
   )
 
+  private var historyHello: GatewayHelloSummary? = null
   private var historyWindow: HistoryWindow? = null
   private val historyPagingMutable = MutableStateFlow(ChatHistoryPaging())
   internal val historyPaging: StateFlow<ChatHistoryPaging> = historyPagingMutable.asStateFlow()
@@ -1079,6 +1097,17 @@ class ChatController internal constructor(
       publishOutbox()
     }
 
+  internal fun onOperatorHello(hello: GatewayHelloSummary) {
+    synchronized(gatewayScopeApplyLock) {
+      historyHello =
+        hello.takeIf {
+          it.authRole == "operator" && it.authRoleAllowsAdmin == true && "operator.admin" in it.authScopes &&
+            !it.recoveryScope.isNullOrBlank() && !it.bootId.isNullOrBlank() && !it.appliedConfigHash.isNullOrBlank()
+        }
+      if (historyWindow?.disconnectedHello?.let { it != historyHello } == true) clearHistoryWindow()
+    }
+  }
+
   /** Clears transient chat state when the operator gateway session disconnects. */
   fun onDisconnected(message: String) {
     sessionMessageSubscription.reset()
@@ -1090,8 +1119,21 @@ class ChatController internal constructor(
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
+      if (historyWindow?.disconnectedHello == null) {
+        val owner = currentHistoryOwner()
+        historyWindow =
+          historyWindow
+            ?.takeIf {
+              historyHello != null && it.owner == owner && owner.gatewayScope != null &&
+                !owner.sessionKey.contains(":incognito-", ignoreCase = true) && !it.needsDefaults &&
+                !it.history.loadedOlder && it.history.newerCursor == null && it.history.deltaCursor != null &&
+                it.history.sessionId != null && it.history.sessionId == it.history.sessionInfo?.sessionId &&
+                it.liveMessages.isEmpty() && it.history.messages.none { row -> row.privateCommandRedactedContent != null }
+            }?.copy(disconnectedHello = historyHello, paging = false, mutex = Mutex())
+      }
+      historyHello = null
       historyLoadGeneration.incrementAndGet()
-      clearHistoryWindow()
+      historyPagingMutable.value = ChatHistoryPaging()
       _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
       restoreRunStateOnReconnect = true
       progressCardNeedsRetry = true
@@ -1212,6 +1254,7 @@ class ChatController internal constructor(
         clearPendingRuns()
         clearLiveRunUi()
       }
+      historyHello = null
       appliedMainSessionKey = "main"
       beginHistoryLoad(
         key = "main",
@@ -2423,14 +2466,17 @@ class ChatController internal constructor(
       if (!isCurrentSessionAction(snapshot)) return null
       if (branchChanged) clearSideAnswers()
     }
-    return runCatchingCancellable {
-      fetchAndApplyHistory(
-        sessionKey = snapshot.sessionKey,
-        generation = generation,
-        purpose = HistoryRefreshPurpose.RestoreSession,
-        mutationReconciliationState = mutationReconciliationState,
-      ) as? HistoryRefreshResult.Applied
-    }.getOrNull()
+    val read =
+      runCatchingCancellable {
+        fetchAndApplyHistory(
+          sessionKey = snapshot.sessionKey,
+          generation = generation,
+          purpose = HistoryRefreshPurpose.RestoreSession,
+          mutationReconciliationState = mutationReconciliationState,
+        ) as? HistoryRefreshResult.Applied
+      }
+    if (_historyLoading.value) endHistoryLoad(snapshot.sessionKey, generation, read.exceptionOrNull())
+    return read.getOrNull()
   }
 
   /**
@@ -2573,6 +2619,7 @@ class ChatController internal constructor(
               put("parentSessionKey", JsonPrimitive(parentKey))
               put("emitCommandHooks", JsonPrimitive(true))
               put("succeedsParent", JsonPrimitive(false))
+              if (!worktree) put("sidebarRoot", JsonPrimitive(true))
             }
             if (worktree) put("worktree", JsonPrimitive(true))
           }
@@ -3194,6 +3241,21 @@ class ChatController internal constructor(
       }
       if (target != mainSessionKey) switchSession(target, owner.agentId, rememberSelection = false)
     }
+  }
+
+  internal fun homeSessionKey(): String? {
+    val routing = sessionRouting()
+    if (routing?.mainSessionKey == "global") return "global"
+    val agentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
+    if (routing == null) {
+      val home =
+        _sessions.value.firstOrNull {
+          it.isMain == true && (resolveAgentIdFromMainSessionKey(it.key) ?: it.ownerAgentId) == agentId
+        }
+      return home?.key
+    }
+    val mainKey = routing.mainKey?.takeIf { it.isNotBlank() } ?: "main"
+    return "agent:$agentId:$mainKey"
   }
 
   /** Switches to another gateway chat session and starts a fresh history load. */
@@ -4126,6 +4188,11 @@ class ChatController internal constructor(
     }
   }
 
+  private fun retryDisconnectedHistory() {
+    if (synchronized(gatewayScopeApplyLock) { historyWindow?.disconnectedHello != null }) return
+    refreshHistoryForRecovery(forceHealth = true)
+  }
+
   fun handleGatewayEvent(
     event: String,
     payloadJson: String?,
@@ -4133,7 +4200,7 @@ class ChatController internal constructor(
     when (event) {
       "tick" -> {
         if (restoreRunStateOnReconnect) {
-          refreshHistoryForRecovery(forceHealth = true)
+          retryDisconnectedHistory()
         } else {
           scope.launch { pollHealthIfNeeded() }
         }
@@ -4143,7 +4210,7 @@ class ChatController internal constructor(
         refreshQuestions()
         if (progressCardNeedsRetry) refreshProgressCard()
         if (restoreRunStateOnReconnect) {
-          refreshHistoryForRecovery(forceHealth = true)
+          retryDisconnectedHistory()
         } else {
           markHealthOk()
           refreshChatMetadata(ChatMetadataRefreshReason.Health)
@@ -4192,6 +4259,10 @@ class ChatController internal constructor(
       }
 
       "config.changed" -> {
+        synchronized(gatewayScopeApplyLock) {
+          historyHello = null
+          if (historyWindow?.disconnectedHello != null) clearHistoryWindow()
+        }
         refreshHistoryForRecovery(invalidateDefaultModel = true)
       }
 
@@ -4688,8 +4759,6 @@ class ChatController internal constructor(
         val key = normalizeRequestedSessionKey(_sessionKey.value)
         val previousGeneration = historyLoadGeneration.get()
         val generation = historyLoadGeneration.incrementAndGet()
-        // Same-route refresh retains loaded pages. Disconnect/reset/branch paths
-        // retire them instead; cached rows never supply cursor authority.
         if (reopenWindow) {
           clearHistoryWindow()
         } else {
@@ -4752,31 +4821,42 @@ class ChatController internal constructor(
             purpose = HistoryRefreshPurpose.RestoreSession,
             runIdsToReconcile = runIdsToReconcile,
             refreshBranches = true,
+            openRetries = HistoryOpenRetries(),
           )
         if (historyResult !is HistoryRefreshResult.Applied) return@async
         if (isSwarmEnabled()) refreshSwarmSessions()
       } catch (err: CancellationException) {
         throw err
       } catch (err: Throwable) {
-        synchronized(gatewayScopeApplyLock) {
-          if (!isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) return@async
-          if (historyWindow?.needsDefaults == true) {
-            historyPagingMutable.value = historyPagingMutable.value.copy(loading = false, failed = true)
-          }
-          updateErrorText(err.message, historyGeneration = generation)
-        }
+        endHistoryLoad(sessionKey, generation, err)
       } finally {
         finishHistoryHealth(healthRefresh, generation)
         synchronized(gatewayScopeApplyLock) {
-          if (isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) {
-            _historyLoading.value = false
-            scheduleRecoveryHistoryReconciliation(sessionKey, generation, runIdsToReconcile)
-          }
+          if (endHistoryLoad(sessionKey, generation)) scheduleRecoveryHistoryReconciliation(sessionKey, generation, runIdsToReconcile)
         }
       }
     }.also { hydration ->
       // A disposed controller may cancel a queued bootstrap before its body starts.
       hydration.invokeOnCompletion { cacheReady?.complete(Unit) }
+    }
+
+  private fun endHistoryLoad(
+    sessionKey: String,
+    generation: Long,
+    failure: Throwable? = null,
+  ): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      if (!isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) return false
+      if (historyWindow?.disconnectedHello != null) clearHistoryWindow()
+      if (failure != null) {
+        if (historyWindow?.needsDefaults == true) {
+          historyPagingMutable.value = historyPagingMutable.value.copy(loading = false, failed = true)
+        }
+        if (liveHistoryMarker?.generation != generation) historyAccessMutable.value = if (failure is GatewayRequestRejected) ChatHistoryAccess.Refused else ChatHistoryAccess.Unknown
+        updateErrorText(failure.message, historyGeneration = generation)
+      }
+      _historyLoading.value = false
+      true
     }
 
   private fun finishHistoryHealth(
@@ -4802,6 +4882,7 @@ class ChatController internal constructor(
     refreshBranches: Boolean = false,
     mutationReconciliationState: ChatOutboxBranchState? = null,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null,
+    openRetries: HistoryOpenRetries? = null,
   ): HistoryRefreshResult {
     // Snapshot-only Gateways retain their existing independent read semantics.
     // A cursor-backed window has one read/publication lane; route retirement does
@@ -4812,7 +4893,7 @@ class ChatController internal constructor(
       }
     if (mutex != null) mutex.lock()
     try {
-      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner)
+      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner, openRetries)
     } finally {
       mutex?.unlock()
     }
@@ -4827,6 +4908,7 @@ class ChatController internal constructor(
     refreshBranches: Boolean,
     mutationReconciliationState: ChatOutboxBranchState?,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner?,
+    openRetries: HistoryOpenRetries?,
   ): HistoryRefreshResult {
     var requestSequence = historyRequestSequence.incrementAndGet()
     val healthRefresh =
@@ -4896,7 +4978,15 @@ class ChatController internal constructor(
             requestAgentId,
             requestDefaultAgentRevision.takeIf { requestTracksDefaultAgent },
           )
-        val window = synchronized(gatewayScopeApplyLock) { historyWindow?.takeIf { it.owner == windowOwner } }
+        val window =
+          synchronized(gatewayScopeApplyLock) {
+            val current = historyWindow
+            if (current?.disconnectedHello != null && openRetries != null && isCurrent()) {
+              current.takeIf { it.disconnectedHello == historyHello && it.owner.copy(generation = generation) == windowOwner }
+            } else {
+              current?.takeIf { it.owner == windowOwner }
+            }
+          }
         val history: ChatHistory
         val publicationBeforeRead = synchronized(gatewayScopeApplyLock) { latestAppliedHistoryRequest }
         var appliedHistoryEntry: ChatSessionEntry? = null
@@ -4936,9 +5026,8 @@ class ChatController internal constructor(
                     }
                   val historyJson =
                     requestInputHistory(historyParams, inputRunIds) { params ->
-                      if (transcriptOwner == null) {
-                        requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params)
-                      } else {
+                      val read: suspend () -> String = { requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params) }
+                      val readAsOwner: suspend () -> String = {
                         val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
                         lease.request("chat.history", params) { enqueue ->
                           synchronized(gatewayScopeApplyLock) {
@@ -4947,8 +5036,33 @@ class ChatController internal constructor(
                           }
                         }
                       }
+                      when {
+                        transcriptOwner != null -> readAsOwner()
+                        openRetries != null -> openRetries.read(read, readAsOwner)
+                        else -> read()
+                      }
                     }
-                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
+                  val parsed =
+                    parseHistory(
+                      historyJson,
+                      sessionKey,
+                      if (directional) emptyList() else _messages.value,
+                      window?.history.takeIf { cursor != null && !directional },
+                      directional = directional,
+                    )
+                  if (window?.disconnectedHello != null && parsed.isDelta) {
+                    val info = parsed.sessionInfo ?: throw InvalidHistoryCursor()
+                    if (
+                      info.sessionId != window.history.sessionId || info.sharingRole != window.history.sessionInfo?.sharingRole ||
+                      info.visibility != window.history.sessionInfo?.visibility
+                    ) {
+                      throw InvalidHistoryCursor()
+                    }
+                    if (parsed.thinkingLevel == null) {
+                      return parsed.copy(thinkingLevel = info.thinkingDefault ?: throw InvalidHistoryCursor())
+                    }
+                  }
+                  return parsed
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
@@ -4964,7 +5078,6 @@ class ChatController internal constructor(
                     readHistory(pageCursor, count, directional = true, messageId = messageId)
                   }
                 }
-                // Fresh and reconnected chats still request the normal tail.
                 val count = previous?.messages?.size ?: 0
                 val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
                 try {
@@ -5135,7 +5248,7 @@ class ChatController internal constructor(
                     ?.observedSessionId = sessionId
                 }
                 liveHistoryMarker = LiveHistoryMarker(sessionKey = sessionKey, sessionId = history.sessionId, generation = generation)
-                if (historyLoadErrorGeneration == generation) {
+                if (historyLoadErrorGeneration != null) {
                   updateErrorText(null)
                 }
                 if (reconcileRunState && reportedRun == null) {
@@ -7151,6 +7264,12 @@ class ChatController internal constructor(
           if (state == "error" && (isPending || ownsDiagnostic)) {
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
+          val finalReply =
+            if (terminalHasAssistantMessage && runId != null) {
+              liveRunOwner(runId)?.let { ReplyRefresh(it, localRunKey(runId)) }
+            } else {
+              null
+            }
           if (runId != null && !isPending) {
             clearLiveRunUi(runId)
             if (resolvesWithoutReply) terminalWithoutReplyRunIds.add(runId)
@@ -7158,6 +7277,7 @@ class ChatController internal constructor(
             refreshCurrentHistoryBestEffort(
               runIdsToReconcile = setOf(runId),
               purpose = HistoryRefreshPurpose.RestoreSession,
+              finalReply = finalReply,
             )
             return
           }
@@ -7177,6 +7297,7 @@ class ChatController internal constructor(
           refreshCurrentHistoryBestEffort(
             runIdsToReconcile = terminalRunIds,
             purpose = HistoryRefreshPurpose.RestoreSession,
+            finalReply = finalReply,
           )
         }
       }
@@ -8348,6 +8469,7 @@ class ChatController internal constructor(
   private fun refreshCurrentHistoryBestEffort(
     runIdsToReconcile: Set<String> = emptySet(),
     purpose: HistoryRefreshPurpose = HistoryRefreshPurpose.ReconcileRun,
+    finalReply: ReplyRefresh? = null,
   ) {
     val sessionKey = _sessionKey.value
     val generation = historyLoadGeneration.get()
@@ -8399,7 +8521,9 @@ class ChatController internal constructor(
       )
       return
     }
-    scope.launch { refresh() }
+    if (finalReply != null) refreshingRepliesState.update { it + finalReply }
+    val job = scope.launch { refresh() }
+    if (finalReply != null) job.invokeOnCompletion { refreshingRepliesState.update { it - finalReply } }
   }
 
   private class InvalidHistoryCursor(
@@ -8723,7 +8847,6 @@ class ChatController internal constructor(
     // v2026.7.1-2 retains entry IDs but signals display caps with an exact terminal suffix.
     // Native clients can outlive their Gateway; normalize here until the minimum supported
     // Gateway guarantees the structural marker. The retrieval cap differs from history's.
-    val legacySuffix = "\n...(truncated)..."
     val truncated = metadata?.get("truncated")
     return ChatMessage(
       id = UUID.randomUUID().toString(),
@@ -8753,10 +8876,11 @@ class ChatController internal constructor(
       turnBoundary = metadata?.get("turnBoundary") == JsonPrimitive(true),
       phase = if (role == "assistant") parseChatAssistantPhase(obj) else null,
       isError = isChatToolError(obj) || obj["stopReason"].asStringOrNull() in setOf("error", "aborted"),
+      interrupted = role == "assistant" && obj["openclawAbort"].asObjectOrNull()?.get("aborted") == JsonPrimitive(true),
       isSyntheticDisplay = obj["openclawMessageToolMirror"].asObjectOrNull() != null || obj["openclawStreamFallback"].asObjectOrNull() != null,
       truncated =
         truncated == JsonPrimitive(true) ||
-          (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + legacySuffix.length && it.text.endsWith(legacySuffix) }),
+          (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + CHAT_HISTORY_TRUNCATION_SUFFIX.length && it.text.endsWith(CHAT_HISTORY_TRUNCATION_SUFFIX) }),
       provenance = parseChatMessageProvenance(obj["provenance"]),
       transcriptMarker = parseChatTranscriptMarker(obj, role),
       senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },
@@ -9415,21 +9539,14 @@ class ChatController internal constructor(
       request(params)
     } catch (err: GatewayRequestRejected) {
       val message = err.gatewayError.message
-      val isOlderGateway =
-        err.gatewayError.code == "INVALID_REQUEST" &&
-          message.contains("invalid sessions.create params") &&
-          message.contains("succeedsParent")
-      if (!isOlderGateway || "succeedsParent" !in params) throw err
-
-      // Older Gateways cannot express a linked parallel child. Keep New Chat parallel by
-      // dropping the parent lifecycle fields instead of falling back to legacy rollover.
-      val legacyParams =
-        JsonObject(
-          params.filterKeys { key ->
-            key != "succeedsParent" && key != "parentSessionKey" && key != "emitCommandHooks"
-          },
-        )
-      request(legacyParams)
+      if (err.gatewayError.code != "INVALID_REQUEST" || !message.contains("invalid sessions.create params")) throw err
+      val unsupported =
+        when {
+          "succeedsParent" in params && message.contains("succeedsParent") -> setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot")
+          "sidebarRoot" in params && message.contains("sidebarRoot") -> setOf("sidebarRoot")
+          else -> throw err
+        }
+      request(JsonObject(params.filterKeys { it !in unsupported }))
     }
   }
 

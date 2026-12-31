@@ -6,9 +6,8 @@ public enum OpenClawChatTaskProgress {
     public static let showKey = "openclaw.chat.showTaskProgress"
 }
 
-/// The composer dock's activity, right above the approval card it also holds: the pill row when there is
-/// any, and the sheet each pill opens. Order from the transcript down: status strip, pills, approval card,
-/// composer.
+/// From the transcript down: status, approval, queued sends, typing, mentions, call and draft notices,
+/// then the activity pills immediately above the composer.
 struct ChatActivityDock: View {
     let viewModel: OpenClawChatViewModel
     let accessory: AnyView?
@@ -16,6 +15,9 @@ struct ChatActivityDock: View {
     /// The chat view's local "Dismiss plan" record, shared with the old card where it still shows.
     @Binding var dismissedProgressCards: Set<String>
     @Binding var sheet: ChatActivitySheet?
+    let composerIsReplaced: Bool
+    let talkControl: OpenClawChatTalkControl?
+    let onEdit: () -> Void
     #if os(iOS)
     @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.openClawOpenChildChat) private var openChildChat
@@ -29,20 +31,6 @@ struct ChatActivityDock: View {
     #endif
     /// The approval card draws nothing without an approval, so its height says whether one waits.
     @State private var approvalShown = false
-
-    init(
-        _ viewModel: OpenClawChatViewModel,
-        _ accessory: AnyView?,
-        _ column: ChatColumnLayout,
-        _ dismissedProgressCards: Binding<Set<String>>,
-        sheet: Binding<ChatActivitySheet?>)
-    {
-        self.viewModel = viewModel
-        self.accessory = accessory
-        self.column = column
-        self._dismissedProgressCards = dismissedProgressCards
-        self._sheet = sheet
-    }
 
     /// Drops the PRs hidden in this chat and the ones Settings › Coding filters out. A pill without a state uses
     /// the last state it showed, so it doesn't flicker while its details reload.
@@ -101,14 +89,17 @@ struct ChatActivityDock: View {
             hidden: hidden,
             filter: self.pullRequestPills,
             knownStates: self.knownPullRequestStates)
-        let hasPills = !pills.isEmpty || self.viewModel.replyTarget != nil
-        let sharesRow = hasPills && self.panels?.panel != .effort
-        let status = self.viewModel.statusStrip.current
+        let (status, draftPill) = self.viewModel.composerStatuses
+        let hasPills = draftPill != nil || !pills.isEmpty || self.viewModel.replyTarget != nil
+        let sharesRow = hasPills && draftPill == nil && self.panels?.panel != .effort
+        let queueBelow = !self.viewModel.messageQueue.held.isEmpty
+        let beforePills = ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics
+            .hitOutset
+        let lastGap = hasPills ? beforePills : ChatStatusStripMetrics.composerGap
+        let approvalGap = queueBelow ? ChatStatusStripMetrics.cardGap : lastGap
         ChatStatusStripView(
             viewModel: self.viewModel,
-            spaceBelow: hasPills
-                ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
-                : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap,
+            spaceBelow: self.approvalShown ? ChatStatusStripMetrics.cardGap : approvalGap,
             showsCompactStatus: !sharesRow)
             .chatColumn(margin: self.column.composerMargin)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
@@ -136,46 +127,11 @@ struct ChatActivityDock: View {
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }
-        if hasPills {
-            ChatActivityPillRow(
-                viewModel: self.viewModel,
-                failedGoal: self.$failedGoal,
-                pills: pills,
-                status: sharesRow && status?.isWide == false ? status : nil,
-                sheetIsOpen: self.sheet != nil,
-                pullRequests: self.viewModel.linkedPullRequests,
-                visibilityScope: scope,
-                progressMenu: { self.progressMenu(hide: hideProgress) },
-                onOpen: { kind in
-                    switch kind {
-                    case .subagents, .swarm:
-                        Self.dismissKeyboardForSubagents()
-                        if case let .swarm(id) = kind { self.sheet = .swarm(id) } else { self.sheet = .subagents }
-                    case .goal: self.sheet = .goal
-                    case .progress: self.sheet = .progress
-                    case let .pullRequest(id):
-                        // Settings › Coding can send pull requests to the GitHub app or the browser instead.
-                        let url = self.viewModel.linkedPullRequests.first { $0.id == id }
-                            .flatMap { URL(string: $0.url) }
-                        if let url, ChatPullRequestOpener.openOutside(url) { break }
-                        self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
-                    case let .suggestion(id): self.sheet = .suggestion(id)
-                    }
-                })
-                .chatColumn(margin: self.column.composerMargin)
-                .padding(.top, ChatActivityPillMetrics.dockTop)
-                // The card has no top inset; only the composer supplies its own spacing.
-                .padding(
-                    .bottom,
-                    self.approvalShown
-                        ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.hitOutset
-                        : ChatActivityPillMetrics.dockBottom)
-        }
         self.accessory?
             .chatColumn(margin: self.column.composerMargin)
             .modifier(ChatComposerPanelsYield())
             .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { self.approvalShown = $0 }
-            .padding(.bottom, self.approvalShown ? ChatStatusStripMetrics.composerGap : 0)
+            .padding(.bottom, self.approvalShown ? approvalGap : 0)
             .sheet(item: self.$sheet, onDismiss: self.openSelectedChild) { sheet in
                 ChatActivitySheetView(
                     viewModel: self.viewModel,
@@ -198,6 +154,63 @@ struct ChatActivityDock: View {
                 else { return }
                 self.sheet = .suggestion(id)
             }
+        ChatQueuedMessagesStrip(
+            viewModel: self.viewModel,
+            bottomGap: hasPills ? beforePills : ChatQueuedMessagesMetrics.bottomGap,
+            onEdit: self.onEdit)
+            .chatColumn(self.column)
+        ChatTypingRow(viewModel: self.viewModel).chatColumn(self.column)
+        ChatMentionPickerList(viewModel: self.viewModel).chatColumn(self.column)
+        if self.composerIsReplaced || self.viewModel.usesSuggestionComposer,
+           self.talkControl?.isEnabled == true, let showCall = self.talkControl?.showCall
+        {
+            Button(action: showCall) {
+                Label("Return to call", systemImage: "phone.fill")
+                    .font(OpenClawChatTypography.body)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat-show-talk")
+            .chatColumn(self.column)
+        }
+        if !self.composerIsReplaced, let notice = self.viewModel.inlineComposerNotice {
+            ChatComposerRestoredNotice(text: notice)
+                .chatColumn(margin: self.column.composerMargin)
+                .padding(.top, OpenClawChatView.Layout.stackSpacing)
+                .padding(.bottom, lastGap)
+        }
+        if hasPills {
+            ChatActivityPillRow(
+                viewModel: self.viewModel,
+                failedGoal: self.$failedGoal,
+                pills: pills,
+                status: draftPill ?? (sharesRow && status?.isWide == false ? status : nil),
+                sheetIsOpen: self.sheet != nil,
+                pullRequests: self.viewModel.linkedPullRequests,
+                visibilityScope: scope,
+                progressMenu: { self.progressMenu(hide: hideProgress) },
+                onOpen: { kind in
+                    switch kind {
+                    case .subagents, .swarm:
+                        Self.dismissKeyboardForSubagents()
+                        if case let .swarm(id) = kind { self.sheet = .swarm(id) } else { self.sheet = .subagents }
+                    case .goal: self.sheet = .goal
+                    case .progress: self.sheet = .progress
+                    case let .pullRequest(id):
+                        // Settings › Coding can send pull requests to the GitHub app or the browser instead.
+                        let url = self.viewModel.linkedPullRequests.first { $0.id == id }
+                            .flatMap { URL(string: $0.url) }
+                        if let url, ChatPullRequestOpener.openOutside(url) { break }
+                        self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
+                    case let .suggestion(id): self.sheet = .suggestion(id)
+                    }
+                })
+                .chatColumn(margin: self.column.composerMargin)
+                .padding(.top, ChatActivityPillMetrics.dockTop)
+                .padding(.bottom, ChatActivityPillMetrics.dockBottom)
+                .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { .init(pills: $0) }
+        }
         #else
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
         #endif
