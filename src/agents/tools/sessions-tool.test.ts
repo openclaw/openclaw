@@ -830,6 +830,7 @@ describe("sessions tool", () => {
         archived: true,
         expectedSessionId: sessionId,
       },
+      timeoutMs: null,
     });
   });
 
