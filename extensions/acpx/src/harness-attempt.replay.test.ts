@@ -11,6 +11,7 @@ import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/s
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import type { NativeSessionBindings } from "./native-session-binding.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({ consume: vi.fn() }));
@@ -108,6 +109,7 @@ async function resumeAfterInterruptedRequest(
     agent?: string;
     refused?: string;
     ensured?: unknown[];
+    bindings?: NativeSessionBindings;
   },
   recorded = true,
 ) {
@@ -227,6 +229,7 @@ async function resumeAfterInterruptedRequest(
       runtime,
       agent: host?.agent ?? "fixture",
       harnessId: "acp-fixture",
+      bindings: host?.bindings,
       label: "Fixture ACP",
       command: ["fixture"],
       generationSignal: new AbortController().signal,
@@ -301,6 +304,51 @@ it("replays steers another turn or agent received", async () => {
   expect(count("STEER-FALLBACK")).toBe(1);
   expect(count("OTHER-TURN")).toBe(1);
   expect(count("STEER-OTHER")).toBe(1);
+  expect(count("CURRENT")).toBe(1);
+});
+
+it("publishes the prepared binding before sending the queued prompt", async () => {
+  const pending = {
+    expectedRevision: "initial",
+    operationId: "request-1",
+    candidateRevision: "candidate-1",
+  };
+  const publish = vi.fn<NativeSessionBindings["publish"]>(async () => {});
+  const ensured: unknown[] = [];
+  const count = await resumeAfterInterruptedRequest(
+    [
+      input("previous", "PREVIOUS question", "run-0"),
+      reply("answer", "PREVIOUS answer", () => "run-0:assistant"),
+      input("current", "CURRENT question", "run-current"),
+    ],
+    { sessionOrigin: "new" },
+    {
+      earlier: undefined,
+      ensured,
+      bindings: {
+        read: async () => ({ revision: "initial", pending }),
+        reserve: vi.fn(),
+        abandon: vi.fn(),
+        publish,
+      },
+    },
+  );
+  expect(ensured).toEqual([
+    expect.objectContaining({
+      sessionKey: expect.stringMatching(
+        /^agent:agent-1:harness-binding:acp-fixture:.*:candidate-1$/,
+      ),
+    }),
+  ]);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^agent:agent-1:harness:acp-fixture:/),
+    pending,
+    expect.any(Function),
+  );
+  expect(publish.mock.invocationCallOrder[0]).toBeLessThan(
+    streamMock.consume.mock.invocationCallOrder[0]!,
+  );
+  expect(count("PREVIOUS answer")).toBe(1);
   expect(count("CURRENT")).toBe(1);
 });
 

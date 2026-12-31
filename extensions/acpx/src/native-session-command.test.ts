@@ -37,6 +37,8 @@ afterEach(async () => {
 function controlsFor(prefix: string) {
   return {
     installed: vi.fn(() => true),
+    binding: vi.fn<AcpxSessionAgent["controls"]["binding"]>(),
+    refresh: vi.fn<AcpxSessionAgent["controls"]["refresh"]>(),
     list: vi.fn<AcpxSessionAgent["controls"]["list"]>(async () => ({
       sessions: [
         { sessionId: `${prefix}-1`, cwd: "/ws", title: "Fix the parser", updatedAt: "2026-12-14" },
@@ -101,6 +103,33 @@ async function setup(
 }
 
 describe("/acpx agent sessions", () => {
+  it("reserves a refresh only inside the admitted owner session operation", async () => {
+    const { piControls, run } = await setup({ agentHarnessId: "acp-pi" });
+    const assertCurrent = vi.fn();
+    const runtimeContext: PluginCommandContext["runtimeContext"] = {
+      withIdleSession: async (action) => action(assertCurrent),
+    };
+    expect(
+      await run("refresh initial request-1", { senderIsOwner: false, runtimeContext }),
+    ).toContain("requires an authorized chat owner");
+    expect(piControls.refresh).not.toHaveBeenCalled();
+    piControls.refresh.mockResolvedValue({
+      revision: "initial",
+      pending: {
+        expectedRevision: "initial",
+        operationId: "request-1",
+        candidateRevision: "candidate",
+      },
+    });
+    expect(
+      await run("refresh initial request-1", {
+        assertOwnerCurrent: assertCurrent,
+        runtimeContext,
+      }),
+    ).toContain("Refresh request-1 is queued");
+    expect(piControls.refresh).toHaveBeenCalledWith(chat, "initial", "request-1", assertCurrent);
+  });
+
   it("lists the bound agent's sessions with resume hints", async () => {
     const { controls, run } = await setup();
     const lastPage = await controls.list(chat, AbortSignal.timeout(1000));

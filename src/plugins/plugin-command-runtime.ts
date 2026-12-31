@@ -65,6 +65,11 @@ export type PluginCommandDispatchContext = Readonly<{
       >[0],
       signal: AbortSignal,
     ) => Promise<void>;
+    withIdleSession?: <T>(
+      run: (assertCurrent: () => void) => Promise<T>,
+      signal: AbortSignal,
+      assertCurrent: () => void,
+    ) => Promise<T>;
     compactCurrent?: (
       signal?: AbortSignal,
       assertOwnerCurrent?: () => void,

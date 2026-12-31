@@ -63,6 +63,7 @@ async function buildRuntimeContext(
     sessionKey,
   });
   const compactCurrent = params.runtimeContext?.compactCurrent;
+  const withIdleSession = params.runtimeContext?.withIdleSession;
   const setPermissionModeV1 = params.runtimeContext?.setPermissionModeV1;
   const registryRuntime = getPluginRegistryRuntime(registry);
   const pluginAuthority = capturePluginLifecycleAuthority(
@@ -173,6 +174,23 @@ async function buildRuntimeContext(
           setPermissionModeV1: async (request) => {
             assertInvocationCurrent();
             await setPermissionModeV1(request, invocationSignal);
+          },
+        }
+      : {}),
+    ...(withIdleSession &&
+    params.sessionTarget &&
+    assertOwnerCurrent &&
+    command.requireAuth === true &&
+    command.requiredScopes?.includes("operator.admin") &&
+    params.isAuthorizedSender
+      ? {
+          withIdleSession: <T>(run: (assertCurrent: () => void) => Promise<T>) => {
+            const assertCurrent = () => {
+              assertInvocationCurrent();
+              assertOwnerCurrent();
+            };
+            assertCurrent();
+            return withIdleSession(run, invocationSignal, assertCurrent);
           },
         }
       : {}),

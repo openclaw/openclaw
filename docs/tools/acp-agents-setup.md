@@ -122,6 +122,13 @@ A chat that uses an `acp-…` model can continue a session the agent saved itsel
 - When a chat's tool access is restricted, Antigravity uses a private session store instead of the attached session, and `/acpx` notes this.
 - `/new` and `/reset` start a fresh agent session.
 
+A chat owner can run `/acpx binding` to inspect the current native binding. Run
+`/acpx refresh <revision> <operation-id>` to request a fresh native session for
+the next turn. Use a caller-generated operation ID containing letters, digits,
+underscores or hyphens. A refresh keeps the OpenClaw chat and transcript.
+The next turn prepares the new session before publishing its binding. Use
+`/acpx binding` to reconcile a retry or check the committed operation.
+
 <a id="tool-profiles-for-native-chat-runtimes" />
 
 ## Permissions for native chat runtimes

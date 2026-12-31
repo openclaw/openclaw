@@ -16,6 +16,8 @@ const COMMAND = "acpx";
 const LIST_LIMIT = 10;
 const SAFE_SESSION_ID = /^[A-Za-z0-9._:-]+$/;
 const USAGE = [
+  `Usage: /${COMMAND} binding`,
+  `Usage: /${COMMAND} refresh <revision> <operation-id>`,
   `Usage: /${COMMAND} threads [filter] [--agent <id>]`,
   `Usage: /${COMMAND} resume <session-id> [--fork] [--agent <id>]`,
 ].join("\n");
@@ -80,7 +82,7 @@ export function createAcpxNativeSessionCommand(params: {
         workspaceDir,
     };
     const agentFlag = bound === harnessId ? "" : ` --agent ${requested}`;
-    return { chat, agent, rest, fork: args.includes("--fork"), agentFlag };
+    return { chat, agent, rest, fork: args.includes("--fork"), agentFlag, entry };
   }
 
   async function listSessions(ctx: PluginCommandContext, args: string[]): Promise<string> {
@@ -186,6 +188,44 @@ export function createAcpxNativeSessionCommand(params: {
     }`;
   }
 
+  async function refreshBinding(ctx: PluginCommandContext, args: string[], refresh: boolean) {
+    if (
+      ctx.senderIsOwner !== true ||
+      !ctx.assertOwnerCurrent ||
+      !ctx.runtimeContext?.withIdleSession
+    ) {
+      return "Native session refresh requires an authorized chat owner.";
+    }
+    if (refresh ? args.length !== 2 : args.length !== 0) {
+      return USAGE;
+    }
+    return ctx.runtimeContext.withIdleSession(async (assertCurrent) => {
+      const resolved = await resolveChat(ctx, []);
+      if (typeof resolved === "string") {
+        return resolved;
+      }
+      const { chat, agent, entry } = resolved;
+      if (entry?.sessionId !== chat.sessionId) {
+        return "The chat session changed. Retry in the current chat.";
+      }
+      const [revision, operationId] = args;
+      const binding =
+        refresh && revision && operationId
+          ? await agent.controls.refresh(chat, revision, operationId, assertCurrent)
+          : await agent.controls.binding(chat);
+      assertCurrent();
+      if (!binding) {
+        return "Native session refresh is unavailable.";
+      }
+      if (binding.pending) {
+        return `Native binding ${binding.revision}. Refresh ${binding.pending.operationId} is queued for the next turn.`;
+      }
+      return binding.committed
+        ? `Native binding ${binding.revision}. Refresh ${binding.committed.operationId} committed.`
+        : `Native binding ${binding.revision}.`;
+    });
+  }
+
   return {
     name: COMMAND,
     description: "List and resume the current ACP agent's own sessions",
@@ -195,6 +235,9 @@ export function createAcpxNativeSessionCommand(params: {
     handler: async (ctx) => {
       const [subcommand = "", ...args] = (ctx.args ?? "").trim().split(/\s+/).filter(Boolean);
       try {
+        if (subcommand === "binding" || subcommand === "refresh") {
+          return { text: await refreshBinding(ctx, args, subcommand === "refresh") };
+        }
         if (subcommand === "threads") {
           return { text: await listSessions(ctx, args) };
         }
@@ -210,6 +253,11 @@ export function createAcpxNativeSessionCommand(params: {
         ) {
           return {
             text: `This agent does not support ${subcommand === "threads" ? "listing" : args.includes("--fork") ? "forking" : "resuming"} its sessions.`,
+          };
+        }
+        if (subcommand === "refresh" || subcommand === "binding") {
+          return {
+            text: `/${COMMAND} ${subcommand} failed: ${escapeText(error instanceof Error ? error.message : String(error))}`,
           };
         }
         return {

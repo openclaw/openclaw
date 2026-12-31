@@ -191,6 +191,25 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                     : signal,
                   assertCurrent,
                 }),
+              withIdleSession: async (run, signal, assertCurrent) => {
+                const { captureSessionTarget, runSessionMutation } =
+                  await import("../../sessions/session-controller.lifecycle.js");
+                return await runSessionMutation({
+                  target: captureSessionTarget({
+                    agentId: sessionTarget.agentId,
+                    sessionKey: sessionTarget.sessionKey,
+                    incarnation: sessionTarget.sessionId,
+                    storeScope: sessionTarget.storePath,
+                  }),
+                  requiredSessionId: sessionTarget.sessionId,
+                  policy: "wait",
+                  signal: params.opts?.abortSignal
+                    ? AbortSignal.any([signal, params.opts.abortSignal])
+                    : signal,
+                  assertCurrent,
+                  run: () => run(assertCurrent),
+                });
+              },
               compactCurrent: async (invocationSignal, assertOwnerCurrent) => {
                 if (!params.command.isAuthorizedSender) {
                   return { compacted: false, reason: "compaction requires authorization" };
