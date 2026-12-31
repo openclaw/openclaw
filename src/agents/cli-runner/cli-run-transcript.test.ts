@@ -587,8 +587,12 @@ it.each([
   },
 );
 
-async function persistRewrittenAnswer(replacements: { from: string; to: string }[]) {
-  const { runParams, target, persist } = await transcriptFixture("rewritten");
+async function persistRewrittenAnswer(
+  replacements: { from: string; to: string }[],
+  provider = "claude-cli",
+) {
+  const { runParams: fixtureRunParams, target, persist } = await transcriptFixture("rewritten");
+  const runParams = { ...fixtureRunParams, provider };
   const collector = collectCliNativeReplies(runParams, "fixture-model");
   const parser = createClaudeParser({
     ...collector.callbacks,
@@ -612,15 +616,16 @@ async function persistRewrittenAnswer(replacements: { from: string; to: string }
   );
   parser.finish();
   const output = transformCliResultText(parser.getOutput()!, replacements);
-  await persist(
-    resolveCliAssistantRows({
+  await persist({
+    runParams,
+    ...resolveCliAssistantRows({
       output,
       finalMessageText: output.text,
       cliSessionId: "native",
       nativeReplies: collector.replies.values(),
       sourceReplyWasDelivered: false,
     }),
-  );
+  });
   return transcriptMessages(target);
 }
 
@@ -672,11 +677,21 @@ it("preserves a rewritten prefix when replacements cancel in the complete answer
   ]);
 });
 
-it("keeps the native identity of a rewritten prefix", async () => {
-  const messages = await persistRewrittenAnswer([{ from: "Original:", to: "Replaced:" }]);
+it.each([
+  ["claude-cli", "claude-cli"],
+  ["custom-claude", "claude-cli"],
+  ["google-gemini-cli", "google-gemini-cli"],
+])("keeps the native identity of a rewritten prefix (%s)", async (provider, importedFrom) => {
+  const messages = await persistRewrittenAnswer([{ from: "Original:", to: "Replaced:" }], provider);
   expect(messages).toMatchObject([
-    { content: [{ text: "Replaced:" }], __openclaw: { externalId: "prefix" } },
-    { content: [{ text: "Ready." }], __openclaw: { externalId: "answer" } },
+    {
+      content: [{ text: "Replaced:" }],
+      __openclaw: { importedFrom, cliSessionId: "native", externalId: "prefix" },
+    },
+    {
+      content: [{ text: "Ready." }],
+      __openclaw: { importedFrom, cliSessionId: "native", externalId: "answer" },
+    },
   ]);
 });
 

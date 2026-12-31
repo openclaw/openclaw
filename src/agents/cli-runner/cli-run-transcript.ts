@@ -307,7 +307,7 @@ export async function persistCliAssistantTranscript(params: {
   const usageOnly = roomEvent || !params.text;
   const nativeMetadata = !usageOnly &&
     params.nativeIdentity && {
-      importedFrom: runParams.provider,
+      importedFrom: runParams.provider === "google-gemini-cli" ? "google-gemini-cli" : "claude-cli",
       ...params.nativeIdentity,
     };
   if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
