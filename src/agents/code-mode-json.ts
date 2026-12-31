@@ -1,4 +1,8 @@
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import {
+  containsModelSpecialTokens,
+  sanitizeModelSpecialTokens,
+} from "../security/external-content.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { createJsonTextFitter } from "./code-mode-json-fit.js";
 import {
@@ -284,8 +288,13 @@ export class CodeModeOutputState {
   ): T & DeliveredChannels {
     const fit = (channels: TerminalChannels) => {
       const project = this.createProjector(channels, metadata);
+      const serialize = (candidate: ReturnType<typeof project>) =>
+        JSON.stringify({ ...metadata, ...candidate.channels });
+      const stripsTokens = [this.source.source.json, channels.value?.json, channels.error].some(
+        (text) => text !== undefined && containsModelSpecialTokens(text),
+      );
       const fitsTrial = (limit: number) => {
-        if (!this.modelBudget) {
+        if (!this.modelBudget || stripsTokens) {
           return fits(project(limit));
         }
         const measured = project(limit, "budget");
@@ -296,11 +305,12 @@ export class CodeModeOutputState {
       };
       const fits = (candidate: ReturnType<typeof project>) =>
         toolResultFitsBudget(
-          JSON.stringify({ ...metadata, ...candidate.channels }),
+          stripsTokens ? sanitizeModelSpecialTokens(serialize(candidate)) : serialize(candidate),
           this.modelBudget,
         );
       const projection =
         this.modelBudget &&
+        !stripsTokens &&
         Math.max(
           this.source.source.json.length,
           channels.value?.json.length ?? 0,
