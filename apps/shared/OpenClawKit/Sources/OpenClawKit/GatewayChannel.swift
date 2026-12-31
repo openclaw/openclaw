@@ -8,6 +8,8 @@ import Synchronization
 private typealias ProtoAnyCodable = OpenClawProtocol.AnyCodable
 
 public actor GatewayChannelActor {
+    @TaskLocal package static var preparingChatSend = false
+
     nonisolated static func resolveRequestTimeoutMs(_ timeoutMs: Double?, defaultMs: Double) -> Double? {
         timeoutMs == 0 ? nil : (timeoutMs ?? defaultMs)
     }
@@ -88,6 +90,7 @@ public actor GatewayChannelActor {
     var networkPathProbeTimeout: Duration = .seconds(5)
     private var tickTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
+    private var activePing: (generation: UInt64, inbound: UInt64, task: Task<Void, Error>)?
     private var inboundFrameCount: UInt64 = 0
     private var pendingDeviceTokenRetry = false
     private var deviceTokenRetryBudgetUsed = false
@@ -273,15 +276,19 @@ public actor GatewayChannelActor {
         }
     }
 
-    private func settleNetworkPath(_ path: GatewayNetworkPath) async {
+    private func waitForRecovery(_ duration: Duration) async -> Bool {
         do {
             #if DEBUG
-            try await self.testRecoverySleep(self.networkPathSettleDuration)
+            try await self.testRecoverySleep(duration)
             #else
-            try await Task.sleep(for: self.networkPathSettleDuration)
+            try await Task.sleep(for: duration)
             #endif
-            try Task.checkCancellation()
-        } catch { return }
+            return !Task.isCancelled
+        } catch { return false }
+    }
+
+    private func settleNetworkPath(_ path: GatewayNetworkPath) async {
+        guard await self.waitForRecovery(self.networkPathSettleDuration) else { return }
         guard self.shouldReconnect, self.networkPathTracker.settle(path) else { return }
         await self.recoverAfterNetworkPathChange(path)
     }
@@ -311,7 +318,9 @@ public actor GatewayChannelActor {
                     error: failure,
                     connectionGeneration: generation,
                     shouldReconnect: true)
+                return
             }
+            self.recordPong(generation: generation)
         } else if self.reconnectTask != nil {
             self.clearConnectFailureBackoff()
         }
@@ -574,6 +583,60 @@ public actor GatewayChannelActor {
         }
     }
 
+    private func recordPong(generation: UInt64) {
+        if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
+    }
+
+    private func ping(_ task: WebSocketTaskBox, generation: UInt64) async throws {
+        if let activePing, activePing.generation == generation {
+            guard activePing.inbound == self.inboundFrameCount else { return }
+            let deadline = ContinuousClock.now + WebSocketTaskBox.pingTimeout
+            do {
+                return try await activePing.task.value
+            } catch {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining > .zero, await !self.waitForRecovery(remaining) { return }
+                throw error
+            }
+        }
+        let ping = Task {
+            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout) { [weak self] in
+                Task { await self?.recordPong(generation: generation) }
+            }
+        }
+        self.activePing = (generation, self.inboundFrameCount, ping)
+        defer {
+            if self.activePing?.generation == generation { self.activePing = nil }
+        }
+        try await ping.value
+        self.recordPong(generation: generation)
+    }
+
+    private func checkSilentSend(id: String, generation: UInt64) async {
+        while self.pending[id] != nil, self.isConnected(connectionGeneration: generation) {
+            let before = self.inboundFrameCount
+            guard await self.waitForRecovery(WebSocketTaskBox.pingTimeout / 2),
+                  self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
+                  let task = self.task else { return }
+            guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
+            do {
+                try await self.ping(task, generation: generation)
+            } catch {
+                guard !Task.isCancelled, self.isConnected(connectionGeneration: generation),
+                      self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return }
+                guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
+                let failure = Self.failure(10, "gateway socket unresponsive after a chat send")
+                await self.transitionToDisconnected(
+                    reason: failure.localizedDescription,
+                    error: failure,
+                    connectionGeneration: generation,
+                    shouldReconnect: true,
+                    recoveringFromKeepalive: true)
+                return
+            }
+        }
+    }
+
     private func keepaliveLoop(connectionGeneration: UInt64) async {
         var misses = 0
         var inboundBeforePing = self.inboundFrameCount
@@ -584,7 +647,7 @@ public actor GatewayChannelActor {
             if self.inboundFrameCount != inboundBeforePing { misses = 0 }
             inboundBeforePing = self.inboundFrameCount
             do {
-                try await task.sendPing()
+                try await self.ping(task, generation: connectionGeneration)
                 misses = 0
             } catch {
                 guard self.inboundFrameCount == inboundBeforePing else {
@@ -1627,6 +1690,7 @@ extension GatewayChannelActor {
     {
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
+        let preparingSend = Self.preparingChatSend && (method == "agents.list" || method == "sessions.branches.list")
         let cancellationGate = Mutex(false)
         let response: RequestResponse
         do {
@@ -1649,7 +1713,7 @@ extension GatewayChannelActor {
                                 nanoseconds: UInt64(effectiveTimeout * 1_000_000))
                             else { return }
                             let error = Self.failure(5, "gateway request timed out after \(Int(effectiveTimeout))ms")
-                            await self.finishRequest(id: payload.id, result: .failure(error))
+                            await self.finishRequest(id: payload.id, result: .failure(error), timedOut: true)
                         }
                     }
                     self.pending[payload.id] = request
@@ -1661,6 +1725,11 @@ extension GatewayChannelActor {
                         }
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
+                            if preparingSend || (method == "chat.send" && params?["attachments"] == nil) {
+                                self.pending[payload.id]?.chatProbe = Task { [weak self, id = payload.id] in
+                                    await self?.checkSilentSend(id: id, generation: connectionGeneration)
+                                }
+                            }
                         } catch is CancellationError {
                             self.finishRequest(id: payload.id, result: .failure(CancellationError()))
                         } catch {
@@ -1820,9 +1889,10 @@ extension GatewayChannelActor {
         }
     }
 
-    private func finishRequest(id: String, result: Result<RequestResponse, Error>) {
+    private func finishRequest(id: String, result: Result<RequestResponse, Error>, timedOut: Bool = false) {
         guard let request = self.pending.removeValue(forKey: id) else { return }
         request.timeoutTask?.cancel()
+        if !timedOut { request.chatProbe?.cancel() }
         request.transportLifetime.finish()
         request.continuation.resume(with: result)
     }

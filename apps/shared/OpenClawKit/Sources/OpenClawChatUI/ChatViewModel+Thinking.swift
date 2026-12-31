@@ -261,7 +261,7 @@ extension OpenClawChatViewModel {
         return Self.normalizedThinkingLevel(
             storedLevel,
             options: options,
-            fallback: session?.thinkingLevel,
+            fallback: session?.effectiveThinkingLevel ?? session?.thinkingLevel,
             defaultLevel: profile?.defaultLevel) ?? storedLevel
     }
 
@@ -282,7 +282,7 @@ extension OpenClawChatViewModel {
             Self.normalizedThinkingLevel(
                 preferredLevel,
                 options: options,
-                fallback: currentSession?.thinkingLevel,
+                fallback: currentSession?.effectiveThinkingLevel ?? currentSession?.thinkingLevel,
                 defaultLevel: profile?.defaultLevel)
         } else {
             self.thinkingLevelWithoutGatewayMetadata(
@@ -413,12 +413,12 @@ extension OpenClawChatViewModel {
         defaultLevel: String? = nil) -> String?
     {
         guard let normalized = normalizedThinkingLevel(level) else { return nil }
-        guard normalized == "off" || normalized == "ultra" else { return normalized }
         let advertised = options.compactMap { self.normalizedThinkingLevel($0.id) }
         if advertised.contains(normalized) { return normalized }
         if let fallback = normalizedThinkingLevel(fallback), advertised.contains(fallback) {
             return fallback
         }
+        guard normalized == "off" || normalized == "ultra" else { return normalized }
         // A fresh chat stores Off before it receives the Gateway's mandatory levels.
         if normalized == "off" {
             if let defaultLevel = normalizedThinkingLevel(defaultLevel), advertised.contains(defaultLevel) {

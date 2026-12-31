@@ -69,7 +69,11 @@ export async function captureReadFilePage(
       }
       return { buffer: audio.subarray(0, size) };
     }
-    if (attachment?.class === "document" || attachment?.class === "archive") {
+    if (
+      attachment?.class === "document" ||
+      attachment?.class === "archive" ||
+      attachment?.mime === "video/webm"
+    ) {
       return { buffer };
     }
     const decoder = createWindowsTextFileDecoder({ prefix: buffer, complete: false });
