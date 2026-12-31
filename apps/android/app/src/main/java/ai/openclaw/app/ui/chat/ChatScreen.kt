@@ -9,6 +9,7 @@ import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatDraftAccess
 import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
@@ -21,6 +22,7 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
+import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -310,6 +312,8 @@ internal fun ChatScreen(
       sessionKey = sessionKey,
       mainSessionKey = mainSessionKey,
     )
+  val suggestions by viewModel.chatSuggestions.collectAsState()
+  val suggestion = rememberChatSuggestion(viewModel, activeSession, composerOwner, gatewayConnectionDisplay.isConnected, workRunning)
   val currentSessionOutboxItems =
     outboxItemsForSession(
       items = outboxItems,
@@ -724,7 +728,7 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
+    if (claimed.placement != ChatDraftPlacement.Replace) focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -1009,6 +1013,24 @@ internal fun ChatScreen(
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
+    if (activeSession?.draftAccess() == ChatDraftAccess.Suggest) {
+      Column {
+        if (!tabletop) conversationStatus()
+        ChatSuggestionComposer(
+          draft = inputDrafts[composerOwner],
+          ownerName = activeSession.ownerName,
+          waiting = suggestions.pending.lastOrNull { it.authorId == reactionViewerId },
+          state = suggestions,
+          connected = gatewayConnectionDisplay.isConnected,
+          onDraftChange = { if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = it },
+          onSuggest = {
+            val text = inputDrafts[composerOwner]
+            scope.launch { if (viewModel.addChatSuggestion(text) && inputDrafts[composerOwner] == text) inputDrafts[composerOwner] = "" }
+          },
+        )
+      }
+      return@ChatMessageList
+    }
     ChatComposer(
       owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
@@ -1027,7 +1049,7 @@ internal fun ChatScreen(
           }
         }
       },
-      activityPills = { ChatActivityPills(goal = goal, progress = taskProgress) },
+      activityPills = { ChatActivityPills(suggestion = suggestion, goal = goal, progress = taskProgress) },
       snackbar = snackbar,
       focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
       onFocusHandled = { composerFocus = null },
