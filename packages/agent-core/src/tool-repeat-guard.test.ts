@@ -1475,39 +1475,67 @@ describe("agent loop repeat guard", () => {
     },
   );
 
-  it("respects Stop before another model request", async () => {
-    const { agent, requests } = captureAgent([makeTool("read")], {}, [
-      ...turns(20, (i) => makeCall("read", String(i))),
-      answer,
-    ]);
-    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
-    agent.subscribe((event) => {
-      if (event.type === "turn_end" && event.toolResults.some((result) => result.isError)) {
-        agent.abort();
-      }
-    });
+  it.each([1, 2])(
+    "respects Stop before another model request and starts a fresh custom task with %i attempts",
+    async (attempts) => {
+      const executed: string[] = [];
+      const { agent, requests } = captureAgent(
+        [makeTool("read", executed), makeTool("inspect", executed)],
+        {},
+        [
+          ...turns(20, (i) => makeCall("read", String(i))),
+          [makeCall("inspect", "other")],
+          Array.from({ length: 19 }, (_, i) => makeCall("read", "fresh-" + i)),
+          [makeCall("read", "fresh-denied")],
+          answer,
+        ],
+      );
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
+      agent.subscribe((event) => {
+        if (
+          event.type === "turn_end" &&
+          event.toolResults.some((result) => result.isError && result.toolCallId === "19")
+        ) {
+          agent.abort();
+        }
+      });
 
-    await agent.prompt("start");
+      await agent.prompt("start");
 
-    expect(requests).toHaveLength(20);
-    expect(agent.state.messages).toContainEqual(expect.objectContaining({ stopReason: "aborted" }));
-    expect(agent.state.messages.at(-1)).toMatchObject({
-      role: "custom",
-      customType: "openclaw:turn-aborted",
-    });
-    const restored = captureAgent([], {}, [answer]);
-    restored.agent.state.messages = structuredClone(agent.state.messages.slice(0, -1));
-    await expect(restored.agent.prompt(customPrompt)).rejects.toMatchObject({ role: "assistant" });
-    expect(restored.requests).toHaveLength(0);
-    restored.agent.state.messages = structuredClone(agent.state.messages);
-    await restored.agent.prompt(customPrompt);
-    expect(restored.requests).toHaveLength(1);
-    expect(restored.agent.state.messages.at(-2)).toEqual(customPrompt);
-    expect(restored.agent.state.messages.at(-1)).toMatchObject({
-      role: "assistant",
-      content: answer,
-    });
-  });
+      expect(requests).toHaveLength(20);
+      expect(agent.state.messages).toContainEqual(
+        expect.objectContaining({ stopReason: "aborted" }),
+      );
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "custom",
+        customType: "openclaw:turn-aborted",
+      });
+      expect(executed).toHaveLength(19);
+      const restored = captureAgent([], {}, [answer]);
+      restored.agent.state.messages = structuredClone(agent.state.messages.slice(0, -1));
+      await expect(restored.agent.prompt(customPrompt)).rejects.toMatchObject({
+        role: "assistant",
+      });
+      expect(restored.requests).toHaveLength(0);
+      restored.agent.state.messages = structuredClone(agent.state.messages);
+      await restored.agent.prompt(customPrompt);
+      expect(restored.requests).toHaveLength(1);
+      expect(restored.agent.state.messages.at(-2)).toEqual(customPrompt);
+      expect(restored.agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: answer,
+      });
+      await agent.prompt(customPrompt);
+      expect(requests[20]?.filter((row) => row.role === "user" && row.operatorMessage)).toEqual([]);
+      expect(executed).toEqual([
+        ...Array<string>(19).fill("read"),
+        "inspect",
+        ...Array<string>(19).fill("read"),
+      ]);
+      expect(requests.at(-1)?.at(-1)).toMatchObject(guidance("different approach"));
+      expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+    },
+  );
 
   it("keeps an independent result when the same batch reaches the repeat limit", async () => {
     const executed: string[] = [];

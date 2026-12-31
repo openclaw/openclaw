@@ -21,7 +21,8 @@ export async function commitInputMessages(
   emit: AgentEventSink,
   newMessages: AgentMessage[],
   signal: AbortSignal | undefined,
-  onUserMessage: () => void,
+  onNewInput: () => void,
+  freshCustomPrompt = false,
 ): Promise<boolean> {
   let injectedMessage = false;
   let batchStartedAt: number | undefined;
@@ -45,8 +46,8 @@ export async function commitInputMessages(
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
     }
-    if (isUserInput(message)) {
-      onUserMessage();
+    if (isUserInput(message) || (freshCustomPrompt && message.role === "custom")) {
+      onNewInput();
     }
     context.messages.push(message);
     newMessages.push(message);

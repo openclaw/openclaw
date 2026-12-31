@@ -109,35 +109,52 @@ export async function runAgentLoop(
       inputPrompts[index] = { ...retry, synthetic: true };
     }
   }
-  const customPrompt = inputPrompts.some((prompt) => prompt.role === "custom");
-  const boundary = repeatState.recovery
-    ? undefined
-    : context.messages.findLast(
-        (message) =>
-          isUserInput(message) ||
-          (customPrompt &&
-            message.role === "custom" &&
-            message.customType === "openclaw:turn-aborted") ||
-          (message.role === "assistant" &&
-            (message.openclawToolTurnEnded ||
-              (message.stopReason === "error" &&
-                message.errorCode === TOOL_REPEAT_LIMIT_CODE &&
-                customPrompt) ||
-              (message.stopReason === "stop" &&
-                message.endTurn !== false &&
-                (!Array.isArray(message.content) ||
-                  !message.content.some((item) => item.type === "toolCall"))))) ||
-          (message.role === "toolResult" && message.openclawRecoveryPending !== undefined),
-      );
-  const missingRecovery = boundary?.role === "toolResult" && boundary.openclawRecoveryPending;
+  const customPrompt =
+    !config.resumeToolRepeatInput && inputPrompts.some((prompt) => prompt.role === "custom");
+  const boundary =
+    repeatState.recovery && !customPrompt
+      ? undefined
+      : context.messages.findLast(
+          (message) =>
+            isUserInput(message) ||
+            (customPrompt &&
+              message.role === "custom" &&
+              message.customType === "openclaw:turn-aborted") ||
+            (message.role === "assistant" &&
+              (message.openclawToolTurnEnded ||
+                (message.stopReason === "error" &&
+                  message.errorCode === TOOL_REPEAT_LIMIT_CODE &&
+                  customPrompt) ||
+                (message.stopReason === "stop" &&
+                  message.endTurn !== false &&
+                  (!Array.isArray(message.content) ||
+                    !message.content.some((item) => item.type === "toolCall"))))) ||
+            (message.role === "toolResult" && message.openclawRecoveryPending !== undefined),
+        );
+  const pendingRecovery = boundary?.role === "toolResult" && boundary.openclawRecoveryPending;
+  const missingRecovery = pendingRecovery && !repeatState.recovery;
+  const freshCustomPrompt = Boolean(
+    customPrompt &&
+    repeatState.recovery &&
+    boundary &&
+    boundary.role !== "user" &&
+    !pendingRecovery,
+  );
   if (missingRecovery && !inputPrompts.some(isUserInput)) {
     throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? "toolResult");
   }
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () => {
-    resetToolRepeatState(repeatState);
-  });
+  await commitInputMessages(
+    inputPrompts,
+    state.context,
+    config,
+    emit,
+    newMessages,
+    signal,
+    () => resetToolRepeatState(repeatState),
+    freshCustomPrompt,
+  );
   if (
     inputPrompts.length > 0 &&
     (newMessages.length === 0 || (missingRecovery && !newMessages.some(isUserInput)))
