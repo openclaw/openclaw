@@ -99,6 +99,7 @@ async function withAcpxHarnessFixture(
         pluginConfig,
         runtime: createPluginRuntimeMock({
           config: { current: () => appConfig },
+          agent: { resolveAgentWorkspaceDir: () => state.workspaceDir },
           state: {
             resolveStateDir,
             openKeyedStoreV2: <T>(
