@@ -1536,6 +1536,37 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "offers companion upgrade guidance only for an admitted wrapper after an app allowlist miss",
+    async () => {
+      const nice = "/usr/bin/nice";
+      const child = "/usr/bin/printf";
+      const allowlist = [{ pattern: nice }, { pattern: child }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const message = "SYSTEM_RUN_DENIED: allowlist miss";
+      const miss = async (command: string[]) => {
+        const result = await runMac({
+          command,
+          security: "allowlist",
+          ask: "off",
+          runViaResponse: {
+            ok: false,
+            error: { code: "UNAVAILABLE", reason: "allowlist-miss", message },
+          },
+        });
+        expect(result.requestExecHost).toHaveBeenCalledOnce();
+        expect(result.runCommand).not.toHaveBeenCalled();
+        expectExecDeniedEvent(result.sendNodeEvent, "allowlist-miss");
+        return invokeResult(result.sendInvokeResult).error?.message;
+      };
+      expect(await miss([child, "ok"])).toBe(message);
+      expect(await miss(["/usr/bin/env", child, "ok"])).toBe(message);
+      expect(await miss([nice, "-n", "1", child, "ok"])).toMatch(
+        /allowlist miss.*update the macOS companion app.*verify/i,
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["env", "nice"])(
     "lets the Mac app match reviewed %s arguments before binding the child",
     async (name) => {

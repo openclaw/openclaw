@@ -802,8 +802,15 @@ async function executeSystemRunPhase(
       return;
     }
     if (!response.ok) {
+      const wrapperMiss =
+        response.error.reason === "allowlist-miss" &&
+        dispatch?.some((launcher) =>
+          phase.allowlistMatches.some((rule) => rule.resolvedPath === launcher.resolvedRealPath),
+        );
       await phase.deny(
-        response.error.message,
+        wrapperMiss
+          ? `${response.error.message}. If you upgraded the node first, update the macOS companion app and verify the wrapper’s effect before resuming unattended runs.`
+          : response.error.message,
         normalizeDeniedReason(response.error.reason),
         response.error.code === "PERMISSION_MISSING" ? response.error.details : undefined,
       );

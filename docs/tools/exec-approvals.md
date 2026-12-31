@@ -47,8 +47,14 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 
 ### macOS split
 
-The macOS app handles approvals and execution for its built-in node. A separate headless node does this itself, unless
-you route it through the app with `OPENCLAW_NODE_EXEC_HOST=app`; see [macOS IPC](/platforms/mac/xpc).
+The macOS app handles approvals and execution for its built-in node. Headless nodes
+run locally unless [`OPENCLAW_NODE_EXEC_HOST=app`](/platforms/mac/xpc) selects the app.
+
+You can upgrade separately. For delegated wrappers, update the app first when practical.
+**Update both components.** Older nodes can ignore `nice` even with the new app,
+leaving priority unchanged. Older apps can return `allowlist miss` for approved wrappers
+from updated nodes. Unattended jobs may miss runs. Keep grants, update the app,
+and verify the wrapper's effect before resuming.
 
 While an approval is pending, the agent cannot click on the approval panel with native computer use. This does not
 cover browser automation or other automation tools, so do not combine ask mode with unrestricted computer use for a
@@ -74,14 +80,12 @@ If a prompt is needed but no approval UI is available, `askFallback` decides (de
 
 ## Settings and storage
 
-The approvals document is stored in the state database on the host that runs the commands, by default
-`~/.openclaw/state/openclaw.sqlite`. `OPENCLAW_STATE_DIR` and `OPENCLAW_PROFILE` change the location. Each state
-directory has its own approvals. If you use PostgreSQL, the document is stored there.
+Each host stores approvals per state directory in `~/.openclaw/state/openclaw.sqlite`
+by default, or in PostgreSQL when configured. `OPENCLAW_STATE_DIR` and `OPENCLAW_PROFILE` change the location.
+Use only the CLI, Control UI, or macOS app.
 
-Edit it with the CLI, the Control UI, or the macOS app, not directly in the database.
-
-- **`Exec policy unavailable`**: OpenClaw cannot read the policy, so commands are denied. Check
-  `openclaw gateway status` and the database. If you use the macOS app, update the app and the CLI together.
+- **`Exec policy unavailable`**: OpenClaw denies commands if it can't read the policy. Check
+  `openclaw gateway status` and the database. If applicable, update the macOS app and CLI.
 - **Old `exec-approvals.json` or `plugin-binding-approvals.json` file**: stop the Gateway and run
   `openclaw doctor --fix` once to import it. Then check with `openclaw approvals get`.
 - **Restoring an old policy** also restores old permissions. Do not use it to roll back an update.
@@ -313,9 +317,6 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 ```
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
-
-Pause delegated wrapper jobs. Update nodes before the Gateway and companion.
-Older companions can deny approved wrappers.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
