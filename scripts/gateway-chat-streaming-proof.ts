@@ -64,12 +64,16 @@ const DEFAULT_CHUNK_CHARS = 4096;
 const PROOF_INTERVAL_MS = 15;
 const BENCH_PROFILE_WINDOW_MS = 5_000;
 const BENCH_PROFILE_MAX_WINDOWS = 30;
-const BENCH_PROFILE_HEAD_START_MS = 1_000;
-const BENCH_PROFILE_TAIL_MARGIN_MS = 4_500;
-const BENCH_PROFILE_SAFETY_FACTOR = 1.05;
+const BENCH_PROFILE_HEAD_START_MS = 1_500;
+const BENCH_PROFILE_TAIL_MARGIN_MS = 10_000;
+const BENCH_PROFILE_SAFETY_FACTOR = 1.25;
 const BENCH_PROFILE_RPC_SLACK_MS = 15_000;
 const BENCH_PROFILE_DURATION_TOLERANCE_MS = 100;
 const BENCH_INTERVAL_MS = 5;
+const STALLED_BENCH_CHUNK_CHARS = 4;
+const STALLED_BENCH_INTERVAL_MS = 0;
+const STALLED_BENCH_PROGRESS_CHARS = 256;
+const STALLED_BENCH_SOURCE_CHARS = 65_280;
 const COMPARABILITY_TOLERANCE = 0.1;
 const HISTORY_PLACEHOLDER = "[chat.history omitted: message too large]";
 const RUNTIME_HEADER = "OpenClaw runtime context:";
@@ -110,12 +114,17 @@ type LaneSource = {
     quotedArgumentStringStart: number;
     literalClosingTagOffset: number;
     leakMarkerOffset: number;
+    transportSeparatorBeforeArguments: boolean;
   };
   markdownCodeMedia?: {
     span: string;
     openMarker: string;
     closeMarker: string;
     mediaLine: string;
+    unmanagedMediaLine: string;
+    managedLineEnd: number;
+    unmanagedLineEnd: number;
+    closeEnd: number;
   };
 };
 
@@ -123,6 +132,7 @@ type MinimaxQuotedRolloverState = {
   quotedArgumentStringStart: number;
   literalClosingTagOffset: number;
   leakMarkerOffset: number;
+  transportSeparatorBeforeArguments: boolean;
   finalRolloverCut: number;
   firstRolloverCut: number;
   rolloverInsideQuotedArgument: boolean;
@@ -133,6 +143,8 @@ type MarkdownCodeMediaState = {
   openStateObserved: boolean;
   absentWhileOpen: boolean;
   visibleWhileOpen: boolean;
+  unmanagedVisibleWhileOpen: boolean;
+  sameDeltaMediaLines: boolean;
   closedStateObserved: boolean;
   restoredAtClose: boolean;
   preservedInFinal: boolean;
@@ -227,8 +239,8 @@ type ProfileAnalysis = {
   nonIdleSamples: number;
   ownerUnionSamples: number;
   ownerSamples: Record<string, number>;
-  startTimeMicros?: number;
-  endTimeMicros?: number;
+  startTimeMicros: number;
+  endTimeMicros: number;
 };
 
 type BenchProfilePlan = {
@@ -256,7 +268,7 @@ type ProfileCoverage = {
   profileEndLowerBoundMs: number;
   guaranteedLeadMs: number;
   guaranteedTailMs: number;
-  timestampSource: "artifact" | "receipt";
+  timestampSource: "artifact";
 };
 
 type TrialResult = {
@@ -324,7 +336,7 @@ function hiddenMemoryOrTool(sentinel: string): string {
 function buildLaneSource(
   lane: LaneId,
   audioPath?: string,
-  options?: { benchmark?: boolean },
+  options?: { benchmark?: boolean; benchmarkChars?: number },
 ): LaneSource {
   const sentinel = PRIVATE_SENTINEL;
   const endMarker = `STREAMING_PROOF_END_${lane.toUpperCase().replaceAll("-", "_")}`;
@@ -366,10 +378,11 @@ function buildLaneSource(
     assert(audioPath, "TTS proof lane requires a generated audio path");
     const mediaLine = `MEDIA:${audioPath}`;
     if (options?.benchmark) {
+      const continuationChars = options.benchmarkChars ?? TTS_CONTINUATION_CHARS;
       source = [
         startMarker,
         mediaLine,
-        makeProse(TTS_CONTINUATION_CHARS),
+        makeProse(continuationChars),
         `\` ${mediaLine} \``,
         endMarker,
       ].join("\n");
@@ -378,11 +391,13 @@ function buildLaneSource(
       const openLine = `\`${MARKDOWN_CODE_MEDIA_OPEN_MARKER} inline code spans the managed media line`;
       const closeLine = `${MARKDOWN_CODE_MEDIA_CLOSE_MARKER}\``;
       const standaloneLine = `\` ${mediaLine} \``;
+      const unmanagedMediaLine = "MEDIA:/tmp/streaming-proof-unmanaged-media.png";
       const baseParts = [
         startMarker,
         mediaLine,
         openLine,
         mediaLine,
+        unmanagedMediaLine,
         closeLine,
         standaloneLine,
         endMarker,
@@ -406,6 +421,7 @@ function buildLaneSource(
         mediaLine,
         openLine,
         mediaLine,
+        unmanagedMediaLine,
         codeProse,
         closeLine,
         restProse,
@@ -418,11 +434,21 @@ function buildLaneSource(
         spanStart >= 0 && spanEnd > spanStart,
         "tts-managed-media proof fixture did not place the inline code span",
       );
+      const managedLineStart = source.indexOf(`\n${mediaLine}\n`, spanStart) + 1;
+      const unmanagedLineStart = source.indexOf(`\n${unmanagedMediaLine}\n`, managedLineStart) + 1;
+      assert(
+        managedLineStart > spanStart && unmanagedLineStart > managedLineStart,
+        "tts-managed-media proof fixture did not place both media lines inside the code span",
+      );
       markdownCodeMedia = {
         span: source.slice(spanStart, spanEnd),
         openMarker: MARKDOWN_CODE_MEDIA_OPEN_MARKER,
         closeMarker: MARKDOWN_CODE_MEDIA_CLOSE_MARKER,
         mediaLine,
+        unmanagedMediaLine,
+        managedLineEnd: managedLineStart + mediaLine.length + 1,
+        unmanagedLineEnd: unmanagedLineStart + unmanagedMediaLine.length + 1,
+        closeEnd: spanEnd,
       };
       forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
     }
@@ -443,7 +469,7 @@ function buildLaneSource(
       startMarker,
       "Before.",
       "]<]minimax[>[<tool_call>",
-      ']<]minimax[>[<invoke name="exec">{"command":"printf ',
+      ']<]minimax[>[<invoke name="exec">]<]minimax[>[{"command":"printf ',
     ].join("\n");
     const tail = [
       "",
@@ -468,6 +494,7 @@ function buildLaneSource(
       quotedArgumentStringStart: head.length,
       literalClosingTagOffset,
       leakMarkerOffset,
+      transportSeparatorBeforeArguments: head.includes('>]<]minimax[>[{"command"'),
     };
     forbiddenTokens.push(
       MINIMAX_QUOTED_LEAK_MARKER,
@@ -817,6 +844,8 @@ async function createModelServer(params: {
   intervalMs: number;
   mediaDir: string;
   benchmark?: boolean;
+  benchmarkChars?: number;
+  progressChars?: number;
 }): Promise<ModelServerState & { failures: string[]; port: number }> {
   const pending = new Set<Promise<void>>();
   const state = {
@@ -886,7 +915,10 @@ async function createModelServer(params: {
             (state.toolCalls > 0 ? await findGeneratedAudioFile(params.mediaDir) : undefined);
           if (audioPath) {
             state.audioPaths.add(audioPath);
-            const source = buildLaneSource(lane, audioPath, { benchmark: params.benchmark }).source;
+            const source = buildLaneSource(lane, audioPath, {
+              benchmark: params.benchmark,
+              benchmarkChars: params.benchmarkChars,
+            }).source;
             if (
               await streamTextResponse({
                 response,
@@ -900,7 +932,10 @@ async function createModelServer(params: {
             return;
           }
         } else if (requestCount > 1) {
-          const source = buildLaneSource(lane, undefined, { benchmark: params.benchmark }).source;
+          const source = buildLaneSource(lane, undefined, {
+            benchmark: params.benchmark,
+            benchmarkChars: params.benchmarkChars,
+          }).source;
           if (
             await streamTextResponse({
               response,
@@ -918,13 +953,17 @@ async function createModelServer(params: {
           chunkChars: params.chunkChars,
           intervalMs: params.intervalMs,
           progressChars:
-            lane === "settled-context-continuation"
+            params.progressChars ??
+            (lane === "settled-context-continuation"
               ? SETTLED_PUBLISHED_PREFIX_CHARS
-              : TTS_PUBLISHED_PREFIX_CHARS,
+              : TTS_PUBLISHED_PREFIX_CHARS),
         });
         return;
       }
-      const source = buildLaneSource(lane, undefined, { benchmark: params.benchmark }).source;
+      const source = buildLaneSource(lane, undefined, {
+        benchmark: params.benchmark,
+        benchmarkChars: params.benchmarkChars,
+      }).source;
       if (
         await streamTextResponse({
           response,
@@ -1199,6 +1238,8 @@ type GatewayHarness = {
   state: OpenClawTestState;
   port: number;
   chunkChars: number;
+  benchmarkChars?: number;
+  progressChars?: number;
   gateway: GatewayProcess;
   client: GatewayClient;
   events: EventFrame[];
@@ -1214,6 +1255,8 @@ async function startGatewayHarness(params: {
   chunkChars: number;
   intervalMs: number;
   benchmark?: boolean;
+  benchmarkChars?: number;
+  progressChars?: number;
 }): Promise<GatewayHarness> {
   const runtimeRoot = path.resolve(params.repoDir);
   await fs.access(path.join(runtimeRoot, "dist", "index.js"));
@@ -1242,6 +1285,8 @@ async function startGatewayHarness(params: {
     intervalMs: params.intervalMs,
     mediaDir: state.statePath("media", "tool-speech-synthesis"),
     benchmark: params.benchmark,
+    benchmarkChars: params.benchmarkChars,
+    progressChars: params.progressChars,
   });
   const token = `streaming-proof-${randomUUID()}`;
   const modelBaseUrl = `http://127.0.0.1:${modelPort}/v1`;
@@ -1368,6 +1413,8 @@ async function startGatewayHarness(params: {
       state,
       port,
       chunkChars: params.chunkChars,
+      benchmarkChars: params.benchmarkChars,
+      progressChars: params.progressChars,
       gateway,
       client,
       events,
@@ -1465,7 +1512,7 @@ async function runSingleLane(params: {
   const source = buildLaneSource(
     params.lane,
     params.lane === "tts-managed-media" ? [...params.harness.model.audioPaths][0] : undefined,
-    { benchmark: params.benchmark },
+    { benchmark: params.benchmark, benchmarkChars: params.harness.benchmarkChars },
   );
   const forbidden = source.forbiddenTokens;
   let liveText = "";
@@ -1488,6 +1535,7 @@ async function runSingleLane(params: {
   let markdownOpenStateObserved = false;
   let markdownAbsentWhileOpen = false;
   let markdownVisibleWhileOpen = false;
+  let markdownUnmanagedVisibleWhileOpen = false;
   let markdownClosedStateObserved = false;
   let markdownRestoredAtClose = false;
   let markdownLivePreserved = false;
@@ -1503,7 +1551,9 @@ async function runSingleLane(params: {
         appendFrames += 1;
         liveText += frame.deltaText;
       }
-      const liveForLeak = markdown ? liveText.replaceAll(markdown.span, "") : liveText;
+      const liveForLeak = markdown
+        ? liveText.replaceAll(markdown.span, "").replaceAll(markdown.unmanagedMediaLine, "")
+        : liveText;
       if (liveForLeak.includes(PRIVATE_SENTINEL)) {
         reconstructedPrivateSentinelLeaked = true;
       }
@@ -1519,6 +1569,9 @@ async function runSingleLane(params: {
             markdownVisibleWhileOpen = true;
           } else {
             markdownAbsentWhileOpen = true;
+          }
+          if (liveText.includes(markdown.unmanagedMediaLine)) {
+            markdownUnmanagedVisibleWhileOpen = true;
           }
         }
         if (hasClose) {
@@ -1601,6 +1654,12 @@ async function runSingleLane(params: {
         openStateObserved: markdownOpenStateObserved,
         absentWhileOpen: markdownAbsentWhileOpen,
         visibleWhileOpen: markdownVisibleWhileOpen,
+        unmanagedVisibleWhileOpen: markdownUnmanagedVisibleWhileOpen,
+        sameDeltaMediaLines:
+          Math.floor((markdown.managedLineEnd - 1) / params.harness.chunkChars) ===
+            Math.floor((markdown.unmanagedLineEnd - 1) / params.harness.chunkChars) &&
+          Math.floor(markdown.closeEnd / params.harness.chunkChars) >
+            Math.floor((markdown.unmanagedLineEnd - 1) / params.harness.chunkChars),
         closedStateObserved: markdownClosedStateObserved,
         restoredAtClose: markdownRestoredAtClose,
         preservedInFinal: finalText.includes(markdown.span),
@@ -1635,9 +1694,9 @@ async function runSingleLane(params: {
     rawSourceLength:
       source.source.length +
       (params.lane === "tts-managed-media"
-        ? TTS_PUBLISHED_PREFIX_CHARS
+        ? (params.harness.progressChars ?? TTS_PUBLISHED_PREFIX_CHARS)
         : params.lane === "settled-context-continuation"
-          ? SETTLED_PUBLISHED_PREFIX_CHARS
+          ? (params.harness.progressChars ?? SETTLED_PUBLISHED_PREFIX_CHARS)
           : 0),
     endMarker: source.endMarker,
     frames,
@@ -1835,6 +1894,10 @@ function assertLaneResult(result: LaneResult): void {
         `${result.lane}: quoted closing tag and leak marker were not inside the JSON argument`,
       );
       check(
+        quoted.transportSeparatorBeforeArguments,
+        `${result.lane}: transport separator did not precede the quoted JSON arguments`,
+      );
+      check(
         quoted.firstRolloverCutInsideQuotedArgument,
         `${result.lane}: first rollover cut did not land inside the quoted JSON argument`,
       );
@@ -1859,6 +1922,14 @@ function assertLaneResult(result: LaneResult): void {
       check(
         markdown.absentWhileOpen,
         `${result.lane}: managed media line was not removed while the inline code span was open`,
+      );
+      check(
+        markdown.unmanagedVisibleWhileOpen,
+        `${result.lane}: unmanaged media line was not visible while the inline code span was open`,
+      );
+      check(
+        markdown.sameDeltaMediaLines,
+        `${result.lane}: managed and unmanaged media lines were not completed in one delta before the code span closed`,
       );
       check(
         markdown.closedStateObserved,
@@ -1924,8 +1995,19 @@ async function runProof(params: {
       const escapedExpectedSpan = expectedMarkdownSpan
         ? JSON.stringify(expectedMarkdownSpan).slice(1, -1)
         : undefined;
-      const stripExpectedSpan = (serialized: string) =>
-        escapedExpectedSpan ? serialized.replaceAll(escapedExpectedSpan, "") : serialized;
+      const expectedUnmanagedMediaLine = laneSource.markdownCodeMedia?.unmanagedMediaLine;
+      const escapedExpectedUnmanagedMediaLine = expectedUnmanagedMediaLine
+        ? JSON.stringify(expectedUnmanagedMediaLine).slice(1, -1)
+        : undefined;
+      const stripExpectedSpan = (serialized: string) => {
+        let stripped = escapedExpectedSpan
+          ? serialized.replaceAll(escapedExpectedSpan, "")
+          : serialized;
+        if (escapedExpectedUnmanagedMediaLine) {
+          stripped = stripped.replaceAll(escapedExpectedUnmanagedMediaLine, "");
+        }
+        return stripped;
+      };
 
       let audioFileFound = false;
       if (run.lane === "tts-managed-media") {
@@ -2122,18 +2204,24 @@ async function analyzeProfile(params: {
   }
   const startTimeMicros = profile.startTime;
   const endTimeMicros = profile.endTime;
-  const hasArtifactSpan =
+  assert(
     typeof startTimeMicros === "number" &&
-    typeof endTimeMicros === "number" &&
-    Number.isFinite(startTimeMicros) &&
-    Number.isFinite(endTimeMicros) &&
-    endTimeMicros > startTimeMicros;
+      typeof endTimeMicros === "number" &&
+      Number.isFinite(startTimeMicros) &&
+      Number.isFinite(endTimeMicros),
+    "diagnostics.cpuProfile artifact is missing profile start/end timestamps",
+  );
+  assert(
+    endTimeMicros > startTimeMicros,
+    "diagnostics.cpuProfile artifact end timestamp must be after its start timestamp",
+  );
   return {
     totalSamples,
     nonIdleSamples,
     ownerUnionSamples,
     ownerSamples,
-    ...(hasArtifactSpan ? { startTimeMicros, endTimeMicros } : {}),
+    startTimeMicros,
+    endTimeMicros,
   };
 }
 
@@ -2171,18 +2259,29 @@ function planBenchProfileCapture(params: {
 
 async function runBenchmarkCalibration(params: {
   repoDir: string;
+  role: "base" | "candidate";
   outputDir: string;
   lane: LaneId;
   chunkChars: number;
+  intervalMs: number;
+  benchmarkChars?: number;
+  progressChars?: number;
   trialIndex: number;
-}): Promise<{ lane: LaneId; latencyMs: number }> {
+}): Promise<{
+  lane: LaneId;
+  role: "base" | "candidate";
+  latencyMs: number;
+  rawSourceLength: number;
+}> {
   const harness = await startGatewayHarness({
     repoDir: params.repoDir,
-    label: `candidate-calibration-${params.lane}-${params.trialIndex}`,
+    label: `${params.role}-calibration-${params.lane}-${params.trialIndex}`,
     outputDir: params.outputDir,
     chunkChars: params.chunkChars,
-    intervalMs: BENCH_INTERVAL_MS,
+    intervalMs: params.intervalMs,
     benchmark: true,
+    benchmarkChars: params.benchmarkChars,
+    progressChars: params.progressChars,
   });
   try {
     const run = await runSingleLane({
@@ -2192,7 +2291,12 @@ async function runBenchmarkCalibration(params: {
       benchmark: true,
     });
     assert.equal(harness.model.failures.length, 0, harness.model.failures.join("\n"));
-    return { lane: params.lane, latencyMs: run.latencyMs };
+    return {
+      lane: params.lane,
+      role: params.role,
+      latencyMs: run.latencyMs,
+      rawSourceLength: run.rawSourceLength,
+    };
   } finally {
     await harness.close();
   }
@@ -2204,6 +2308,9 @@ async function runBenchmarkTrial(params: {
   outputDir: string;
   lane: LaneId;
   chunkChars: number;
+  intervalMs: number;
+  benchmarkChars?: number;
+  progressChars?: number;
   ownersByChunk: Map<string, Set<string>>;
   trialIndex: number;
   plan: BenchProfilePlan;
@@ -2213,8 +2320,10 @@ async function runBenchmarkTrial(params: {
     label: `${params.role}-bench-${params.trialIndex}`,
     outputDir: params.outputDir,
     chunkChars: params.chunkChars,
-    intervalMs: BENCH_INTERVAL_MS,
+    intervalMs: params.intervalMs,
     benchmark: true,
+    benchmarkChars: params.benchmarkChars,
+    progressChars: params.progressChars,
   });
   try {
     let receiptError: unknown;
@@ -2268,44 +2377,33 @@ async function runBenchmarkTrial(params: {
     });
     const artifactStartMicros = profile.startTimeMicros;
     const artifactEndMicros = profile.endTimeMicros;
-    const artifactSpanMs =
-      artifactStartMicros !== undefined && artifactEndMicros !== undefined
-        ? (artifactEndMicros - artifactStartMicros) / 1000
-        : undefined;
-    const profileDurationMs = artifactSpanMs ?? receipt.actualDurationMs;
-    const timestampSource = artifactSpanMs !== undefined ? "artifact" : "receipt";
+    const profileDurationMs = (artifactEndMicros - artifactStartMicros) / 1000;
     assert(profileDurationMs > 0, "diagnostics.cpuProfile span must be positive");
     assert(
       profileDurationMs + BENCH_PROFILE_DURATION_TOLERANCE_MS >= params.plan.requestedDurationMs,
       `profile span ${profileDurationMs.toFixed(1)}ms is shorter than requested ${params.plan.requestedDurationMs}ms`,
     );
-    if (
-      artifactSpanMs !== undefined &&
-      artifactStartMicros !== undefined &&
-      artifactEndMicros !== undefined
-    ) {
-      const boundaries = receipt.windowBoundariesMicros;
-      assert(
-        Array.isArray(boundaries) && boundaries.length === params.plan.windows + 1,
-        "diagnostics.cpuProfile did not return one window boundary per profile window",
-      );
+    const boundaries = receipt.windowBoundariesMicros;
+    assert(
+      Array.isArray(boundaries) && boundaries.length === params.plan.windows + 1,
+      "diagnostics.cpuProfile did not return one window boundary per profile window",
+    );
+    assert.equal(
+      boundaries[0],
+      artifactStartMicros,
+      "first profile window boundary does not match the profile start timestamp",
+    );
+    assert.equal(
+      boundaries.at(-1),
+      artifactEndMicros,
+      "last profile window boundary does not match the profile end timestamp",
+    );
+    for (let index = 1; index < params.plan.windows; index += 1) {
       assert.equal(
-        boundaries[0],
-        artifactStartMicros,
-        "first profile window boundary does not match the profile start timestamp",
+        boundaries[index],
+        artifactStartMicros + index * params.plan.windowMs * 1_000,
+        `diagnostics.cpuProfile window boundary ${index} is not contiguous`,
       );
-      assert.equal(
-        boundaries.at(-1),
-        artifactEndMicros,
-        "last profile window boundary does not match the profile end timestamp",
-      );
-      for (let index = 1; index < params.plan.windows; index += 1) {
-        assert.equal(
-          boundaries[index],
-          artifactStartMicros + index * params.plan.windowMs * 1_000,
-          `diagnostics.cpuProfile window boundary ${index} is not contiguous`,
-        );
-      }
     }
     const turnDurationMs = run.completedAt - run.startedAt;
     assert(turnDurationMs > 0, "benchmark turn did not report a positive duration");
@@ -2338,7 +2436,7 @@ async function runBenchmarkTrial(params: {
       profileEndLowerBoundMs,
       guaranteedLeadMs,
       guaranteedTailMs,
-      timestampSource,
+      timestampSource: "artifact",
     };
     return { role: params.role, latencyMs: run.latencyMs, profile, coverage };
   } finally {
@@ -2374,6 +2472,17 @@ function summarizeTrials(trials: readonly TrialResult[]) {
   const sortedOwners = [...owners].toSorted();
   return {
     latencyMs: summarize(trials.map((trial) => trial.latencyMs)),
+    trialDetails: trials.map((trial) => ({
+      role: trial.role,
+      latencyMs: trial.latencyMs,
+      profileDurationMs: trial.coverage.profileDurationMs,
+      turnDurationMs: trial.coverage.turnCompletedAt - trial.coverage.turnStartedAt,
+      guaranteedLeadMs: trial.coverage.guaranteedLeadMs,
+      guaranteedTailMs: trial.coverage.guaranteedTailMs,
+      timestampSource: trial.coverage.timestampSource,
+      profileStartUpperBoundMs: trial.coverage.profileStartUpperBoundMs,
+      profileEndLowerBoundMs: trial.coverage.profileEndLowerBoundMs,
+    })),
     profile: {
       totalSamples: summarize(trials.map((trial) => trial.profile.totalSamples)),
       nonIdleSamples: summarize(trials.map((trial) => trial.profile.nonIdleSamples)),
@@ -2459,6 +2568,8 @@ function renderMarkdown(summary: {
                 ? lane.markdownCodeMedia?.openStateObserved &&
                   !lane.markdownCodeMedia.visibleWhileOpen &&
                   lane.markdownCodeMedia.absentWhileOpen &&
+                  lane.markdownCodeMedia.unmanagedVisibleWhileOpen &&
+                  lane.markdownCodeMedia.sameDeltaMediaLines &&
                   lane.markdownCodeMedia.closedStateObserved &&
                   lane.markdownCodeMedia.restoredAtClose &&
                   lane.markdownCodeMedia.preservedInFinal &&
@@ -2491,7 +2602,7 @@ function renderMarkdown(summary: {
       "",
       "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media and settled-context-continuation lanes require the continuation marker in reconstructed live delta frames after the earlier published item clears and before the terminal frame.",
       "",
-      "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line to be absent while an inline code span is open, restored in the live delta that closes the span, and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span.",
+      "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line and an unmanaged media line to complete in one delta while an inline code span is open, the managed line to be absent while the span is open, and both lines to be restored in the live delta that closes the span and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span and the expected unmanaged line.",
       "",
       "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The under-limit small-history lane requires visible assistant text in both the initial and reconnect reads. The 128 KiB single-message history limit is existing shipped behavior.",
       "",
@@ -2504,6 +2615,10 @@ function renderMarkdown(summary: {
       `Comparison lane: \`${comparison.lane}\`.`,
       "",
       `Workload: ${JSON.stringify(comparison.workload)}`,
+      "",
+      comparison.lane === "tts-managed-media"
+        ? "The tts-managed-media comparison follows the reported stalled path: a managed MEDIA line followed by ~64 KiB of prose streamed in 4-character deltas with no inter-delta delay."
+        : "The settled-context-continuation comparison streams the larger reply in 512-character deltas at 5 ms.",
       "",
       `Interleaved order: ${comparison.order.join(" -> ")}`,
       "",
@@ -2520,7 +2635,7 @@ function renderMarkdown(summary: {
     }
     lines.push(
       "",
-      `Profiler figures are CPU profile sample counts from \`diagnostics.cpuProfile\`, not exact wall-clock CPU time. Each comparison lane runs a calibration turn on the candidate build; the capture window is the calibration latency x ${BENCH_PROFILE_SAFETY_FACTOR} plus a ${BENCH_PROFILE_HEAD_START_MS / 1000}s head start and ${BENCH_PROFILE_TAIL_MARGIN_MS / 1000}s tail margin, rounded up to ${BENCH_PROFILE_WINDOW_MS / 1000}s windows, and is shared by all interleaved base and candidate trials. Coverage is verified from the profile artifact's own start/end span when present (otherwise the capture receipt's actualDurationMs) against the script's monotonic capture-request, receipt, turn-start, and turn-completion timestamps (V8 profile timestamps are monotonic ticks, not epoch microseconds): \`Lead\` and \`Tail\` are guaranteed lower bounds for how far the profile started before the turn and ended after turn completion. Owner attribution maps each runtime chunk through that runtime build's own \`.source-module-urls\` metadata.`,
+      `Profiler figures are CPU profile sample counts from \`diagnostics.cpuProfile\`, not exact wall-clock CPU time. Each comparison lane runs a calibration turn on both the base and candidate builds; the capture window is the longer calibration latency x ${BENCH_PROFILE_SAFETY_FACTOR} plus a ${BENCH_PROFILE_HEAD_START_MS / 1000}s head start and ${BENCH_PROFILE_TAIL_MARGIN_MS / 1000}s tail margin, rounded up to ${BENCH_PROFILE_WINDOW_MS / 1000}s windows, and is shared by all interleaved base and candidate trials. Every trial requires the profile artifact's own start/end span (no receipt-duration fallback; per-trial bounds are recorded in \`summary.json\`), and coverage is verified against the script's monotonic capture-request, receipt, turn-start, and turn-completion timestamps (V8 profile timestamps are monotonic ticks, not epoch microseconds): \`Lead\` and \`Tail\` are guaranteed lower bounds for how far the profile started before the turn and ended after turn completion. Owner attribution maps each runtime chunk through that runtime build's own \`.source-module-urls\` metadata.`,
       "",
       `Acceptance: functional proof ${comparison.acceptance.functionalProofPassed ? "passed" : "did not pass"}; candidate owner-union median no more than 10% above base: ${comparison.acceptance.workComparable ? "yes" : "no"}; candidate latency median no more than 10% above base: ${comparison.acceptance.latencyComparable ? "yes" : "no"}.`,
       "",
@@ -2603,14 +2718,46 @@ if (mode === "compare" || mode === "full") {
   const baseOwners = await loadOwnerChunkMap(baseRepoDir);
   const candidateOwners = await loadOwnerChunkMap(repoDir);
   for (const lane of comparisonLanes) {
-    const calibration = await runBenchmarkCalibration({
+    const workload =
+      lane === "tts-managed-media"
+        ? {
+            chunkChars: STALLED_BENCH_CHUNK_CHARS,
+            intervalMs: STALLED_BENCH_INTERVAL_MS,
+            benchmarkChars: STALLED_BENCH_SOURCE_CHARS,
+            progressChars: STALLED_BENCH_PROGRESS_CHARS,
+          }
+        : {
+            chunkChars: benchmarkChunkChars,
+            intervalMs: BENCH_INTERVAL_MS,
+            benchmarkChars: undefined,
+            progressChars: undefined,
+          };
+    const candidateCalibration = await runBenchmarkCalibration({
       repoDir,
+      role: "candidate",
       outputDir,
       lane,
-      chunkChars: benchmarkChunkChars,
+      chunkChars: workload.chunkChars,
+      intervalMs: workload.intervalMs,
+      benchmarkChars: workload.benchmarkChars,
+      progressChars: workload.progressChars,
       trialIndex: 0,
     });
-    const plan = planBenchProfileCapture({ lane, calibrationTurnMs: calibration.latencyMs });
+    const baseCalibration = await runBenchmarkCalibration({
+      repoDir: baseRepoDir,
+      role: "base",
+      outputDir,
+      lane,
+      chunkChars: workload.chunkChars,
+      intervalMs: workload.intervalMs,
+      benchmarkChars: workload.benchmarkChars,
+      progressChars: workload.progressChars,
+      trialIndex: 0,
+    });
+    const plan = planBenchProfileCapture({
+      lane,
+      calibrationTurnMs: Math.max(candidateCalibration.latencyMs, baseCalibration.latencyMs),
+    });
     const order: Array<"base" | "candidate"> = [];
     for (let pair = 0; pair < trialsPerRole; pair += 1) {
       const first = pair % 2 === 0 ? "base" : "candidate";
@@ -2624,7 +2771,10 @@ if (mode === "compare" || mode === "full") {
         role,
         outputDir,
         lane,
-        chunkChars: benchmarkChunkChars,
+        chunkChars: workload.chunkChars,
+        intervalMs: workload.intervalMs,
+        benchmarkChars: workload.benchmarkChars,
+        progressChars: workload.progressChars,
         ownersByChunk: role === "base" ? baseOwners : candidateOwners,
         trialIndex: index,
         plan,
@@ -2638,17 +2788,17 @@ if (mode === "compare" || mode === "full") {
       base.profile.ownerUnionSamples.median * (1 + COMPARABILITY_TOLERANCE);
     const latencyComparable =
       candidate.latencyMs.median <= base.latencyMs.median * (1 + COMPARABILITY_TOLERANCE);
-    const workloadRawChars =
-      lane === "settled-context-continuation"
-        ? SETTLED_PUBLISHED_PREFIX_CHARS + SETTLED_CONTINUATION_CHARS
-        : Math.ceil(WORKLOAD_CHARS);
     comparisons.push({
       lane,
       workload: {
-        rawChars: workloadRawChars,
-        chunkChars: benchmarkChunkChars,
-        chunkIntervalMs: BENCH_INTERVAL_MS,
+        rawChars: candidateCalibration.rawSourceLength,
+        chunkChars: workload.chunkChars,
+        chunkIntervalMs: workload.intervalMs,
+        benchmarkChars: workload.benchmarkChars,
+        progressChars: workload.progressChars,
         calibrationTurnMs: Math.round(plan.calibrationTurnMs),
+        candidateCalibrationTurnMs: Math.round(candidateCalibration.latencyMs),
+        baseCalibrationTurnMs: Math.round(baseCalibration.latencyMs),
         expectedTurnMs: plan.expectedTurnMs,
         profileWindows: plan.windows,
         profileWindowMs: plan.windowMs,
