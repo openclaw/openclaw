@@ -451,6 +451,7 @@ export default definePluginEntry({
     }));
 
     if (cfg.allowReplace) {
+      const replaceTails = new Map<string, Promise<void>>();
       registerMemoryTool("memory_replace", (ctx, agentId) => ({
         label: "Memory Replace",
         description:
@@ -493,38 +494,62 @@ export default definePluginEntry({
           if (!memoryId) {
             return missing();
           }
-          const memories = await db.list(agentId);
-          const previous = memories.find(({ id }) => id === memoryId);
-          if (!previous) {
-            return missing();
-          }
-          const existing = memories.find(
-            (memory) =>
-              memory.id !== memoryId && memory.text !== null && isSameMemoryText(memory.text, text),
-          );
-          if (existing) {
-            return memoryReplaceFailureResult(
-              memoryId,
-              "conflict",
-              `memory ${existing.id} already has this text. Both were kept.`,
-              existing.id,
+          const findTarget = async () => {
+            const memories = await db.list(agentId);
+            const previous = memories.find(({ id }) => id === memoryId);
+            if (!previous) {
+              return { failure: missing() };
+            }
+            const existing = memories.find(
+              (memory) =>
+                memory.id !== memoryId &&
+                memory.text !== null &&
+                isSameMemoryText(memory.text, text),
             );
+            return existing
+              ? {
+                  failure: memoryReplaceFailureResult(
+                    memoryId,
+                    "conflict",
+                    `memory ${existing.id} already has this text. Both were kept.`,
+                    existing.id,
+                  ),
+                }
+              : { previous };
+          };
+          const { failure } = await findTarget();
+          if (failure) {
+            return failure;
           }
 
           const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
-          const replaced = await db.replace(agentId, memoryId, {
-            text,
-            vector,
-            importance: importance ?? previous.importance,
-            category: category ?? previous.category,
-            createdAt: previous.createdAt,
-          });
-          if (!replaced) {
-            return missing();
-          }
-          return textResult(`Replaced memory ${memoryId}: "${truncateUtf16Safe(text, 100)}..."`, {
-            action: "replaced",
-            id: memoryId,
+          return await enqueueKeyedTask({
+            tails: replaceTails,
+            key: agentId,
+            task: async () => {
+              const target = await findTarget();
+              if (!target.previous) {
+                return target.failure;
+              }
+              const {
+                importance: oldImportance,
+                category: oldCategory,
+                createdAt,
+              } = target.previous;
+              const replaced = await db.replace(agentId, memoryId, {
+                text,
+                vector,
+                importance: importance ?? oldImportance,
+                category: category ?? oldCategory,
+                createdAt,
+              });
+              return replaced
+                ? textResult(`Replaced memory ${memoryId}: "${truncateUtf16Safe(text, 100)}..."`, {
+                    action: "replaced",
+                    id: memoryId,
+                  })
+                : missing();
+            },
           });
         },
       }));

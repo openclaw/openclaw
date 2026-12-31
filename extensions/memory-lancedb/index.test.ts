@@ -2162,6 +2162,49 @@ describe("memory plugin e2e", () => {
       ]);
     });
 
+    test("applies a correction to the memory as it is once the new text is embedded", async () => {
+      const { embeddingsCreate, replace, store, tool } = setupRealStore();
+      const db = new MemoryDB(getDbPath(), 3);
+      onTestFinished(() => db.close());
+      const lisbon = "My office is in Lisbon";
+      const { id } = (await store.execute("store", { text: office, importance: 0.9 })).details;
+      const correctDuring = async (change: () => Promise<unknown>, text = lisbon) => {
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        embeddingsCreate.mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return { data: [{ embedding: [0.9, 0.1, 0] }] };
+        });
+        const correction = replace.execute("slow", { text, memoryId: id });
+        await started.promise;
+        await change();
+        release.resolve();
+        return (await correction).details;
+      };
+
+      const changed = { importance: 0.2, category: "decision" };
+      expect(
+        await correctDuring(() =>
+          replace.execute("fast", { text: "I work from home", memoryId: id, ...changed }),
+        ),
+      ).toEqual({ action: "replaced", id });
+      expect(await db.list("main")).toMatchObject([{ id, text: lisbon, ...changed }]);
+
+      await replace.execute("back", { text: office, memoryId: id });
+      const copy = { text: lisbon, importance: 0.7, category: "other" as const };
+      expect(
+        await correctDuring(() => db.store("main", { ...copy, vector: [0, 0, 1] })),
+      ).toMatchObject({ action: "conflict", id });
+      expect(
+        await correctDuring(
+          () => tool("memory_forget").execute("forget", { memoryId: id }),
+          "My office is in Porto",
+        ),
+      ).toMatchObject({ action: "not_found", id });
+      expect(await db.list("main")).toMatchObject([copy]);
+    });
+
     test("finds another copy of the text however far its vector is and handles a row without text", async () => {
       const { replace, store } = setupRealStore();
       const { id } = (await store.execute("store", { text: "I drink tea" })).details;
