@@ -164,8 +164,8 @@ describe("append upsert handling (#20952)", () => {
       await msg.platform.reply("caught up");
     });
     const now = Math.floor(Date.now() / 1000);
-    vi.mocked(getSock().signalRepository.lidMapping.getPNForLID).mockImplementation(async (lid) =>
-      lid.startsWith("555") ? "888@s.whatsapp.net" : null,
+    vi.mocked(getSock().signalRepository.lidMapping.getPNForLID).mockImplementation(
+      async (lid: string) => (lid.startsWith("555") ? "888@s.whatsapp.net" : null),
     );
     const message = (id: string, chat: string, hoursAgo: number, fromMe = false) => ({
       key: { id, fromMe, remoteJid: chat.includes("@") ? chat : `${chat}@s.whatsapp.net` },
@@ -178,6 +178,8 @@ describe("append upsert handling (#20952)", () => {
       message("answered", "777", 3),
       message("asked-again", "777", 1),
       message("waiting", "999", 23),
+      message("own-old-note", "123", 2, true),
+      message("own-number", "123", 2),
       message("linked-reply", "888", 2, true),
       message("linked-answered", "555@lid", 3),
       message("reacted-to", "666", 3),
@@ -204,6 +206,8 @@ describe("append upsert handling (#20952)", () => {
           ),
         ).toEqual([
           ["Skipped WhatsApp DM: answered from the phone", "answered"],
+          ["Skipped WhatsApp DM: too old", "own-old-note"],
+          ["Skipped WhatsApp DM: too old", "own-number"],
           ["Skipped WhatsApp DM: answered from the phone", "linked-answered"],
         ]);
       } finally {

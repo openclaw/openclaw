@@ -239,12 +239,26 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         return resolved;
       }
     }
-    return key.remoteJid;
+    return undefined;
+  };
+  const collectPhoneReplies = async (batch: readonly WAMessage[]) => {
+    const latestByChat = new Map<string, number>();
+    for (const { key, message, messageTimestamp } of batch) {
+      if (!key?.fromMe || !message || !hasInboundUserContent(message)) {
+        continue;
+      }
+      const chat = await resolveDirectChat(key);
+      const sentAt = parseWhatsAppTimestampSeconds(messageTimestamp) ?? 0;
+      if (chat && sentAt > (latestByChat.get(chat) ?? 0)) {
+        latestByChat.set(chat, sentAt);
+      }
+    }
+    return latestByChat;
   };
   const resolveStaleAppendReason = async (
     msg: WAMessage,
     upsertType: string | undefined,
-    batch: readonly WAMessage[],
+    getPhoneReplies: () => Promise<Map<string, number>>,
   ): Promise<string | undefined> => {
     if (upsertType !== "append") {
       return undefined;
@@ -266,27 +280,20 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (
       appendReplyMaxAgeMs !== WHATSAPP_APPEND_REPLY_MAX_AGE_MS ||
       !chatJid ||
+      msg.key.fromMe ||
       chatJid.endsWith("@g.us") ||
       msgTsMs < Date.now() - WHATSAPP_APPEND_DM_REPLY_MAX_AGE_MS
     ) {
       return "too old";
     }
-    if (msg.key.fromMe) {
-      return undefined;
-    }
     const chat = await resolveDirectChat(msg.key);
-    for (const other of batch) {
-      if (
-        other.key?.fromMe &&
-        other.message &&
-        hasInboundUserContent(other.message) &&
-        (parseWhatsAppTimestampSeconds(other.messageTimestamp) ?? 0) > msgTsSeconds &&
-        (await resolveDirectChat(other.key)) === chat
-      ) {
-        return "answered from the phone";
-      }
+    if (!chat || chat === self.e164) {
+      return "too old";
     }
-    return undefined;
+    const repliedAt = (await getPhoneReplies()).get(chat);
+    return repliedAt !== undefined && repliedAt > msgTsSeconds
+      ? "answered from the phone"
+      : undefined;
   };
 
   type PreparedInbound = NonNullable<Awaited<ReturnType<typeof normalizeInboundMessage>>>;
@@ -685,6 +692,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       return;
     }
     const batch = upsert.messages ?? [];
+    let phoneReplies: Promise<Map<string, number>> | undefined;
+    const getPhoneReplies = () => (phoneReplies ??= collectPhoneReplies(batch));
     for (const msg of batch) {
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         continue;
@@ -707,7 +716,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
 
       const receivedAt = Date.now();
-      const staleAppendReason = await resolveStaleAppendReason(msg, upsert.type, batch);
+      const staleAppendReason = await resolveStaleAppendReason(msg, upsert.type, getPhoneReplies);
       const remoteJid = msg.key?.remoteJid;
       const id = msg.key?.id;
       const durableId =
