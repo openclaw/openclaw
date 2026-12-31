@@ -191,6 +191,30 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it.each(["unmarked", "withheld"] as const)(
+    "keeps the %s private exec wake out of both live chat projections",
+    async (privateExecWake) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:dashboard:test",
+        messageProvider: "webchat",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: { ...createEventExecution(), deliver: false, privateExecWake },
+      });
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockResolvedValue({ payloads: [{ text: "private" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({
+          isControlUiVisible: false,
+          projectSessionMessages: false,
+          sessionEventDelivery: false,
+        }),
+      );
+    },
+  );
+
   it("requests private guidance for an unmarked CLI exec wake without changing delivery", async () => {
     const followupRun = createFollowupRun({
       sessionKey: "agent:main:main",
