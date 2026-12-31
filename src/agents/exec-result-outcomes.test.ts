@@ -362,7 +362,6 @@ async function play(
   vi.stubGlobal("fetch", fetch);
 
   const branch: SessionTreeEntry[] = [];
-  // SAFETY: only the identity and the settlement of the run are read here.
   const run = { ownerSettlement: createDeferredCore().promise } as ReplyOperation;
   const attempt = createAttemptResults(run, "run", () => branch);
   let isFinished = false;

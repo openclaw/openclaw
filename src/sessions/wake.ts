@@ -101,7 +101,6 @@ type Waiting = Omit<OwedWake, "admit" | "startedBy"> & {
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
-  /** Rows being folded into this one. Until it is read again, it may or may not hold them. */
   folding?: Waiting[];
   takenByRun?: object;
   cancelTurn?: () => boolean;

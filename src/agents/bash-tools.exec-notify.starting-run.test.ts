@@ -259,7 +259,6 @@ const LONGEST_RETRY = 60_000;
 const OLD_WRITES = 30_000;
 
 const startAttempt = (run: Omit<Run, "attempt">) =>
-  // SAFETY: the run is only used as a key here.
   createAttemptResults(run as unknown as ReplyOperation, run.runId, () => run.branch);
 
 const asSaved: Write = (copy) => copy;
@@ -273,7 +272,6 @@ const writes: Write[] = [
 function append(run: Pick<Run, "branch">, entry: Record<string, unknown>) {
   const id = `entry-${run.branch.length}`;
   const parentId = run.branch.at(-1)?.id ?? null;
-  // SAFETY: callers pass the fields of the entry type that they name.
   run.branch.push({
     id,
     parentId,
@@ -337,7 +335,6 @@ function take(run: Run, write = asSaved) {
   const copies = messages.map((message) => String(Reflect.get(message, "content")));
   run.taken.push(...copies);
   for (const message of messages) {
-    // SAFETY: a run takes nothing but exec results along.
     const copy = message as Copy;
     const saved = write(copy);
     if (saved) {

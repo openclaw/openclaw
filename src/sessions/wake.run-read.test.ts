@@ -138,7 +138,6 @@ afterEach(async () => {
 
 function startRun() {
   const ended = createDeferredCore();
-  // SAFETY: only the identity and the settlement of the run are read here.
   run = { ownerSettlement: ended.promise } as ReplyOperation;
   endRun = () => ended.resolve(undefined);
   crashRun = () => ended.reject(new Error("crashed"));
