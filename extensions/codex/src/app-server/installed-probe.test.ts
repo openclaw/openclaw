@@ -141,13 +141,13 @@ it.each([
           },
     );
   }
-  await expect(probeCodexAppServerHandshake(process.execPath)).rejects.toMatchObject({
-    reason: "managed-requirements",
-    message:
-      platform === "darwin"
-        ? "managed Codex preferences cannot be excluded from the selection probe"
-        : "managed Codex configuration prevents an isolated selection probe",
-  });
+  const error: unknown = await probeCodexAppServerHandshake(process.execPath).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(error instanceof InstalledCodexProbeError ? error.reason : undefined).toBe(
+    platform === "darwin" ? undefined : "managed-requirements",
+  );
 });
 
 it.each([

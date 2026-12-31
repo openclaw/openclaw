@@ -97,12 +97,6 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
           "reading managed Codex preferences timed out before the selection probe",
         );
       }
-      if (result.termination === "exit" && result.code === 0 && !result.outputLimitExceeded) {
-        throw new InstalledCodexProbeError(
-          "managed-requirements",
-          "managed Codex preferences cannot be excluded from the selection probe",
-        );
-      }
       if (
         result.termination !== "exit" ||
         result.code !== 1 ||

@@ -446,7 +446,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     {
       name: "timeout",
       failure: () => new InstalledCodexProbeError("timed-out", "timed out after 4000 ms"),
-      instruction: `OpenClaw didn’t get an answer from your installed Codex ${NEWER} in time during startup. Restart the Gateway to check it again.`,
+      instruction: `OpenClaw’s startup check of your installed Codex ${NEWER} ran out of time. Restart the Gateway to check it again.`,
     },
     {
       name: "other failure",
@@ -472,7 +472,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     await writePackageLauncher(root);
 
     expect(updateRequiredMessage(await resolveStart())).toBe(
-      `${bundledNeedsNewer} OpenClaw didn’t get an answer from your installed Codex ${NEWER} in time during startup. Restart the Gateway to check it again. Or choose another model.`,
+      `${bundledNeedsNewer} OpenClaw’s startup check of your installed Codex ${NEWER} ran out of time. Restart the Gateway to check it again. Or choose another model.`,
     );
   });
 
@@ -547,7 +547,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       completed.resolve(NEWER);
       await expectBundled();
       expect(updateRequiredMessage(await resolveStart())).toBe(
-        `${bundledNeedsNewer} OpenClaw didn’t get an answer from your installed Codex in time during startup. Restart the Gateway to check it again. Or choose another model.`,
+        `${bundledNeedsNewer} OpenClaw’s startup check of your installed Codex ran out of time. Restart the Gateway to check it again. Or choose another model.`,
       );
     } finally {
       completed.resolve(NEWER);
