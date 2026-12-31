@@ -40,7 +40,7 @@ openclaw plugins install @openclaw/diagnostics-otel
 
 Or enable the plugin from the CLI: `openclaw plugins enable diagnostics-otel`.
 
-If you use `plugins.allow`, include `diagnostics-otel` in that list.
+If you have a non-empty `plugins.allow` list, add `diagnostics-otel` to it.
 
 With the plugin loaded, changes to `diagnostics.enabled` and `diagnostics.otel` apply without a restart.
 

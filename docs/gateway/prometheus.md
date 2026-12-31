@@ -51,7 +51,7 @@ For traces, logs or OTLP push, see [OpenTelemetry export](/gateway/opentelemetry
       </Tab>
     </Tabs>
 
-    If using `plugins.allow`, add `diagnostics-prometheus`.
+    Non-empty `plugins.allow` lists need `diagnostics-prometheus`.
 
   </Step>
   <Step title="Restart the Gateway">
