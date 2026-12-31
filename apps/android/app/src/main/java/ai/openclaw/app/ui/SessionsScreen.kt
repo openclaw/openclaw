@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
+import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
@@ -1367,7 +1368,15 @@ internal data class SessionTreeSection(
 @Composable
 internal fun rememberCollapsedSessionKeys(viewModel: MainViewModel): MutableState<Set<String>> {
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
-  return key(activeGatewayStableId) {
+  val gateways by viewModel.pairedGateways.collectAsState()
+  val profiles by viewModel.signedInBrowserProfiles.collectAsState()
+  val profile =
+    remember(activeGatewayStableId, gateways, profiles) {
+      val gateway = gateways.firstOrNull { it.stableId == activeGatewayStableId } ?: return@remember null
+      val origin = gateway.browserOrigin() ?: return@remember null
+      profiles[origin]?.takeIf { viewModel.usesBrowserLogin(gateway.stableId, origin) }
+    }
+  return key(activeGatewayStableId, profile) {
     rememberSaveable(stateSaver = CollapsedSessionKeysSaver) { mutableStateOf(emptySet()) }
   }
 }

@@ -123,13 +123,17 @@ internal class ReverseProxyBrowserSessions(
   }
 
   private val sessions = ConcurrentHashMap<String, Session>()
+  private val _signedInProfiles = MutableStateFlow<Map<String, String>>(emptyMap())
+  val signedInProfiles = _signedInProfiles.asStateFlow()
   private val _signedInOrigins = MutableStateFlow<Set<String>>(emptySet())
   val signedInOrigins = _signedInOrigins.asStateFlow()
   private val _pendingSignOuts = MutableStateFlow<Set<String>>(emptySet())
   val pendingSignOuts = _pendingSignOuts.asStateFlow()
 
   private fun publishSessions() {
-    _signedInOrigins.value = sessions.filterValues { it.live }.keys
+    val profilesByOrigin = sessions.filterValues { it.live }.mapValues { it.value.profileName }
+    _signedInProfiles.value = profilesByOrigin
+    _signedInOrigins.value = profilesByOrigin.keys
     _pendingSignOuts.value = configuredOrigins.filterTo(mutableSetOf(), prefs::hasPendingBrowserSignOut)
   }
 
