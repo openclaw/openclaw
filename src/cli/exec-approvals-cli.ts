@@ -35,7 +35,11 @@ import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { loginApprovalDisplay } from "../infra/exec-approval-reply.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
-import { hasLoginApprovalWarning, LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
+import {
+  hasLoginApprovalWarning,
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_STARTUP_WARNING,
+} from "../infra/exec-approvals-core.js";
 import {
   collectExecPolicyScopeSnapshots,
   SESSION_EXEC_OVERRIDES_NOTE,
@@ -820,13 +824,15 @@ export function registerExecApprovalsCli(program: Command) {
             for (const { label, value } of entry.metadata) {
               defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(value)}`);
             }
-            if (entry.warningText) {
-              const warning = entry.warningText;
-              if (hasLoginApprovalWarning(warning)) {
-                defaultRuntime.log(
-                  LOGIN_APPROVAL_WARNING.replace("Always allow", (label) => theme.heading(label)),
-                );
-                const extra = warning.slice(LOGIN_APPROVAL_WARNING.length + 1);
+            const recovery = "Review the full request in OpenClaw to approve.";
+            const warning = entry.warningText;
+            if (warning) {
+              const notice = hasLoginApprovalWarning(warning)
+                ? LOGIN_APPROVAL_WARNING
+                : LOGIN_STARTUP_WARNING;
+              if (warning === notice || warning.startsWith(notice + "\n")) {
+                defaultRuntime.log(notice.replace("Always allow", (label) => theme.heading(label)));
+                const extra = warning.slice(notice.length + 1);
                 if (extra) {
                   defaultRuntime.log(escapeApprovalTextForTerminal(extra));
                 }
@@ -838,8 +844,8 @@ export function registerExecApprovalsCli(program: Command) {
               defaultRuntime.log(
                 "After reviewing, include --reviewed-login with approvals resolve to allow this request.",
               );
-            } else {
-              defaultRuntime.log("Review the full request in OpenClaw to approve.");
+            } else if (!warning?.endsWith(recovery)) {
+              defaultRuntime.log(recovery);
             }
           }
         }

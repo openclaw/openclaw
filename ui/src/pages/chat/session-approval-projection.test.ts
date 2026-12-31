@@ -1,5 +1,10 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { parseApprovalRequestedEvent, type ExecApprovalRequest } from "../../app/exec-approval.ts";
+import { LOGIN_APPROVAL_WARNING } from "../../../../src/infra/exec-approvals-core.ts";
+import {
+  parseApprovalRequestedEvent,
+  resolveApprovalRequest,
+  type ExecApprovalRequest,
+} from "../../app/exec-approval.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createSessionEventState, emitGatewayEvent } from "./chat-state.test-support.ts";
@@ -57,6 +62,58 @@ const ancestorProjection = {
 };
 
 describe("session approval projection", () => {
+  it("shows the matching live login directory before accepting the inline decision", async () => {
+    const warningText = LOGIN_APPROVAL_WARNING;
+    const session: ExecApprovalRequest = {
+      id: "login",
+      kind: "exec",
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + 60_000,
+      request: {
+        command: "./report",
+        host: "gateway",
+        sessionKey: host,
+        agentId: "main",
+        warningText,
+      },
+    };
+    const { state } = createSessionEventState({
+      sessionKey: host,
+      chatSessionApprovalQueue: [session],
+    });
+    const select = (...queue: ExecApprovalRequest[]) =>
+      currentInlineSessionApproval(state, "main", queue, (request) => request.sessionKey === host)
+        .inlineApproval;
+    const dev = { ...session, request: { ...session.request, cwd: "/work/dev", envKeys: ["TZ"] } };
+    const prod = { ...session, request: { ...session.request, cwd: "/work/prod" } };
+    expect(select(dev)?.request).toMatchObject({ cwd: "/work/dev", envKeys: ["TZ"] });
+    const shown = select(prod);
+    expect(shown?.request.cwd).toBe("/work/prod");
+    const client = { request: vi.fn().mockResolvedValue({}) };
+    await expect(
+      resolveApprovalRequest(client, dev, "allow-once", shown ?? undefined),
+    ).rejects.toThrow("approval changed");
+    await resolveApprovalRequest(client, prod, "allow-once", shown ?? undefined);
+    expect(client.request).toHaveBeenCalledExactlyOnceWith("approval.resolve", {
+      id: session.id,
+      kind: "exec",
+      decision: "allow-once",
+      reviewedOperation: "dynamic-login",
+    });
+    expect(select()?.request.cwd).toBeUndefined();
+    expect(select({ ...prod, id: "other" })?.request.cwd).toBeUndefined();
+    expect(select({ ...prod, createdAtMs: 1 })?.request.cwd).toBeUndefined();
+    for (const mismatch of [
+      { sessionKey: sourceSessionKey },
+      { agentId: "other" },
+      { warningText: null },
+    ]) {
+      expect(
+        select({ ...prod, request: { ...prod.request, ...mismatch } })?.request.cwd,
+      ).toBeUndefined();
+    }
+  });
+
   it.each([
     { first: "session", source: host },
     { first: "global", source: host },
@@ -75,7 +132,7 @@ describe("session approval projection", () => {
       id: approval.id,
       createdAtMs: approval.createdAtMs,
       expiresAtMs: approval.expiresAtMs,
-      request: { command: "pwd", sessionKey: source, envKeys: ["TZ"] },
+      request: { command: "pwd", sessionKey: source, envKeys: ["TZ"], cwd: "/work" },
     });
     if (!live) {
       throw new Error("Expected a live exec approval");
@@ -99,6 +156,7 @@ describe("session approval projection", () => {
       expect(select([unrelated])?.request.envKeys).toBeUndefined();
     }
     expect(select([live])).toMatchObject({ canDecide: false, request: { envKeys: ["TZ"] } });
+    expect(select([live])?.request.cwd).toBeUndefined();
     expect(select([])?.request.envKeys).toBeUndefined();
     recordSessionApprovalReplay(state, { ...replay(), approvals: [approval] }, "main");
     emitGatewayEvent(state, "session.approval", {

@@ -2,7 +2,7 @@ import type {
   PendingApprovalSnapshot,
   SessionApprovalEvent,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
+import { requiresLoginReview, type ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../../app/overlays-types.ts";
 import {
   isSessionApprovalEvent,
@@ -182,7 +182,7 @@ export function currentInlineSessionApproval(
   const session = pending?.[0];
   let inlineApproval = session ?? fallback ?? null;
   if (session?.kind === "exec") {
-    const envKeys = globalQueue?.find(
+    const live = globalQueue?.find(
       (entry) =>
         entry.kind === "exec" &&
         entry.id === session.id &&
@@ -194,9 +194,24 @@ export function currentInlineSessionApproval(
               entry.request.agentId ?? undefined,
             )
           : matchesConversation(entry.request)),
-    )?.request.envKeys;
-    if (envKeys?.length) {
-      inlineApproval = { ...session, request: { ...session.request, envKeys } };
+    )?.request;
+    const envKeys = live?.envKeys;
+    const cwd =
+      live?.cwd &&
+      live.agentId === session.request.agentId &&
+      live.warningText === session.request.warningText &&
+      requiresLoginReview(session.kind, live.warningText)
+        ? live.cwd
+        : undefined;
+    if (envKeys?.length || cwd) {
+      inlineApproval = {
+        ...session,
+        request: {
+          ...session.request,
+          ...(envKeys?.length ? { envKeys } : {}),
+          ...(cwd ? { cwd } : {}),
+        },
+      };
     }
   }
   return { inlineApproval, hasOwnApproval };

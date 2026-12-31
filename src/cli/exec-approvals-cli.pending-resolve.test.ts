@@ -244,7 +244,10 @@ describe("exec approvals pending and resolve CLI", () => {
               "case-" + index,
               {
                 command: "PGPASSWORD=private /bin/echo ok",
-                warningText: LOGIN_APPROVAL_WARNING,
+                warningText:
+                  index === 1
+                    ? LOGIN_APPROVAL_WARNING + "\nAdditional check"
+                    : LOGIN_APPROVAL_WARNING,
                 loginOperation: "a".repeat(64),
                 host: "node",
                 nodeId,
@@ -273,6 +276,9 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(output?.match(/--reviewed-login/g)).toHaveLength(2);
     expect(output?.match(/The same command can behave/g)).toHaveLength(3);
     expect(output?.match(/lets this agent repeat/g)).toHaveLength(1);
+    expect(output?.match(/Review the full request/g)).toHaveLength(1);
+    expect(output).toContain("startup.\nAdditional check");
+    expect(output).not.toContain("\\u{A}");
     expect(runtimeOutput()).not.toContain("private");
   });
 
