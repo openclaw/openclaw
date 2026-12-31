@@ -757,10 +757,10 @@ extension SettingsProTab {
                 }
                 .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(SettingsType.label)
-                    .foregroundStyle(Color(uiColor: OpenClawBrand.uiInfo))
-                    .frame(width: 44, height: 44, alignment: .trailing)
+                Image(systemName: "ellipsis")
+                    .font(SettingsType.label.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
