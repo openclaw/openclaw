@@ -102,6 +102,7 @@ internal fun SettingsShellScreen(
               connection.isConnected && gatewayState == nativeString("Online and ready") -> gatewayName
               !connection.isConnected && gateways.isEmpty() -> nativeString("Add Gateway")
               !connection.isConnected && connection.statusText.contains("connecting", ignoreCase = true) -> nativeString("Reconnecting")
+              gatewayState == nativeString("Not connected") -> nativeString("Offline")
               else -> gatewayState
             },
         )
