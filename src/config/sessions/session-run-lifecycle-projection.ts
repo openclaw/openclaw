@@ -35,7 +35,7 @@ export type SessionLifecyclePatchInput = {
   exactCronRun: boolean;
   gatewayShutdown?: true;
   execWake?: SessionEntry["resumeAfterRestart"];
-  restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
+  restartSource?: SessionEntry["resumeAfterRestart"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
   expectedWriter?: {
@@ -438,7 +438,7 @@ export function projectSessionLifecyclePatch(
   if (
     patch.lifecycleRunId &&
     params.execWake?.sourceRunId === patch.lifecycleRunId &&
-    params.execWake.wakePolicy?.requester.kind === "gateway" &&
+    params.execWake.wakeRequester?.kind === "gateway" &&
     entry.resumeAfterRestart?.sourceRunId !== patch.lifecycleRunId &&
     !restartResumeSkipReason(params.canonicalKey, entry, false)
   ) {
@@ -454,7 +454,8 @@ export function projectSessionLifecyclePatch(
   ) {
     patch.resumeAfterRestart = createRestartResumeMarker({
       sourceRunId: patch.lifecycleRunId,
-      operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+      ...params.restartSource,
     });
   } else if (
     eventRunId &&
@@ -482,7 +483,7 @@ export function projectSessionLifecyclePatch(
         : undefined;
     patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
       sourceRunId,
-      operatorSource: params.restartOperatorSource,
+      ...params.restartSource,
     });
   }
   if (

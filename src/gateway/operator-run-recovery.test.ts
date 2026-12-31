@@ -5,7 +5,6 @@ import {
   prepareAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { intersectRuntimeToolGrants } from "../agents/tool-policy-match.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -1049,23 +1048,13 @@ it("binds a wake start only to the current eligible run and preserves its restri
       authority: source.authority,
       originatingChannel: "webchat",
       permissionCeiling: "guarded",
-      wake: {
-        run: { permissionMode: "read-only" },
-        toolsAllow: intersectRuntimeToolGrants(["read", "exec"], ["read"]),
-      },
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      sourcePolicy: { settings: { permissionMode: "read-only" }, toolsAllow: ["read"] },
     } as const;
     expect(
       captureChatRunRecoveryStart({ ...request, originatingChannel: "discord" }),
     ).toBeUndefined();
     expect(captureChatRunRecoveryStart({ ...request, authority: undefined })).toBeUndefined();
-    for (const [wake, toolGrants] of [
-      [{ run: {} }, []],
-      [{ ...request.wake, disableTools: true }, [[]]],
-    ] as const) {
-      expect(
-        captureChatRunRecoveryStart({ ...request, wake })?.resumeAfterRestart.wakePolicy,
-      ).toMatchObject({ toolGrants });
-    }
     const execWake = captureChatRunRecoveryStart(request)?.resumeAfterRestart;
     const start: SessionLifecyclePatchInput = {
       canonicalKey,
@@ -1082,23 +1071,31 @@ it("binds a wake start only to the current eligible run and preserves its restri
       resumeAfterRestart: {
         sourceRunId: "wake",
         admittedSource: { kind: "unavailable", reason: "no-source" },
-        wakePolicy: {
-          requester: { kind: "gateway", permissionCeiling: "guarded" },
-          settings: { permissionMode: "read-only" },
-          toolGrants: [["read", "exec"], ["read"]],
-        },
+        wakeRequester: { kind: "gateway", permissionCeiling: "guarded" },
+        sourcePolicy: request.sourcePolicy,
       },
     });
     const live = createLiveRestartResumeMarker(
       { lifecycleRunId: "wake", resumeAfterRestart: execWake },
-      { sourceRunId: "wake", operatorSource: execWake?.wakePolicy?.requester },
+      { sourceRunId: "wake", operatorSource: execWake?.wakeRequester },
     );
     expect(live.operatorSource).toEqual({ kind: "unavailable", reason: "no-source" });
+    const replacement = captureChatRunRecoveryStart({
+      ...request,
+      entry: { ...entry, resumeAfterRestart: live },
+      inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+      runId: "replacement",
+    });
+    expect(replacement?.resumeAfterRestart).toMatchObject({
+      sourceRunId: "replacement",
+      admittedSource: { kind: "unavailable" },
+      wakeRequester: { kind: "gateway" },
+      sourcePolicy: request.sourcePolicy,
+    });
     expect(selectRestartResumeOperatorSource(entry, live)).toMatchObject({
       kind: "gateway",
       permissionCeiling: "guarded",
     });
-    const policy = expectDefined(execWake?.wakePolicy, "wake policy");
     for (const requester of [
       { kind: "unavailable" },
       { kind: "local-owner", snapshot: { profileId: "gateway-owner", scopes: ["operator.read"] } },
@@ -1110,7 +1107,7 @@ it("binds a wake start only to the current eligible run and preserves its restri
       expect(
         projectSessionLifecyclePatch(entry, {
           ...start,
-          execWake: { ...execWake, wakePolicy: { ...policy, requester } },
+          execWake: { ...execWake, wakeRequester: requester },
         }).patch?.resumeAfterRestart,
       ).toBeUndefined();
     }

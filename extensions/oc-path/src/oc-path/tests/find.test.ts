@@ -52,6 +52,17 @@ function limitPropertyReads<T extends object>(nodes: Iterable<T>, key: keyof T, 
   }
 }
 
+it.each([
+  ["a.json", parseJsonc],
+  ["a.yaml", parseYaml],
+  ["a.jsonl/L1", parseJsonl],
+] as const)("keeps only addressable wildcard matches in %s", (file, parse) => {
+  const prefix = "oc://" + file + "/";
+  const key = "漢" + "a".repeat(4096 - Buffer.byteLength(prefix + "漢"));
+  const ast = parse(JSON.stringify({ [key + "x"]: 1, name: "Ada", [key]: 2 }));
+  expect(formattedPaths(find(ast, prefix + "*"))).toEqual([prefix + "name", prefix + key]);
+});
+
 describe("empty string keys", () => {
   it.each([
     ["f.json", parseJsonc, '{"":"first","":"old","keep":"unchanged"}', '""'],

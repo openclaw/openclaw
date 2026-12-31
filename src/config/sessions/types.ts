@@ -562,16 +562,13 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     sourceRunId?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
-    wakePolicy?: {
-      requester: QueuedOperatorRecoverySource;
-      settings: Pick<SessionEntry, "permissionMode" | "toolOverrides">;
-      toolGrants: readonly import("../../shared/tool-grant.js").ToolGrant[];
-    };
+    wakeRequester?: QueuedOperatorRecoverySource;
     memoryImport?: {
       kind: "memory";
       sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
     };
     operatorSource?: QueuedOperatorRecoverySource;
+    sourcePolicy?: unknown;
     scope?: string;
   };
   operatorSources?: Record<

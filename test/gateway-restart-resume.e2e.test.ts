@@ -1400,7 +1400,7 @@ it
             ]
           : [key(0, "stream"), key(1, "stream"), "agent:other:dashboard:changed-mode"];
         const cycles = [...sessionKeys.keys()];
-        const refusedWake = sessionKeys.length - 1;
+        const refusedWake = crash ? sessionKeys.length - 1 : cycles.length;
         const resumable = cycles.slice(1, refusedWake);
         const sessionKeyFor = (cycle: number) => sessionKeys[cycle]!;
         for (const cycle of cycles) {
@@ -1414,7 +1414,7 @@ it
             deniedProfileId = self.profile.id;
           }
           const sessionKey = sessionKeyFor(cycle);
-          const commandWake = cycle >= restrictedWake || cycle === refusedWake;
+          const commandWake = crash ? cycle >= restrictedWake : cycle === 2;
           if (commandWake) {
             const created = await client.call<{ key: string }>("sessions.create", {
               key: sessionKey,
@@ -1511,13 +1511,13 @@ it
             : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry,
         );
         if (!crash) {
-          const sessionKey = sessionKeyFor(refusedWake);
+          const sessionKey = sessionKeyFor(2);
           const entry = rows.find((row) => row.sessionKey === sessionKey)?.entry;
           assert(entry);
           expect(entry.permissionMode).toBeUndefined();
           expect(entry.resumeAfterRestart).toMatchObject({
-            sourceRunId: runIds.get(refusedWake),
-            wakePolicy: { settings: expect.any(Object) },
+            sourceRunId: runIds.get(2),
+            sourcePolicy: { settings: expect.any(Object) },
           });
           replaceSessionEntrySync(
             { ...scope, sessionKey },
@@ -1559,10 +1559,10 @@ it
         if (crash) {
           expect(savedEntries[restrictedWake]?.toolOverrides).toBeUndefined();
           expect(savedEntries[restrictedWake]?.resumeAfterRestart).toMatchObject({
-            wakePolicy: { settings: { toolOverrides: { webSearch: false } } },
+            sourcePolicy: { settings: { toolOverrides: { webSearch: false } } },
           });
           expect(savedEntries[refusedWake]?.resumeAfterRestart).toMatchObject({
-            wakePolicy: { requester: { snapshot: { profileId: deniedProfileId } } },
+            wakeRequester: { snapshot: { profileId: deniedProfileId } },
           });
           expect(
             provider.calls.find((call) => call.cycle === 5 && call.resumeInput)?.tools,
@@ -1584,11 +1584,9 @@ it
                 sessionInfo: { hasActiveRun: boolean };
               }>("chat.history", { sessionKey: sessionKeyFor(cycle) });
               expect(JSON.stringify(history.messages)).toContain(
-                !crash && cycle === refusedWake
-                  ? "The session changed between default and explicit permissions"
-                  : cycle === 0 || cycle === refusedWake
-                    ? "OpenClaw did not resume this run after the Gateway restarted. Your role on this Gateway does not allow it."
-                    : `RESUMED_${cycle}_stream`,
+                cycle === 0 || cycle === refusedWake
+                  ? "OpenClaw did not resume this run after the Gateway restarted. Your role on this Gateway does not allow it."
+                  : `RESUMED_${cycle}_stream`,
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
             }
@@ -1620,7 +1618,12 @@ it
             { timeout: 15_000 },
           );
         }
-        expect(resumedCycles()).toEqual(crash ? [1, 2, 3, 4, 4, 5] : [1]);
+        if (!crash) {
+          expect(
+            readRestartSession(instance.state.agentDir("other"), sessionKeyFor(2))?.permissionMode,
+          ).toBe("guarded");
+        }
+        expect(resumedCycles()).toEqual(crash ? [1, 2, 3, 4, 4, 5] : [1, 2]);
         expect(instance.logs()).toContain(sessionKeyFor(0));
         expect(instance.logs()).toContain(
           "OpenClaw did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
@@ -1630,7 +1633,7 @@ it
         expect(instance.logs()).toContain(deniedRunId);
         expect(instance.logs()).toContain('"admissionStage":"principal"');
         process.stdout.write(
-          `[restart-admission-proof] interrupted=${cycles.length} resumed=${resumable.length} visibleFailure=2 recoveryMs=${performance.now() - started}\n`,
+          `[restart-admission-proof] interrupted=${cycles.length} resumed=${resumable.length} visibleFailure=${cycles.length - resumable.length} recoveryMs=${performance.now() - started}\n`,
         );
       },
       () => client?.close(),

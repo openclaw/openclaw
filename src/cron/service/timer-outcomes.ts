@@ -269,6 +269,7 @@ export function applyJobResult(
   const stopRequested = result.nextCheck?.delayMs === Infinity;
   const nextCheck = stopRequested ? undefined : result.nextCheck;
   const stopsAfterRun = stopRequested && completionStatus === "succeeded" && Boolean(result.result);
+  const finished = result.result?.outcome === "done";
   const oneShotNextCheck =
     ownsSchedule &&
     !stopsAfterRun &&
@@ -286,7 +287,7 @@ export function applyJobResult(
     !result.hadPotentialSideEffects
       ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
       : undefined;
-  const shouldDelete =
+  const completedOneShot =
     ownsSchedule &&
     isOneShotSchedule &&
     (job.schedule.kind !== "on-exit" ||
@@ -295,8 +296,9 @@ export function applyJobResult(
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
     !result.hasNoticeOverflow &&
-    job.deleteAfterRun === true &&
     completionStatus === "succeeded";
+  const shouldDelete =
+    completedOneShot && job.lifetime === undefined && job.deleteAfterRun === true;
   let terminalOneShot = false;
   let pendingTransientRetry = false;
   const applyReplaySchedule = () => {
@@ -396,17 +398,31 @@ export function applyJobResult(
           (isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule");
     const ownerRefused = Boolean(job.ownerProfileId) && result.executionStarted === false;
     if (
-      stopsAfterRun &&
-      (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
-      isJobEnabled(job)
+      completedOneShot &&
+      job.lifetime !== undefined &&
+      opts.replaySchedule?.nextRunAtMs === undefined
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
+      if (job.lifetime === "temporary" && (!result.result || finished)) {
+        job.state.retiredAtMs = result.endedAt;
+      }
+    } else if (
+      stopsAfterRun &&
+      (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
+      (isJobEnabled(job) ||
+        (finished && job.lifetime === "temporary" && job.state.retiredAtMs === undefined))
+    ) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      if (finished && job.lifetime === "temporary") {
+        job.state.retiredAtMs = result.endedAt;
+      }
       opts.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(job),
-        text: `Automation "${job.name || job.id}" is finished and now off. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
+        text: `Automation "${job.name || job.id}" is ${finished ? "finished and now off" : "now off"}. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
       });
     } else if (permanentFailure && (isPluginCommandCronJob(job) || (ownerRefused && !canRecover))) {
       job.enabled = false;

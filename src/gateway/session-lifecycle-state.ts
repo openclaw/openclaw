@@ -33,7 +33,7 @@ import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-pr
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import {
   captureExecWakeStart,
-  captureSessionRestartOperatorSource,
+  captureSessionRestartSource,
 } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -84,14 +84,12 @@ export function captureSessionLifecycleContext(
       ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
         (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
       : undefined;
-  const restartOperatorSource = resumeOnShutdown
-    ? captureSessionRestartOperatorSource(operation)
-    : undefined;
+  const restartSource = resumeOnShutdown ? captureSessionRestartSource(operation) : undefined;
   const execWake =
     execStart && operation && runId
       ? captureExecWakeStart(operation, runId, params.sessionKey)
       : undefined;
-  return { config, resumeOnShutdown, restartOperatorSource, execWake } as const;
+  return { config, resumeOnShutdown, restartSource, execWake } as const;
 }
 
 export function prepareGatewaySessionLifecycleEvent(
@@ -158,7 +156,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   {
     config,
     resumeOnShutdown,
-    restartOperatorSource,
+    restartSource,
     execWake,
   }: ReturnType<typeof captureSessionLifecycleContext>,
 ): Promise<void> {
@@ -252,7 +250,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           lifecycleRevision,
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
           gatewayShutdown: resumeOnShutdown,
-          restartOperatorSource,
+          restartSource,
           execWake,
           visibleActivityAt,
           expectedWriter: params.expectedWriter,

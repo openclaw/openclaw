@@ -7,15 +7,13 @@ import {
 import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
-import { readToolAllowlistIntersection } from "../agents/tool-policy-shared.js";
 import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import type { FollowupRun } from "../sessions/session-controller.contracts.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -45,15 +43,13 @@ export function isRecoverableChatInput(
 export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
-  entry: SessionEntry | undefined;
+  entry: InternalSessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   inputProvenance?: InputProvenance;
   originatingChannel: string | undefined;
+  sourcePolicy?: unknown;
   memoryImport?: unknown;
-  wake?: Pick<FollowupRun, "toolsAllow" | "disableTools"> & {
-    run: Pick<FollowupRun["run"], "permissionMode" | "toolOverrides">;
-  };
 }) {
   if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
     return undefined;
@@ -70,8 +66,6 @@ export function captureChatRunRecoveryStart(params: {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
-  const wake = params.wake;
-  const tools = wake?.disableTools ? [] : wake?.toolsAllow;
   const recoverable =
     admittedSource?.kind === "gateway" ||
     (params.inputProvenance?.kind === "inter_session" && admittedSource?.kind !== "unavailable");
@@ -81,21 +75,18 @@ export function captureChatRunRecoveryStart(params: {
   const requester = params.permissionCeiling
     ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
     : admittedSource;
+  const wake =
+    params.inputProvenance?.kind === "internal_system" &&
+    (params.inputProvenance.sourceTool === "exec" ||
+      (params.inputProvenance.sourceTool === "restart" &&
+        params.entry?.resumeAfterRestart?.wakeRequester));
   return {
     resumeAfterRestart: createRestartResumeMarker({
       sourceRunId: params.runId,
       admittedSource: wake ? { kind: "unavailable", reason: "no-source" } : requester,
+      ...(wake && { wakeRequester: requester }),
+      sourcePolicy: params.sourcePolicy,
       ...(memoryImport && { memoryImport }),
-      ...(wake && {
-        wakePolicy: {
-          requester,
-          settings: {
-            permissionMode: wake.run.permissionMode,
-            toolOverrides: wake.run.toolOverrides,
-          },
-          toolGrants: tools ? (readToolAllowlistIntersection(tools) ?? [tools]) : [],
-        },
-      }),
     }),
   };
 }

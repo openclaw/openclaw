@@ -2,6 +2,13 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
+const personOf = (source: RestartResumeMarker["operatorSource"]) =>
+  source?.kind === "channel-owner"
+    ? source.sender.senderId
+    : source?.kind === "unavailable"
+      ? undefined
+      : source?.snapshot.profileId;
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,
@@ -104,6 +111,7 @@ export type PendingSessionShellCalls = {
     threadId?: string | number;
     replyToId?: string;
     operatorSource?: RestartResumeMarker["operatorSource"];
+    sourcePolicy?: RestartResumeMarker["sourcePolicy"];
   };
 };
 
@@ -151,23 +159,28 @@ export function createLiveRestartResumeMarker(
   }
   const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
   const captured = exact?.admittedSource ?? exact?.operatorSource;
+  const person = personOf(marker.operatorSource);
+  const earlier = personOf(captured ?? previous?.operatorSource);
 
   return createRestartResumeMarker(
     {
       ...marker,
-      ...(exact?.wakePolicy && { wakePolicy: exact.wakePolicy }),
+      ...(exact?.wakeRequester && { wakeRequester: exact.wakeRequester }),
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
         (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
       operatorSource:
-        (exact?.wakePolicy || exact?.memoryImport || exact?.admittedSource
+        (exact?.wakeRequester || exact?.memoryImport || exact?.admittedSource
           ? captured
           : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
+      sourcePolicy:
+        marker.sourcePolicy ??
+        (person && earlier && person !== earlier ? undefined : previous?.sourcePolicy),
     },
     scope,
   );
@@ -228,7 +241,7 @@ export function selectRestartResumeOperatorSource(
   marker: RestartResumeMarker,
 ): NonNullable<RestartResumeMarker["operatorSource"]> {
   return (
-    marker.wakePolicy?.requester ??
+    marker.wakeRequester ??
     marker.operatorSource ??
     selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource ?? {
       kind: "unavailable",

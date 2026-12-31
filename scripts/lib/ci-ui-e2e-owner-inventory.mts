@@ -184,7 +184,7 @@ const sessionMenuOwnerRoots = [
 const chatTranscriptOwnerRoots = [
   "ui/src/pages/chat/components/chat-transcript-controller.ts",
   "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
-  "ui/src/pages/chat/components/chat-transcript-virtualizer-host.ts",
+  "ui/src/pages/chat/components/chat-transcript-host.ts",
 ] as const;
 
 function pageWatch(

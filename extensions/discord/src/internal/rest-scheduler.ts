@@ -21,6 +21,7 @@ type ScheduledRequest<TData> = {
   query?: RequestQuery;
   routeKey: string;
   retryCount: number;
+  seq: number;
   state: ScheduledRequestState;
   signal?: AbortSignal;
   detachAbort?: () => void;
@@ -60,12 +61,25 @@ function countPending<TData>(bucket: BucketState<TData>): number {
   return requestPriorities.reduce((count, lane) => count + bucket.pending[lane].length, 0);
 }
 
+function insertQueuedRequest<TData>(
+  queue: Array<ScheduledRequest<TData>>,
+  request: ScheduledRequest<TData>,
+): void {
+  let index = queue.length;
+  while (index > 0 && queue[index - 1]!.seq > request.seq) {
+    index -= 1;
+  }
+  queue.splice(index, 0, request);
+}
+
 export class RestScheduler<TData> {
   private activeWorkers = 0;
   private buckets = new Map<string, BucketState<TData>>();
   private drainTimer: NodeJS.Timeout | undefined;
+  private drainTimerAt: number | undefined;
   private globalRateLimitUntil = 0;
   private laneCursor = 0;
+  private nextRequestSeq = 0;
   private queuedByLane: Record<RequestPriority, number> = {
     critical: 0,
     standard: 0,
@@ -98,6 +112,7 @@ export class RestScheduler<TData> {
         ...params,
         routeKey,
         retryCount: 0,
+        seq: this.nextRequestSeq++,
         state: "queued",
         resolve: (value) => {
           this.settleRequest(request);
@@ -172,7 +187,9 @@ export class RestScheduler<TData> {
     const routeBucket = this.buckets.get(routeKey);
     if (routeBucket && routeBucket !== target) {
       for (const lane of requestPriorities) {
-        target.pending[lane].push(...routeBucket.pending[lane]);
+        for (const pending of routeBucket.pending[lane]) {
+          insertQueuedRequest(target.pending[lane], pending);
+        }
         routeBucket.pending[lane] = [];
       }
       if (routeBucket.active === 0) {
@@ -226,16 +243,20 @@ export class RestScheduler<TData> {
   }
 
   private scheduleDrain(delayMs = 0): void {
+    const timeoutMs = resolveTimerTimeoutMs(delayMs, 0, 0);
+    const targetAt = Date.now() + timeoutMs;
     if (this.drainTimer) {
-      return;
+      if (this.drainTimerAt !== undefined && this.drainTimerAt <= targetAt) {
+        return;
+      }
+      clearTimeout(this.drainTimer);
     }
-    this.drainTimer = setTimeout(
-      () => {
-        this.drainTimer = undefined;
-        this.drainQueues();
-      },
-      resolveTimerTimeoutMs(delayMs, 0, 0),
-    );
+    this.drainTimerAt = targetAt;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = undefined;
+      this.drainTimerAt = undefined;
+      this.drainQueues();
+    }, timeoutMs);
     this.drainTimer.unref();
   }
 
@@ -337,7 +358,7 @@ export class RestScheduler<TData> {
     const bucketKey = this.routeBuckets.get(queued.routeKey) ?? queued.routeKey;
     queued.retryCount += 1;
     queued.state = "queued";
-    this.getBucket(bucketKey).pending[queued.priority].push(queued);
+    insertQueuedRequest(this.getBucket(bucketKey).pending[queued.priority], queued);
     this.queuedByLane[queued.priority] += 1;
     return true;
   }

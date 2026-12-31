@@ -24,6 +24,7 @@ import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { captureRunSourcePolicy } from "../../sessions/source-policy.js";
 import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -132,11 +133,8 @@ export function createReplyInputAdmission(params: {
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
               inputProvenance: provenance,
               originatingChannel: followupRun.originatingChannel,
+              sourcePolicy: captureRunSourcePolicy(followupRun),
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
-              wake:
-                provenance?.kind === "internal_system" && entry.resumeAfterRestart?.wakePolicy
-                  ? followupRun
-                  : undefined,
             })
           : undefined;
       if (

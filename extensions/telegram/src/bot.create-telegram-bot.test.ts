@@ -1184,6 +1184,100 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it.each([
+    { name: "while the forward still waits", pauseMs: 0 },
+    { name: "while its photo is already downloading", pauseMs: 2_000 },
+  ])("answers a comment with a slow forward before an album sent $name", async ({ pauseMs }) => {
+    configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
+    const download = createDeferred<ReturnType<typeof writeSavedPhoto>>();
+    const resolveMedia = vi
+      .spyOn(telegramMediaResolver, "resolveMedia")
+      .mockImplementation(async ({ ctx }) => {
+        const fileId = ctx.message?.photo?.[0]?.file_id;
+        if (!fileId) {
+          return null;
+        }
+        return fileId === "photo-475" ? await download.promise : writeSavedPhoto();
+      });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const send = (id: number, text: string, message: Record<string, unknown> = {}) =>
+        dispatchPrivateText(messageHandler, { updateId: id, messageId: id, text, message });
+      await send(474, "what is this?");
+      await send(475, "", {
+        text: undefined,
+        caption: "forwarded post",
+        photo: [{ file_id: "photo-475", file_unique_id: "unique-475", width: 1, height: 1 }],
+        forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+      });
+      await vi.advanceTimersByTimeAsync(pauseMs);
+      const album = send(476, "", {
+        text: undefined,
+        media_group_id: "later-album",
+        photo: [{ file_id: "photo-476", file_unique_id: "unique-476", width: 1, height: 1 }],
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(replySpy).not.toHaveBeenCalled();
+      download.resolve(writeSavedPhoto());
+      await album;
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await vi.waitFor(() => expect(replySpy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      const turns = replySpy.mock.calls.map(([ctx]) => ctx);
+      expect(turns.map((ctx) => ctx.MessageSid)).toEqual(["475", "476"]);
+      expect(turns[0]?.BodyForAgent).toContain("what is this?");
+    } finally {
+      vi.useRealTimers();
+      resolveMedia.mockRestore();
+    }
+  });
+
+  it.each([
+    { name: "voice note", media: { voice: { file_id: "a", file_unique_id: "b", duration: 1 } } },
+    {
+      name: "audio document",
+      media: { document: { file_id: "a", file_unique_id: "b", mime_type: "audio/mpeg" } },
+    },
+  ])("keeps a forwarded $name apart from typed text in a group", async ({ media }) => {
+    configureNativeGroupStop();
+    const resolveMedia = vi
+      .spyOn(telegramMediaResolver, "resolveMedia")
+      .mockImplementation(async ({ ctx }) =>
+        ctx.message?.voice || ctx.message?.document ? writeSavedPhoto() : null,
+      );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    replySpy.mockResolvedValue(undefined);
+    const chat = { id: nextForumCacheChatId(), type: "supergroup", title: "OpenClaw Ops" };
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const send = (id: number, text: string, message: Record<string, unknown>) =>
+        dispatchPrivateText(messageHandler, {
+          updateId: id,
+          messageId: id,
+          text,
+          message: { chat, ...message },
+        });
+      await send(477, "listen to this", {});
+      await send(478, "", {
+        ...media,
+        forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await vi.waitFor(
+        () => expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["477", "478"]),
+        { timeout: 10_000 },
+      );
+    } finally {
+      vi.useRealTimers();
+      resolveMedia.mockRestore();
+    }
+  });
+
   it("native stop cancels pending input before configured binding preparation finishes", async () => {
     installTelegramTopicStateForTest();
     const topic = {
@@ -1679,6 +1773,76 @@ describe("createTelegramBot", () => {
       }
     },
   );
+
+  it.each([
+    {
+      name: "joins forwards to the comment typed before them",
+      messages: [
+        { text: "what is this?" },
+        { text: "B".repeat(4096), forwarded: true },
+        { text: "second post", forwarded: true },
+      ],
+      turns: [
+        /what is this\?\n\[Forwarded from [^\]]*\]\nB{4096}\n\[Forwarded from [^\]]*\]\nsecond post/,
+      ],
+    },
+    {
+      name: "keeps text typed after that forward in its own turn",
+      messages: [
+        { text: "first question" },
+        { text: "forwarded post", forwarded: true },
+        { text: "second question" },
+      ],
+      turns: [/first question\n\[Forwarded from [^\]]*\]\nforwarded post/, /second question/],
+    },
+    {
+      name: "keeps a split long paste apart from a following forward",
+      messages: [
+        { text: "A".repeat(4096) },
+        { text: "paste tail" },
+        { text: "forwarded post", forwarded: true },
+      ],
+      turns: [/A{4096}paste tail/, /forwarded post/],
+    },
+  ])("$name", async ({ messages, turns }) => {
+    configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const work: Promise<unknown>[] = [];
+    let flush: (() => void) | undefined;
+
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      for (const [index, message] of messages.entries()) {
+        const { text, forwarded }: { text: string; forwarded?: boolean } = message;
+        const replay = await dispatchSpooledPrivateText(messageHandler, {
+          updateId: 8711 + index,
+          messageId: 8711 + index,
+          text,
+          date: 1736380800 + index,
+          replayUpdate: "full",
+          message: forwarded
+            ? {
+                forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+              }
+            : {},
+        });
+        work.push(requireValue(replay.deferredWork, "buffered participant").task);
+      }
+
+      const lastDelayMs = messages.at(-1)?.forwarded ? 1_000 : INBOUND_DEBOUNCE_MS;
+      flush = takeLatestTimerCallback(lastDelayMs);
+      flush();
+      await Promise.all(work);
+
+      const bodies = replySpy.mock.calls.map((call) => call[0].BodyForAgent);
+      expect(bodies).toEqual(turns.map((turn) => expect.stringMatching(turn)));
+    } finally {
+      flush?.();
+      await Promise.allSettled(work);
+      setTimeoutSpy.mockRestore();
+    }
+  });
 
   it("does not let an unauthorized group stop cancel pending text", async () => {
     const text = "B".repeat(4065);

@@ -105,6 +105,7 @@ export const GATEWAY_CLIENT_CAPS = {
   SESSION_SCOPED_EVENTS: "session-scoped-events",
   SESSION_EDITOR_ATTACHMENT_WARNINGS: "session-editor-attachment-warnings",
   SESSION_EDITOR_INLINE_VIDEO: "session-editor-inline-video",
+  SESSION_FILE_STAT_RETRY: "session-file-stat-retry",
   SESSION_SCOPED_STREAM_DELTAS: "session-scoped-stream-deltas",
   PERSONAL_SESSION_PINS: "personal-session-pins",
   SESSION_SEARCH_MATCH_LINES: "session-search-match-lines",
