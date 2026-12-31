@@ -725,6 +725,14 @@ it.each([
           expect(sent().filter(({ callId }) => callId === "storage")).toHaveLength(1),
         );
       }
+      const updated = mode !== "failed" && mode !== "refused";
+      await vi.waitFor(() =>
+        expect(
+          sent()
+            .filter(({ callId }) => callId === "wifi")
+            .map(({ text }) => text),
+        ).toEqual(updated ? ["already_delivered"] : []),
+      );
       const twoQuestions = mode === "failed with two questions";
       if (twoQuestions) {
         await followUp("printer", "Which printer is online?");
@@ -733,7 +741,6 @@ it.each([
         await rpc("chat.abort", { sessionKey });
       }
       finish.resolve();
-      const updated = mode !== "failed" && mode !== "refused";
       await vi.waitFor(() =>
         expect(
           bridge.submitToolResult.mock.calls
@@ -757,7 +764,25 @@ it.each([
           text.includes("OpenClaw stopped before finishing."),
         );
       request?.onResponseDone?.({ status: "completed" });
-      await vi.waitFor(() => expect(notices()).toHaveLength(failed ? 1 : 0));
+      if (mode === "failed") {
+        await vi.waitFor(() =>
+          expect(
+            relaySessions.get(relaySessionId)?.activeAgentToolCalls.get("storage")?.isRunning(),
+          ).toBe(false),
+        );
+        await rpc("talk.session.submitToolResult", {
+          sessionId: relaySessionId,
+          callId: "storage",
+          result: { error: "The storage check crashed." },
+        });
+        await vi.waitFor(() =>
+          expect(bridge.sendUserMessage.mock.calls).toEqual([
+            [expect.stringContaining("The storage check crashed.")],
+          ]),
+        );
+      } else {
+        await vi.waitFor(() => expect(notices()).toHaveLength(failed ? 1 : 0));
+      }
       if (mode === "spoken with a command pending") {
         await submit("storage", "OpenClaw finished with no text.");
         expect(sent().at(-1)).toEqual({

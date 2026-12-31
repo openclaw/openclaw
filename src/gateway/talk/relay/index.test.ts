@@ -2011,10 +2011,9 @@ describe("talk realtime gateway relay", () => {
         await fixture.finishSpeaking();
 
         expect(fixture.spoken.filter((text) => text !== "Checking the disks")).toEqual([
-          ...(suppression && updated
-            ? []
-            : ["OpenClaw stopped before finishing. Details are in the chat."]),
-          ...(suppression ? ["The model is unavailable."] : []),
+          suppression
+            ? "The model is unavailable."
+            : "OpenClaw stopped before finishing. Details are in the chat.",
         ]);
         const closed = submitToolResult.mock.calls.filter(
           ([id, , options]) => ["older", "newest"].includes(id) && !options?.willContinue,

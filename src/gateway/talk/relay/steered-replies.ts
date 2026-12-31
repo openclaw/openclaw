@@ -149,7 +149,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
     } else if (failed) {
-      owesAnswer ||= followUps.size > 0;
+      owesAnswer ||= followUps.size > 0 && !session.bridge.bridge.supportsToolResultSuppression;
       settleFollowUps({
         ...buildRealtimeVoiceAgentCancelProviderResult(
           "OpenClaw stopped before finishing this consult. The caller is being told.",
