@@ -24,7 +24,10 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { inspectDeliveryQueueReceipt } from "../infra/delivery-queue-sqlite.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
+import { OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME } from "../infra/outbound/delivery-queue-namespaces.js";
+import { withStableDeliveryPreparation } from "../infra/outbound/delivery-queue-preparation.js";
 import { drainPendingDeliveriesCore } from "../infra/outbound/delivery-queue-recovery.js";
 import { loadUnfinishedDelivery } from "../infra/outbound/delivery-queue-storage.js";
 import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-recovery.js";
@@ -208,9 +211,11 @@ describe("original requester media handoff", () => {
     { name: "oversized video", sizeMb: 17, rejected: true },
     { name: "video above the source read ceiling", sizeMb: 25, rejected: true, capMb: 16 },
     { name: "legacy queued oversized video", sizeMb: 17, rejected: true, legacy: true },
-  ])("settles a Slack $name without competing retries", ({ sizeMb, rejected, legacy, capMb }) =>
-    withMediaSession(
-      async ({ state, scope, original, mediaPath, send, wake, pending, drain }) => {
+    { name: "video with failed preparation", sizeMb: 6, rejected: false, failedPreparation: true },
+  ])("settles a Slack $name without competing retries", (testCase) => {
+    const { sizeMb, rejected, legacy, capMb, failedPreparation } = testCase;
+    return withMediaSession(
+      async ({ state, scope, original, mediaPath, send, wake, pending, drain, queueContext }) => {
         send.mockRestore();
         const attempt = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
         const received: number[] = [];
@@ -270,12 +275,57 @@ describe("original requester media handoff", () => {
           expect(await wake(additionalAttachments)).toEqual({ status: "queued" });
           const [entry] = await pending();
           assert(entry, "Expected queued video completion");
+          const deliveryIntentId = `generated-media-delivery:v1:${entry.id}`;
+          const preparationReceipt = () =>
+            inspectDeliveryQueueReceipt(
+              OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME,
+              deliveryIntentId,
+              true,
+              { stateDir: state.stateDir, workerContext: queueContext },
+            );
+          if (failedPreparation) {
+            await expect(
+              withStableDeliveryPreparation({
+                id: deliveryIntentId,
+                stateDir: state.stateDir,
+                run: async (owner) => {
+                  await owner.beforeFirstModifier();
+                  await owner.markPrepared();
+                  throw SaveMediaSourceError.tooLarge(5 * 1024 * 1024);
+                },
+              }),
+            ).rejects.toMatchObject({ code: "too-large" });
+          }
+          const failedFence = failedPreparation ? await preparationReceipt() : undefined;
           if (legacy) {
             expect(entry).not.toHaveProperty("requesterBinding");
           }
           await drain(entry.id);
           expect(await pending()).toEqual([]);
           await drain(entry.id);
+          if (failedPreparation) {
+            expect(attempt).not.toHaveBeenCalled();
+            expect(received).toEqual([]);
+            expect(callGateway).not.toHaveBeenCalled();
+            expect(await preparationReceipt()).toEqual(failedFence);
+            expect(failedFence).toMatchObject({ status: "failed" });
+            const messages = (
+              await loadTranscriptEvents({
+                ...scope,
+                sessionId: original.sessionId,
+              })
+            )
+              .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+              .filter(Boolean);
+            expect(messages).toHaveLength(1);
+            expect(messages[0]).toMatchObject({
+              display: false,
+              openclawDelivery: { mediaUrls: [mediaPath] },
+            });
+            expect(messages.map(extractStoredAssistantText).filter(Boolean)).toEqual([]);
+            expect(await fs.readFile(mediaPath)).toEqual(bytes);
+            return;
+          }
           expect.soft(attempt).toHaveBeenCalledOnce();
           expect(received).toEqual(rejected ? [] : [bytes.length]);
           expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
@@ -319,8 +369,8 @@ describe("original requester media handoff", () => {
       },
       "slack",
       { kind: "video", accountId: "videos", mediaMaxMb: capMb },
-    ),
-  );
+    );
+  });
 
   it.each(["rewrite", "cancel", "empty", "no-hook", "legacy", "platform-ack-loss"] as const)(
     "prepares queued generated images before the adapter: %s",

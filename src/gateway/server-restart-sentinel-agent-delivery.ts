@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -23,6 +24,7 @@ import {
 } from "../infra/delivery-queue-sqlite.js";
 import type { DeliveryQueueCompletionRetention } from "../infra/delivery-queue-sqlite.types.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
+import { findDeliveryIntentOwner } from "../infra/outbound/delivery-queue-storage.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import {
   deferSessionDelivery,
@@ -366,6 +368,41 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           stateDir: resolveStateDir(queueContext.environment),
           workerContext: queueContext,
         };
+        const intent = await findDeliveryIntentOwner(
+          deliveryIntentId,
+          deliveryQueueContext.stateDir,
+          deliveryQueueContext,
+        );
+        assertRequesterAdmissionCurrent();
+        if (intent?.namespace === "preparing" && intent.status === "failed") {
+          const retained = await appendAssistantMessageToSessionTranscript({
+            agentId,
+            sessionKey: canonicalKey,
+            storePath: params.storePath,
+            expectedSessionId: expectDefined(
+              binding?.sessionId ?? sessionEntry?.sessionId,
+              "queued media requester",
+            ),
+            expectedLifecycleRevision: binding
+              ? binding.lifecycleRevision
+              : (sessionEntry?.cronRunContinuation?.lifecycleRevision ??
+                sessionEntry?.lifecycleRevision ??
+                null),
+            idempotencyKey: `generated-media-retained:${entry.id}`,
+            assertCurrent: assertRequesterAdmissionCurrent,
+            beforeMessageWrite: ({ message }) => ({ ...message, display: false }),
+            content: [{ type: "text", text: SILENT_REPLY_TOKEN }],
+            mediaUrls,
+          });
+          if (!retained.ok) {
+            throw new Error("Failed generated-media preparation could not retain its files");
+          }
+          return await deadLetterSessionDelivery(
+            entry,
+            "generated media preparation previously failed",
+            queueContext,
+          );
+        }
         const inspectReceipt = () =>
           inspectDeliveryQueueReceipt(
             outboundDeliveryQueueName({ sessionGeneration }),
