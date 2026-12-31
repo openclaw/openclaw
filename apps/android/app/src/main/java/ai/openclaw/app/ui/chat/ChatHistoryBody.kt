@@ -1,7 +1,7 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.R
 import ai.openclaw.app.GatewayExecApprovalRecord
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
