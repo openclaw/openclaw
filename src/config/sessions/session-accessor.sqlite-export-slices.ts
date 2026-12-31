@@ -27,7 +27,6 @@ type TranscriptExportSliceParams<Snapshot> = {
   readHead: (database: ExportDatabase, slicing?: { deferAboveBytes: number }) => Snapshot | "cold";
   batchHead?: Snapshot;
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
-  /** Finish the fixed row range after appends and metadata edits. Raw event readers must not set it. */
   allowAppends?: boolean;
 };
 
