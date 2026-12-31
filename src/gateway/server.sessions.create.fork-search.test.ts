@@ -10,6 +10,7 @@ import {
   loadTranscriptEvents,
   resolveSessionTranscriptDatabasePath,
 } from "../config/sessions/session-accessor.js";
+import * as readiness from "../config/sessions/session-transcript-reconcile-readiness.js";
 import * as reconcile from "../config/sessions/session-transcript-reconcile.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import {
@@ -210,6 +211,21 @@ test("a side chat waits for its parent's index rebuild without holding the paren
   expect(history).toContain("Launch planned");
   expect(history).toContain("Pick a venue");
   expect(history).not.toContain("Plan a launch");
+});
+
+test("a side chat whose parent starts rebuilding after the wait fails fast and can retry", async () => {
+  const { parentSessionKey, ws, finishRebuild } = await holdParentRebuild();
+  const status = vi
+    .spyOn(readiness, "readSessionTranscriptProjectionStatus")
+    .mockResolvedValue(false);
+  onTestFinished(() => status.mockRestore());
+  const request = { agentId: "main", parentSessionKey, surface: "side-chat", fork: true };
+  const refused = await rpcReq(ws, "sessions.create", request, 10_000);
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
+  status.mockRestore();
+  finishRebuild();
+  const retried = await rpcReq<{ key: string }>(ws, "sessions.create", request, 30_000);
+  expect(retried.ok, JSON.stringify(retried.error)).toBe(true);
 });
 
 test("a side chat of a locked parent is refused without waiting for its rebuild", async () => {

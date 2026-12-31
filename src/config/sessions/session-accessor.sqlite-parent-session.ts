@@ -52,6 +52,7 @@ import type { SessionEntry } from "./types.js";
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
     sessionActor?: SessionActorStorageBinding;
+    failWhileRebuilding?: boolean;
   },
 ): Promise<
   | { status: "missing-parent" }
@@ -163,7 +164,7 @@ export async function prepareSessionForkTranscript(
       try {
         return await read(selection);
       } catch (error) {
-        if (!isRebuildingSessionTranscript(error, sourceScope)) {
+        if (!isRebuildingSessionTranscript(error, sourceScope) || params.failWhileRebuilding) {
           throw error;
         }
         await recoverSessionTranscriptProjection(sourceScope, undefined, () =>
