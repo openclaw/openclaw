@@ -208,6 +208,7 @@ describe("runEmbeddedAgentEntry", () => {
     const expectedReceipt = {
       requested: primaryRoute,
       effective: { ...fallbackRoute, responseModel: "producer-model" },
+      fallback: { occurred: true, reason: "format" },
       rerouted: true,
     };
     expect(channel.result.result.meta.agentMeta?.terminalReceipt).toMatchObject(expectedReceipt);
@@ -219,7 +220,7 @@ describe("runEmbeddedAgentEntry", () => {
       disposition: "visible",
       text: "NO_REPLY",
       modelRouteChange:
-        "Model route changed: primary-provider/primary-model → fallback-provider/producer-model.",
+        "Model route changed: primary-provider/primary-model → fallback-provider/producer-model (fallback reason: format).",
     });
     expect(channel.candidateLeases[0]).toBe(channel.candidateLeases[1]);
     expect(channel.reconciled).toEqual(command.reconciled);
