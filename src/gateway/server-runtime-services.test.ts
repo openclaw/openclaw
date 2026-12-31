@@ -120,8 +120,8 @@ describe("server-runtime-services", () => {
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
-  it.each(["session recovery", "session retry"] as const)(
-    "gives scheduled produced %s its owning Gateway context and broker",
+  it.each(["session recovery", "session retry", "upstream monitor"] as const)(
+    "gives scheduled %s its owning Gateway context and broker",
     async (kind) => {
       const broker = await createBroker();
       const clock = createGatewaySchedulerClock();
@@ -143,7 +143,12 @@ describe("server-runtime-services", () => {
         observedBroker = getSpawnBroker();
         return undefined;
       };
-      if (kind === "session recovery") {
+      if (kind === "upstream monitor") {
+        hoisted.startSessionUpstreamMonitor.mockImplementationOnce(() => {
+          scheduler.schedule({ id: "probe", delayMs: 1, run: observe });
+          return { stop: hoisted.stopSessionUpstreamMonitor };
+        });
+      } else if (kind === "session recovery") {
         hoisted.recoverPendingProducedSessionDeliveries.mockImplementationOnce(async () =>
           observe(),
         );

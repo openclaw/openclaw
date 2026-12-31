@@ -7,6 +7,11 @@ import type {
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SystemEvent } from "../infra/system-events.js";
+import {
+  bindGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -187,6 +192,34 @@ it.each([
   expect(mocks.capture).not.toHaveBeenCalled();
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
+});
+
+it("splits Gateway owners and sends the next batch after a failure", async () => {
+  const first = () => undefined;
+  const alias = () => first();
+  const second = () => undefined;
+  bindGatewayContextResolver(alias, first);
+  const sent = vi.fn();
+  const failed: SessionEventOutcome = { ...done, status: "failed", error: "first failed" };
+  const send: typeof enqueueSessionEventForHost = (_text, { occurrences }) => {
+    const resolver = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+    sent(
+      resolver,
+      occurrences?.map((event) => event.id),
+    );
+    return receipt("turn", Promise.resolve(sent.mock.calls.length === 1 ? failed : done));
+  };
+  await mocks.enqueue.withImplementation(send, async () => {
+    enqueue("agent:main:unbound");
+    withPluginRuntimeGatewayContextResolver(first, () => enqueue("agent:main:first"));
+    withPluginRuntimeGatewayContextResolver(alias, () => enqueue("agent:main:alias"));
+    withPluginRuntimeGatewayContextResolver(second, () => enqueue("agent:main:second"));
+    await vi.advanceTimersByTimeAsync(20_000);
+  });
+  expect(sent.mock.calls).toEqual([
+    [first, ["0", "1", "2"]],
+    [second, ["3"]],
+  ]);
 });
 
 it("does not adopt a notice consumed during coalescing", async () => {

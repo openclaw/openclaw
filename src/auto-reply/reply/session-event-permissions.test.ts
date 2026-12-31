@@ -5,16 +5,26 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
+import {
+  readAdmittedRunOperatorAuthority,
+  readRunExecutionGrant,
+} from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+  wrapToolWithGatewayCallerIdentity,
+} from "../../agents/tools/gateway-caller-context.js";
+import { createCreateGoalTool } from "../../agents/tools/goal-tools.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   replaceSessionEntry,
   loadSessionEntry,
@@ -26,8 +36,16 @@ import { SessionEntryLifecycleUpsertConflictError } from "../../config/sessions/
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { restartHandlers } from "../../gateway/server-methods/restart.js";
+import { sessionReader } from "../../gateway/server-methods/sessions-keyed-read.test-support.js";
+import {
+  identifiedClient,
+  listSessions,
+  profileSessionEntry,
+  requestContext,
+} from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
 import { createGatewayHookDispatcher } from "../../gateway/server/hooks.js";
+import { rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import * as restartCoordinator from "../../infra/restart-coordinator.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -37,11 +55,23 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
+import {
+  contextParams,
+  createRuntimeBuilder,
+} from "../../plugins/registry-runtime.channel-ingress.test-support.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { registerSessionStateWatch } from "../../sessions/session-state-events.js";
 import { readCursor } from "../../sessions/session-state-events.test-support.js";
+import { enqueueSessionStateNotice } from "../../sessions/session-state-notices.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import * as routedReplies from "./route-reply.js";
 import * as handoff from "./session-event-handoff.js";
 import { captureSessionEventTargetForHost } from "./session-event-handoff.js";
@@ -93,7 +123,7 @@ async function enqueueGuardedCliWatchdog(params: {
   const { prepareCliRunContext } = await import("../../agents/cli-runner/prepare.js");
   const { runPreparedCliAgent } = await import("../../agents/cli-runner.js");
   const processSupervisor = await import("../../process/supervisor/index.js");
-  const { resolveSessionFilePathCore, resolveSessionFilePathOptions, resolveSessionStorePathCore } =
+  const { resolveSessionFilePathCore, resolveSessionFilePathOptions } =
     await import("../../config/sessions/paths.js");
   const sessionTarget = {
     agentId: "main",
@@ -554,6 +584,199 @@ it.for([
         expect(outcome.status, outcome.error).toBe("completed");
       }
     });
+  },
+);
+
+async function flushWatchNotice(
+  signal: AbortSignal,
+  produce: () => unknown,
+  beforeFlush: () => unknown,
+) {
+  const capture = vi.spyOn(handoff, "captureSessionEventTargetForHost");
+  const enqueued = createDeferred<EventReceipt>();
+  const observer = observeEnqueue("session_state", enqueued.resolve);
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await produce();
+    const target = capture.mock.results[0];
+    if (target?.type !== "return") {
+      throw new Error("Missing watch capture");
+    }
+    await withinTest(target.value, signal);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(observer).not.toHaveBeenCalled();
+    await beforeFlush();
+    await vi.advanceTimersByTimeAsync(1);
+    return await withinTest(enqueued.promise, signal);
+  } finally {
+    vi.useRealTimers();
+    observer.mockRestore();
+    capture.mockRestore();
+  }
+}
+
+it("keeps same-agent goal restrictions and the Gateway after channel retirement", async ({
+  signal,
+  onTestFinished,
+}) => {
+  await runEventFixture("notice-goal", onTestFinished, async (state) => {
+    const config = await configureEventState(state, {
+      tools: { profile: "coding", codeMode: false, toolSearch: false },
+    });
+    const watcherSessionKey = "agent:main:watcher";
+    const targetSessionKey = "agent:main:goal-source";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: watcherSessionKey },
+      {
+        sessionId: "watcher",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "synthetic-notice-target" },
+        }),
+      },
+    );
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: targetSessionKey },
+      { sessionId: "goal-source", updatedAt: Date.now() },
+    );
+    expect(await registerSessionStateWatch({ watcherSessionKey, targetSessionKey })).toBe(true);
+    const gateway = requestContext(config);
+    const owner = () => gateway;
+    gateway.resolveGatewayContext = owner;
+    const channel = createRuntimeBuilder({ origin: "bundled", gatewayContextResolver: owner });
+    const ingress = await channel.resolveIngress("person-a");
+    const ctx = channel.buildContext(contextParams({ ingress }));
+    const scoped = expectDefined(readChannelContextGatewayContextResolver(ctx), "channel resolver");
+    expect(scoped()).toBe(gateway);
+    const guard = vi.fn(() => true);
+    const goalTool = wrapToolWithGatewayCallerIdentity(
+      createCreateGoalTool({ agentSessionKey: targetSessionKey, config }),
+      {
+        agentId: "main",
+        sessionKey: targetSessionKey,
+        sessionEventSettings: { permissionMode: "workspace" },
+        sessionEventToolsAllow: ["read", "create_goal"],
+        sessionEventDelivery: false,
+        receiptAuthority: guard,
+      },
+    );
+    const route = vi
+      .spyOn(routedReplies, "routePreparedReply")
+      .mockResolvedValue({ ok: true, delivered: true });
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      expect.soft(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext).toBe(owner);
+      expect.soft(getGatewayToolCallerIdentity()).toBeUndefined();
+      const { tools, close } = await openEventToolHost(params, "restricted watch");
+      try {
+        expect(readRunExecutionGrant(params)?.permissionMode).toBe("workspace");
+        expect(tools.map((tool) => tool.name)).toEqual(["read"]);
+      } finally {
+        close();
+      }
+      return { payloads: [{ text: "Reconciled" }], meta: { durationMs: 1 } };
+    });
+    try {
+      const receipt = await flushWatchNotice(
+        signal,
+        () =>
+          withPluginRuntimeGatewayContextResolver(scoped, () =>
+            goalTool.execute("goal-fixture", { objective: "Review this test session" }),
+          ),
+        () => {
+          markPluginRegistryRetired(channel.registryBuilder.registry);
+          expect(scoped()).toBeUndefined();
+        },
+      );
+      const result = await withinTest(receipt.settled, signal);
+      expect(result, result.error).toMatchObject({
+        status: "completed",
+        executionStarted: true,
+        deliveryAttempted: false,
+        delivered: false,
+      });
+      expect(guard).toHaveBeenCalled();
+      expect(route).not.toHaveBeenCalled();
+    } finally {
+      route.mockRestore();
+      await drainGlobalSingletonLifecycleState("restart");
+      resetSystemEventsForTest();
+    }
+  });
+});
+
+it.for(["completed", "failed"] as const)(
+  "shows a running watch notice only on its Gateway until %s",
+  async (outcome, { signal }) => {
+    await withOpenClawTestState(
+      { label: "notice-rpc", env: { OPENCLAW_TEST_FAST: "0" }, prepareProfileCatalog: true },
+      async (state) => {
+        const config = await configureEventState(state, rolePolicyConfig());
+        const key = "agent:main:notice-watcher";
+        const profileId = ensureProfileForEmail("watcher@example.test").id;
+        const client = identifiedClient(profileId);
+        const endedAt = Date.now() - 10_000;
+        const prior = profileSessionEntry("notice-watcher", endedAt, profileId);
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey: key },
+          { ...prior, endedAt, status: "failed" },
+        );
+        const owner = requestContext(config);
+        const other = requestContext(config);
+        owner.resolveGatewayContext = () => owner;
+        other.resolveGatewayContext = () => other;
+        const check = async (running: boolean) => {
+          for (const context of [owner, other]) {
+            const request = { agentId: "main" };
+            const { sessions } = await listSessions({ context, client, request });
+            const expected =
+              running && context === owner
+                ? { key, hasActiveRun: true, status: "running" }
+                : { key, hasActiveRun: false, activeRunIds: [], status: "failed" };
+            expect.soft(sessions.find((row) => row.key === key)).toMatchObject(expected);
+            expect
+              .soft(await sessionReader(context, client, key)())
+              .toMatchObject({ session: expected });
+          }
+        };
+        const active = vi.fn(() => check(true));
+        runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+          const admitted = await startEmbeddedTurn(params, "watch notice");
+          expect.soft(readAdmittedRunOperatorAuthority(admitted)?.profileId).toBe(profileId);
+          await active();
+          if (outcome === "failed") {
+            throw new Error("notice inference failed");
+          }
+          const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "NO_REPLY" });
+          return { payloads: [], meta: { durationMs: 1, terminalReply } };
+        });
+        try {
+          const receipt = await flushWatchNotice(
+            signal,
+            () =>
+              withPluginRuntimeGatewayContextResolver(owner.resolveGatewayContext, () =>
+                enqueueSessionStateNotice({
+                  watcherSessionKey: key,
+                  watcherStorePath: resolveSessionStorePathCore(config.session?.store, {
+                    agentId: "main",
+                    env: state.env,
+                  }),
+                  targetSessionKey: "agent:main:watched",
+                  lastSeenSequence: 1,
+                }),
+              ),
+            () => check(false),
+          );
+          const result = await withinTest(receipt.settled, signal);
+          expect(result, result.error).toMatchObject({ status: outcome, executionStarted: true });
+          expect(active).toHaveResolvedTimes(1);
+          await check(false);
+        } finally {
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
   },
 );
 
