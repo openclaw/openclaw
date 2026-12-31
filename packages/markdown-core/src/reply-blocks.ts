@@ -13,6 +13,7 @@ import {
 } from "./fences.js";
 import { findFinalTagMatches } from "./final-tags.js";
 import { createInlineReplyTagReader, matchDeliveryAudioDirectiveEnd } from "./inline-reply-tags.js";
+import { findMarkdownCodeRegions } from "./markdown-code-regions.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 import { parseToolCallTagAt, TOOL_CALL_QUICK_RE } from "./tool-call-xml-transform.js";
 import { parseXmlTagAt } from "./xml-tag-at.js";
@@ -350,13 +351,17 @@ function preserveItemBoundaries(parts: readonly string[], startsItem?: (index: n
   let filtered: string[] | undefined;
   let first = 0;
   let offset = 0;
-  let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
+  let regions: ReturnType<typeof findMarkdownCodeRegions> | undefined;
   for (let end = 1; end <= parts.length; end++) {
     if (!startsItem(end)) {
       continue;
     }
     const source = parts.slice(first, end).filter(Boolean).join("\n");
-    let visible = stripTraceLinesBeforeDelivery(source, true);
+    regions ??= findMarkdownCodeRegions(parts.filter(Boolean).join("\n"));
+    const carried = regions.find((region) => region.start < offset && region.end > offset);
+    const prefix = carried ? source.slice(0, carried.end - offset) : "";
+    const body = source.slice(prefix.length);
+    let visible = stripTraceLinesBeforeDelivery(body, true);
     const trimmed = visible.trimEnd();
     const lineStart = trimmed.lastIndexOf("\n") + 1;
     const line = trimmed.slice(lineStart).trimStart();
@@ -370,13 +375,10 @@ function preserveItemBoundaries(parts: readonly string[], startsItem?: (index: n
     ) {
       visible = visible.slice(0, lineStart);
     }
-    if (source !== visible) {
-      code ??= buildCodeSpanIndex(parts.filter(Boolean).join("\n"));
-      if (!code.isInside(offset)) {
-        filtered ??= parts.slice();
-        filtered.fill("", first, end);
-        filtered[first] = visible;
-      }
+    if (body !== visible) {
+      filtered ??= parts.slice();
+      filtered.fill("", first, end);
+      filtered[first] = (prefix + visible).replace(/\r?\n$/, "");
     }
     offset += source ? source.length + 1 : 0;
     first = end;

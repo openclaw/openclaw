@@ -982,26 +982,23 @@ export class PersistentResponsesTurn {
         .filter(
           (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
         );
-      return { input, start, items: projectJsonObject(items) };
+      const historyReplies = input
+        .slice(0, start)
+        .filter((item) => "role" in item && item.role === "assistant").length;
+      const preceding = input[start - 1];
+      return {
+        items: projectJsonObject(items),
+        historyReplies,
+        adjacentReply: preceding && "role" in preceding && preceding.role === "assistant",
+      };
     };
     const original = activeRound(request);
-    const history = original.input
-      .slice(0, original.start)
-      .filter((item) => "role" in item && item.role === "assistant");
     return (payload: ResponsesContinuationRequest) => {
       const current = activeRound(payload);
-      const before = current.input[current.start - 1];
-      const insertedDraft =
-        before &&
-        "role" in before &&
-        before.role === "assistant" &&
-        !history.some(
-          (item) =>
-            item === before ||
-            ("id" in before && before.id && "id" in item && before.id === item.id) ||
-            jsonValuesEqual(item, before),
-        );
-      if (insertedDraft || !projectedJsonEqual(original.items, current.items)) {
+      if (
+        (current.adjacentReply && current.historyReplies > original.historyReplies) ||
+        !projectedJsonEqual(original.items, current.items)
+      ) {
         throw persistentChainLostError();
       }
     };

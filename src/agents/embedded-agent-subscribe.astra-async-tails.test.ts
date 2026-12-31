@@ -1875,6 +1875,12 @@ it.each<{
       trace("Tool call: lookup\nArguments:", true),
       trace("<tool_call>"),
       trace("<tool_call>", true),
+      {
+        text: signed(["~~~sh\necho ready", "~~~\nTool call: lookup\nArguments:", json]),
+        enforce: false,
+        recover: false,
+        delivered: ["~~~sh\necho ready\n~~~" + (sameItem ? "" : "\n" + json)],
+      },
     ];
   }),
   ...[true, false].map((recover) => ({

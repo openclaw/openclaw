@@ -2067,6 +2067,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "edit previous reply",
     "remove previous reply",
     "remove previous user",
+    "rewrite previous history",
     "unstored",
     "unmarked",
     "other response",
@@ -2113,12 +2114,16 @@ describe("native OpenAI Responses SSE continuation", () => {
                   (item: unknown) => isRecord(item) && item.role === "assistant",
                 );
                 if (index >= 0) {
-                  if (scenario === "remove previous user") {
+                  if (
+                    scenario === "remove previous user" ||
+                    scenario === "rewrite previous history"
+                  ) {
                     expect(payload.input[index + 1]).toMatchObject({ role: "user" });
                     payload.input.splice(index + 1, 1);
-                  } else if (scenario === "remove previous reply") {
+                  }
+                  if (scenario === "remove previous reply") {
                     payload.input.splice(index, 1);
-                  } else {
+                  } else if (scenario !== "remove previous user") {
                     payload.input[index] = wireMessage("msg_previous", "Normalized.");
                   }
                   editedHistory = true;
@@ -2235,6 +2240,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         "edit previous reply",
         "remove previous reply",
         "remove previous user",
+        "rewrite previous history",
         "unstored",
         "rate limited",
         "async reversed",
