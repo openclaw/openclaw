@@ -58,7 +58,7 @@ import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-ho
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
-  captureExecRequesterSource,
+  captureExecSource,
   maybeNotifyOnExit,
   prepareExecExitNotification,
 } from "./bash-tools.exec-notify.js";
@@ -367,7 +367,7 @@ export async function runExecProcess({
   }
   // The launch below runs outside the tool call that knows who asked.
   const operatorSource = opts.durable
-    ? captureExecRequesterSource(session.notifySessionTarget)
+    ? captureExecSource(session.notifySessionTarget).operatorSource
     : undefined;
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
@@ -597,7 +597,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
+    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -760,6 +760,7 @@ export async function runExecProcess({
               mode: "child",
               argv: spawnSpec.argv,
               stdinMode: spawnSpec.stdinMode,
+              ...("input" in spawnSpec ? { input: spawnSpec.input } : {}),
               ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
             },
       );

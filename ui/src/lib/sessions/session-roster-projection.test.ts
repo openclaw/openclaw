@@ -5,10 +5,12 @@ import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { compareSessionRowsByUpdatedAt } from "./navigation.ts";
 import { sessionChangedEvent, sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionCapability } from "./session-capability.ts";
 import type { ObservedSessionList } from "./session-list-query.ts";
 import { createSessionRosterObservations } from "./session-roster-observations.ts";
+import * as rosterProjection from "./session-roster-projection.ts";
 import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const makeRow = (id: string, label: string) =>
@@ -158,6 +160,102 @@ it("compares only rows whose observation changed when an event reaches overlappi
   };
 
   expect(await measure(200)).toBe(await measure(20));
+});
+
+it("projects only event identities in two 200-row windows and preserves full roster order", async () => {
+  const projected: string[] = [];
+  const create = rosterProjection.createSessionRosterProjection;
+  using factory = vi.spyOn(rosterProjection, "createSessionRosterProjection");
+  factory.mockImplementation((...args) => {
+    const projection = create(...args);
+    const prepare = projection.prepareProjection;
+    projection.prepareProjection = (...params) => {
+      const prepared = prepare(...params);
+      const project = prepared.projectFields;
+      prepared.projectFields = (row, ...rest) => {
+        projected.push(row.key);
+        return project(row, ...rest);
+      };
+      return prepared;
+    };
+    return projection;
+  });
+
+  const rows: GatewaySessionRow[] = Array.from({ length: 200 }, (_, index) => ({
+    ...makeRow(`shared-${index}`, `Shared ${index}`),
+    updatedAt: 1000 - index,
+  }));
+  const child = rows[150]!;
+  const parent = rows[120]!;
+  rows[0] = { ...rows[0]!, pinned: true, pinnedAt: 20 };
+  rows[1] = { ...rows[1]!, pinned: true, pinnedAt: 10 };
+  rows[150] = { ...child, permissionMode: "full" };
+  rows[120] = { ...parent, childSessions: [child.key] };
+  const query = makeQuery(200);
+  const primary = { agentId: "main", limit: 200, force: true };
+  const { sessions, emitEvent, watch, listRows } = makeHarness(() =>
+    sessionsResult(structuredClone(rows), 1000),
+  );
+  watch(query);
+  await sessions.refresh(primary);
+  await sessions.refreshList({ ...query, force: true });
+
+  const check = () => {
+    const expected = rows.toSorted(compareSessionRowsByUpdatedAt);
+    expect(sessions.state.result?.sessions).toEqual(expected);
+    expect(listRows(query)).toEqual(expected);
+  };
+  check();
+  const update = (index: number, row: GatewaySessionRow, ancestor?: GatewaySessionRow) => {
+    rows[index] = row;
+    if (ancestor) {
+      rows[120] = ancestor;
+    }
+    projected.length = 0;
+    using sort = vi.spyOn(Array.prototype, "sort");
+    emitEvent(
+      gatewayEventFrame("sessions.changed", {
+        agentId: "main",
+        session: row.key === child.key ? { ...row, permissionMode: null } : row,
+        ancestorSessions: ancestor ? [ancestor] : [],
+      }),
+    );
+    const keys = ancestor ? [row.key, ancestor.key] : [row.key];
+    const perWindow = [...keys, ...keys];
+    expect(projected).toEqual([...perWindow, ...perWindow]);
+    expect(sort).not.toHaveBeenCalledWith(compareSessionRowsByUpdatedAt);
+    check();
+  };
+
+  update(80, { ...rows[80]!, label: "Shared renamed" });
+  update(180, { ...rows[180]!, updatedAt: 1100 });
+  update(150, { ...child, updatedAt: 1200 }, { ...rows[120]!, updatedAt: 1150 });
+  update(80, { ...rows[80]!, pinned: true, pinnedAt: 15 });
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
+      agentId: "main",
+      sessionKey: child.key,
+      sessionId: child.sessionId,
+      reason: "delete",
+    }),
+  );
+  rows.splice(150, 1);
+  check();
+
+  const successor = { ...child, sessionId: "replacement", updatedAt: 1300 };
+  rows.push(successor);
+  rows.sort(compareSessionRowsByUpdatedAt);
+  await sessions.refresh(primary);
+  await sessions.refreshList({ ...query, force: true });
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
+      agentId: "main",
+      session: { ...child, updatedAt: 1500, permissionMode: "full" },
+      ancestorSessions: [],
+    }),
+  );
+  check();
+  update(rows.indexOf(successor), { ...successor, label: "Shared replacement", updatedAt: 1600 });
 });
 
 const ownerId = "profile-ada";

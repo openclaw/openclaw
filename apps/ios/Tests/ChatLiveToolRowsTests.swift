@@ -60,6 +60,11 @@ struct ChatLiveToolRowsTests {
             opening.first { $0.id == id }.map { ChatToolActivity.items(message: $0).isEmpty } ?? false
         })
 
+        let steer = try Self.decode(
+            #"{"role":"user","content":"Keep going","__openclaw":{"id":"steer","steerTargetRunId":"live"}}"#)
+        #expect(Self.visibleIDs(live(opening + [steer])).contains(firstCommand.id))
+        #expect(Self.work(in: live(opening + later.prefix(2) + [steer])).first?.messages.count == 2)
+
         // After the launch: both commands share one log, the launch keeps its "Launched …" row, and the
         // message still being sent belongs to the claw. Calls the phone also saw live carry the run ID
         // (ChatAssistantRunGroup.orderedParts); calls from before it connected do not.

@@ -32,8 +32,8 @@ enum ExecHostExecutor {
         if let reason = context.unavailableReason {
             return self.errorResponse(
                 code: "UNAVAILABLE",
-                message: "SYSTEM_RUN_DENIED: \(reason)",
-                reason: "approval-store-unavailable")
+                message: reason,
+                reason: "approval-read-failed")
         }
         let approvalSource = validatedRequest.approvalSource
         let security = ExecHostRequestEvaluator.effectiveSecurity(

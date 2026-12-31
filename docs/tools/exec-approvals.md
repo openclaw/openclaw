@@ -81,10 +81,10 @@ If a prompt is needed but no approval UI is available, `askFallback` decides (de
 
 Each host stores approvals per state directory in `~/.openclaw/state/openclaw.sqlite`
 by default, or in PostgreSQL when configured. `OPENCLAW_STATE_DIR` and `OPENCLAW_PROFILE` change the location.
-Use only the CLI, Control UI, or macOS app.
+Edit approvals only through the CLI, Control UI, or macOS app.
 
-- **`Exec policy unavailable`**: OpenClaw denies commands if it can't read the policy. Check
-  `openclaw gateway status` and the database. If applicable, update the macOS app and CLI.
+- **`Exec policy unavailable`** means commands cannot start until OpenClaw can read the policy.
+  Check `openclaw gateway status` and the database. If applicable, update the macOS app and CLI together.
 - **Old `exec-approvals.json` or `plugin-binding-approvals.json` file**: stop the Gateway and run
   `openclaw doctor --fix` once to import it. Then check with `openclaw approvals get`.
 - **Restoring an old policy** also restores old permissions. Do not use it to roll back an update.

@@ -4,6 +4,9 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
+import { getLatestSubagentRunByChildSessionKeyFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
+import { isSameSubagentTask } from "../agents/subagents/registry/subagent-run-generation.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
@@ -266,6 +269,37 @@ export function resolveTalkSessionTargetInput(
   return undefined;
 }
 
+function resolveGlobalRecoveryParent(
+  context: GatewayRequestContext,
+  requestParams: unknown,
+  childAgentId: string | undefined,
+) {
+  const input = asOptionalRecord(requestParams);
+  const key = readSessionSharingStringParam(input, "key");
+  const projection = getSessionRowProjection(context);
+  if (
+    !key ||
+    !childAgentId ||
+    context.getRuntimeConfig().session?.scope !== "global" ||
+    !projection
+  ) {
+    return undefined;
+  }
+  const taskRunId =
+    input?.action === "inspect" && input.operation
+      ? readSessionSharingStringParam(input.target, "taskRunId")
+      : undefined;
+  const run = getLatestSubagentRunByChildSessionKeyFromRuns(
+    projection.state.rowContext.subagentRunsByChildSessionKey.get(key) ?? [],
+    key,
+    taskRunId ? (candidate) => isSameSubagentTask(candidate, { runId: taskRunId }) : undefined,
+    childAgentId,
+  );
+  return run?.requesterSessionKey === "global" && run.controllerSessionKey === "global"
+    ? resolveRecordedRequester(run)
+    : undefined;
+}
+
 export function resolveSessionMutationTargets(params: {
   method: string;
   participationRequired?: true;
@@ -325,8 +359,25 @@ export function resolveSessionMutationTargets(params: {
     if (!sessionKey) {
       continue;
     }
+    if (
+      params.method === "sessions.subagentRecovery" &&
+      field === "parentKey" &&
+      sessionKey === "global"
+    ) {
+      const agentId = resolveGlobalRecoveryParent(
+        params.context,
+        params.requestParams,
+        requestedAgentId,
+      );
+      if (!agentId) {
+        return undefined;
+      }
+      directTargets.push({ sessionKey, agentId });
+      continue;
+    }
     const parentUsesRequestedAgent =
       (field !== "parentSessionKey" &&
+        field !== "parentKey" &&
         field !== "requesterSessionKey" &&
         field !== "sidebarParentKey") ||
       ["global", "unknown"].includes(sessionKey.toLowerCase());

@@ -21,6 +21,7 @@ type McpRequest = {
 
 type EndMcpRequest = (failure?: { type: string; rpcCode?: string }) => void;
 
+type TraceResolutionPurpose = "postgres" | "mcp" | "node" | "restart";
 type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
   readonly traceState?: string;
@@ -67,7 +68,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
   resolveTraceContext: (
     traceContext: DiagnosticTraceContext,
-    purpose?: "postgres" | "mcp" | "node",
+    purpose?: TraceResolutionPurpose,
   ) => PropagatedTraceContext | undefined;
 }>;
 
@@ -268,7 +269,7 @@ export function prepareDiagnosticTracePropagation(
 function resolveExportedTraceContext(
   bridge: RegisteredDiagnosticTracePropagationBridge,
   traceContext: DiagnosticTraceContext,
-  purpose?: "postgres" | "mcp" | "node",
+  purpose?: TraceResolutionPurpose,
 ): PropagatedTraceContext | undefined {
   try {
     return bridge.resolveTraceContext(traceContext, purpose);
@@ -402,7 +403,10 @@ export function startDiagnosticMcpRequest(
   }
 }
 
-function resolveSampledExport(trace: DiagnosticTraceContext | undefined, purpose?: "mcp") {
+function resolveSampledExport(
+  trace: DiagnosticTraceContext | undefined,
+  purpose?: "mcp" | "restart",
+) {
   const bridge = tracePropagationState.activeBridge;
   if (!bridge || !trace) {
     return undefined;
@@ -416,6 +420,10 @@ function resolveSampledExport(trace: DiagnosticTraceContext | undefined, purpose
     return undefined;
   }
   return exported;
+}
+
+export function captureRestartTraceparent(trace: DiagnosticTraceContext | undefined) {
+  return formatDiagnosticTraceparent(resolveSampledExport(trace, "restart"));
 }
 
 export function captureMcpTrace(includeState: boolean, method?: string | null) {

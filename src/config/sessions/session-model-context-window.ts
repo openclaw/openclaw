@@ -1,4 +1,5 @@
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
+import type { ImageOmission } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { SessionModelContextLimits } from "./session-history-read.types.js";
@@ -14,6 +15,7 @@ export type ModelContextRequest = {
   omitCheckpoint: boolean;
   toolResultOmission?: string;
   beforePromptBoundary?: true;
+  imageOmission?: ImageOmission;
 };
 
 export type ModelContextPrefix = {
