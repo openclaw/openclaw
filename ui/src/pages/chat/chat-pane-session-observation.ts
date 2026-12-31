@@ -678,8 +678,8 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             eventResult.admittedRow?.sessionId &&
             eventResult.admittedRow.sessionId === observation?.sessionId &&
             !sessions.canonicalListReady &&
-            ["label", "displayName", "derivedTitle", "titlePending"].some((key) =>
-              Object.hasOwn(parsed[2], key),
+            ["label", "displayName", "derivedTitle", "titlePending"].some((field) =>
+              Object.hasOwn(parsed[2], field),
             )
           ) {
             binding.confirmedTitleSessionId = observation.sessionId;
