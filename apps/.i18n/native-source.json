@@ -7511,6 +7511,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.577826a395d82936","source":"No scheduled jobs"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.27cfe767bea5e473","source":"Node approval pending"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.27941391aa1704f1","source":"Not connected"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.dad3625d27b761a4","source":"Offline"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.d4fae140d4d1dabe","source":"Online and ready"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.eae0cc4897e5ed1f","source":"Open ${row.title}"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.84244f73da2b8e3b","source":"OpenClaw"},
