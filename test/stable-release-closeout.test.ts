@@ -487,8 +487,12 @@ describe("stable release closeout", () => {
     expect(() =>
       duplicateDockerApproval([approved, failedPublish], failedRun, tag, false),
     ).toThrow();
+    const cancelledRun = { ...failedRun, conclusion: "cancelled" };
+    for (const jobs of [[approved], [approved, { ...failedPublish, conclusion: "skipped" }]]) {
+      expect(duplicateDockerApproval(jobs, cancelledRun, tag, true).id).toBe(initial.id);
+      expect(() => duplicateDockerApproval(jobs, cancelledRun, tag, false)).toThrow();
+    }
     for (const jobs of [
-      [approved],
       [approved, failedPublish, failedPublish],
       [approved, { ...failedPublish, run_attempt: 2 }],
       [approved, { ...failedPublish, name: "another job" }],

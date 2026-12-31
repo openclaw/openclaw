@@ -119,7 +119,7 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    applies only to the duplicate gate, which supplies no publication proof.
    For checksum repair, repeat the same inputs even if that approval has settled.
    Only existing-manifest replay accepts a completed parent, including when the
-   duplicate approval succeeded but its downstream Docker publish failed. The
+   duplicate approval succeeded but Docker publication failed or was skipped. The
    recorded job IDs and independent publication proof must remain unchanged.
    Replay requires successful
    stable/full evidence with soak and blocking performance. Complete
