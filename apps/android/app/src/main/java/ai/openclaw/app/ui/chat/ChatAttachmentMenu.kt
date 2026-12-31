@@ -54,6 +54,8 @@ internal fun ChatAddSheet(
   onBrowseGallery: () -> Unit,
   onPickFile: () -> Unit,
   onLocation: (String) -> Unit,
+  onOpenConnectors: (() -> Unit)?,
+  connectorsAllowed: Int?,
   onOpenBranches: (() -> Unit)?,
 ) {
   var locating by remember { mutableStateOf(false) }
@@ -72,10 +74,11 @@ internal fun ChatAddSheet(
       AddRow(R.drawable.ic_symbol_photo_library, nativeString("Photos and videos")) { if (admit()) onBrowseGallery() }
       AddRow(R.drawable.ic_symbol_folder_open, nativeString("Files")) { if (admit()) onPickFile() }
       AddRow(R.drawable.ic_symbol_location_on, nativeString("Location")) { if (admit()) locating = true }
-      onOpenBranches?.let { open ->
-        HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
-        AddRow(R.drawable.ic_symbol_account_tree, nativeString("Branches")) { if (admit()) open() }
+      if (onOpenConnectors != null || onOpenBranches != null) HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+      onOpenConnectors?.let { open ->
+        AddRow(R.drawable.ic_symbol_extension, nativeString("Connectors"), connectorsAllowed?.let { nativeString("\$count allowed", it) }) { if (admit()) open() }
       }
+      onOpenBranches?.let { open -> AddRow(R.drawable.ic_symbol_account_tree, nativeString("Branches")) { if (admit()) open() } }
     }
   }
 }
@@ -84,9 +87,10 @@ internal fun ChatAddSheet(
 private fun AddRow(
   @DrawableRes icon: Int,
   title: String,
+  value: String? = null,
   onClick: () -> Unit,
 ) {
-  ClawRow(title, icon = ImageVector.vectorResource(icon), horizontalPadding = 16.dp, onClick = onClick)
+  ClawRow(title, value = value, icon = ImageVector.vectorResource(icon), horizontalPadding = 16.dp, onClick = onClick)
 }
 
 /** A position held for review. Nothing reaches the draft until the person adds it. */

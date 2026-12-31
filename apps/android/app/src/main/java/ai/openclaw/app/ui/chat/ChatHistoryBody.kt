@@ -16,6 +16,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -168,8 +169,9 @@ internal fun ChatMessageList(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
+  val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -178,6 +180,7 @@ internal fun ChatMessageList(
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
+          connectorSignIns = connectorSignIns,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
@@ -353,6 +356,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.QuestionPrompt -> {
                       ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
+                    }
+
+                    is ChatTimelineItem.ConnectorSignIn -> {
+                      ChatConnectorSignInCard(item.request)
                     }
 
                     is ChatTimelineItem.WorkedSummary -> {
