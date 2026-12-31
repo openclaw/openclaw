@@ -433,6 +433,7 @@ function bindQueueControls(
 
 export function ComposerChatQueue(view: {
   composer: ChatComposerProps;
+  recovering?: boolean;
   disabledReasonId?: string;
 }) {
   const canAct = () =>
@@ -466,7 +467,9 @@ export function ComposerChatQueue(view: {
       hiddenPausedCount={view.composer.hiddenPausedCount}
       onQueueResume={controls().onQueueResume}
       onQueueClear={controls().onQueueClear}
-      queuedEdit={controls().queuedEdit}
+      queuedEdit={
+        view.recovering && !controls().queuedEdit?.editingId ? undefined : controls().queuedEdit
+      }
       sendShortcut={view.composer.sendShortcut}
       onQueueRemove={view.composer.onQueueRemove}
       onQueueCopy={controls().onQueueCopy}
