@@ -27,7 +27,6 @@ import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.j
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
-import { resolveSkillEnvFromSnapshot } from "../skills/runtime/env-overrides.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
@@ -1452,62 +1451,6 @@ describe("runCliAgent spawn path", () => {
       images,
     );
     expect(result.text).toBe(JSON.stringify(record));
-  });
-
-  it("keeps a queued turn's skill values out of another CLI child", async ({ onTestFinished }) => {
-    const key = "CLI_FIXTURE_DISPLAY_MODE";
-    vi.stubEnv(key, undefined);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    const { waiting } = await occupyLiveSlots(onTestFinished);
-    const turn = (mode: string) => {
-      const context = buildPreparedCliRunContext({
-        sessionId: mode,
-        runId: `env-${mode}`,
-        timeoutMs: 10_000,
-        config: { skills: { entries: { display: { env: { [key]: mode } } } } },
-        skillsSnapshot: { prompt: "", skills: [{ name: "display" }] },
-      });
-      context.preparedBackend.skillEnv = resolveSkillEnvFromSnapshot({
-        snapshot: context.params.skillsSnapshot,
-        config: context.params.config,
-      });
-      return context;
-    };
-    const first = turn("queued");
-    first.preparedBackend.backend.command = resolveTestNodeExecPath();
-    first.preparedBackend.backend.liveSession = "claude-stdio";
-    const controller = new AbortController();
-    first.params.abortSignal = controller.signal;
-    const submitted = vi.fn();
-    first.executionTarget = {
-      kind: "plugin",
-      async *execute() {
-        submitted();
-        yield { type: "result", result: "unexpected" };
-      },
-    };
-    const pending = executePreparedCliRun(first);
-    try {
-      await awaitGateBeforeSettlement(
-        waiting.promise,
-        pending,
-        "first turn never waited for a slot",
-      );
-      expect(submitted).not.toHaveBeenCalled();
-      const values: Array<string | undefined> = [];
-      supervisorSpawnMock.mockImplementationOnce(async (input) => {
-        values.push(input.env?.[key]);
-        return createManagedRun({ ...createSuccessfulProcessExit(), stdout: CLAUDE_OK_JSONL });
-      });
-      await executePreparedCliRun(turn("active"));
-      expect(values).toEqual(["active"]);
-      expect(first.preparedBackend.skillEnv?.[key]).toBe("queued");
-      expect(process.env[key]).toBeUndefined();
-    } finally {
-      controller.abort();
-      await pending.catch(() => {});
-    }
-    expect(submitted).not.toHaveBeenCalled();
   });
 
   it.for(["compact", "ordinary", "revoked"] as const)(

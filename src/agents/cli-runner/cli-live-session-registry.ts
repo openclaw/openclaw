@@ -48,7 +48,6 @@ type CliLiveSessionRecord = {
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
   slowRetirement?: boolean;
-  retiringLaunch?: boolean;
   checkingExit?: boolean;
   capture?: {
     token: string;
@@ -57,34 +56,31 @@ type CliLiveSessionRecord = {
   };
 };
 
+type Waiter = {
+  context: PreparedCliRunContext;
+  signal: AbortSignal;
+  foreground: boolean;
+  key: string;
+  checkedDetached?: boolean;
+  cleanupScope?: ReturnType<typeof captureAgentCleanupScope>;
+  ready: Deferred;
+};
+
 const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
 const exitingProcesses = new Set<CliLiveSessionRecord>();
 const unconfirmedExits = new Set<CliLiveSessionRecord>();
 const pendingExitCleanups = new Set<Promise<void>>();
 const disposalCleanups = new Set<Promise<void>[]>();
-let exitRecheck: NodeJS.Timeout | undefined;
-let exitRecheckUntil = 0;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 let unconfirmedStartups = 0;
-let retiringLaunches = 0;
 const starting = new Set<AbortSignal>();
-const launching = new Set<AbortSignal>();
-let admissionRecheck: NodeJS.Timeout | undefined;
-const requiredCleanupWaits = new WeakMap<
-  AbortSignal,
-  ReturnType<typeof captureAgentCleanupScope>
->();
+const launching = new Set<AbortSignal | CliLiveSessionRecord>();
 const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
-const waiters: Array<{
-  context: PreparedCliRunContext;
-  signal: AbortSignal;
-  foreground: boolean;
-  key: string;
-  checkedDetached?: boolean;
-  ready: Deferred;
-}> = [];
+const waiters: Waiter[] = [];
+let recheckTimer: NodeJS.Timeout | undefined;
+let exitRecheckUntil = 0;
 
 function isForegroundStart(context: PreparedCliRunContext): boolean {
   const run = context.params;
@@ -155,18 +151,13 @@ function tryReserveSlot(
     const hostFree = readHostFreeMemoryBytes();
     const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
-    const reserved = extra ? (launching.size + retiringLaunches) * BYTES_PER_LIVE_SESSION : 0;
+    const reserved = extra ? launching.size * BYTES_PER_LIVE_SESSION : 0;
     if (free - reserved < required) {
       if (canWait) {
-        if (!Array.from(exitingProcesses).some((record) => !record.slowRetirement)) {
-          for (const candidate of liveSessions.values()) {
-            if (isIdleCandidate(candidate) && evictIdleSession(candidate)) {
-              return "memory";
-            }
-          }
+        if (!activeRetirementCount() && evictOneIdleSession()) {
+          return "memory";
         }
-        const ordinarySlotPossible = extra && hostFree >= floor;
-        if (exitingProcesses.size || ordinarySlotPossible) {
+        if (exitingProcesses.size || (extra && hostFree >= floor)) {
           return "memory";
         }
       }
@@ -185,9 +176,31 @@ function tryReserveSlot(
   return "reserved";
 }
 
-function makeRoomForWaiters(eligible: typeof waiters): void {
-  const pending = Array.from(exitingProcesses).filter((record) => !record.slowRetirement);
-  if (pending.length >= waiters.length) {
+function activeRetirementCount(): number {
+  let count = 0;
+  for (const record of exitingProcesses) {
+    if (!record.slowRetirement) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function evictOneIdleSession(): boolean {
+  for (const record of liveSessions.values()) {
+    if (isIdleCandidate(record) && evictIdleSession(record)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEligibleWaiter({ key, signal }: Waiter): boolean {
+  return !signal.aborted && !liveSessions.has(key) && !retiringSessions.has(key);
+}
+
+function makeRoomForWaiters(eligible: Waiter[]): void {
+  if (activeRetirementCount() >= waiters.length) {
     return;
   }
   if (unconfirmedExits.size > 0) {
@@ -198,14 +211,7 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
       return;
     }
   }
-  for (const record of liveSessions.values()) {
-    if (!isIdleCandidate(record)) {
-      continue;
-    }
-    if (evictIdleSession(record)) {
-      return;
-    }
-  }
+  evictOneIdleSession();
 }
 
 function evictIdleSession(record: CliLiveSessionRecord): boolean {
@@ -231,42 +237,50 @@ function logCleanupFailure(error: unknown): void {
   cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
 }
 
-function scheduleExitRecheck(): void {
-  if (
-    exitRecheck ||
-    !unconfirmedExits.size ||
-    (!waiters.length && performance.now() >= exitRecheckUntil)
-  ) {
+function hasPendingExitRecheck(): boolean {
+  return unconfirmedExits.size > 0 && (waiters.length > 0 || performance.now() < exitRecheckUntil);
+}
+
+function clearRecheckTimer(): void {
+  clearTimeout(recheckTimer);
+  recheckTimer = undefined;
+}
+
+function scheduleRecheck(): void {
+  if (recheckTimer || (!waiters.length && !hasPendingExitRecheck())) {
     return;
   }
-  exitRecheck = setTimeout(() => {
-    exitRecheck = undefined;
-    void recheckUnconfirmedExits().catch(logCleanupFailure).finally(scheduleExitRecheck);
+  recheckTimer = setTimeout(() => {
+    recheckTimer = undefined;
+    if (hasPendingExitRecheck()) {
+      void recheckUnconfirmedExits()
+        .catch(logCleanupFailure)
+        .finally(() => {
+          admitWaitingStarts();
+          scheduleRecheck();
+        });
+    }
+    if (waiters.length > 0) {
+      admitWaitingStarts();
+    }
   }, IDLE_RETIREMENT_GRACE_MS);
-  exitRecheck.unref();
+  recheckTimer.unref();
 }
 
 function admitWaitingStarts(): void {
   while (waiters.length > 0) {
-    const eligible = waiters.filter(
-      ({ key, signal }) => !signal.aborted && !liveSessions.has(key) && !retiringSessions.has(key),
-    );
+    const eligible = waiters.filter(isEligibleWaiter);
     const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
-    if (!next || requiredCleanupWaits.has(next.signal)) {
+    if (!next || next.cleanupScope) {
       return;
     }
     try {
       const result = tryReserveSlot(next.context, next.signal, next.foreground);
       if (result !== "reserved") {
-        scheduleExitRecheck();
         if (result === "capacity") {
           makeRoomForWaiters(eligible);
         }
-        admissionRecheck ??= setTimeout(() => {
-          admissionRecheck = undefined;
-          admitWaitingStarts();
-        }, IDLE_RETIREMENT_GRACE_MS);
-        admissionRecheck.unref();
+        scheduleRecheck();
         return;
       }
     } catch (error) {
@@ -277,16 +291,13 @@ function admitWaitingStarts(): void {
     waiters.splice(waiters.indexOf(next), 1);
     next.ready.resolve();
   }
-  clearTimeout(admissionRecheck);
-  admissionRecheck = undefined;
-  if (!unconfirmedExits.size || performance.now() >= exitRecheckUntil) {
-    clearTimeout(exitRecheck);
-    exitRecheck = undefined;
+  if (!hasPendingExitRecheck()) {
+    clearRecheckTimer();
   }
 }
 
 async function waitForAdmission(
-  entry: (typeof waiters)[number],
+  entry: Waiter,
   replace: boolean,
   onWait?: (waiting: boolean) => void,
 ): Promise<void> {
@@ -295,7 +306,7 @@ async function waitForAdmission(
   const now = performance.now();
   const deadline = slotDeadlines.get(instance);
   if (deadline !== undefined && deadline <= now) {
-    throw createSessionLimitError(context, signal);
+    throw createSessionLimitError(context, signal, entry.cleanupScope);
   }
   const internalDeadline = foreground
     ? undefined
@@ -315,7 +326,7 @@ async function waitForAdmission(
     }
     const expire = () => {
       slotDeadlines.set(instance, 0);
-      throw createSessionLimitError(context, signal);
+      throw createSessionLimitError(context, signal, entry.cleanupScope);
     };
     if (remaining <= 0) {
       return expire();
@@ -326,9 +337,9 @@ async function waitForAdmission(
   try {
     waiters.push(entry);
     if (replace) {
-      requiredCleanupWaits.set(signal, captureAgentCleanupScope());
+      entry.cleanupScope ??= captureAgentCleanupScope();
       await wait(() => Promise.race([entry.ready.promise, restartCliLiveSession(context, signal)]));
-      requiredCleanupWaits.delete(signal);
+      entry.cleanupScope = undefined;
     }
     await wait(() => {
       admitWaitingStarts();
@@ -365,25 +376,25 @@ export async function prepareCliLiveSessionStart(
       admitWaitingStarts();
     }
     const earlier = waiters.some(
-      (entry) =>
-        !entry.signal.aborted &&
-        (entry.foreground || !foreground) &&
-        !liveSessions.has(entry.key) &&
-        !retiringSessions.has(entry.key),
+      (entry) => (entry.foreground || !foreground) && isEligibleWaiter(entry),
     );
     const deadline = slotDeadlines.get(context.params.admittedRunContext.operationalRunInstance);
     const canWait = deadline === undefined || deadline > performance.now();
     if (!earlier && tryReserveSlot(context, signal, foreground, canWait) === "reserved") {
-      if (unconfirmedExits.size && !exitRecheck) {
+      if (unconfirmedExits.size && !recheckTimer) {
         void recheckUnconfirmedExits().catch(logCleanupFailure);
       }
       return;
     }
   }
-  const entry = { key, context, signal, foreground, ready: createDeferredCore() };
-  if (retiring) {
-    requiredCleanupWaits.set(signal, captureAgentCleanupScope());
-  }
+  const entry: Waiter = {
+    key,
+    context,
+    signal,
+    foreground,
+    cleanupScope: retiring ? captureAgentCleanupScope() : undefined,
+    ready: createDeferredCore(),
+  };
   try {
     await waitForAdmission(entry, live || Boolean(retiring), onWait);
   } catch (error) {
@@ -400,7 +411,7 @@ export async function prepareCliLiveSessionStart(
     }
     throw error;
   } finally {
-    requiredCleanupWaits.delete(signal);
+    entry.cleanupScope = undefined;
     const index = waiters.indexOf(entry);
     if (index !== -1) {
       waiters.splice(index, 1);
@@ -487,15 +498,8 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
 }
 
-function confirmProcessExit(record: CliLiveSessionRecord): void {
-  if (record.retiringLaunch) {
-    record.retiringLaunch = false;
-    retiringLaunches--;
-  }
-}
-
 async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> {
-  confirmProcessExit(record);
+  launching.delete(record);
   retiringSessionHandles.delete(record.handle);
   const cleanup = Promise.resolve().then(() => record.cleanup?.());
   pendingExitCleanups.add(cleanup);
@@ -527,7 +531,7 @@ function detachUnconfirmedExit(record: CliLiveSessionRecord, error: unknown): vo
   }
   unconfirmedExits.add(record);
   exitRecheckUntil = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
-  scheduleExitRecheck();
+  scheduleRecheck();
 }
 
 async function recheckUnconfirmedExits(): Promise<void> {
@@ -564,7 +568,7 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
   record.cleanupPromise = Promise.resolve().then(async () => {
     try {
       await record.handle.waitForExit();
-      confirmProcessExit(record);
+      launching.delete(record);
     } catch (error) {
       retiringSessions.delete(key);
       detachUnconfirmedExit(record, error);
@@ -601,11 +605,8 @@ async function closeRecord(
 }
 
 export async function disposeAllCliLiveSessions(): Promise<void> {
-  clearTimeout(admissionRecheck);
-  admissionRecheck = undefined;
   exitRecheckUntil = 0;
-  clearTimeout(exitRecheck);
-  exitRecheck = undefined;
+  clearRecheckTimer();
   for (const entry of waiters.splice(0)) {
     entry.ready.reject(new Error("CLI live sessions are shutting down."));
   }
@@ -650,8 +651,13 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-export function createSessionLimitError(context: PreparedCliRunContext, signal?: AbortSignal) {
-  const cleanupScope = signal && requiredCleanupWaits.get(signal);
+export function createSessionLimitError(
+  context: PreparedCliRunContext,
+  signal?: AbortSignal,
+  cleanupScope = signal
+    ? waiters.find((entry) => entry.signal === signal)?.cleanupScope
+    : undefined,
+) {
   if (cleanupScope) {
     const failure = createCapacityError(
       context,
@@ -982,8 +988,7 @@ export function createCliLiveSessionCapability(params: {
       record.capture?.revoke();
       liveSessions.delete(ownerKey);
       if (launching.delete(params.abortSignal)) {
-        record.retiringLaunch = true;
-        retiringLaunches++;
+        launching.add(record);
       }
       retiringSessionHandles.add(handle);
       retiringSessions.set(ownerKey, record);
