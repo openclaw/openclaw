@@ -94,8 +94,6 @@ const enChatToolLabels = {
         sentNamed: "Sent message to {name}",
         replyTimedOut: "Sent · reply timed out",
         replyTimedOutNamed: "Sent to {name} · reply timed out",
-        unconfirmed: "Delivery unconfirmed",
-        unconfirmedNamed: "Delivery unconfirmed · {name}",
         queued: "Queued message",
         queuedNamed: "Queued message to {name}",
         deferred: "Message deferred",

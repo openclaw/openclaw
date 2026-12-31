@@ -217,7 +217,7 @@ export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome
     result.sentBeforeError === true &&
     (result.status === "timeout" || result.status === "error")
   ) {
-    return result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
+    return result.status === "timeout" ? "replyTimedOut" : "sent";
   }
   if (outcome !== "succeeded" && outcome !== "unknown") {
     return outcome === "running" ? "sending" : "send";
@@ -228,13 +228,10 @@ export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome
   if (result.status === "queued") {
     return "queued";
   }
-  if (outcome === "unknown") {
+  if (outcome === "unknown" || result.status !== "started") {
     return "send";
   }
-  return result.status === "started" &&
-    asNullableRecord(result.retained)?.acceptance === "not_accepted"
-    ? "deferred"
-    : "unconfirmed";
+  return asNullableRecord(result.retained)?.acceptance === "not_accepted" ? "deferred" : "queued";
 }
 
 export function readSentSessionMessage(card: ToolCard) {
@@ -257,10 +254,6 @@ export function readSentSessionMessage(card: ToolCard) {
         text,
         state,
         recipient: { sessionKey, ...(label ? { label } : {}) },
-        reason:
-          state === "unconfirmed" || state === "replyTimedOut"
-            ? readNonBlankString(result.error)?.split("\n\n", 1)[0]
-            : undefined,
         hasReply: Boolean(readNonBlankString(result.reply)),
       }
     : undefined;

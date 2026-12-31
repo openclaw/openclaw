@@ -176,6 +176,28 @@ export async function noticeUndeliveredSend(
   }
 }
 
+export async function deliverUnreadSend(
+  context: GatewayRequestContext,
+  target: Target,
+  runId: string,
+): Promise<boolean> {
+  const { rows } = await readSessionQueuedInputPage(target, {});
+  const row = rows.find((entry) => entry.run_id === runId);
+  if (!row) {
+    return true;
+  }
+  const assertCurrent = () => {};
+  try {
+    const message = parseSessionPendingInputMessage(row.message_json);
+    await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+    return true;
+  } catch (error) {
+    context.logGateway.warn(`Unread message ${runId} was not delivered: ${String(error)}`);
+    await failQueuedInput(context, target, row, assertCurrent, "failed");
+    return false;
+  }
+}
+
 async function failQueuedInput(
   context: GatewayRequestContext,
   target: Target,

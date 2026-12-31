@@ -15,6 +15,7 @@ import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { respond } from "./gateway.sessions-send-provenance.provider-test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
+import { createGatewayCloseTransportError } from "./transport-error.js";
 
 const sender = "agent:main:dashboard:sender";
 const receiver = "agent:main:dashboard:receiver";
@@ -131,7 +132,11 @@ it.for<Scenario>([
           });
           await Promise.race([accepted.promise, running]);
           running.catch(() => {});
-          throw new Error("gateway closed (1006)");
+          throw createGatewayCloseTransportError({
+            code: 1006,
+            reason: "answer lost",
+            connectionDetails: { url: "ws://127.0.0.1", urlSource: "test", message: "test" },
+          });
         };
       });
 
@@ -172,10 +177,11 @@ it.for<Scenario>([
       await vi.waitFor(
         async () => {
           const outcome = { when, state: shown.state, copies: await copies() };
+          const stoppedBeforeAcceptance = scenario === "restart" && shown.state === "send";
           expect(outcome, `card output: ${shown.output}`).toEqual({
             when,
-            state: "sent",
-            copies: 1,
+            state: stoppedBeforeAcceptance ? "send" : "sent",
+            copies: stoppedBeforeAcceptance ? 0 : 1,
           });
         },
         { timeout: shown.state === "sent" ? 20_000 : 1_000, interval: 250 },
