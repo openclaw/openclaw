@@ -46,6 +46,38 @@ it("keeps paragraph boundaries for recovered CLI commentary on session load", as
   ]);
 });
 
+it.each([true, false])(
+  "preserves narration after fetching truncated text (segment marker: %s)",
+  async (segment) => {
+    const itemId = "cli-assistant:run:narration:8";
+    const request = vi.fn().mockImplementation(async (method: string) =>
+      method === "chat.message.get"
+        ? { ok: true, message: { role: "assistant", content: "Reading." } }
+        : {
+            sessionId: "session-id",
+            messages: [
+              { role: "assistant", content: "First." },
+              {
+                role: "assistant",
+                content: "Read…",
+                __openclaw: {
+                  id: "note",
+                  runId: "run",
+                  truncated: true,
+                  idempotencyKey: segment ? undefined : itemId,
+                },
+                openclawStreamFallback: segment ? { source: "segment", itemId } : undefined,
+              },
+              { role: "assistant", content: "Last." },
+            ],
+          },
+    );
+    const chunks = await readSessionReplayChunks(createAcpGateway(request), "session");
+    expect(request.mock.calls[1]?.[0]).toBe("chat.message.get");
+    expect(chunks.map((chunk) => chunk.text)).toEqual(["First.", "\n\nReading.", "\n\nLast."]);
+  },
+);
+
 it("replays an oversized legacy preview and the surrounding ID-less messages", async () => {
   const gateway = createAcpGateway(
     vi.fn().mockResolvedValue({

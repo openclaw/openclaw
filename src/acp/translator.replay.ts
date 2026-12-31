@@ -12,6 +12,7 @@ type GatewayTranscriptMessage = {
   __openclaw?: {
     id?: string;
     runId?: string;
+    idempotencyKey?: string;
     seq?: number;
     kind?: string;
     truncated?: boolean;
@@ -151,19 +152,17 @@ export async function requestReplayPage(
   const messages = page.messages.map((message) => {
     const runId = message["__openclaw"]?.runId;
     const fallback = message.openclawStreamFallback;
-    if (
-      message.role !== "assistant" ||
-      !runId ||
-      fallback?.source !== "segment" ||
-      typeof fallback.itemId !== "string"
-    ) {
+    const itemId =
+      fallback?.source === "segment"
+        ? fallback.itemId
+        : !fallback && needsFullText(message)
+          ? message["__openclaw"]?.idempotencyKey
+          : undefined;
+    if (message.role !== "assistant" || !runId || typeof itemId !== "string") {
       return message;
     }
     const prefix = `${cliAssistantItemId(runId)}:narration:`;
-    if (
-      !fallback.itemId.startsWith(prefix) ||
-      !/^-?\d+$/u.test(fallback.itemId.slice(prefix.length))
-    ) {
+    if (!itemId.startsWith(prefix) || !/^-?\d+$/u.test(itemId.slice(prefix.length))) {
       return message;
     }
     const { openclawStreamFallback: _segment, ...row } = message;
@@ -231,7 +230,12 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         if (!full.ok || !full.message || needsFullText(full.message)) {
           throw new Error("Full Gateway message unavailable for replay");
         }
-        message = full.message;
+        message =
+          message.endTurn === false &&
+          message.excludeFromContext === true &&
+          full.message.role === "assistant"
+            ? { ...full.message, endTurn: false, excludeFromContext: true }
+            : full.message;
         emitted.add(id);
         readFullMessage = true;
       }

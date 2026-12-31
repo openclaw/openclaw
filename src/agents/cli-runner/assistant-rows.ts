@@ -236,6 +236,14 @@ function mergeInterimAnswers(
           reply.messageId !== last?.reply.messageId ||
           reply.cliSessionId !== last?.reply.cliSessionId,
       );
+    const checkpointFragments =
+      keepWhole &&
+      !separate &&
+      matches.length > 1 &&
+      matches
+        .map(({ position }) => replies[position]?.text)
+        .join("")
+        .trim() !== text.trim();
     const rendered = keepWhole && separate ? markdownToIR(text, { tableMode: "block" }) : undefined;
     let visibleOffset = 0;
     const addUncovered = (end: number, fragment?: string) => {
@@ -290,11 +298,14 @@ function mergeInterimAnswers(
       rows.push(...replies.slice(next, match.position));
       next = match.position + 1;
       if (keepWhole && !separate) {
+        if (checkpointFragments && match !== last) {
+          rows.push({ ...match.reply, text: SILENT_REPLY_TOKEN });
+        }
         if (match === last) {
           rows.push({
             ...match.reply,
             text,
-            ...(matches.length > 1
+            ...(!checkpointFragments && matches.length > 1
               ? { coveredNativeIds: matches.slice(0, -1).map(({ reply }) => reply.externalId) }
               : {}),
           });

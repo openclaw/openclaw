@@ -445,6 +445,27 @@ describe("CLI message send evidence", () => {
     },
   );
 
+  it("checkpoints each folded native fragment for readers without coveredNativeIds", () => {
+    const replies = ["Status:", "Ready.", "NO_REPLY"].map((text, i) => ({
+      text,
+      cliSessionId: "session",
+      messageId: "response",
+      externalId: String(i),
+      timestamp: i,
+    }));
+    const rows = resolveCliAssistantRows({
+      output: { text: "NO_REPLY", answerNativeIds: { 0: ["0", "1"] } },
+      nativeFallbackParts: ["**Status:** Ready.", ""],
+      nativeReplies: replies,
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toMatchObject([
+      { externalId: "0", text: "NO_REPLY" },
+      { externalId: "1", text: "**Status:** Ready." },
+      { externalId: "2", text: "NO_REPLY" },
+    ]);
+  });
+
   it("keeps intervening native text in order without claiming coverage across it", () => {
     const replies = ["Status:", "Checking.", "Ready.", "NO_REPLY"].map((text, i) => ({
       text,
