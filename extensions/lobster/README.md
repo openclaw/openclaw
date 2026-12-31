@@ -47,13 +47,9 @@ Allow it for an agent:
 }
 ```
 
-`alsoAllow` adds `lobster` to the agent's tool profile. If the agent already has an `alsoAllow` list, add
-`lobster` to it. A new list replaces the global `tools.alsoAllow` for this agent, so repeat those tools.
-
-If you use `allow` lists, add `lobster` to each of them too: this agent's own, and the global one, which
-applies to every agent. If this agent has its own `allow`, set its `profile` to `"full"` instead of
-using `alsoAllow`, because the config rejects both in the same place. Check its `allow` lists first,
-because listed tools that the old profile blocked can become available. See
+If the agent already has an `alsoAllow` list, add `lobster` to it. A new list replaces the global one, so
+repeat its tools. Any `allow` rules that apply to the agent must also permit `lobster`. If a global or
+agent `tools.allow` is empty, remove it instead of adding to it. See
 [tool policy](https://docs.openclaw.ai/gateway/config-tools/tool-policy).
 
 ## Using `openclaw.invoke` (Lobster → OpenClaw tools)
@@ -70,9 +66,8 @@ For this to work, the OpenClaw Gateway must expose the tool bridge endpoint and 
 
 To avoid letting workflows call arbitrary tools, set a tight allowlist on the agent that will be used by `openclaw.invoke`.
 
-The example needs the `full` profile, because a narrower profile removes listed tools before
-`allow` applies. If you added `alsoAllow` in [Enable](#enable), replace it with this list. The
-config rejects both in the same place.
+The example sets the `full` profile, because a narrower one removes listed tools before `allow`
+applies. If you added `alsoAllow` in [Enable](#enable), replace it with this list.
 
 Example (allow only a small set of tools):
 

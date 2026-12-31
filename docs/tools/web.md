@@ -500,18 +500,10 @@ do not include web tools. Add the ones you want with `alsoAllow`:
 }
 ```
 
-If you already have an `alsoAllow` list, add the names to it. An agent's own list replaces the
-global one, so use the agent's list if it has one.
-
-If you use `allow` lists, add the names to each of them too. The config rejects `allow` and
-`alsoAllow` in the same place:
-
-- With only a global `tools.allow`, which applies to every agent, set `alsoAllow` on the agent
-  (`agents.entries.*.tools.alsoAllow`).
-- If the agent has its own `allow`, set its `profile` to `"full"` instead of using `alsoAllow`. Check
-  its `allow` lists first, because listed tools that the old profile blocked can become available.
-
-See [tool policy](/gateway/config-tools/tool-policy).
+If you already have an `alsoAllow` list, add the names to it. Use the agent's own list if it has
+one, because it replaces the global list. Any `allow` rules that apply to the agent must also permit
+these tools. If `tools.allow` is empty, remove it instead of adding to it. See
+[tool policy](/gateway/config-tools/tool-policy).
 
 ## Related
 

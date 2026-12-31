@@ -34,13 +34,9 @@ Designed to be called from workflow engines (for example, Lobster via
 }
 ```
 
-`alsoAllow` adds `llm-task` to the agent's tool profile. If the agent already has an `alsoAllow` list, add
-`llm-task` to it. A new list replaces the global `tools.alsoAllow` for this agent, so repeat those tools.
-
-If you use `allow` lists, add `llm-task` to each of them too: this agent's own, and the global one, which
-applies to every agent. If this agent has its own `allow`, set its `profile` to `"full"` instead of
-using `alsoAllow`, because the config rejects both in the same place. Check its `allow` lists first,
-because listed tools that the old profile blocked can become available. See
+If the agent already has an `alsoAllow` list, add `llm-task` to it. A new list replaces the global one, so
+repeat its tools. Any `allow` rules that apply to the agent must also permit `llm-task`. If a global or
+agent `tools.allow` is empty, remove it instead of adding to it. See
 [tool policy](https://docs.openclaw.ai/gateway/config-tools/tool-policy).
 
 ## Config (optional)
