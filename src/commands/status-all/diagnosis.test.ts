@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { createStatusHealth, createStatusScanResultFixture } from "../status.test-support.ts";
 import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import {
@@ -332,7 +333,11 @@ describe("statusAllCommand diagnosis", () => {
     );
   });
 
-  it("renders failed diagnostics as unavailable instead of empty", async () => {
+  it.each([
+    ["lab", "openclaw --profile lab"],
+    ["default", "openclaw --profile default"],
+    [undefined, "openclaw"],
+  ])("reports unavailable diagnostics with retries for profile %s", async (profile, cli) => {
     const failedProbe = {
       ok: false as const,
       error:
@@ -341,16 +346,26 @@ describe("statusAllCommand diagnosis", () => {
     mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
     mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
 
-    const output = await reportText();
+    const output = await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined },
+      () => reportText(),
+    );
+    expect(
+      output
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("Retry:")),
+    ).toEqual([
+      `Retry: ${cli} gateway stability --type telemetry.exporter`,
+      `Retry: ${cli} gateway stability`,
+    ]);
     expectReport(
       output,
       [
         "! Telemetry exporters: unavailable",
         "Exporter diagnostics failed: Error: diagnostics probe timed out at wss://***:***@gateway.example/socket?token=***",
-        "Retry: openclaw gateway stability --type telemetry.exporter",
         "! Inbound delivery telemetry: unavailable",
         "Delivery diagnostics failed: Error: diagnostics probe timed out at wss://***:***@gateway.example/socket?token=***",
-        "Retry: openclaw gateway stability",
       ],
       [
         "received 0 · dispatch 0/0 · turns 0 · processed 0",

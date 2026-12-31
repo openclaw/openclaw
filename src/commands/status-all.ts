@@ -6,6 +6,7 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { getTerminalTableWidth } from "../../packages/terminal-core/src/table.js";
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveNodeExecEligibility } from "../agents/exec-defaults.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { withProgress, type ProgressReporter } from "../cli/progress.js";
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
 import { formatConfigIssueLine } from "../config/issue-format.js";
@@ -444,7 +445,7 @@ export async function statusAllCommand(
       emitDetail(
         sanitizeTerminalText(redactStatusSecrets(redactSensitiveUrlLikeString(diagnostic.detail))),
       );
-      emitDetail(`Retry: ${diagnostic.retry}`);
+      emitDetail(`Retry: ${formatRecoveryCommand(diagnostic.retry)}`);
     };
 
     lines.push("");
