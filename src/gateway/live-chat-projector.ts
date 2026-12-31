@@ -68,8 +68,25 @@ function trailingWhitespaceStart(text: string): number {
   return index;
 }
 
-function normalizeSettledMediaWhitespaceLines(text: string): string {
-  return text.replace(/^[ \t]+(?=\r?$)/gmu, "");
+function normalizeSettledMediaWhitespaceLines(text: string, firstLineAtLineStart: boolean): string {
+  let result = "";
+  let lineStart = 0;
+  let lineHasNonWhitespace = !firstLineAtLineStart;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (char === "\r" || char === "\n") {
+      result += lineHasNonWhitespace ? text.slice(lineStart, index) : "";
+      result += char;
+      lineStart = index + 1;
+      lineHasNonWhitespace = false;
+      continue;
+    }
+    if (char !== " " && char !== "\t") {
+      lineHasNonWhitespace = true;
+    }
+  }
+  result += lineHasNonWhitespace ? text.slice(lineStart) : "";
+  return result;
 }
 
 export function normalizeLiveAssistantBufferedText(
@@ -646,6 +663,7 @@ function createMediaDirectiveDisplayFilter(
         let completedWhitespaceOnlyLine = false;
         let nonWhitespaceAfterMediaLine = false;
         let resolvedPendingMediaRemoval = false;
+        const lineHasNonWhitespaceAtEntry = lineHasNonWhitespace;
         for (let index = 0; index < appended.length; index += 1) {
           const char = appended[index] ?? "";
           const offset = source.length + index;
@@ -756,6 +774,7 @@ function createMediaDirectiveDisplayFilter(
           }
           const stableAppend = normalizeSettledMediaWhitespaceLines(
             pendingTrailingWhitespace + appended.slice(0, appendedTrailingStart),
+            !lineHasNonWhitespaceAtEntry,
           );
           pendingTrailingWhitespace = appended.slice(appendedTrailingStart);
           visible += stableAppend;

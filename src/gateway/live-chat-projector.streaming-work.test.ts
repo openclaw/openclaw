@@ -638,3 +638,17 @@ it("bounds managed-media parsing with spaced blank lines between paragraphs", ()
   expect(parserWork.media.calls).toBeLessThanOrEqual(64);
   expect(parserWork.media.characters).toBeLessThanOrEqual(source.length * 2);
 });
+
+it("preserves a Markdown hard break after a managed media line across deltas", () => {
+  const source = "MEDIA:chart.png\nFirst  \nSecond";
+  const managedMediaUrls = ["chart.png"];
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+
+  expect(projection.append("MEDIA:chart.png\nFirst").text).toBe("First");
+  const result = projection.append("  \nSecond");
+
+  expect(result.text).toBe("First  \nSecond");
+  expect(result.text).toBe(
+    normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+  );
+});

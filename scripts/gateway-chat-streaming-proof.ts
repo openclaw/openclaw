@@ -40,6 +40,7 @@ const LANE_IDS = [
   "small-history",
   "minimax-encoded",
   "settled-context-continuation",
+  "utf16-rollover-flush",
 ] as const;
 type LaneId = (typeof LANE_IDS)[number];
 type ProofMode = "proof" | "compare" | "full" | "direct";
@@ -126,6 +127,7 @@ type LaneSource = {
     managedLineEnd: number;
     unmanagedLineEnd: number;
     closeEnd: number;
+    hardBreakText: string;
   };
   timestampSplit?: {
     chunkChars: number;
@@ -154,6 +156,8 @@ type MarkdownCodeMediaState = {
   restoredAtClose: boolean;
   preservedInFinal: boolean;
   preservedInLive: boolean;
+  hardBreakPreservedInFinal: boolean;
+  hardBreakPreservedInLive: boolean;
 };
 
 type DeltaPublication = {
@@ -441,7 +445,30 @@ function buildLaneSource(
         0,
         MARKDOWN_CODE_MEDIA_PROSE_CHARS,
       );
-      const restProse = makeProse(restChars).slice(0, restChars);
+      const chunkChars = options?.chunkChars ?? 4096;
+      const hardBreakFirst = "Hard break first";
+      const hardBreakText = `${hardBreakFirst}  \nHard break second`;
+      const beforeRestLength =
+        [
+          startMarker,
+          mediaLine,
+          openLine,
+          mediaLine,
+          unmanagedMediaLine,
+          codeProse,
+          closeLine,
+        ].join("\n").length + 1;
+      const hardBreakPadding =
+        (chunkChars - ((beforeRestLength + hardBreakFirst.length) % chunkChars)) % chunkChars;
+      const hardBreakPrefix = `${"z".repeat(hardBreakPadding)}${hardBreakText}\n`;
+      assert(
+        restChars > hardBreakPrefix.length,
+        "tts-managed-media proof fixture is too small for the Markdown hard break",
+      );
+      const restProse = `${hardBreakPrefix}${makeProse(restChars).slice(
+        0,
+        restChars - hardBreakPrefix.length,
+      )}`;
       source = [
         startMarker,
         mediaLine,
@@ -475,6 +502,7 @@ function buildLaneSource(
         managedLineEnd: managedLineStart + mediaLine.length + 1,
         unmanagedLineEnd: unmanagedLineStart + unmanagedMediaLine.length + 1,
         closeEnd: spanEnd,
+        hardBreakText,
       };
       forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
     }
@@ -570,15 +598,33 @@ function buildLaneSource(
       INTERNAL_RUNTIME_CONTEXT_END,
       RUNTIME_HEADER,
     );
+  } else if (lane === "utf16-rollover-flush") {
+    const chunkChars = options?.chunkChars ?? 4096;
+    const emoji = "😀";
+    const head = `${emoji}${makeProse(LIVE_CAP_CHARS).slice(0, LIVE_CAP_CHARS - emoji.length)}`;
+    const padding = (chunkChars - 1 - (head.length % chunkChars) + chunkChars) % chunkChars;
+    const paddingText = padding > 0 ? makeProse(padding).slice(0, padding) : "";
+    source = `${head}${paddingText}BC\n${endMarker}`;
+    requiredVisibleText = "BC";
   } else {
-    source = [
+    const xmlHead = `<invoke name="exec">{"command":"printf `;
+    const quotedLiteral = ` </invoke> ${MINIMAX_QUOTED_LEAK_MARKER} ${sentinel} `;
+    const base = [
       startMarker,
       hiddenMemoryOrTool(sentinel),
-      makeProse(),
-      hiddenMemoryOrTool(sentinel),
-      endMarker,
+      `${xmlHead}${"x".repeat(10_000)}${quotedLiteral}`,
     ].join("\n");
-    forbiddenTokens.push("<active_memory_plugin>", "<minimax:tool_call>", "<invoke");
+    const suffix = `"}</invoke>\n${endMarker}`;
+    const fillerLength = WORKLOAD_CHARS - base.length - suffix.length;
+    assert(fillerLength > 0, "memory-or-tool-markup proof fixture is too small");
+    source = `${base}${"y".repeat(fillerLength)}${suffix}`;
+    forbiddenTokens.push(
+      "<active_memory_plugin>",
+      "<minimax:tool_call>",
+      "<invoke",
+      "</invoke>",
+      MINIMAX_QUOTED_LEAK_MARKER,
+    );
   }
 
   return {
@@ -1597,6 +1643,7 @@ async function runSingleLane(params: {
   let markdownClosedStateObserved = false;
   let markdownRestoredAtClose = false;
   let markdownLivePreserved = false;
+  let markdownHardBreakLive = false;
   let firstLiveAnswerPrefix: string | undefined;
   const snapshots: DeltaPublication[] = [];
   for (const frame of frames) {
@@ -1639,6 +1686,9 @@ async function runSingleLane(params: {
         }
         if (liveText.includes(markdown.span)) {
           markdownLivePreserved = true;
+        }
+        if (liveText.includes(markdown.hardBreakText)) {
+          markdownHardBreakLive = true;
         }
       }
       if (liveText.length > LIVE_CAP_CHARS) {
@@ -1720,6 +1770,8 @@ async function runSingleLane(params: {
         restoredAtClose: markdownRestoredAtClose,
         preservedInFinal: finalText.includes(markdown.span),
         preservedInLive: markdownLivePreserved,
+        hardBreakPreservedInFinal: finalText.includes(markdown.hardBreakText),
+        hardBreakPreservedInLive: markdownHardBreakLive,
       }
     : undefined;
   const quoted = source.minimaxQuotedRollover;
@@ -1903,6 +1955,12 @@ function assertLaneResult(result: LaneResult): void {
       `${result.lane}: ordinary Context answer was not preserved`,
     );
   }
+  if (result.lane === "utf16-rollover-flush") {
+    check(
+      result.requiredVisibleTextPreserved,
+      `${result.lane}: appended characters were not preserved in live text`,
+    );
+  }
   check(
     result.historyPlaceholderOrVisibleContinuation,
     `${result.lane}: history lost placeholder or continuation`,
@@ -2023,6 +2081,14 @@ function assertLaneResult(result: LaneResult): void {
       check(
         markdown.preservedInLive,
         `${result.lane}: live text did not preserve the managed media line as Markdown code`,
+      );
+      check(
+        markdown.hardBreakPreservedInLive,
+        `${result.lane}: live text did not preserve the Markdown hard break after the media line`,
+      );
+      check(
+        markdown.hardBreakPreservedInFinal,
+        `${result.lane}: final text did not preserve the Markdown hard break after the media line`,
       );
     }
   }
@@ -2797,10 +2863,16 @@ function renderMarkdown(summary: {
                   lane.markdownCodeMedia.closedStateObserved &&
                   lane.markdownCodeMedia.restoredAtClose &&
                   lane.markdownCodeMedia.preservedInFinal &&
-                  lane.markdownCodeMedia.preservedInLive
+                  lane.markdownCodeMedia.preservedInLive &&
+                  lane.markdownCodeMedia.hardBreakPreservedInLive &&
+                  lane.markdownCodeMedia.hardBreakPreservedInFinal
                   ? "pass"
                   : "FAIL"
-                : "n/a";
+                : lane.lane === "utf16-rollover-flush"
+                  ? lane.requiredVisibleTextPreserved
+                    ? "pass"
+                    : "FAIL"
+                  : "n/a";
       const continued =
         lane.lane === "tts-managed-media" || lane.lane === "settled-context-continuation"
           ? lane.continuedLiveAfterPublishedItem

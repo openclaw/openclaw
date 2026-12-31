@@ -9,6 +9,7 @@ import {
 } from "../../agents/embedded-agent-utils.js";
 import {
   assistantVisibleTextFilters,
+  minimaxToolCallTextFilter,
   sanitizeAssistantVisibleTextWithProfile,
 } from "./assistant-visible-text.js";
 import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js";
@@ -407,6 +408,32 @@ it("bounds prefix comparisons after a stripped trace line", () => {
   expect(delivered).toBe(answer);
   expect(comparedCharacters).toBeGreaterThan(0);
   expect(comparedCharacters).toBeLessThan(source.length * 64);
+});
+
+it("bounds partial-opener recovery work after comparison prose", () => {
+  const source = "x".repeat(100_000) + " <".repeat(5_000);
+  const projection = createTextProjection([minimaxToolCallTextFilter(true)]);
+  projection.append(source);
+  const originalSlice = String.prototype.slice;
+  let maxSliceLength = 0;
+  const probe = vi.spyOn(String.prototype, "slice").mockImplementation(function (
+    this: string,
+    start?: number,
+    end?: number,
+  ) {
+    const result = originalSlice.call(this, start, end);
+    maxSliceLength = Math.max(maxSliceLength, result.length);
+    return result;
+  });
+  let prefix: ReturnType<NonNullable<typeof projection.getEvictionPrefix>>;
+  try {
+    prefix = projection.getEvictionPrefix?.();
+  } finally {
+    probe.mockRestore();
+  }
+
+  expect(prefix?.prefix).toBe("<");
+  expect(maxSliceLength).toBeLessThan(4096);
 });
 
 it("keeps a trailing high surrogate pending until its visibility is known", () => {

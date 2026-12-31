@@ -125,4 +125,18 @@ describe.each(configurations)("%s", (name) => {
     expect(appended.text).toBe(expected);
     expect(delivered).toBe(expected);
   });
+  it("keeps an XML invocation open in the eviction prefix when a quoted closing tag appears", () => {
+    const projection = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    const opener = 'Ready.\n<invoke name="exec">';
+    projection.append(opener + '{"command":"printf </invoke>","note":"PRIVATE_TAIL');
+
+    const prefix = projection.getEvictionPrefix();
+
+    expect(prefix?.prefix).toContain('<invoke name="exec">');
+    const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    const closed = resumed.replace(prefix?.prefix + '"}</invoke>\nDone.');
+    expect(closed.text).not.toContain("PRIVATE_TAIL");
+    expect(closed.text).not.toContain("</invoke>");
+    expect(closed.text).toContain("Done.");
+  });
 });

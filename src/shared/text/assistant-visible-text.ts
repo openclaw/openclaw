@@ -108,15 +108,14 @@ function trailingPartialOpener(
   text: string,
   openers: readonly string[],
 ): TextProjectionEvictionPrefix | undefined {
-  const lower = text.toLowerCase();
-  for (let start = lower.indexOf("<"); start !== -1; start = lower.indexOf("<", start + 1)) {
-    const suffix = lower.slice(start);
-    if (suffix.includes(">")) {
-      continue;
-    }
-    const normalized = "<" + suffix.slice(1).trimStart();
+  const maxOpenerLength = Math.max(...openers.map((opener) => opener.length));
+  const lastClose = text.lastIndexOf(">");
+  const tailStart = Math.max(lastClose + 1, text.length - maxOpenerLength);
+  const tail = text.slice(tailStart);
+  for (let offset = tail.indexOf("<"); offset !== -1; offset = tail.indexOf("<", offset + 1)) {
+    const normalized = ("<" + tail.slice(offset + 1).trimStart()).toLowerCase();
     if (openers.some((opener) => opener.startsWith(normalized))) {
-      return boundedEvictionPrefix(text, start);
+      return boundedEvictionPrefix(text, tailStart + offset);
     }
   }
   return undefined;

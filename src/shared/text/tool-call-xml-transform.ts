@@ -183,6 +183,7 @@ export function toolCallXmlEvictionPrefix(
 ): TextProjectionEvictionPrefix | undefined {
   const codeRegions = findCodeRegions(text);
   const openTags: Array<{ name: string; start: number }> = [];
+  let activeQuoteBlock: { name: string; quote: (end: number) => boolean } | undefined;
   let trailingPrefix = -1;
   for (let start = text.indexOf("<"); start !== -1; start = text.indexOf("<", start + 1)) {
     if (isInsideCode(start, codeRegions)) {
@@ -196,6 +197,17 @@ export function toolCallXmlEvictionPrefix(
       continue;
     }
     trailingPrefix = -1;
+    if (activeQuoteBlock) {
+      if (tag.isClose && tag.tagName === activeQuoteBlock.name && !activeQuoteBlock.quote(start)) {
+        activeQuoteBlock = undefined;
+        const index = openTags.findLastIndex((entry) => entry.name === tag.tagName);
+        if (index >= 0) {
+          openTags.splice(index);
+        }
+      }
+      start = tag.end - 1;
+      continue;
+    }
     if (tag.isClose) {
       const index = openTags.findLastIndex((entry) => entry.name === tag.tagName);
       if (index >= 0) {
@@ -203,6 +215,23 @@ export function toolCallXmlEvictionPrefix(
       }
     } else if (!tag.isSelfClosing) {
       openTags.push({ name: tag.tagName, start });
+      if (
+        tag.tagName === "tool_call" ||
+        tag.tagName === "mm:tool_call" ||
+        tag.tagName === "function" ||
+        tag.tagName.endsWith("invoke")
+      ) {
+        const payloadKind = detectToolCallPayloadKind(text, tag.end, true);
+        if (
+          payloadKind === "json" ||
+          (payloadKind === "xml" && startsWithNestedJsonToolCallPayload(text, tag.end))
+        ) {
+          activeQuoteBlock = {
+            name: tag.tagName,
+            quote: createQuotedStringScanner(text, tag.end),
+          };
+        }
+      }
     }
     start = tag.end - 1;
   }
