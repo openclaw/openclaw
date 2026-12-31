@@ -5,7 +5,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { apiKey, harnessRegistry } from "../../agents/model-catalog-fixtures.test-support.js";
-import * as preparedCatalog from "../../agents/prepared-model-catalog.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import {
@@ -634,39 +633,6 @@ it("keeps default snapshots distinct from user selections in the prepared sessio
       } finally {
         await harness.runtime.stop();
       }
-    },
-  );
-});
-
-it("marks the catalog renewal pending before the reply and starts its work after it", async () => {
-  await withOpenClawTestState(
-    { layout: "state-only", prefix: "models-list-renewal-" },
-    async (state) => {
-      const catalog = [providerCatalogEntry("test", "first")];
-      const context = createModelsListTestContext({
-        cfg: {},
-        agentDir: state.agentDir(),
-        workspaceDir: state.workspaceDir,
-        catalog,
-      });
-      const work = vi.fn();
-      const loadFullModelCatalog = vi.fn(async (options?: { startAfter?: Promise<void> }) => {
-        await options?.startAfter;
-        work();
-        return { entries: catalog, routeVariants: catalog };
-      });
-      using published = vi
-        .spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot")
-        .mockReturnValue({ loadFullModelCatalog } as never);
-      const respond = await requestModelsList(context, { agentId: "main", view: "configured" });
-      await vi.waitFor(() => expect(work).toHaveBeenCalledOnce());
-      const [requested, replied, started] = [loadFullModelCatalog, respond, work].map(
-        (mock) => mock.mock.invocationCallOrder[0]!,
-      );
-      expect(published).toHaveBeenCalled();
-      expect(respond.mock.calls[0]?.[0]).toBe(true);
-      expect(requested).toBeLessThan(replied!);
-      expect(started).toBeGreaterThan(replied!);
     },
   );
 });

@@ -8,6 +8,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.ts";
 import { summarizeStreamingDistribution } from "../lib/control-ui-streaming-statistics.ts";
 import { stopChild } from "../lib/gateway-bench-child.ts";
@@ -72,8 +73,8 @@ function config(port, round = 0) {
   };
 }
 
-async function connect(port, onEvent) {
-  const client = createGatewayWsClient({ url: `ws://127.0.0.1:${port}`, onEvent });
+async function connect(port) {
+  const client = createGatewayWsClient({ url: `ws://127.0.0.1:${port}` });
   await client.waitOpen();
   const hello = await client.request("connect", {
     minProtocol: PROTOCOL_VERSION,
@@ -217,8 +218,13 @@ function measure(checkout) {
 function replaceModels(checkout) {
   return withGateway(checkout, async ({ port, configPath }) => {
     const switches = [];
-    const client = await connect(port, ({ event, payload }) => {
-      if (event === "chat.metadata.changed" && payload?.modelSelectionChanged) {
+    const arrivals = new Map();
+    const client = await connect(port);
+    client.ws.on("message", (data) => {
+      const { id, event, payload } = JSON.parse(rawDataToString(data));
+      if (id) {
+        arrivals.set(id, now());
+      } else if (event === "chat.metadata.changed" && payload?.modelSelectionChanged) {
         switches.push(now());
       }
     });
@@ -239,8 +245,8 @@ function replaceModels(checkout) {
       const read = async (kind, params) => {
         while (!recovered() && now() < deadline) {
           const sent = now();
-          const { ok, error, payload } = await client.request("models.list", params);
-          const received = now();
+          const { id: replyId, ok, error, payload } = await client.request("models.list", params);
+          const received = arrivals.get(replyId);
           const list = payload?.models?.map(({ provider, id }) => `${provider}/${id}`);
           const known = { [oldList]: "old", [newList]: "new", "": "EMPTY" };
           const outcome = ok
@@ -266,6 +272,7 @@ function replaceModels(checkout) {
       for (const { kind, outcome } of replies) {
         counts[`${kind} ${outcome}`] = (counts[`${kind} ${outcome}`] ?? 0) + 1;
       }
+      replies.sort((left, right) => left.received - right.received);
       const firstNew = replies.findIndex(({ outcome }) => outcome === "new");
       const [switched] = switches;
       const crossing = replies

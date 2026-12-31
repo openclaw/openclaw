@@ -40,7 +40,6 @@ export type PreparedModelCatalogRefreshOptions = {
   changedOnly?: boolean;
   requireNativeProviderOwnership?: boolean;
   wait?: boolean;
-  startAfter?: Promise<void>;
 };
 
 export type PreparedNativeModelSelection = {

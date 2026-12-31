@@ -30,6 +30,13 @@ import {
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 
 const CATALOG_SCAN_SLICE_MS = 8;
+const scanHolds = new Set<symbol>();
+
+export function holdCatalogScanPauses() {
+  const hold = Symbol("catalog scan hold");
+  scanHolds.add(hold);
+  return () => scanHolds.delete(hold);
+}
 
 export function createCatalogScanPause(canYield = false, isCurrent?: () => boolean) {
   if (!canYield || !isCurrent?.()) {
@@ -45,7 +52,7 @@ export function createCatalogScanPause(canYield = false, isCurrent?: () => boole
     }
     deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
   };
-  return () => (performance.now() < deadline ? undefined : pause());
+  return () => (performance.now() < deadline || scanHolds.size ? undefined : pause());
 }
 
 type ModelCatalogVisibilityView = "default" | "configured" | "all";

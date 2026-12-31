@@ -16,7 +16,6 @@ import {
   PreparedModelRuntimePublicationSupersededError,
 } from "../../agents/prepared-model-runtime.errors.js";
 import { applyRemoteModelCatalogUpdate } from "../../agents/prepared-model-runtime.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeCurrentOperatorRoleScopes } from "../operator-role-policy.js";
@@ -111,7 +110,6 @@ export const modelsHandlers: GatewayRequestHandlers = {
           await import("../../agents/prepared-model-runtime.js");
         assertCurrent();
         const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
-        const replied = createDeferredCore();
         void recovery
           .then(() => {
             if (params.refresh === true) {
@@ -124,11 +122,9 @@ export const modelsHandlers: GatewayRequestHandlers = {
             void owner?.recheckNativeLogin?.();
             if (!params.preparedOnly && params.view !== "provider-config") {
               owner?.refreshExpiredModelCatalog?.();
-              setTimeout(replied.resolve, 1_000).unref();
               void owner
                 ?.loadFullModelCatalog?.({
                   changedOnly: true,
-                  startAfter: replied.promise,
                   ...(params.provider ? { providerIds: [params.provider] } : {}),
                 })
                 .catch(() => undefined);
@@ -138,10 +134,7 @@ export const modelsHandlers: GatewayRequestHandlers = {
           .catch(() => undefined);
         return {
           assertCurrent,
-          release: () => {
-            replied.resolve();
-            preparedScope.release?.();
-          },
+          release: preparedScope.release,
           run: async (respond) => {
             const includeManualSelection = hasGatewayClientCap(
               client?.connect.caps,

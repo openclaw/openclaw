@@ -11,6 +11,7 @@ import {
   prepareProviderManifestModelDefaults,
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
+import * as providerRuntime from "../plugins/provider-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -25,6 +26,11 @@ import {
 import { forceFullGc } from "../test-utils/retention.js";
 import { writeAuthProfileJsonCell } from "./auth-profiles/sqlite-json-write.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import {
+  prepareLogicalVisibleModelCatalog,
+  resolveLogicalModelCatalogEntryState,
+} from "./model-catalog-visibility.js";
+import * as catalogSave from "./plugin-model-catalog-save.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "./prepared-model-catalog-worker.shared.test-support.js";
 import type {
@@ -207,6 +213,53 @@ function fixture(
     identity: `${context.admission.identity.key}:${context.admission.identity.birthtime ?? ""}`,
   };
 }
+
+it("does not pause a catalog scan while provider discovery is being prepared", async () => {
+  const { worker } = fixture();
+  const inputs = createDeferredCore<never>();
+  using save = vi.spyOn(catalogSave, "preparePluginModelCatalogSave").mockResolvedValue(async () => {});
+  using capture = vi
+    .spyOn(providerRuntime, "captureProviderSyntheticAuthFacts")
+    .mockReturnValue(inputs.promise);
+  const catalog = Array.from({ length: 20 }, (_, i) => ({
+    provider: "fixture",
+    id: `row-${i}`,
+    name: `Row ${i}`,
+  }));
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let rows = 0;
+  const scan = () =>
+    prepareLogicalVisibleModelCatalog({
+      cfg: {},
+      catalog,
+      defaultProvider: "fixture",
+      view: "all",
+      canYield: true,
+      isCurrent: () => true,
+      prepareEntry: () => {
+        rows++;
+        Atomics.wait(pause, 0, 0, 2);
+        return () =>
+          resolveLogicalModelCatalogEntryState({
+            evaluation: { availability: true, routeResolution: null },
+          });
+      },
+    });
+  const discovery = worker.loadCatalog();
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledOnce();
+  const held = scan();
+  const heldRows = rows;
+  inputs.reject(new Error("discovery stopped"));
+  await expect(discovery).rejects.toThrow("discovery stopped");
+  await held;
+  expect(heldRows).toBe(20);
+  rows = 0;
+  const paused = scan();
+  expect(rows).toBeLessThan(20);
+  await paused;
+  expect(rows).toBe(20);
+});
 
 it("publishes a failed task's committed credential before releasing denial", async () => {
   const { credential, capture, authority, worker, database, profileId, env } = fixture();

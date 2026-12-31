@@ -39,6 +39,7 @@ import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenanc
 import { cloneAuthProfileStore } from "./auth-profiles/clone.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
+import { holdCatalogScanPauses } from "./model-catalog-visibility.js";
 import { preparePluginModelCatalogSave } from "./plugin-model-catalog-save.js";
 import { prepareModelCatalogWorkerContext } from "./prepared-model-catalog-fingerprints.js";
 import {
@@ -460,6 +461,7 @@ export function createPreparedModelCatalogWorker(
     let progress: NativeReferenceProgress | undefined;
     let expire = () => controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
     const watchdog = startCatalogWatchdog(() => expire());
+    const allowScanPauses = holdCatalogScanPauses();
     try {
       assertCurrent();
       releaseProcessLifetime ??= registerPreparedModelRuntimeClose(stop);
@@ -565,6 +567,7 @@ export function createPreparedModelCatalogWorker(
               taskInput = { ...workerInput, remoteCatalog: transfer };
             }
           }
+          allowScanPauses();
           return {
             context,
             value:
@@ -647,6 +650,7 @@ export function createPreparedModelCatalogWorker(
       }
       credentials?.finish(false);
       task.onRecovery = undefined;
+      allowScanPauses();
       if (pending) {
         tasks.delete(pending);
       }
