@@ -16,11 +16,7 @@ import {
   withDaemonRuntimePinStore,
   type DaemonRuntimePinDatabase,
 } from "./runtime-pin-store.js";
-import {
-  RuntimePinSelectionChangedError,
-  type DaemonRuntimePinSnapshot,
-  type DaemonRuntimePinUpdate,
-} from "./runtime-pin-types.js";
+import type { DaemonRuntimePinSnapshot, DaemonRuntimePinUpdate } from "./runtime-pin-types.js";
 import { resolveTaskName } from "./schtasks-layout.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
@@ -155,10 +151,7 @@ export function assertDaemonRuntimePinCurrent(
   expected: DaemonRuntimePinSnapshot,
 ): void {
   if (revision(readPinValue(scope)) !== expected.revision) {
-    throw new RuntimePinSelectionChangedError(
-      scope.kind === "gateway" ? "Gateway" : "Node",
-      "Runtime pin changed during service planning; rerun the install.",
-    );
+    throw new Error("Runtime pin changed during service planning; rerun the install.");
   }
 }
 
@@ -222,9 +215,6 @@ export function assertDaemonRuntimePinPlan(
   command: GatewayServiceCommandConfig | null,
 ): void {
   if (expected.definition !== definition(command)) {
-    throw new RuntimePinSelectionChangedError(
-      "Gateway",
-      "Managed service changed during runtime pin planning; rerun the install.",
-    );
+    throw new Error("Managed service changed during runtime pin planning; rerun the install.");
   }
 }

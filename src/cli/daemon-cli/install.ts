@@ -35,7 +35,6 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
-import { RuntimePinSelectionChangedError } from "../../daemon/runtime-pin-types.js";
 import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
@@ -305,11 +304,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     try {
       assertExpectedRuntimePin(opts.expectedRuntimePin, pinSnapshot, "Gateway");
     } catch (error) {
-      fail(
-        error instanceof Error ? error.message : String(error),
-        undefined,
-        error instanceof RuntimePinSelectionChangedError ? "runtime-selection-changed" : undefined,
-      );
+      fail(error instanceof Error ? error.message : String(error));
       return;
     }
   }

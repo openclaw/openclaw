@@ -263,22 +263,24 @@ struct ManagedNodeGatewayMigrationTests {
         #expect(fixture.version == "2026.9.6")
     }
 
-    @Test(arguments: [false, true])
-    func `installer refusal preserves newer selection without Node recovery`(typed: Bool) async throws {
+    @Test(arguments: [
+        "Gateway service or runtime pin changed before installation. " +
+            "The newer selection was preserved; inspect it before retrying.",
+        "Gateway install failed: Error: Runtime pin changed during service planning; rerun the install.",
+        "Gateway install failed: Error: Managed service changed during runtime pin planning; rerun the install.",
+    ])
+    func `installer refusal preserves newer selection without Node recovery`(refusal: String) async throws {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
         try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home) {
             let fixture = Fixture()
-            let refusal = "Gateway service or runtime pin changed before installation. " +
-                "The newer selection was preserved; inspect it before retrying."
-            let result = typed ? #","result":"runtime-selection-changed""# : ""
             GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
             {"service":{"runtimeIntent":{"status":"known","stored":false,"revision":"before-repin","definition":"node-service"}}}
             """)
             GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true, beforeReturning: { args in
                 if args.first == "status" {
                     GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
-                    {"ok":false,"action":"install","error":"\(refusal)"\(result)}
+                    {"ok":false,"action":"install","error":"\(refusal)"}
                     """)
                 } else if args.first == "install" {
                     #expect(args.contains("--expected-runtime-pin"))

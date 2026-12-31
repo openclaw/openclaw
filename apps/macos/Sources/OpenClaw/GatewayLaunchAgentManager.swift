@@ -961,11 +961,17 @@ extension GatewayLaunchAgentManager {
         let expectedInstall = supportsExpectedRuntimePin && args.first == "install" &&
             args.contains("--expected-runtime-pin")
         let isInstallFailure = object?["ok"] as? Bool == false && object?["action"] as? String == "install"
-        let result = object?["result"] as? String
-        let selectionChanged = expectedInstall && isInstallFailure &&
-            (result == "runtime-selection-changed" ||
-                (object?["result"] == nil && object?["error"] as? String == self.runtimePinSelectionChanged))
-        return GatewayHostingError(message: detail, reason: selectionChanged ? .runtimeSelectionChanged : nil)
+        guard expectedInstall, isInstallFailure, object?["result"] == nil,
+              let error = object?["error"] as? String
+        else { return GatewayHostingError(message: detail) }
+        switch error {
+        case self.runtimePinSelectionChanged,
+             "Gateway install failed: Error: Runtime pin changed during service planning; rerun the install.",
+             "Gateway install failed: Error: Managed service changed during runtime pin planning; rerun the install.":
+            return GatewayHostingError(message: detail, reason: .runtimeSelectionChanged)
+        default:
+            return GatewayHostingError(message: detail)
+        }
     }
 
     private static func executeDaemonCommand(
