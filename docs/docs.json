@@ -1343,12 +1343,32 @@
       "destination": "/tools/plugin"
     },
     {
-      "source": "/railway",
-      "destination": "/install/railway"
+      "source": "/install/daytona",
+      "destination": "/vps"
+    },
+    {
+      "source": "/install/exe-dev",
+      "destination": "/vps"
+    },
+    {
+      "source": "/install/northflank",
+      "destination": "/vps"
+    },
+    {
+      "source": "/install/railway",
+      "destination": "/vps"
+    },
+    {
+      "source": "/install/upstash",
+      "destination": "/vps"
     },
     {
       "source": "/northflank",
-      "destination": "/install/northflank"
+      "destination": "/vps"
+    },
+    {
+      "source": "/railway",
+      "destination": "/vps"
     },
     {
       "source": "/render",
@@ -1384,11 +1404,11 @@
     },
     {
       "source": "/platforms/exe-dev",
-      "destination": "/install/exe-dev"
+      "destination": "/vps"
     },
     {
       "source": "/platforms/railway",
-      "destination": "/install/railway"
+      "destination": "/vps"
     },
     {
       "source": "/platforms/render",
@@ -1396,7 +1416,7 @@
     },
     {
       "source": "/platforms/northflank",
-      "destination": "/install/northflank"
+      "destination": "/vps"
     },
     {
       "source": "/gateway/trusted-proxy",
@@ -2180,13 +2200,8 @@
                     "pages": [
                       "install/boat",
                       "install/cloudflare",
-                      "install/daytona",
-                      "install/exe-dev",
                       "install/fly",
-                      "install/northflank",
-                      "install/railway",
-                      "install/render",
-                      "install/upstash"
+                      "install/render"
                     ]
                   },
                   {
