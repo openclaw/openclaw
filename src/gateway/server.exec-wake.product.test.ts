@@ -99,6 +99,7 @@ async function withBackgroundCommands(
     /** Puts a message in the queue without waiting for its answer. */
     queue: (message: string) => Promise<unknown>;
     asked: (message: string) => boolean;
+    firstRequestWith: (message: string) => string | undefined;
     /** Sends a message and returns once the held model has received it. */
     keepBusy: (message: string) => Promise<void>;
     stop: () => Promise<unknown>;
@@ -115,6 +116,7 @@ async function withBackgroundCommands(
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
   session?: SessionConfig,
+  replyOnExit = false,
 ) {
   await withOpenClawTestState(kernelGatewayTestStateOptions(name), async (state) => {
     const nonce = randomUUID().slice(0, 8);
@@ -176,6 +178,7 @@ async function withBackgroundCommands(
           writeToolCall(response, "exec", {
             command: `until [ -e ${JSON.stringify(release(next))} ]; do sleep 0.05; done; echo C${next}_'DONE'_${nonce}`,
             background: true,
+            replyOnExit,
             timeoutSeconds: 280,
           });
           return undefined;
@@ -235,6 +238,7 @@ async function withBackgroundCommands(
               idempotencyKey: randomUUID(),
             }),
           asked: (message) => requests.some((body) => body.includes(message)),
+          firstRequestWith: (message) => requests.find((body) => body.includes(message)),
           keepBusy: async (message) => {
             reply = "hold";
             await fixture.client.request("chat.send", {
@@ -381,6 +385,55 @@ it.skipIf(process.platform === "win32")(
       expect(chat.seen(await chat.ask("Did the commands finish?"))).toEqual([1, 1]);
       expect(await chat.waiting()).toBe(0);
     }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "answers a promised result before", promised: true, failStart: false, count: 1 },
+  {
+    name: "does not wait for an ordinary result before",
+    promised: false,
+    failStart: false,
+    count: 0,
+  },
+  {
+    name: "does not wait for a result that cannot start before",
+    promised: true,
+    failStart: true,
+    count: 0,
+  },
+])(
+  "$name a message that was queued before a restart",
+  { timeout: 300_000 },
+  ({ promised, failStart, count }) =>
+    withBackgroundCommands(
+      `exec-wake-queue-${promised}-${failStart}`,
+      1,
+      async (chat) => {
+        const question = "Did it pass?";
+        if (!promised) {
+          await chat.keepBusy("Think about this.");
+        }
+        await chat.queue(question);
+        await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+        chat.finish(1);
+        await eventually(async () => expect(await chat.waiting()).toBe(2), 20_000);
+        expect(chat.asked(question)).toBe(false);
+        expect(chat.wakes()).toHaveLength(0);
+        chat.provider("answer");
+        if (failStart) {
+          beforeTurnStart.run = async () => {
+            throw new Error("the turn cannot start");
+          };
+        }
+        await chat.restart();
+        await eventually(() => expect(chat.asked(question)).toBe(true));
+        expect(chat.seen(chat.firstRequestWith(question))).toEqual([count]);
+        await eventually(async () => expect(await chat.waiting()).toBe(0));
+        expect(chat.seen(await chat.ask("Anything else?"))).toEqual([1]);
+      },
+      undefined,
+      promised,
+    ),
 );
 
 it.skipIf(process.platform === "win32")(

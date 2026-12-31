@@ -377,11 +377,17 @@ async function gather(
     others.push(item);
   }
   if (others.length > 0) {
+    const promised = [head, ...others].some((item) => item.owed.originFacts?.replyOnExit);
+    const shared: Owed = {
+      ...head.owed,
+      text,
+      ...(promised ? { originFacts: { ...head.owed.originFacts, replyOnExit: true } } : {}),
+    };
     await fold(
-      { ...head.owed, text },
+      shared,
       others.map((item) => item.owed),
     );
-    head.owed = { ...head.owed, text };
+    head.owed = shared;
     head.admits = admits;
     for (const item of others) {
       head.parts.push(...item.parts);

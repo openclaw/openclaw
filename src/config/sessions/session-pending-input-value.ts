@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
@@ -114,6 +115,11 @@ export function readOwedKind(messageJson: string): OwedKind | undefined {
   return asOptionalRecord(JSON.parse(messageJson))?.kind === "exec" ? "exec" : undefined;
 }
 
+export function isPromisedOwedResult(messageJson: string): boolean {
+  const message = safeParseJsonRecord(messageJson);
+  return message?.kind === "exec" && asOptionalRecord(message.originFacts)?.replyOnExit === true;
+}
+
 export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage): boolean {
   const kind = asOptionalRecord(message)?.kind;
   return (
@@ -135,8 +141,12 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
   if (!row || readOwedKind(stored) === undefined) {
     return stored;
   }
-  const { kind, originFacts } = row;
-  return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
+  const message = asOptionalRecord(JSON.parse(next));
+  const promised = asOptionalRecord(message?.originFacts)?.replyOnExit === true;
+  const originFacts = promised
+    ? { ...asOptionalRecord(row.originFacts), replyOnExit: true }
+    : row.originFacts;
+  return JSON.stringify({ ...message, kind: row.kind, ...(originFacts ? { originFacts } : {}) });
 }
 
 export function consumedPendingInputReceipt(

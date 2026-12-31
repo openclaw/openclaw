@@ -215,8 +215,15 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       operatorSource: { kind: "unavailable" as const, reason: "no-source" as const },
     };
     await owe({ ...first, originFacts });
-    await owe({ ...second, originFacts });
-    await fold({ ...first, text: `${first.text}\n${second.text}` }, [second]);
+    await owe({ ...second, originFacts: { ...originFacts, replyOnExit: true } });
+    await fold(
+      {
+        ...first,
+        text: `${first.text}\n${second.text}`,
+        originFacts: { replyOnExit: true },
+      },
+      [second],
+    );
     const stored = rows("session_pending_inputs", "idempotency_key, message_json") as Array<{
       idempotency_key: string;
       message_json: string;
@@ -225,7 +232,7 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     expect(JSON.parse(stored[0]!.message_json)).toMatchObject({
       content: "Exec completed (first)\nExec completed (second)",
       kind: "exec",
-      originFacts,
+      originFacts: { ...originFacts, replyOnExit: true },
     });
   }));
 

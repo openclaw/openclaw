@@ -318,7 +318,7 @@ export function listUnclaimedExecExits(chat: ExecChat, scopeKey: string | undefi
 
 const exitsInDelivery = new Map<ProcessSession, { replyPromised: boolean }>();
 
-function isExitReplyPromised(session: ProcessSession): boolean {
+export function isExitReplyPromised(session: ProcessSession): boolean {
   return (
     session.replyOnExit === true &&
     session.backgrounded &&
@@ -340,6 +340,20 @@ export function listAwaitedExitsInDelivery(): ProcessSession[] {
     isExitResultAwaited(session),
   );
 }
+
+const savedExitWaits = new Set<Pick<ProcessSession, "scopeKey" | "agentId">>();
+
+export function holdSavedExitWait({ agentId, sessionKey }: ExecChat): () => void {
+  const wait = { agentId, scopeKey: sessionKey };
+  savedExitWaits.add(wait);
+  return () => {
+    if (savedExitWaits.delete(wait)) {
+      queueProcessChange(wait, 0);
+    }
+  };
+}
+
+export const listSavedExitWaits = () => [...savedExitWaits];
 
 export function hasExecYieldWake(chat: ExecChat): boolean {
   if (
@@ -370,7 +384,10 @@ export function onBackgroundProcessesChanged(listener: (target: ProcessChange) =
   };
 }
 
-function queueProcessChange(session: ProcessSession, delayMs = 5_000) {
+function queueProcessChange(
+  session: Pick<ProcessSession, "scopeKey" | "sessionKey" | "agentId">,
+  delayMs = 5_000,
+) {
   const sessionKey = session.scopeKey ?? session.sessionKey;
   if (!sessionKey || changeListeners.size === 0) {
     return;

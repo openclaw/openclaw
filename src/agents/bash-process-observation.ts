@@ -22,6 +22,7 @@ import {
   listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
+  listSavedExitWaits,
   processSessionInstanceId,
   tail,
   type ProcessSession,
@@ -37,7 +38,10 @@ export type ProcessObservationScope = {
   chatAnswered?: boolean;
 };
 
-function inScope(session: ProcessSession, scope: ProcessObservationScope): boolean {
+function inScope(
+  session: Pick<ProcessSession, "scopeKey" | "agentId">,
+  scope: ProcessObservationScope,
+): boolean {
   return Boolean(
     session.scopeKey &&
     scope.scopeKeys.includes(session.scopeKey) &&
@@ -60,7 +64,8 @@ export function readBackgroundProcessActivity(
       sessions.some((session) => isExitResultAwaited(session, scope.chatAnswered)) ||
       listAwaitedExitsInDelivery().some(
         (session) => inScope(session, scope) && isExitResultAwaited(session, scope.chatAnswered),
-      ),
+      ) ||
+      listSavedExitWaits().some((wait) => inScope(wait, scope)),
   };
 }
 
@@ -69,6 +74,25 @@ export function prepareBackgroundProcessActivity() {
   const activity = new Map<string, Map<string | undefined, ScopeActivity>>();
   const waitingScopes = new Set<string>();
   const undelivered = new Set(listAwaitedExitsInDelivery());
+  const record = (
+    scopeKey: string,
+    agentId: string | undefined,
+    { count, waiting, promised }: ScopeActivity,
+  ) => {
+    let agents = activity.get(scopeKey);
+    if (!agents) {
+      activity.set(scopeKey, (agents = new Map()));
+    }
+    const current = agents.get(agentId);
+    agents.set(agentId, {
+      count: (current?.count ?? 0) + count,
+      waiting: current?.waiting === true || waiting,
+      promised: current?.promised === true || promised,
+    });
+    if (waiting) {
+      waitingScopes.add(scopeKey);
+    }
+  };
   for (const session of [...listRunningSessions(), ...undelivered]) {
     const { scopeKey, agentId } = session;
     const ended = undelivered.has(session);
@@ -79,19 +103,15 @@ export function prepareBackgroundProcessActivity() {
     ) {
       continue;
     }
-    let agents = activity.get(scopeKey);
-    if (!agents) {
-      activity.set(scopeKey, (agents = new Map()));
-    }
-    const current = agents.get(agentId);
-    const waiting = isExitResultAwaited(session);
-    agents.set(agentId, {
-      count: (current?.count ?? 0) + (ended ? 0 : 1),
-      waiting: current?.waiting === true || waiting,
-      promised: current?.promised === true || isExitResultAwaited(session, true),
+    record(scopeKey, agentId, {
+      count: ended ? 0 : 1,
+      waiting: isExitResultAwaited(session),
+      promised: isExitResultAwaited(session, true),
     });
-    if (waiting) {
-      waitingScopes.add(scopeKey);
+  }
+  for (const { scopeKey, agentId } of listSavedExitWaits()) {
+    if (scopeKey) {
+      record(scopeKey, agentId, { count: 0, waiting: true, promised: true });
     }
   }
   const read = ({

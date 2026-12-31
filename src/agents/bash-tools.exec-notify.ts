@@ -73,6 +73,7 @@ import {
   beginNotifyOnExit,
   getExecYieldResume,
   hasExecYieldWake,
+  isExitReplyPromised,
   listChatRunningSessions,
   listYieldAwaitableExecs,
   markExitNoticeAdopted,
@@ -651,6 +652,7 @@ async function notifyOnExit(
           sourceRunId: session.startedByRunId,
           execDelivery,
           mcpTask: session.mcpTask,
+          replyOnExit: isExitReplyPromised(session) || undefined,
         },
       };
       await runOutsideAsyncWorkScope(() =>
