@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { PluginConfigUiHint } from "../plugins/types.js";
@@ -111,6 +111,10 @@ describe("plugin configuration discovery", () => {
 });
 
 describe("setupPluginConfig", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("allows skipping plugin setup without prompting for fields", async () => {
     manifest({ enabled: { label: "Enable pairing" } });
     const config = pluginConfig();
@@ -149,6 +153,8 @@ describe("setupPluginConfig", () => {
         mode: {},
         flag: {},
         answered: {},
+        names: {},
+        "names[1]": {},
         savedMode: {},
         savedFlag: {},
         requiredMode: {},
@@ -163,6 +169,7 @@ describe("setupPluginConfig", () => {
           mode,
           flag,
           answered: flag,
+          names: { type: "array", items: { enum: ["configured", "other"] } },
           savedMode: mode,
           savedFlag: flag,
           requiredMode: mode,
@@ -199,6 +206,7 @@ describe("setupPluginConfig", () => {
     expect(result.plugins?.entries?.fixture?.config).toStrictEqual({
       ...saved,
       answered: false,
+      names: ["configured"],
       requiredMode: "off",
       requiredFlag: false,
       partial: { server: { mode: "off" } },
@@ -261,30 +269,82 @@ describe("setupPluginConfig", () => {
     expect([found("y"), found("n")]).toMatchObject([[{ label: "Yes" }], [{ label: "No" }]]);
   });
 
-  it.each([
-    ["asks only for the needed setting after a list text is cleared", ["x"], [undefined], "low"],
-    ["keeps skipped settings unset when the config stays invalid", [1], [1], undefined],
-  ])("%s", async (_name, names, savedNames, level) => {
+  it("asks only for the needed setting beside a cleared list text and an environment reference", async () => {
+    vi.stubEnv("FIXTURE_URL", "https://viewer.example.com");
     manifest(
-      { "names[0]": {}, flag: {}, level: {} },
+      { "names[0]": {}, url: {}, flag: {}, level: {} },
       {
         ...objectSchema({
           names: { type: "array", items: { type: ["string", "null"] } },
+          url: { type: "string", pattern: "^https://" },
           flag: { type: "boolean" },
           level: { enum: ["low"] },
         }),
-        required: ["level"],
+        not: { not: { required: ["level"] } },
       },
     );
     const prompts = prompter({
-      text: async ({ initialValue }) => (initialValue === "x" ? "" : "1"),
+      text: async ({ message }) => (message === "url" ? "${FIXTURE_URL}" : ""),
     });
     vi.mocked(prompts.select).mockImplementation(
       async ({ options, initialValue }) => initialValue ?? options[0]!.value,
     );
-    const config = pluginConfig({ names });
+    const config = pluginConfig({ names: ["x"] });
     const result = await configurePluginConfig({ config, prompter: prompts });
-    expect(result.plugins?.entries?.fixture?.config).toEqual({ names: savedNames, level });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({
+      names: [undefined],
+      url: "${FIXTURE_URL}",
+      level: "low",
+    });
+  });
+  it("asks for the setting that the plugin names and keeps the other answers", async () => {
+    manifest(
+      { host: {}, extra: {}, group: {}, "group.flag": {} },
+      {
+        ...objectSchema({
+          host: { type: "string" },
+          extra: { type: "boolean" },
+          group: {
+            enum: [
+              { flag: true, size: 1 },
+              { flag: false, size: 1 },
+            ],
+            properties: { flag: { type: "boolean" } },
+          },
+        }),
+        not: { required: ["host", "extra"] },
+      },
+    );
+    const prompts = prompter();
+    vi.mocked(prompts.select).mockImplementation(
+      async ({ message, options, initialValue }) =>
+        options.find(({ label }) => message === "group.flag" && label === "No")?.value ??
+        initialValue ??
+        options[0]!.value,
+    );
+    const result = await configurePluginConfig({ config: pluginConfig(), prompter: prompts });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({
+      host: "configured",
+      group: { flag: false, size: 1 },
+    });
+  });
+
+  it.each([
+    ["is valid once its environment reference is resolved", "${FIXTURE_URL}"],
+    ["is refused by the plugin", "configured"],
+  ])("keeps skipped settings unset when an answer %s", async (_name, url) => {
+    vi.stubEnv("FIXTURE_URL", "https://viewer.example.com");
+    manifest(
+      { url: {}, flag: {} },
+      objectSchema({
+        url: { type: "string", pattern: "^https://" },
+        flag: { type: "boolean", default: true },
+      }),
+    );
+    const prompts = prompter({ text: async () => url });
+    vi.mocked(prompts.select).mockImplementation(async ({ initialValue }) => initialValue!);
+    const result = await configure(pluginConfig(), prompts);
+    expect(result.plugins?.entries?.fixture?.config).toEqual({ url });
   });
 
   it("asks again for an earlier array item when only a later one is answered", async () => {
@@ -309,7 +369,7 @@ describe("setupPluginConfig", () => {
     });
   });
 
-  it("leaves no gap in a list when the plugin refuses the skipped entry's value", async () => {
+  it("asks again for a skipped list entry that accepts only Yes", async () => {
     manifest(
       { "accounts[0].enabled": {}, "accounts[1].enabled": {} },
       objectSchema({
@@ -319,7 +379,7 @@ describe("setupPluginConfig", () => {
         },
       }),
     );
-    const prompts = prompter();
+    const prompts = prompter({ confirm: async () => true });
     vi.mocked(prompts.select).mockImplementation(async ({ message, options, initialValue }) =>
       message === "accounts[1].enabled"
         ? options.find(({ label }) => label === "Yes")!.value
@@ -327,22 +387,8 @@ describe("setupPluginConfig", () => {
     );
     const result = await configure(pluginConfig(), prompts);
     expect(result.plugins?.entries?.fixture?.config).toStrictEqual({
-      accounts: [{ enabled: false }, { enabled: true }],
+      accounts: [{ enabled: true }, { enabled: true }],
     });
-  });
-
-  it("does not ask again for an entry of a cleared list", async () => {
-    manifest(
-      { names: {}, "names[1]": {} },
-      objectSchema({ names: { type: "array", items: { enum: ["a", null] } } }),
-    );
-    const prompts = prompter({ text: async () => "" });
-    vi.mocked(prompts.select).mockImplementation(
-      async ({ options, initialValue }) => initialValue ?? options[0]!.value,
-    );
-    const config = pluginConfig({ names: ["a"] });
-    const result = await configurePluginConfig({ config, prompter: prompts });
-    expect(result.plugins?.entries?.fixture?.config).toEqual({});
   });
 
   it("shows and keeps a saved null choice", async () => {
@@ -364,8 +410,6 @@ describe("setupPluginConfig", () => {
         mode: {},
         reads: {},
         onByDefault: {},
-        names: {},
-        "names[1]": {},
         "server.level": {},
         "server.consent": {},
       },
@@ -374,7 +418,6 @@ describe("setupPluginConfig", () => {
           mode: { enum: ["isolated", "bridge"] },
           reads: { type: "boolean" },
           onByDefault: { type: "boolean", default: true },
-          names: { type: "array", items: { enum: ["configured", "other"] } },
           server: {
             ...objectSchema({ level: { enum: ["low"] }, consent: { type: "boolean" } }),
             required: ["level", "consent"],
@@ -390,10 +433,7 @@ describe("setupPluginConfig", () => {
         options.find(({ label }) => label === '"bridge"')?.value ?? initialValue!,
     );
     const result = await configure(pluginConfig(), prompts);
-    expect(result.plugins?.entries?.fixture?.config).toEqual({
-      mode: "bridge",
-      names: ["configured"],
-    });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({ mode: "bridge" });
   });
 
   it.each([

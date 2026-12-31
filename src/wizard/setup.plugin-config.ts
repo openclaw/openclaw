@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginConfigEnablement } from "../plugins/plugin-config-enablement.js";
@@ -152,15 +155,12 @@ async function listEnabledConfigurableManifestPlugins(params: {
   });
 }
 
-function hasNewGap(value: unknown, complete: unknown): boolean {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  return Object.entries(Array.isArray(value) ? [...value] : value).some(([key, item]) => {
-    const expected: unknown = Reflect.get(Object(complete), key);
-    return item === undefined
-      ? Array.isArray(value) && expected !== undefined
-      : hasNewGap(item, expected);
+function isListGap(settings: unknown, path: readonly ConcreteConfigPathSegment[]): boolean {
+  let value = settings;
+  return path.some((part) => {
+    const list = Array.isArray(value) ? value : undefined;
+    value = Reflect.get(Object(value), part);
+    return list !== undefined && Number(part) < list.length && value === undefined;
   });
 }
 
@@ -172,17 +172,9 @@ async function promptPluginFields(params: {
 }): Promise<OpenClawConfig> {
   const { plugin, config, prompter } = params;
   const existing = getExistingPluginConfig(config, plugin.id);
-  const answers = new Map<string, { pathSegments: ConcreteConfigPathSegment[]; value: unknown }>();
-  const skipped: string[] = [];
-  const settingsWithout = (omitted: readonly string[]) => {
-    const settings = structuredClone(existing);
-    for (const [key, { pathSegments, value }] of answers) {
-      if (!omitted.includes(key)) {
-        setPathCreateStrict(settings, pathSegments, structuredClone(value));
-      }
-    }
-    return settings;
-  };
+  type Answer = { pathSegments: ConcreteConfigPathSegment[]; value: unknown };
+  const answers = new Map<string, Answer>();
+  const skipped = new Map<string, Answer>();
 
   const ask = async (key: string, needed = false) => {
     const hint = plugin.uiHints[key]!;
@@ -240,14 +232,13 @@ async function promptPluginFields(params: {
         searchable: !enumValues,
       });
       const keep = !needed && (selected === "__keep__" || selected === undefined);
-      if (keep && hasValue) {
+      if (keep) {
+        if (!hasValue) {
+          skipped.set(key, { pathSegments, value: enumValues ? enumValues[0] : false });
+        }
         return;
       }
-      if (keep) {
-        skipped.push(key);
-      }
-      const fallback = enumValues ? enumValues[0] : false;
-      nextValue = keep ? fallback : choices[Number(selected)];
+      nextValue = choices[Number(selected)];
     } else if (schemaProp?.type === "boolean") {
       nextValue = await prompter.confirm({
         message: `${label}${helpSuffix}`,
@@ -312,42 +303,65 @@ async function promptPluginFields(params: {
     await ask(key);
   }
 
-  const countNeeded = () =>
-    [...skipped.keys(), skipped.length].find((count) => {
-      const settings = settingsWithout(skipped.slice(count));
-      const written = JSON.stringify(settings);
-      const { mode } = resolvePluginConfigEnablement({
-        config: { plugins: { entries: { [plugin.id]: { config: JSON.parse(written) } } } },
-        pluginId: plugin.id,
-        manifest: plugin.manifest,
-      });
-      return mode === "ready" && !hasNewGap(settings, settingsWithout([]));
-    });
-  let needed = countNeeded();
-  while (needed) {
-    for (const key of skipped.splice(needed - 1, 1)) {
-      await prompter.note(t("wizard.plugins.needed"), terminalText`${plugin.name}`);
-      await ask(key, true);
+  const applyAnswers = (tried: ReadonlyArray<[string, Answer]> = []): OpenClawConfig => {
+    const values = new Map([...tried, ...answers]);
+    const settings = structuredClone(existing);
+    for (const key of Object.keys(plugin.uiHints)) {
+      const answer = values.get(key);
+      if (answer) {
+        setPathCreateStrict(settings, answer.pathSegments, structuredClone(answer.value));
+      }
     }
-    needed = countNeeded();
-  }
-  if (skipped.length === answers.size) {
-    return config;
-  }
-
-  return {
-    ...config,
-    plugins: {
-      ...config.plugins,
-      entries: {
-        ...config.plugins?.entries,
-        [plugin.id]: {
-          ...config.plugins?.entries?.[plugin.id],
-          config: settingsWithout(needed === undefined ? [] : skipped),
+    return {
+      ...config,
+      plugins: {
+        ...config.plugins,
+        entries: {
+          ...config.plugins?.entries,
+          [plugin.id]: { ...config.plugins?.entries?.[plugin.id], config: settings },
         },
       },
-    },
+    };
   };
+
+  const findErrors = (next: OpenClawConfig) => {
+    const written = JSON.stringify(next);
+    const { resolvedConfigRaw } = resolveConfigForRead(
+      JSON.parse(written),
+      cloneEnvWithPlatformSemantics(process.env),
+    );
+    const result = resolvePluginConfigEnablement({
+      config: resolvedConfigRaw as OpenClawConfig,
+      pluginId: plugin.id,
+      manifest: plugin.manifest,
+    });
+    return result.mode === "invalid" ? result.errors : [];
+  };
+
+  const findNeeded = () => {
+    const next = applyAnswers();
+    const errors = findErrors(next);
+    const settings = getExistingPluginConfig(next, plugin.id);
+    const questions = [...skipped];
+    const named = questions.find(
+      ([, { pathSegments }]) =>
+        isListGap(settings, pathSegments) ||
+        errors.some(({ valuePath }) => isDeepStrictEqual(valuePath, pathSegments.map(String))),
+    );
+    if (named || !errors.length) {
+      return named?.[0];
+    }
+    return questions.find(
+      (_, index) => !findErrors(applyAnswers(questions.slice(0, index + 1))).length,
+    )?.[0];
+  };
+
+  for (let key = findNeeded(); key; key = findNeeded()) {
+    skipped.delete(key);
+    await prompter.note(t("wizard.plugins.needed"), terminalText`${plugin.name}`);
+    await ask(key, true);
+  }
+  return answers.size ? applyAnswers() : config;
 }
 
 export async function setupPluginConfig(params: {
