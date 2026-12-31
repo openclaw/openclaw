@@ -46,6 +46,49 @@ async function readTopTranscriptAnchor(thread: import("playwright").Locator) {
   });
 }
 
+const heldChatScenario = {
+  historyMessages: [timedText("assistant", "Type whenever you are ready.")],
+  methodResponses: { "sessions.list": chatSessionListResponse() },
+  sessionKey: "agent:main:session-a",
+};
+
+async function pickChatHeldWhileBuilding(page: import("playwright").Page) {
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
+  await page.getByText("Type whenever you are ready.").click();
+  await page.evaluate(() => {
+    const now = performance.now();
+    performance.now = () => now;
+    const scheduler = Reflect.get(window, "scheduler") as { yield(): Promise<void> };
+    const resume = scheduler.yield.bind(scheduler);
+    const held: Array<() => void> = [];
+    Reflect.set(window, "finishHeldPauses", () => {
+      scheduler.yield = resume;
+      held.forEach((release) => release());
+    });
+    scheduler.yield = () =>
+      document.querySelector("[data-switching]")
+        ? new Promise<void>((resolve) => {
+            held.push(resolve);
+          })
+        : resume();
+  });
+  await page.locator('[data-session-key="agent:main:session-b"] a').first().click();
+  const picked = page.locator(".chat-pane-cache__pane--visible");
+  const input = picked.locator(".agent-chat__composer-combobox textarea");
+  await expect
+    .poll(() =>
+      picked.evaluate(
+        (pane) =>
+          Reflect.get(pane, "sessionKey") === "agent:main:session-b" &&
+          Reflect.get(pane, "presented"),
+      ),
+    )
+    .toBe(true);
+  expect(await page.locator("[data-outgoing]").count()).toBe(1);
+  expect(await input.count()).toBe(0);
+  return { input, finish: () => page.evaluate(() => Reflect.get(window, "finishHeldPauses")()) };
+}
+
 suite.define(() => {
   it("follows a profile link from a reply without restarting the dashboard", async () => {
     const { page } = await newChatPage(suite, { viewport: { height: 820, width: 1280 } });
@@ -783,50 +826,32 @@ suite.define(() => {
   });
 
   it("keeps the first letters typed while the picked chat is still being built", async () => {
-    const { page } = await chatFixture(suite, {
-      historyMessages: [timedText("assistant", "Type whenever you are ready.")],
-      methodResponses: { "sessions.list": chatSessionListResponse() },
-      sessionKey: "agent:main:session-a",
-    });
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
-    await page.getByText("Type whenever you are ready.").click();
-    await page.evaluate(() => {
-      const now = performance.now();
-      performance.now = () => now;
-      const scheduler = Reflect.get(window, "scheduler") as { yield(): Promise<void> };
-      const resume = scheduler.yield.bind(scheduler);
-      const held: Array<() => void> = [];
-      Reflect.set(window, "finishHeldPauses", () => {
-        scheduler.yield = resume;
-        held.forEach((release) => release());
-      });
-      scheduler.yield = () =>
-        document.querySelector("[data-switching]")
-          ? new Promise<void>((resolve) => {
-              held.push(resolve);
-            })
-          : resume();
-    });
-    await page.locator('[data-session-key="agent:main:session-b"] a').first().click();
-    const picked = page.locator(".chat-pane-cache__pane--visible");
-    const input = picked.locator(".agent-chat__composer-combobox textarea");
-    await expect
-      .poll(() =>
-        picked.evaluate(
-          (pane) =>
-            Reflect.get(pane, "sessionKey") === "agent:main:session-b" &&
-            Reflect.get(pane, "presented"),
-        ),
-      )
-      .toBe(true);
-    expect(await page.locator("[data-outgoing]").count()).toBe(1);
-    expect(await input.count()).toBe(0);
+    const { page } = await chatFixture(suite, heldChatScenario);
+    const { input, finish } = await pickChatHeldWhileBuilding(page);
 
     await page.keyboard.type("first letters");
-    await page.evaluate(() => Reflect.get(window, "finishHeldPauses")());
+    await finish();
 
     expect(await input.inputValue()).toBe("first letters");
     expect(await page.locator("[data-outgoing]").count()).toBe(0);
+  });
+
+  it("puts the cursor in the picked chat after one tap while it is still being built", async () => {
+    const { page } = await chatFixture(suite, heldChatScenario, { hasTouch: true });
+    const { input, finish } = await pickChatHeldWhileBuilding(page);
+    const box = await page
+      .locator("[data-outgoing] .agent-chat__composer-combobox textarea")
+      .boundingBox();
+    if (!box) {
+      throw new Error("The old chat has no input box");
+    }
+
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await finish();
+
+    await expect
+      .poll(() => input.evaluate((element) => element === document.activeElement))
+      .toBe(true);
   });
 
   it("routes page typing to the active composer without stealing text input focus", async () => {
