@@ -129,6 +129,39 @@ describe("exec approvals CLI", () => {
     }
   });
 
+  it.each(["", "help"])("prints help for approvals allowlist %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerExecApprovalsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["approvals", "allowlist", subcommand] : ["approvals", "allowlist"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw approvals allowlist [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it.each([
     ["gateway", ["--gateway"]],
     ["node", ["--node", "macbook"]],

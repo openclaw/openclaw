@@ -614,6 +614,24 @@ describe("memory index", () => {
     });
   });
 
+  it("keeps a short body match ahead of an incidental path substring", async () => {
+    const manager = await keywordManager({ ftsTokenizer: "trigram", minScore: 0.35 });
+    await writeFiles({
+      "decisions.md": "AI budget approved for next quarter.",
+      "daily/note.md": "Lunch is soup.",
+    });
+    await manager.sync({ reason: "test" });
+
+    for (const [query, expected] of [
+      ["AI", "memory/decisions.md"],
+      ["da", "memory/daily/note.md"],
+      ["memory/daily/note.md", "memory/daily/note.md"],
+    ] as const) {
+      const results = await manager.search(query, { maxResults: 1 });
+      expect(results.map((entry) => entry.path)).toEqual([expected]);
+    }
+  });
+
   it.each([
     ["记忆", "记忆", false],
     ["UK", "uk", false],
