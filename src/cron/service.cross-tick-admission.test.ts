@@ -62,6 +62,33 @@ beforeEach(() => {
   mockCronAvailableMemory(0);
 });
 
+it("runs a due job without delivery on the first wake while a channel plugin is reloading", async () => {
+  let nowMs = Date.now();
+  const dueAtMs = nowMs + 10_000;
+  const job = dueJob("no-delivery", nowMs, dueAtMs);
+  const { storePath } = await seedJobs([job]);
+  const runIsolatedAgentJob = cron.createDefaultIsolatedRunner();
+  const state = cron.createCronRegressionState({
+    storePath,
+    nowMs: () => nowMs,
+    runIsolatedAgentJob,
+  });
+  try {
+    const { wake } = await captureCronSchedulerWakeForTest(() => start(state));
+    state.deps.listConfiguredChannels = async () => {
+      throw new Error("Channel plugin is reloading");
+    };
+    nowMs = dueAtMs;
+    await wake(state);
+    await waitForCronRunQueue(state);
+    expect(runIsolatedAgentJob).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ job: expect.objectContaining({ id: job.id }) }),
+    );
+  } finally {
+    stop(state);
+  }
+});
+
 it("runs the next future wake under its own Gateway root while an earlier batch runs", async () => {
   const t0 = Date.now();
   const clock = clocks.createGatewaySchedulerClock(t0);

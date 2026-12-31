@@ -49,7 +49,11 @@ export async function reauthorizeOpenClawIdJobs(
       jobMutation: { kind: "reauthorize-openclaw-id", jobs: accepted },
       jobMutationSnapshot: {
         nowMs: state.deps.nowMs(),
-        scheduler: await captureCronSchedulerSnapshot(state, undefined, source),
+        scheduler: captureCronSchedulerSnapshot(
+          state,
+          await state.deps.listConfiguredChannels?.(),
+          source,
+        ),
       },
       afterPublish(outcome) {
         if (!outcome) {
