@@ -98,7 +98,7 @@ export function applyJobResult(
   result: CronJobRunResult &
     Pick<
       CronRunFinalizationOutcome,
-      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval" | "ifEnabledRun"
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "ifEnabledRun"
     >,
   opts: {
     eventPlan?: CronRunEventPlan;
@@ -245,7 +245,7 @@ export function applyJobResult(
     state,
     job,
     result.delivery?.resolved,
-    result.triggerEval?.fired !== false,
+    result.deliveryAttempted === true,
   );
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {

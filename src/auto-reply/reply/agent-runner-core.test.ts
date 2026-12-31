@@ -18,6 +18,7 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -87,17 +88,40 @@ it.each([false, true])(
 );
 
 it.each([
-  { name: "string message topic", messageThreadId: "99", threadId: "99" },
-  { name: "session identity fallback", threadId: "12345:99" },
-])("preserves the $name", ({ messageThreadId, threadId }) => {
-  const sessionKey = "agent:main:telegram:direct:12345:thread:12345:99";
+  {
+    name: "string message topic",
+    sessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
+    channel: "telegram",
+    messageThreadId: "99",
+    threadId: "99",
+  },
+  {
+    name: "channel session identity fallback",
+    sessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
+    channel: "telegram",
+    threadId: "12345:99",
+  },
+  {
+    name: "web reply in a Telegram direct topic",
+    sessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
+    channel: "webchat",
+    threadId: undefined,
+  },
+  {
+    name: "web reply in a Slack thread",
+    sessionKey: "agent:main:slack:channel:C123:thread:1735000000.000001",
+    channel: "webchat",
+    threadId: undefined,
+  },
+])("routes the $name", ({ sessionKey, channel, messageThreadId, threadId }) => {
+  const to = channel === "webchat" ? sessionKey : "telegram:12345";
   expect(
     resolveReplyRunDeliveryContext({
       cfg: {},
       sessionCtx: {
-        Provider: "telegram",
-        OriginatingChannel: "telegram",
-        OriginatingTo: "telegram:12345",
+        Provider: channel,
+        OriginatingChannel: channel,
+        OriginatingTo: to,
         AccountId: "work",
         MessageThreadId: messageThreadId,
         SessionKey: sessionKey,
@@ -105,11 +129,39 @@ it.each([
       sessionKey,
     }),
   ).toEqual({
-    channel: "telegram",
-    to: "telegram:12345",
+    channel,
+    to,
     accountId: "work",
     threadId,
   });
+});
+
+it("keeps a sessions_send reply in the saved Slack thread", () => {
+  const sessionKey = "agent:main:slack:channel:C123:thread:1735000000.000001";
+  const route = {
+    channel: "slack",
+    to: "channel:C123",
+    accountId: "work",
+    threadId: "1735000000.000001",
+  };
+  expect(
+    resolveReplyRunDeliveryContext({
+      cfg: {},
+      sessionCtx: {
+        Provider: "webchat",
+        OriginatingChannel: "webchat",
+        OriginatingTo: sessionKey,
+        InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        SessionKey: sessionKey,
+      },
+      sessionEntry: {
+        sessionId: "slack-handoff",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: route }),
+      },
+      sessionKey,
+    }),
+  ).toEqual(route);
 });
 const transition = resolveFallbackTransition({
   selectedProvider: "openai",
