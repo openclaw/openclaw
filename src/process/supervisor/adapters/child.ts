@@ -106,7 +106,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   env?: NodeJS.ProcessEnv;
   argv0?: string;
   windowsVerbatimArguments?: boolean;
-  input?: string;
+  input?: string | (() => Promise<string>);
   prepareInput?: () => void | Promise<void>;
   onInputSubmitted?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
@@ -766,10 +766,15 @@ export async function createChildAdapter(
           await params.prepareInput();
           assertCurrent();
         }
-        if (params.input && params.onInputSubmitted) {
-          submitChildInput(childStdin, params.input, params.onInputSubmitted);
+        let input = params.input;
+        if (typeof input === "function") {
+          input = await input();
+          assertCurrent();
+        }
+        if (input && params.onInputSubmitted) {
+          submitChildInput(childStdin, input, params.onInputSubmitted);
         } else {
-          childStdin?.write(params.input);
+          childStdin?.write(input);
         }
         stdin?.end();
       } else if (stdinMode === "pipe-closed") {

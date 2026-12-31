@@ -35,8 +35,6 @@ function resolveGitHubNativeRedirect(workerUrl: URL) {
   return resolveWindowsNativeRedirect(derivedAppRoot, skipNativeRedirect);
 }
 
-export const GITHUB_EXEC_TOKEN_FD = 3;
-
 export function buildGitHubExecLaunchArgv(
   argv: string[],
   profileDir: string,
@@ -44,7 +42,7 @@ export function buildGitHubExecLaunchArgv(
     githubHost?: string;
     externalCommandShell?: { shell: string; args: readonly string[] };
     bashEnv?: string;
-    tokenFromPipe?: boolean;
+    tokenFromStdin?: boolean;
   },
 ): string[] {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("githubExec");
@@ -108,8 +106,8 @@ export function buildGitHubExecLaunchArgv(
   const bashEnv = options?.bashEnv
     ? `[ -n "\${BASH_ENV:-}" ] || export BASH_ENV=${quoteCliArg(options.bashEnv)}; `
     : "";
-  const readToken = options?.tokenFromPipe
-    ? `unset GH_TOKEN; IFS= read -r GH_TOKEN <&${GITHUB_EXEC_TOKEN_FD}; exec ${GITHUB_EXEC_TOKEN_FD}<&-; [ -n "$GH_TOKEN" ] || { printf '%s\\n' ${quoteCliArg(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE)} 'GitHub Identity stage: credential-read' >&2; exit 1; }`
+  const readToken = options?.tokenFromStdin
+    ? `unset GH_TOKEN; IFS= read -r GH_TOKEN && [ -n "$GH_TOKEN" ] || { printf '%s\\n' ${quoteCliArg(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE)} 'GitHub Identity stage: credential-read' >&2; exit 1; }`
     : `GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?`;
   const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}exec "$@"`;
   return ["/bin/sh", "-c", bootstrap, "openclaw-github-exec", ...argv];

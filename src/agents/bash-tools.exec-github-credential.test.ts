@@ -395,30 +395,31 @@ printf 'stream input\\n' | gh args 'two words' 'two\nlines'`,
     expect(warnings).toEqual([]);
   });
 
-  it("hands the token to a command without a launcher process or an open descriptor", async () => {
-    const beforeSpawn = vi.fn(async () => {
-      await writeToken("synthetic-rotated-token");
-      return undefined;
-    });
-    const probe = path.join(root, "descriptors.cjs");
+  it("reads the token after the command starts and leaves its input empty", async () => {
+    boundary.spawn.mockImplementationOnce((input: SpawnInput) =>
+      supervisor.spawn(
+        input.mode === "child"
+          ? { ...input, prepareInput: () => writeToken("synthetic-rotated-token") }
+          : input,
+      ),
+    );
+    const probe = path.join(root, "input.cjs");
     await fs.writeFile(
       probe,
       `const fs = require("node:fs");
-      const seen = fs.readFileSync(0, "utf8");
-      let extra = "closed";
-      try { extra = fs.fstatSync(3).isFIFO() ? "pipe" : "other"; } catch {}
-      process.stdout.write(JSON.stringify({ rotated: process.env.GH_TOKEN === "synthetic-rotated-token", stdin: seen, inheritsTokenPipe: extra === "pipe" }));`,
+      process.stdout.write(JSON.stringify({
+        rotated: process.env.GH_TOKEN === "synthetic-rotated-token",
+        stdin: fs.readFileSync(0, "utf8"),
+      }));`,
     );
     const outcome = await (
       await launch({
         command: [process.execPath, probe].map(quoteCliArg).join(" "),
-        beforeSpawn,
       })
     ).promise;
     expect(JSON.parse(outcome.aggregated)).toEqual({
       rotated: true,
       stdin: "",
-      inheritsTokenPipe: false,
     });
     const [input] = expectDefined(boundary.spawn.mock.calls[0], "spawn call");
     expect(JSON.stringify(input.argv)).not.toContain("github-exec-launcher");
