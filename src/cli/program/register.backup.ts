@@ -6,6 +6,7 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import { addGatewayClientOptions } from "../gateway-rpc.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
 import { collectOption, parseStrictPositiveIntOption } from "./helpers.js";
+import { applyParentDefaultHelpAction } from "./parent-default-help.js";
 
 function backupAction<Options>(
   load: () => Promise<(runtime: RuntimeEnv, options: Options) => Promise<unknown>>,
@@ -22,6 +23,7 @@ export function registerBackupCommand(program: Command) {
     .command("backup")
     .description("Create, verify, and restore backup archives and SQLite snapshots")
     .addHelpText("after", () => formatDocsHelp("/cli/backup"));
+  applyParentDefaultHelpAction(backup.helpCommand(true));
 
   backup
     .command("create")

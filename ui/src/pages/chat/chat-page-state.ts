@@ -131,7 +131,13 @@ export function createChatPageState(
     sessionSplitAvailable,
     applySessionDrop,
   });
-  const prefetch = createSessionPrefetch(host, messageCache, snapshotStore, context);
+  const prefetch = createSessionPrefetch(
+    host,
+    messageCache,
+    snapshotStore,
+    context,
+    conversationPresented,
+  );
 
   function conversationPresented(presented = host.presented): boolean {
     const presentation = context().nativeConversation?.presentation;

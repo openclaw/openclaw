@@ -54,13 +54,13 @@ function boardSnapshot(revision = 1) {
 
 async function visibleTranscriptState(page: Page) {
   return await page.evaluate(() => {
-    const inner = [...document.querySelectorAll<HTMLElement>(".chat-thread-inner--virtual")].find(
+    const inner = [...document.querySelectorAll<HTMLElement>(".chat-thread-inner")].find(
       (candidate) => {
         const cachePane = candidate.closest(".chat-pane-cache__pane");
         return !cachePane || cachePane.classList.contains("chat-pane-cache__pane--visible");
       },
     );
-    const scroller = inner?.parentElement;
+    const scroller = inner?.closest<HTMLElement>(".chat-thread");
     if (!inner || !scroller) {
       return { present: false, intersectingRows: 0 };
     }

@@ -287,24 +287,25 @@ it.each(["control-ui", "native-app"])(
   },
 );
 
-it("ignores plugin test edits but detects moves across the locale input boundary", () => {
+it("ignores plugin code edits but detects moves across the locale input boundary", () => {
   const root = tempDirs.make("locale-plugin-inputs-");
   runGit(root, ["init", "--quiet"]);
   const empty = runGit(root, ["write-tree"]);
   const moves = [
-    ["extensions/example/api.test.ts", "extensions/example/api.ts"],
-    ["extensions/example/browser/panel.test.tsx", "extensions/example/browser/panel.tsx"],
+    ["extensions/example/api.ts", "extensions/example/browser/i18n/locales/en-records.ts"],
+    ["extensions/example/browser/panel.tsx", "extensions/example/browser/i18n/locales/en.ts"],
   ] as const;
-  for (const [test] of moves) {
-    put(root, test, test);
+  for (const [code] of moves) {
+    put(root, code, code);
   }
   runGit(root, ["add", "."]);
-  const tests = runGit(root, ["write-tree"]);
-  for (const [test, source] of moves) {
-    runGit(root, ["mv", test, source]);
+  const codeTree = runGit(root, ["write-tree"]);
+  for (const [code, locale] of moves) {
+    put(root, locale, "");
+    runGit(root, ["mv", "-f", code, locale]);
   }
-  const sources = runGit(root, ["write-tree"]);
-  const inputs = moves.map(([, source]) => source);
+  const localeTree = runGit(root, ["write-tree"]);
+  const inputs = moves.map(([, locale]) => locale);
   for (const file of [
     ...moves.flat(),
     "extensions/beam/src/http.ts",
@@ -318,9 +319,9 @@ it("ignores plugin test edits but detects moves across the locale input boundary
     const paths = String(publisher?.with?.["invalidation-paths"]).trim().split("\n");
     const changed = (from: string, to: string) =>
       runGit(root, ["diff", "--name-only", from, to, "--", ...paths]);
-    expect(changed(empty, tests), job).toBe("");
-    expect(changed(tests, sources), job).toBe(inputs.join("\n"));
-    expect(changed(sources, tests), job).toBe(inputs.join("\n"));
+    expect(changed(empty, codeTree), job).toBe("");
+    expect(changed(codeTree, localeTree), job).toBe(inputs.join("\n"));
+    expect(changed(localeTree, codeTree), job).toBe(inputs.join("\n"));
   }
 });
 

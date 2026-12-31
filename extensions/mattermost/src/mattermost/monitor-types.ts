@@ -13,6 +13,7 @@ export type MattermostMonitorContext = {
   core: ReturnType<typeof getMattermostRuntime>;
   runtime: RuntimeEnv;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   account: ResolvedMattermostAccount;
   client: MattermostClient;
   pairing: ReturnType<typeof createChannelPairingController>;

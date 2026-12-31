@@ -202,6 +202,7 @@ export function settleUnstartedGatewayParentResume(
     const settled = await runtime.markSubagentRunTerminated({
       runId: adopted.runId,
       reason: failure ?? "Parent resume admission ended before acceptance.",
+      rejectedRecovery: true,
       suppressTaskDelivery: true,
       suppressSessionEffects: true,
       assertCurrent: () => {

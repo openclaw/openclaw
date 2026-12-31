@@ -30,7 +30,7 @@ import {
   type GatewaySessionAccessAuthority,
 } from "../session-access-authority.js";
 import {
-  isAgentRunStartMethod,
+  resolveSessionRunAccess,
   isDirectSessionReadMethod,
   sessionMutationTargetFields,
 } from "../session-method-policy.js";
@@ -433,7 +433,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     const workerSessionMutation: Awaited<
       ReturnType<typeof resolveSessionMutationAuthorizationAsync>
     > =
-      sessionPolicy && !isAgentRunStartMethod(sessionMethod, requestParams)
+      sessionPolicy && !resolveSessionRunAccess(sessionMethod, requestParams)
         ? { error: null }
         : await resolveSessionAccess();
     let transferred = false;
@@ -520,6 +520,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         try {
           const preparedAccess = await prepareGatewaySessionAccessAuthority({
             policy: sessionPolicy,
+            method: params.method,
             methodOwner: params.methodRegistry
               .descriptors()
               .find((descriptor) => descriptor.name === params.method)?.owner,
