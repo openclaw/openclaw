@@ -34,6 +34,7 @@ import {
 import { buildCodexHookRequester } from "./hook-requester.js";
 import type { NativePendingChild } from "./native-subagent-monitor-types.js";
 import {
+  createCodexCatalogClientHandoff,
   hasCodexNativeToolCatalog,
   loadCodexAttemptNativeToolCatalog,
 } from "./native-tool-catalog.js";
@@ -267,40 +268,53 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       : {}),
   };
   let managedComputer: ManagedComputerDeclaration | undefined;
-  const nativeSpecs = await loadCodexAttemptNativeToolCatalog({
-    binding: mutable.startupBinding,
-    onManagedComputer:
-      !params.disableTools && params.model.input?.includes("image")
-        ? (computer) => {
-            managedComputer = computer;
-          }
-        : undefined,
-    ephemeral: isIncognitoSessionKey(params.sessionKey),
-    authority: connection.authority,
-    appServer: connection.appServer,
-    agentDir,
-    signal: runAbortController.signal,
-    acquireClient: () =>
-      connection.attemptClientFactory({
-        assertCurrent: connection.assertLegacyCurrent,
-        startOptions: connection.appServer.start,
-        authProfileId: connection.startupClientAuthProfileId,
-        authRequirement: connection.startupAuthRequirement,
-        agentDir,
-        config: params.config,
-        timeoutMs: connection.appServer.requestTimeoutMs,
-      }),
-    releaseClient: (client) =>
-      releaseCodexProbeClient(
-        client,
-        connection.attemptClientFactory,
-        connection.callerOwnedAttemptClient,
-      ),
-    assertCurrent: () => {
-      runAbortController.signal.throwIfAborted();
-      connection.assertCurrent();
-    },
-  });
+  const handoff =
+    params.oneShotCliRun &&
+    connection.callerOwnedAttemptClient &&
+    !connection.workerHostedCloud &&
+    !hasCodexNativeToolCatalog(mutable.startupBinding)
+      ? createCodexCatalogClientHandoff(connection.attemptClientFactory, (cleanup) =>
+          runCleanups.push(cleanup),
+        )
+      : undefined;
+  const loadNativeSpecs = () =>
+    loadCodexAttemptNativeToolCatalog({
+      binding: mutable.startupBinding,
+      onManagedComputer:
+        !params.disableTools && params.model.input?.includes("image")
+          ? (computer) => {
+              managedComputer = computer;
+            }
+          : undefined,
+      ephemeral: isIncognitoSessionKey(params.sessionKey),
+      authority: connection.authority,
+      appServer: connection.appServer,
+      agentDir,
+      signal: runAbortController.signal,
+      acquireClient: () =>
+        connection.attemptClientFactory({
+          ...runtime.clientOptions,
+          startOptions: connection.appServer.start,
+          agentId: sessionAgentId,
+          assertCurrent: () => {
+            connection.assertCurrent();
+            runtime.nativeExecutionPolicy.source?.();
+            connection.assertLegacyCurrent();
+          },
+        }),
+      releaseClient:
+        handoff?.retain ??
+        ((client) =>
+          releaseCodexProbeClient(
+            client,
+            connection.attemptClientFactory,
+            connection.callerOwnedAttemptClient,
+          )),
+      assertCurrent: () => {
+        runAbortController.signal.throwIfAborted();
+        connection.assertCurrent();
+      },
+    });
   let requireExplicitMessageTarget: boolean | undefined;
   let configuredMcp: Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>> | undefined;
   let scopedMcpTools: Awaited<ReturnType<typeof materializeRequesterScopedMcpToolsForHarnessRun>>;
@@ -326,6 +340,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       }
     })());
   try {
+    const nativeSpecs = await loadNativeSpecs();
     const tools = await buildDynamicTools({
       ...commonToolParams,
       registerRunCleanup: (cleanup) => runCleanups.push(cleanup),
@@ -661,6 +676,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       };
     }
     return {
+      startupClientFactory: handoff?.acquire,
       tools: toolsWithScopedMcp,
       requireExplicitMessageTarget,
       configuredMcp,

@@ -87,7 +87,6 @@ export function finalizeCodexToolAvailability(
 export function isCodexHostComputer(tool: AnyAgentTool): boolean {
   return (
     tool.name === "computer" &&
-    tool.catalogMode === "direct-only" &&
     tool.executionMode === "sequential" &&
     !getPluginToolMeta(tool) &&
     !getChannelAgentToolMeta(tool)

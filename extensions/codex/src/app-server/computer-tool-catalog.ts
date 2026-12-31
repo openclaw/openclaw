@@ -10,11 +10,11 @@ import {
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
-import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
 type ComputerEntry = ProjectedCodexDynamicTool<AnyAgentTool>;
 export type ManagedComputerDeclaration = {
   fingerprint: string;
+  fingerprintCatalog: (catalog: readonly CodexDynamicToolSpec[]) => string;
   declaration: CodexDynamicToolFunctionSpec;
   catalog: CodexDynamicToolSpec[];
 };
@@ -38,7 +38,8 @@ export function retainManagedComputerDeclaration(
   saved: ManagedComputerDeclaration,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
 ) {
-  if (codexDynamicToolsFingerprint(specs) === saved.fingerprint) {
+  const proposedFingerprint = saved.fingerprintCatalog(specs);
+  if (proposedFingerprint === saved.fingerprint) {
     return specs;
   }
   const entry = entries.get("computer");
@@ -61,9 +62,7 @@ export function retainManagedComputerDeclaration(
       const tools = spec.tools.filter((tool) => tool.name !== "computer");
       return tools.length ? [{ ...spec, tools }] : [];
     });
-    return codexDynamicToolsFingerprint(remaining) === codexDynamicToolsFingerprint(specs)
-      ? saved.catalog
-      : specs;
+    return saved.fingerprintCatalog(remaining) === proposedFingerprint ? saved.catalog : specs;
   }
   if (schema === undefined) {
     return specs;
@@ -79,7 +78,7 @@ export function retainManagedComputerDeclaration(
   const restored = specs.map((spec) =>
     spec.type === "namespace" ? { ...spec, tools: spec.tools.map(restore) } : restore(spec),
   );
-  if (codexDynamicToolsFingerprint(restored) !== saved.fingerprint) {
+  if (saved.fingerprintCatalog(restored) !== saved.fingerprint) {
     return specs;
   }
   if (schema === null) {

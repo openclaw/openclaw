@@ -17,7 +17,36 @@ import {
 } from "./protocol.js";
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
+import type { CodexAppServerClientFactory } from "./shared-client.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+
+export function createCodexCatalogClientHandoff(
+  start: CodexAppServerClientFactory,
+  registerCleanup: (cleanup: () => Promise<void>) => void,
+) {
+  let pending: CodexAppServerClient | undefined;
+  const acquire: CodexAppServerClientFactory = async (options) => {
+    if (!pending) {
+      return start(options);
+    }
+    options?.abandonSignal?.throwIfAborted();
+    options?.assertCurrent?.();
+    const client = pending;
+    options?.onStartedClient?.(client);
+    pending = undefined;
+    return client;
+  };
+  const retain = (client: CodexAppServerClient) => {
+    pending = client;
+    registerCleanup(async () => {
+      const result = await pending?.closeAndWait();
+      if (result?.cleanup === "uncertain") {
+        throw new Error("Codex isolated client cleanup could not be confirmed");
+      }
+    });
+  };
+  return { acquire, retain };
+}
 
 export function hasCodexNativeToolCatalog(
   binding: CodexAppServerThreadBinding | undefined,
@@ -105,6 +134,7 @@ export async function loadCodexAttemptNativeToolCatalog(
           params.onManagedComputer({
             declaration,
             fingerprint: binding.dynamicToolsFingerprint,
+            fingerprintCatalog: codexDynamicToolsFingerprint,
             catalog,
           });
         }

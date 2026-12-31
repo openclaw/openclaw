@@ -30,6 +30,7 @@ import {
   threadStartResult,
   turnStartResult,
 } from "./run-attempt-test-harness.js";
+import { writeExistingBinding } from "./run-attempt.existing-binding.test-support.js";
 import { testCodexAppServerBindingStore } from "./session-binding.test-helpers.js";
 import {
   getLeasedSharedCodexAppServerClient,
@@ -38,10 +39,12 @@ import {
 } from "./shared-client.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import {
+  createCodexTestModel,
   createInferenceReadyClientHarness,
   createCodexInferenceReadResponses,
   waitForHarnessRequest,
 } from "./test-support.js";
+import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import * as processSnapshot from "./transport-process-snapshot.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
@@ -169,6 +172,59 @@ describe("Codex one-shot cleanup receipts", () => {
       harness.writes.filter((line) => JSON.parse(line).method === "thread/unsubscribe"),
     ).toHaveLength(2);
   });
+
+  it.each([false, true])(
+    "opens one client for a cold vision CLI turn (setup fails: %s)",
+    async (fails) => {
+      const params = createParams(
+        path.join(tempDir, "cold.jsonl"),
+        path.join(tempDir, "workspace"),
+      );
+      params.oneShotCliRun = true;
+      params.cleanupBundleMcpOnRunEnd = true;
+      params.disableTools = false;
+      params.model = createCodexTestModel("codex", ["text", "image"]);
+      params.runtimePlan = createCodexRuntimePlanFixture();
+      setCodexTestModelSupportsTools(params, true);
+      setCodexTestToolFactory(params, () => {
+        if (fails) {
+          throw new Error("tool setup failed");
+        }
+        return [createRuntimeDynamicTool("message")];
+      });
+      setRuntimeConfigSnapshot({});
+      await writeExistingBinding(params.sessionFile, params.workspaceDir, {
+        rolloutPath: path.join(tempDir, "sessions", "existing.jsonl"),
+        dynamicToolsFingerprint: codexDynamicToolsFingerprint([]),
+      });
+      const harness = respondingHarness({
+        ...responses(),
+        "configRequirements/read": { requirements: null },
+        "thread/backgroundTerminals/list": { data: [], nextCursor: null },
+      });
+      const start = vi
+        .spyOn(CodexAppServerClient, "start")
+        .mockResolvedValueOnce(harness.client)
+        .mockRejectedValue(new Error("unexpected second client"));
+      const run = runCodexAppServerAttempt(params, {
+        bindingStore: testCodexAppServerBindingStore,
+      });
+      try {
+        if (fails) {
+          await expect(run).rejects.toThrow("tool setup failed");
+        } else {
+          await run.waitForTurnAccepted();
+          completeTurn(harness);
+          expectSuccessfulRun(await run);
+        }
+        expect(start).toHaveBeenCalledOnce();
+        expect(harness.client.getCloseError()).toBeDefined();
+      } finally {
+        harness.client.close();
+        await run.catch(() => undefined);
+      }
+    },
+  );
 
   it("uses host-owned tools for strict one-shot Codex runs", async () => {
     const harness = respondingHarness({

@@ -321,7 +321,12 @@ it.each([
           ? { registeredSpecs: saved, requireExactRegisteredDefinitions: kind === "protected" }
           : {
               registeredTools: tools,
-              managedComputer: { declaration, fingerprint, catalog: saved },
+              managedComputer: {
+                declaration,
+                fingerprint,
+                catalog: saved,
+                fingerprintCatalog: codexDynamicToolsFingerprint,
+              },
             }),
       });
     };
@@ -479,7 +484,12 @@ it.each(["offline", "disjoint"])(
     if (state === "disjoint") {
       expect(tools[0]?.parameters).toHaveProperty("properties.action.enum", ["start_recording"]);
     }
-    const managedComputer = { catalog: specs, declaration, fingerprint };
+    const managedComputer = {
+      catalog: specs,
+      declaration,
+      fingerprint,
+      fingerprintCatalog: codexDynamicToolsFingerprint,
+    };
     const offline = createBridge(tools, { loading: "direct", managedComputer });
     expect(offline.specs).toEqual(specs);
     expect(offline.availableSpecs).toEqual([]);
