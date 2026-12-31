@@ -571,8 +571,6 @@ Each `SessionTranscriptMessageEntry` contains:
 
   </Accordion>
   <Accordion title="api.runtime.sandbox">
-    Inspect the effective sandbox workspace authority for an agent session.
-
     ```typescript
     const authority = api.runtime.sandbox.resolveWorkspaceAuthority({
       config: cfg,
@@ -589,10 +587,9 @@ Each `SessionTranscriptMessageEntry` contains:
     });
     ```
 
-    The result reports sandbox status and workspace access (unavailable, read-only, or
-    writable). `confinementError` flags Docker, tool, session, browser, or elevated policy
-    that permits escape from the workspace. Check caller authorization and keep delegated
-    access within it.
+    Results report sandbox status and workspace access (unavailable, read-only, writable).
+    `confinementError` identifies Docker, tool, session, browser, or elevated policy allowing
+    workspace escape. Limit delegated access to the caller's authorization.
 
     `prepareWorkspaceAuthority(...)` prepares the Docker or Podman sandbox for
     `workspaceDir` and rejects running containers with incompatible mounts or policy.
@@ -601,15 +598,14 @@ Each `SessionTranscriptMessageEntry` contains:
     With sandboxing enabled, `prepareWorkspaceAuthority(...)` and
     `resolveSandboxContext(...)` from `openclaw/plugin-sdk/agent-harness-runtime` require
     the process owning the state directory. On `code: "GATEWAY_STATE_OWNER_REQUIRED"`,
-    use that Gateway's plugin runtime, or stop the Gateway and wait for embedded runs
-    before retrying.
+    use that Gateway's plugin runtime or stop it, wait for embedded runs and retry.
 
     Both calls check the Gateway's and caller's protected workspace paths (including
     defaults) and shared engines. Each configuration's container and browser prefixes
-    apply to its selected engines. Gateway prefixes also apply whenever its backend
-    is requested, even with sandboxing off, and to engines recorded for previous shared
-    runtimes. If different prefixes conflict with an active Gateway check, the error
-    chain includes `AbortError`. Retry after the check finishes.
+    apply to its selected engines. Gateway prefixes also cover its backend when
+    requested, even with sandboxing off, and engines recorded for previous shared runtimes.
+    If different prefixes conflict with an active Gateway check, the error chain includes
+    `AbortError`. Retry after the check finishes.
 
   </Accordion>
 </AccordionGroup>
