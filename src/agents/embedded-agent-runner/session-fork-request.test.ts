@@ -4,6 +4,7 @@ import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
 import {
   applySessionForkRequest,
+  applySettledTurnRequest,
   listSessionForkTools,
   readAttemptAccount,
   selectCompatibleSessionFork,
@@ -218,6 +219,22 @@ it.each([
     expect(payload.system).toBe(expected ? "Parent" : "Current");
   },
 );
+
+it("keeps recovered search history when finalizing an already completed tool", () => {
+  const last = { role: "user", content: "Look it up" };
+  const saved = {
+    role: "assistant",
+    content: [{ type: "web_search_tool_result", tool_use_id: "old" }],
+  };
+  const answer = { role: "assistant", content: "[Docs](https://example.test)" };
+  const done = {
+    role: "user",
+    content: [{ type: "tool_result", tool_use_id: "local", content: "done" }],
+  };
+  const payload = { messages: [answer, last, done], tools: [{ name: "lookup" }] };
+  applySettledTurnRequest(payload, { ...payload, messages: [saved, last] }, "anthropic-messages");
+  expect(payload).toMatchObject({ messages: [answer, last, done], tool_choice: { type: "none" } });
+});
 
 it("keeps the fork's own search limits instead of a differently configured prefix", () => {
   const search = { type: "web_search_20250305", name: "web_search", max_uses: 1 };
