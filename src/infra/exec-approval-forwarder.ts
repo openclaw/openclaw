@@ -36,6 +36,7 @@ import {
   buildForwardedPluginResolvedPayload,
   buildForwardedSystemAgentPendingPayload,
   buildForwardedSystemAgentResolvedPayload,
+  resolveForwardedLoginOperation,
 } from "./exec-approval-forwarder.messages.js";
 import type { ExecApprovalRequest, ExecApprovalResolved } from "./exec-approvals.js";
 import {
@@ -75,6 +76,7 @@ type ApprovalStrategy<TRequest, TResolved> = {
   kind: ChannelApprovalKind;
   config: (cfg: OpenClawConfig) => ExecApprovalForwardingConfig | undefined;
   buildExpiredText?: (request: TRequest) => string;
+  preservePendingParagraphs?: (request: TRequest) => boolean;
   buildPendingPayload: (
     params: ApprovalRenderContext & { request: TRequest; nowMs: number },
   ) => ReplyPayload;
@@ -187,6 +189,7 @@ function extractApprovalRouteRequest(
 async function deliverToTargets(params: {
   cfg: OpenClawConfig;
   targets: ForwardTarget[];
+  preserveParagraphs?: boolean;
   buildPayload: (target: ForwardTarget) => ReplyPayload;
   beforeDeliver?: (target: ForwardTarget, payload: ReplyPayload) => Promise<void> | void;
   shouldSend?: () => boolean;
@@ -210,6 +213,9 @@ async function deliverToTargets(params: {
         accountId: target.accountId,
         threadId: target.threadId,
         payloads: [payload],
+        ...(channel === "irc" && params.preserveParagraphs
+          ? { formatting: { preserveParagraphs: true } }
+          : {}),
       });
       if (send.status === "failed" || send.status === "partial_failed") {
         throw send.error;
@@ -450,6 +456,7 @@ function createApprovalHandlers<
       deliverToTargets({
         cfg,
         targets: filteredTargets,
+        preserveParagraphs: params.strategy.preservePendingParagraphs?.(request),
         buildPayload: (target) =>
           params.strategy.buildPendingPayload({
             cfg,
@@ -517,6 +524,7 @@ const execApprovalStrategy = {
   config: (cfg) => cfg.approvals?.exec,
   buildExpiredText: buildForwardedExecApprovalExpired,
   buildPendingPayload: buildForwardedExecPendingPayload,
+  preservePendingParagraphs: (request) => Boolean(resolveForwardedLoginOperation(request)),
   buildResolvedPayload: buildForwardedExecResolvedPayload,
 } satisfies ApprovalStrategy<ExecApprovalRequest, ExecApprovalResolved>;
 

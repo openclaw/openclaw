@@ -638,6 +638,31 @@ describe("exec approval forwarder", () => {
     },
   );
 
+  it("preserves paragraph boundaries only for pending login requests to IRC", async () => {
+    vi.useFakeTimers();
+    const cfg = makeTargetsCfg([
+      { channel: "irc", to: "reviewer" },
+      { channel: "slack", to: "U123" },
+    ]);
+    const { deliver, forwarder } = createForwarder({ cfg });
+    const request = { ...baseRequest.request, warningText: LOGIN_APPROVAL_WARNING };
+    await forwarder.handleRequested({
+      ...baseRequest,
+      request: { ...request, loginOperation: "a".repeat(64) },
+    });
+    await flushPendingDelivery();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.find(([v]) => v.channel === "irc")?.[0].formatting).toEqual({
+      preserveParagraphs: true,
+    });
+    expect(deliver.mock.calls.find(([v]) => v.channel === "slack")?.[0].formatting).toBeUndefined();
+    deliver.mockClear();
+    await forwarder.handleRequested({ ...baseRequest, id: "ordinary", request });
+    await flushPendingDelivery();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.every(([v]) => !v.formatting)).toBe(true);
+  });
+
   it.each([LOGIN_APPROVAL_WARNING, "partial"])(
     "separates login review instructions from generic buttons with warning %s",
     async (warningText) => {

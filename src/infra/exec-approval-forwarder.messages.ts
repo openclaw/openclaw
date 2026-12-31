@@ -41,6 +41,10 @@ import {
   type SystemAgentApprovalResolved,
 } from "./system-agent-approvals.js";
 
+export function resolveForwardedLoginOperation(request: ExecApprovalRequest) {
+  return request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation;
+}
+
 function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: number) {
   const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request.request);
   const decisionText = allowedDecisions.join("|");
@@ -86,8 +90,7 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   }
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  const loginOperation =
-    request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation;
+  const loginOperation = resolveForwardedLoginOperation(request);
   if (
     loginOperation &&
     !resolveLoginReview({

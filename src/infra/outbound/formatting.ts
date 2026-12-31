@@ -6,5 +6,6 @@ export type OutboundDeliveryFormattingOptions = {
   maxLinesPerMessage?: number;
   tableMode?: MarkdownTableMode;
   chunkMode?: ChunkMode;
+  preserveParagraphs?: boolean;
   parseMode?: "HTML";
 };
