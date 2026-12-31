@@ -29,6 +29,7 @@ import {
 import {
   usageOverviewRowKey,
   usageSearchAxis,
+  usageSearchCandidates,
   usageSearchChecks,
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
@@ -41,7 +42,7 @@ import type {
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { GatewayRequestHandlers } from "./types.js";
-import type { UsageOverviewUsage } from "./usage-overview-report.js";
+import { readUsageSearchRows, type UsageOverviewUsage } from "./usage-overview-report.js";
 
 type DiscoveredSessionWithAgent = DiscoveredSession & { agentId: string };
 
@@ -137,6 +138,8 @@ export async function loadUsageSessionSummaries(params: {
     dayBucket,
   } = params;
   let cacheStatus: UsageCacheStatus | undefined;
+  const verification = params.verifyCreatorModel;
+  const days = verification?.selectedDays?.length ? new Set(verification.selectedDays) : undefined;
   const usageByEntryIndex: Array<SessionCostSummary | null> = Array.from(
     { length: mergedEntries.length },
     () => null,
@@ -216,7 +219,9 @@ export async function loadUsageSessionSummaries(params: {
               identity,
               params.verifyCreatorModel ? "exact" : "search",
             );
-            usage.add(summary);
+            if (!verification || summaryModelCount(summary, verification, days).calls > 0) {
+              usage.add(summary);
+            }
           }
           if (usage && agentSessions[offset + index + 1]?.entryIndex !== session.entryIndex) {
             usageByEntryIndex[session.entryIndex] = usage.finish();
@@ -236,6 +241,18 @@ type VerificationParams = Omit<
   "entries" | "verifyCreatorModel"
 >;
 
+function summaryModelCount(
+  summary: SessionCostSummary,
+  pair: UsageCreatorModelVerification,
+  days?: ReadonlySet<string>,
+) {
+  return countCreatorModelTokens(
+    (days?.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
+    pair,
+    days,
+  );
+}
+
 function verifiedModelCount(
   loaded: Awaited<ReturnType<typeof loadUsageSessionSummaries>>,
   index: number,
@@ -247,11 +264,7 @@ function verifiedModelCount(
   if (!summary || loaded.computing[index] || summary.staleSince !== undefined) {
     return undefined;
   }
-  const count = countCreatorModelTokens(
-    (days?.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
-    pair,
-    days,
-  );
+  const count = summaryModelCount(summary, pair, days);
   return count.possibleTokens === check.possibleTokens && count.calls === check.calls
     ? count
     : undefined;
@@ -261,7 +274,8 @@ export async function verifyUsageSearch(
   params: VerificationParams & {
     options: UsageOverviewOptions;
     rows: SessionUsageEntry[];
-    prepared?: UsageOverviewUsage["prepared"];
+    usage?: UsageOverviewUsage;
+    dayBucket: UsageDailyBucket;
     source: (row: SessionUsageEntry) => UsageSessionSummaryTarget | undefined;
   },
 ): Promise<UsageCacheStatus["partial"]> {
@@ -270,13 +284,30 @@ export async function verifyUsageSearch(
   if (!axes.size) {
     return undefined;
   }
-  const checks = params.prepared
-    ? params.prepared.cohorts.searchChecks
-    : params.rows.flatMap(usageSearchChecks);
+  const { usage, options, dayBucket } = params;
+  const prepared = usage?.prepared?.cohorts;
+  const expand = (rows: SessionUsageEntry[]) =>
+    usage?.packed.length ? readUsageSearchRows({ rows, usage, options, dayBucket }) : rows;
+  const rows = prepared ? params.rows : expand(params.rows);
+  const checks = prepared ? prepared.searchChecks : rows.flatMap(usageSearchChecks);
   if (!checks?.length) {
     return undefined;
   }
-  const visible = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+  const possible: NonNullable<UsageOverviewOptions["verifiedNames"]> = {};
+  for (const check of checks) {
+    if (axes.has(check.axis)) {
+      (possible[check.axis] ??= new Set()).add(check.key);
+    }
+  }
+  const candidates = rows.filter((row) => {
+    const key = usageOverviewRowKey(row);
+    return possible.model?.has(key) || possible.provider?.has(key);
+  });
+  const visible = usageSearchCandidates(
+    prepared ? expand(candidates) : candidates,
+    { ...options, verifiedNames: possible },
+    dayBucket,
+  );
   let partial: UsageCacheStatus["partial"];
   for (const axis of axes) {
     const values = terms

@@ -509,6 +509,27 @@ function creatorModelUsage(
   return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
 }
 
+export function usageSearchCandidates(
+  rows: SessionUsageEntry[],
+  options: UsageOverviewOptions,
+  dayBucket: UsageDailyBucket,
+) {
+  const { queried, matched, days, selected } = selectUsageOverviewSessions(
+    rows,
+    options,
+    createUsageCalendar(dayBucket),
+  );
+  const candidates = new Map(matched.map((row) => [usageOverviewRowKey(row), row]));
+  if (days.size) {
+    for (const row of queried.sessions) {
+      if (!selected.size || selected.has(row.key)) {
+        candidates.set(usageOverviewRowKey(row), row);
+      }
+    }
+  }
+  return candidates;
+}
+
 export function selectUsageOverviewPage(params: {
   rows: SessionUsageEntry[];
   options: UsageOverviewOptions;

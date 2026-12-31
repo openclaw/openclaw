@@ -4,6 +4,7 @@ import { readUsageOverviewSortValue } from "../../infra/session-cost-usage-overv
 import {
   buildUsageOverviewReport,
   readUsageOverviewPage,
+  readUsageOverviewRows,
   type UsageOverviewPackedUsage,
   type UsageOverviewReportInput,
   type UsageOverviewTask,
@@ -72,6 +73,12 @@ function usageOverviewReportInput(
     options: params.options,
     dayBucket: params.dayBucket,
   };
+}
+
+export function readUsageSearchRows(
+  params: UsageOverviewReportParams & { rows: SessionUsageEntry[] },
+) {
+  return readUsageOverviewRows(usageOverviewReportInput(params));
 }
 
 const usageOverviewMembers = (rows: readonly SessionUsageEntry[], contextAffectsQuery = false) =>

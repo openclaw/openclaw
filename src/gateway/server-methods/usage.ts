@@ -722,13 +722,13 @@ export const usageHandlers: GatewayRequestHandlers = {
             config,
             startMs,
             endMs,
-            dayBucket,
+            dayBucket: reportDayBucket,
             includeUntimestamped,
             read: budget.read,
             options: overviewOptions,
             rows: selected,
             source: sourceFor,
-            prepared: result.overviewUsage?.prepared,
+            usage: result.overviewUsage,
           });
         }
         settledReport = reportFor ? await reportFor.run(selected) : undefined;

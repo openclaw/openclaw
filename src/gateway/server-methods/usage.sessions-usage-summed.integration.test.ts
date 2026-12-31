@@ -787,7 +787,7 @@ it("keeps both recorded search terms in detail exports before grouping complemen
       ],
     });
     await refreshUsage({ agentId: "main", config, waitForRefresh: true });
-    await rebuildUsageSummaries(config);
+    const db = await rebuildUsageSummaries(config);
 
     for (const filters of [
       { query: "model:unknown" },
@@ -815,6 +815,32 @@ it("keeps both recorded search terms in detail exports before grouping complemen
         overview.sessions[0]?.usage?.modelUsage,
       );
       expect(detail.sessions[0]?.usage?.modelUsage).toHaveLength(1);
+    }
+    const query = { agentId: "main", range: "7d", mode: "utc", query: "model:unknown" };
+    const selectedDays = [new Date(now - 86_400_000).toISOString().slice(0, 10)];
+    const calendar = await readUsage(
+      { ...query, selectedDays, projection: "overview" },
+      undefined,
+      config,
+    );
+    expect(calendar.totals.totalTokens).toBe(0);
+    expect(calendar.aggregates.costDaily?.map((row) => row.totalTokens)).toEqual([100]);
+    db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = json_set(rollup_facts, '$.checkpoint.size', 16777217) WHERE session_id = 'complementary'",
+    );
+    using _ = spyOnUncachedUsage();
+    for (const projection of ["overview", undefined]) {
+      for (const scope of [
+        { selectedHours: [(new Date(now).getUTCHours() + 1) % 24] },
+        { selectedDays, selectedSessions: ["agent:main:dashboard:elsewhere"] },
+        { query: "model:unknown agent:elsewhere" },
+      ]) {
+        const excluded = await readUsage({ ...query, ...scope, projection }, undefined, config);
+        expect(excluded.sessions).toEqual([]);
+        expect(excluded.partial, JSON.stringify(scope)).toBeUndefined();
+      }
+      const included = await readUsage({ ...query, projection }, undefined, config);
+      expect(included.partial?.reason).toBe("replay-budget");
     }
   });
 });
@@ -920,7 +946,7 @@ it("keeps the recorded provider on a selected day beside older retained history"
   });
 });
 
-it.each([false, true, "append", "limit"] as const)(
+it.each([false, true, "append", "limit", "family"] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
     await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
@@ -970,6 +996,38 @@ it.each([false, true, "append", "limit"] as const)(
             { key: '["unknown"]', tokens },
           ]);
         }
+      }
+      if (archive === "family") {
+        const current = { ...target, sessionId: "ordinary" };
+        await upsertSessionEntryCore(current, {
+          sessionId: current.sessionId,
+          updatedAt: now + 20,
+        });
+        await writeUsage(current, state.workspaceDir, 7, now + 20);
+        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+        await writeUsage(current, state.workspaceDir, 3, now + 30);
+        db.exec(
+          "UPDATE session_usage_sources SET rollup_facts = json_set(rollup_facts, '$.checkpoint.size', 16777217) WHERE session_id = 'ordinary' AND applied_seq > json_extract(rollup_facts, '$.checkpoint.maxSeq')",
+        );
+        expect(db.prepare("SELECT changes() AS advanced").get()).toMatchObject({ advanced: 1 });
+        const report = await readUsage(
+          {
+            agentId: "main",
+            range: "7d",
+            groupBy: "family",
+            projection: "overview",
+            query: "provider:fixture",
+            creatorModel: { provider: "fixture", model: "unknown" },
+          },
+          undefined,
+          config,
+        );
+        expect(report.sessions).toMatchObject([{ usage: { totalTokens: 110 } }]);
+        expect(report.partial).toBeUndefined();
+        expect(report.overview?.creatorModelUsage?.rows).toEqual([
+          { key: '["unknown"]', tokens: 80 },
+        ]);
+        return;
       }
       if (archive === "limit") {
         db.exec(

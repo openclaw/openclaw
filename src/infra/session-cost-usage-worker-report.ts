@@ -227,6 +227,7 @@ function needsModelReplay(
     includeUntimestamped?: boolean;
     dayBucket: UsageDailyBucket;
   },
+  appliedSeq?: number,
 ) {
   const pair = params.verifyCreatorModel;
   if (!pair) {
@@ -234,14 +235,16 @@ function needsModelReplay(
   }
   const days = pair.selectedDays?.length ? new Set(pair.selectedDays) : undefined;
   const calendar = days && createUsageCalendar(params.dayBucket);
+  const needsCheck = (models: SessionUsageRollupData["untimestamped"]["models"]) => {
+    const count = countCreatorModelTokens(models, pair);
+    return count.needsCheck || (appliedSeq !== undefined && count.calls > 0);
+  };
   return (
-    (!days &&
-      params.includeUntimestamped &&
-      countCreatorModelTokens(rollup.untimestamped.models, pair).needsCheck) ||
+    (!days && params.includeUntimestamped && needsCheck(rollup.untimestamped.models)) ||
     Object.values(rollup.buckets).some(
       (bucket) =>
         (!days || days.has(calendar!.at(bucket.firstTimestampMs ?? bucket.timestampMs).date)) &&
-        countCreatorModelTokens(bucket.models, pair).needsCheck,
+        needsCheck(bucket.models),
     )
   );
 }
@@ -445,8 +448,7 @@ export async function projectUsageCostSessionsInWorker(params: {
         const fromTables = tableEntries.get(row.key);
         if (fromTables) {
           if (
-            fromTables.appliedSeq === undefined &&
-            !needsModelReplay(fromTables.rollup, operation) &&
+            !needsModelReplay(fromTables.rollup, operation, fromTables.appliedSeq) &&
             areRollupBucketsAlignedToRange({
               buckets: fromTables.rollup.buckets,
               startMs,

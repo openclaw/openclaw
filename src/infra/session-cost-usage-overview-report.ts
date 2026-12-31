@@ -55,7 +55,7 @@ function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageE
   });
 }
 
-export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionUsageEntry[] {
+export function readUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const rows = input.rows.map(({ usageRef: _usageRef, ...row }) => row);
   input.packed.forEach(({ batch, refreshing }, batchIndex) => {
     const positions: number[] = [];
@@ -76,8 +76,12 @@ export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionU
       row.usage = usage;
     });
   });
+  return rows;
+}
+
+export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const days = new Set<string>();
-  return rows.map((row) => compactUsageOverviewSession(row, days));
+  return readUsageOverviewRows(input).map((row) => compactUsageOverviewSession(row, days));
 }
 
 export function buildUsageOverviewReport(input: UsageOverviewReportInput): UsageOverviewSlice {
