@@ -35,10 +35,12 @@ import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
   ClawRouterCatalogRefusal,
+  CLAWROUTER_CATALOG_UNAVAILABLE_CODE,
   CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
+  isClawRouterCatalogRefusal,
   normalizeClawRouterReasoningEfforts,
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
@@ -360,6 +362,9 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
         }
+        if (code === CLAWROUTER_CATALOG_UNAVAILABLE_CODE) {
+          return "route_unavailable";
+        }
         if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
           return "route_unavailable";
         }
@@ -456,16 +461,28 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         const baseUrl = ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config);
+        const registered = ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId);
+        const modelApi = ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api;
+        const usePublishedRoute = () => {
+          if (!ctx.modelId.startsWith("anthropic/") || modelApi === "anthropic-messages") {
+            return undefined;
+          }
+          const retained = registered && normalizeClawRouterResolvedModel(registered);
+          if (retained) {
+            return retained;
+          }
+          throw new ClawRouterCatalogRefusal(
+            `ClawRouter cannot verify a route for ${ctx.modelId}. Refresh ClawRouter models or select an available model before retrying.`,
+            CLAWROUTER_CATALOG_UNAVAILABLE_CODE,
+          );
+        };
         const loadCatalog = () =>
           buildClawRouterProviderConfig({
             apiKey,
             discoveryApiKey: apiKey,
             baseUrl,
             requestedModelId: ctx.modelId,
-            requestedModelApi:
-              ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
-              ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
-              ctx.providerConfig?.api,
+            requestedModelApi: modelApi ?? registered?.api ?? ctx.providerConfig?.api,
           });
         const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
         if (unreachableCatalogs.has(scope)) {
@@ -475,28 +492,28 @@ export default defineSingleProviderPluginEntry({
               loadCatalog().then(
                 () => unreachableCatalogs.delete(scope),
                 (error: unknown) =>
-                  error instanceof ClawRouterCatalogRefusal
+                  isClawRouterCatalogRefusal(error)
                     ? unreachableCatalogs.delete(scope)
                     : unreachableCatalogs.set(scope, undefined),
               ),
             );
           }
-          return undefined;
+          return usePublishedRoute();
         }
         const providerConfig = await loadCatalog().catch(async (error: unknown) => {
-          if (error instanceof ClawRouterCatalogRefusal) {
+          if (isClawRouterCatalogRefusal(error)) {
             throw error;
           }
           unreachableCatalogs.set(scope, undefined);
           const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
           createSubsystemLogger("clawrouter").warn(
-            `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
+            `catalog refresh failed for ${ctx.modelId}: ${String(error)}`,
           );
           return undefined;
         });
         const model = providerConfig?.models.find((entry) => entry.id === ctx.modelId);
         if (!providerConfig || !model) {
-          return undefined;
+          return usePublishedRoute();
         }
         const route = {
           api: model.api ?? providerConfig.api,
