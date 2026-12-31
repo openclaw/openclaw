@@ -644,8 +644,11 @@ error. The poll remains a successful JSON result so callers can process its
 
 The call returns immediately when any requested child is already complete,
 when at least one pending child completes, when no valid pending ids remain,
-or when its timeout expires. Passing an already-completed run id returns the same saved result again. Only the spawning session
-or its authorized parent chain can wait on a collector.
+or when its timeout expires. Waiting again for a finished run returns the same
+result with one exception. If execution succeeded but collection failed only with
+`structured_output was not called`, a later wait can return `done` with the
+structured answer if valid output arrives late. Only the spawning session or
+its authorized parent chain can wait on a collector.
 
 This is bounded long polling, not a busy status loop. Keep passing only the
 remaining run ids until `pending` is empty. Collector mode supports native
