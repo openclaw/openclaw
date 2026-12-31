@@ -30,8 +30,8 @@ struct ChatMessageMenuSource<Source: View, Actions: View>: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityAction(named: Text("Message Actions")) { self.measuring = true }
                 .accessibilityActions(self.actions)
-                .onGeometryChange(for: CGRect?.self) { proxy in
-                    self.measuring ? proxy.frame(in: .global) : nil
+                .onGeometryChange(for: CGRect?.self) { [measuring] proxy in
+                    measuring ? proxy.frame(in: .global) : nil
                 } action: { frame in
                     guard let frame else { return }
                     self.measuring = false
