@@ -308,12 +308,6 @@ export async function applyMediaUnderstanding(params: {
       ) {
         return [];
       }
-      // The outbound request layer owns native video delivery against the final attempt model
-      // and emits its own omission placeholder; an early no-model notice would misreport session
-      // pins and inline /model selections that are resolved later in the reply pipeline.
-      if (capability === "video" && disposition?.kind === "no-model") {
-        return [];
-      }
       const text = disposition ? renderMediaAttachmentDisposition(capability, disposition) : null;
       return text ? [{ text, consumesMarkerBudget: true }] : [];
     });

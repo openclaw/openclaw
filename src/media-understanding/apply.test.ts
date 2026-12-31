@@ -653,7 +653,7 @@ describe("applyMediaUnderstanding", () => {
     );
   });
 
-  it("defers the video no-model notice to the outbound delivery layer", async () => {
+  it("retains the early video no-model notice for routes without outbound handoff", async () => {
     const ctx: MsgContext = {
       Body: "watch this clip",
       media: [{ path: "/tmp/clip.mp4", contentType: "video/mp4" }],
@@ -670,7 +670,9 @@ describe("applyMediaUnderstanding", () => {
     expect(videoDecision).toMatchObject({
       attachmentDispositions: { 0: { kind: "no-model" } },
     });
-    expect(ctx.Body).toBe("watch this clip");
+    expect(ctx.Body).toBe(
+      "watch this clip\n\n[Video attachment not analyzed: no video-understanding model is configured]",
+    );
   });
 
   it("uses the active audio provider when models are missing", async () => {

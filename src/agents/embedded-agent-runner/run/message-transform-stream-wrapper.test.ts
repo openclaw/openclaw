@@ -31,6 +31,9 @@ const PNG = {
 };
 const MP4 = Buffer.from("0000001c6674797069736f6d0000000069736f6d0000000000000000", "hex");
 const VIDEO = { type: "video", data: MP4.toString("base64"), mimeType: "video/mp4" };
+const NO_MODEL_VIDEO_NOTICE =
+  "[Video attachment not analyzed: no video-understanding model is configured]";
+const LIMIT_VIDEO_NOTICE = "[Video attachment not processed: attachment limit reached]";
 const imageFact: MediaFact = { kind: "image", contentType: "image/png" };
 const videoFact = (overrides: Partial<MediaFact>): MediaFact => ({
   kind: "video",
@@ -548,6 +551,106 @@ describe("direct provider context handoff", () => {
       text("(video omitted: native video byte limit exceeded)"),
     ]);
     expect(readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("strips the superseded no-model video notice when the provider receives the clip", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}`,
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([text("inspect"), VIDEO]);
+  });
+
+  it("reconciles every clip's notice when the provider delivers all clips", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const message = {
+      role: "user" as const,
+      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}\n\n${LIMIT_VIDEO_NOTICE}`,
+      timestamp: 1,
+      __openclaw: {
+        media: [
+          videoFact({ path: "/workspace/first.mp4" }),
+          videoFact({ path: "/workspace/second.mp4" }),
+        ],
+      },
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([text("inspect"), VIDEO, VIDEO]);
+    expect(readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces the superseded notice with the canonical omission on a text-only provider", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}`,
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: false,
+    });
+    expect(resolved.messages[0]?.content).toEqual([
+      text("inspect"),
+      text("(video omitted: provider does not support native video)"),
+    ]);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it("drops a notice-only text block after reconciliation", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const message = { ...persistedVideo(), content: NO_MODEL_VIDEO_NOTICE };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([VIDEO]);
+  });
+
+  it("keeps analysis-failure notices while reconciling superseded video notices", async () => {
+    const readFile = vi.fn(async () => MP4);
+    const failureNotice = "[Video attachment could not be analyzed]";
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}\n\n${failureNotice}`,
+    };
+    const resolved = await materializeProviderContext({
+      workspaceDir: "/workspace",
+      sandbox: { root: "/workspace", bridge: sandboxBridge(readFile) },
+      context: { messages: [message] },
+      supportsNativeVideo: true,
+    });
+    expect(resolved.messages[0]?.content).toEqual([text(`inspect\n\n${failureNotice}`), VIDEO]);
+  });
+
+  it("keeps the early video notice in canonical hydration for routes without provider handoff", async () => {
+    const message = {
+      ...persistedVideo(),
+      content: `inspect\n\n${NO_MODEL_VIDEO_NOTICE}`,
+    };
+    const hydrated = await hydratePromptMediaMessages([message], {
+      workspaceDir: "/workspace",
+      model: { input: ["text"] },
+    });
+    expect(hydrated[0]?.content).toEqual([
+      text(`inspect\n\n${NO_MODEL_VIDEO_NOTICE}`),
+      text("(video omitted: provider does not support native video)"),
+    ]);
   });
 
   it("does no I/O for a nonconsumer and reloads each opted-in physical call", async () => {
