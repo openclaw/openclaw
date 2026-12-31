@@ -236,7 +236,6 @@ export function loadSkillRootRecords(
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       fileName: candidate.fileName,
-      fallbackName: isFlat(candidate) ? candidate.name : undefined,
       rootRealPath: candidate.skillDirRealPath,
       readDir: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
