@@ -176,16 +176,14 @@ export async function resolveImageRequestEndpoint(
       )
     )
   ) {
-    Object.defineProperty(endpoint, Symbol.for("openclaw.ollamaImageRequestHeaders"), {
+    Object.defineProperty(endpoint, Symbol.for("openclaw.ollamaImageRequestAuth"), {
       enumerable: true,
       value: async () => {
         const namedRequest = resolveModelRequest
           ? await resolveModelRequest(authOwner, [], false, true)
           : authOwner.request;
         const selectedAuth = sanitizeConfiguredProviderRequest({ auth: namedRequest?.auth })?.auth;
-        return selectedAuth?.mode === "header"
-          ? { [selectedAuth.headerName]: `${selectedAuth.prefix ?? ""}${selectedAuth.value}` }
-          : undefined;
+        return selectedAuth?.mode === "header" ? selectedAuth : undefined;
       },
     });
   }

@@ -182,7 +182,9 @@ describe("describeImageWithModelCore", () => {
         {
           provider: "ollama",
           model: ref.model,
-          request: { auth: { mode: "header", headerName: "Accept", value: "vision-key" } },
+          request: {
+            auth: { mode: "header", headerName: "Accept", value: "vision-key", prefix: "Vision::" },
+          },
         },
       );
       const requests: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
@@ -215,7 +217,7 @@ describe("describeImageWithModelCore", () => {
         headers: {
           "content-type": "application/json",
           authorization: "Bearer vision-bearer",
-          accept: "vision-key",
+          accept: "Vision::vision-key",
           "x-plain": "plain",
           ...(managed ? { "x-chat-only": "chat-header" } : {}),
         },
@@ -243,6 +245,20 @@ describe("describeImageWithModelCore", () => {
           headers: {},
         });
       }
+      fetchMock.mockImplementation(async () =>
+        Response.json(
+          {
+            error: "safe-context bare=[vision-key] wire=[Vision::vision-key] safe-end",
+            status: 400,
+          },
+          { status: managed ? 200 : 400 },
+        ),
+      );
+      const failed = describeImageWithModelCore(request(ref, { requestEndpoint }));
+      await expect(failed).rejects.toThrow("400");
+      await expect(failed).rejects.toThrow("safe-context");
+      await expect(failed).rejects.toThrow("safe-end");
+      await expect(failed).rejects.not.toThrow("vision-key");
     },
   );
 
