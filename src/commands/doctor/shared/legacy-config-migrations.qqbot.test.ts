@@ -1131,4 +1131,52 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(qqbot).toHaveProperty("accounts.unrestricted.groupPolicy", "open");
     expect(JSON.stringify(config)).not.toContain("commandLevel");
   });
+
+  it.each([
+    ["allowFrom names people", { allowFrom: ["M9", "M1"] }, undefined, "open"],
+    ["commands.allowFrom names people", { allowFrom: ["*"] }, { qqbot: ["M9"] }, "open"],
+    ["commands.allowFrom allows everyone", { allowFrom: ["M9"] }, { qqbot: ["*"] }, "disabled"],
+    ["commands.allowFrom is empty", { allowFrom: ["M9"] }, { qqbot: [] }, "disabled"],
+    ["allowFrom allows everyone", { allowFrom: ["M9", "*"] }, undefined, "disabled"],
+    ["allowFrom is empty", { allowFrom: [] }, undefined, "disabled"],
+    ["allowFrom is missing", {}, undefined, "disabled"],
+    ["allowFrom has an access group", { allowFrom: ["accessGroup:ops"] }, undefined, "disabled"],
+  ])("with restricted group commands, when %s", (_name, entry, allowFrom, groupPolicy) => {
+    const { config } = migrate({
+      ...(allowFrom ? { commands: { allowFrom } } : {}),
+      channels: {
+        qqbot: {
+          ...entry,
+          groupPolicy: "open",
+          groups: { G1: { commandLevel: "strict" }, G2: { requireMention: false } },
+        },
+      },
+    });
+    expect(config).toHaveProperty("channels.qqbot.groupPolicy", groupPolicy);
+    expect(config).toHaveProperty("channels.qqbot.groups", {
+      G1: {},
+      G2: { requireMention: false },
+    });
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("checks who can use commands separately for a default account that inherits the groups", () => {
+    const groups = { "*": { commandLevel: "strict" } };
+    const inherit = (rootAllowFrom: string[], account: object) =>
+      migrateChannel({
+        allowFrom: rootAllowFrom,
+        groupPolicy: "open",
+        groups,
+        defaultAccount: "work",
+        accounts: { default: { appId: "1", ...account }, work: { appId: "2" } },
+      }).qqbot;
+    const everyone = inherit(["M9"], { allowFrom: ["*"] });
+    expect(everyone).toHaveProperty("groupPolicy", "open");
+    expect(everyone).toHaveProperty("accounts.default.groupPolicy", "disabled");
+    const inherited = inherit(["M9"], { groupPolicy: "open" });
+    expect(inherited).toHaveProperty("accounts.default.groupPolicy", "open");
+    const named = inherit(["*"], { allowFrom: ["M9"], groupPolicy: "open" });
+    expect(named).toHaveProperty("groupPolicy", "disabled");
+    expect(named).toHaveProperty("accounts.default.groupPolicy", "open");
+  });
 });

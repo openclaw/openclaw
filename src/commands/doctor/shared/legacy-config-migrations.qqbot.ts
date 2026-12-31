@@ -591,7 +591,25 @@ function someQQBotGroup(
   });
 }
 
-function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
+function limitsCommandsToNamedPeople(commandsAllowFrom: string[] | undefined, allowFrom: unknown) {
+  const ids = commandsAllowFrom ?? normalizeLegacyAllowFrom(allowFrom);
+  return (
+    ids.length > 0 &&
+    !ids.some(
+      (id) => id === "*" || id === APPROVALS_DISABLED_SENTINEL || id.startsWith("ACCESSGROUP:"),
+    )
+  );
+}
+
+function migrateGroupCommandLevels(
+  params: QQBotConfigMigrationParams & { commandsAllowFrom?: string[] },
+  allowFromBefore: unknown,
+): void {
+  const inheritedAllowFrom = params.inheritedEntry?.allowFrom;
+  const namedOnly = limitsCommandsToNamedPeople(
+    params.commandsAllowFrom,
+    allowFromBefore ?? inheritedAllowFrom,
+  );
   const groups = getRecord(params.entry.groups);
   if (!groups) {
     const inheritsRestrictiveCommandLevel = someQQBotGroup(
@@ -600,12 +618,14 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
     );
     if (
       inheritsRestrictiveCommandLevel &&
-      params.entry.groupPolicy !== undefined &&
+      !namedOnly &&
+      (params.entry.groupPolicy !== undefined ||
+        limitsCommandsToNamedPeople(params.commandsAllowFrom, inheritedAllowFrom)) &&
       params.entry.groupPolicy !== "disabled"
     ) {
       params.entry.groupPolicy = "disabled";
       params.changes.push(
-        `Set ${params.path}.groupPolicy=disabled because this default account overrides the root lock while inheriting a safety/strict group command policy that Tencent QQBot 2.0 cannot represent.`,
+        `Set ${params.path}.groupPolicy=disabled because this default account inherits a safety/strict group command policy that Tencent QQBot 2.0 cannot represent.`,
       );
     }
     return;
@@ -625,7 +645,7 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
       `Removed unsupported ${params.path}.groups.${groupId}.commandLevel=${String(commandLevel)} for Tencent QQBot 2.0.`,
     );
   }
-  if (!requiresLock) {
+  if (!requiresLock || namedOnly) {
     return;
   }
   params.entry.groupPolicy = "disabled";
@@ -810,7 +830,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         }
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
-        migrateGroupCommandLevels({ changes, ...item });
+        migrateGroupCommandLevels({ changes, commandsAllowFrom, ...item }, allowFromBefore);
         if (usesRootGroups) {
           copyRootGroupTools({ changes, ...item }, rootGroups);
         }
