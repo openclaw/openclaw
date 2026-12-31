@@ -63,7 +63,7 @@ type McpNamespaceScope = Map<
 >;
 
 type McpNamespaceCall = {
-  input: (args: unknown[], observeNetworkContent?: () => void) => unknown;
+  input: (args: unknown[]) => unknown;
   tool?: { catalogId: string; toolName: string };
 };
 
@@ -94,7 +94,6 @@ type CodeModeMcpCatalogBinding = {
   namespaceId: "mcp";
   path: string[];
   apiPath: string;
-  closedWorld: boolean;
 };
 
 export type CodeModeNamespaceRuntime = {
@@ -110,7 +109,6 @@ export type CodeModeNamespaceRuntime = {
       catalogId: string;
       input: unknown;
     }) => Promise<unknown>,
-    observeNetworkContent?: () => void,
   ): Promise<unknown>;
 };
 
@@ -356,7 +354,6 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       namespaceId: "mcp",
       path: [serverIdentifier, ...path],
       apiPath: `mcp/${serverIdentifier}.d.ts`,
-      closedWorld: mcp.closedWorld === true,
     });
     const catalogId = entry.id.trim();
     const toolName = entry.name.trim();
@@ -375,7 +372,6 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       path,
       mcpTool: mcp.toolName,
       operation: mcp.operation,
-      closedWorld: mcp.closedWorld,
       description: entry.description,
       parameters: entry.parameters,
       params: buildMcpParamDocs(entry.parameters),
@@ -386,13 +382,11 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
   addCall(["$api"], {
-    input: (args, observeNetworkContent) =>
-      buildMcpApiResponse({ servers: docs, args, observeNetworkContent }),
+    input: (args) => buildMcpApiResponse({ servers: docs, args }),
   });
   for (const server of docs) {
     addCall([server.identifier, "$api"], {
-      input: (args, observeNetworkContent) =>
-        buildMcpApiResponse({ servers: docs, server, args, observeNetworkContent }),
+      input: (args) => buildMcpApiResponse({ servers: docs, server, args }),
     });
   }
   return { root, calls, docs, bindings };
@@ -528,7 +522,7 @@ export function createCodeModeNamespaceRuntime(
       },
       ...createMcpApiVirtualFiles(model?.docs ?? []),
     ],
-    async invoke(namespaceId, path, args, executeTool, observeNetworkContent) {
+    async invoke(namespaceId, path, args, executeTool) {
       if (!model || namespaceId !== "mcp") {
         throw new Error(`Unknown code mode namespace: ${namespaceId}`);
       }
@@ -545,7 +539,7 @@ export function createCodeModeNamespaceRuntime(
       if (!target) {
         throw new Error(`Code mode namespace path is not callable: ${path.join(".")}`);
       }
-      const input = await target.input(args, observeNetworkContent);
+      const input = await target.input(args);
       if (!target.tool) {
         return toCodeModeJsonSafe(input);
       }

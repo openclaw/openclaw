@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const CODE_MODE_STORE_CUSTOM_TYPE = "openclaw.code-mode-store";
-type CodeModeStoreWrite = { value: unknown; networkContent: boolean } | null;
+type CodeModeStoreWrite = { value: unknown } | null;
 export type CodeModeStoreWrites = Map<string | null, Map<string, CodeModeStoreWrite>>;
 
 export function readCodeModeStoreKey(key: unknown): string {
@@ -31,7 +31,6 @@ export function collectCodeModeStoreWrites(
       !isRecord(data) ||
       !isRecord(data.set) ||
       !Array.isArray(data.delete) ||
-      !isRecord(data.networkContent) ||
       (data.participantProfileId !== undefined &&
         (typeof data.participantProfileId !== "string" || data.participantProfileId.length === 0))
     ) {
@@ -47,13 +46,7 @@ export function collectCodeModeStoreWrites(
       writes.set(namespace, scoped);
     }
     for (const [key, value] of Object.entries(data.set)) {
-      const networkContent = data.networkContent[key];
-      if (typeof networkContent !== "boolean") {
-        throw new Error(
-          "Code Mode session store contains invalid content provenance; repair the session before using store/load.",
-        );
-      }
-      scoped.set(readCodeModeStoreKey(key), { value, networkContent });
+      scoped.set(readCodeModeStoreKey(key), { value });
     }
     for (const key of data.delete) {
       const name = readCodeModeStoreKey(key);

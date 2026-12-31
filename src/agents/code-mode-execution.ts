@@ -316,7 +316,6 @@ function createInlineHost(
       });
     },
     onInputConsumed,
-    onNetworkContent: () => params.runtime.observeNetworkContent(params.parentToolCallId),
     onBoundary: async (boundary, context) => {
       params.output.append(boundary.output);
       cancelPendingBridgeStatesById(pending, boundary.canceledRequestIds);
@@ -568,10 +567,9 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
       : { status: result.status }),
     ...(storeWarning ? { warnings: [storeWarning] } : {}),
   };
-  const networkContent = params.runtime.hasNetworkContent();
   const delivered = output.takeResult(metadata, channels, (source) => {
     params.bridgeDispatch.catalogCalls = undefined;
-    return params.owner.results.retain(source, networkContent);
+    return params.owner.results.retain(source);
   });
   if (result.status === "completed" && !pending.length && params.bridgeDispatch.catalogCalls) {
     params.onCatalogOnlyCompletion?.(params.bridgeDispatch.catalogCalls);

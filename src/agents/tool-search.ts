@@ -3,10 +3,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type } from "typebox";
 import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
-import {
-  attachInternalToolResultContentSource,
-  copyInternalToolResultState,
-} from "../../packages/agent-core/src/internal-hooks.js";
+import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
@@ -222,8 +219,7 @@ function formatToolSearchBatchResponse(
     payload = render();
     text = JSON.stringify(payload);
   }
-  const result = textResult(text, payload);
-  return networkContent ? attachInternalToolResultContentSource(result, "network") : result;
+  return textResult(text, payload);
 }
 
 const TOOL_SEARCH_DESCRIPTION =

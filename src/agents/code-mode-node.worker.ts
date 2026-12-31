@@ -50,7 +50,6 @@ type NodeCell = {
   moduleImportRejected?: boolean;
   outcome?: GuestOutcome;
   admissionError?: string;
-  networkContentObserved?: true;
   deadline: number;
   progress: CodeModeNodeProgress;
 };
@@ -306,10 +305,6 @@ function createCell(
     request.json = "";
     return reply;
   };
-  context["__openclawHostObserveNetworkContent"] = () => {
-    current.networkContentObserved = true;
-    current.progress.observeNetworkContent();
-  };
   context["__openclawHostOutput"] = (json: string) => current.progress.append(json);
   context["__openclawNodeInit"] = new TextDecoder().decode(input.initialization);
   context["__openclawNodeMaxPending"] = input.config.maxPendingToolCalls;
@@ -414,9 +409,6 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
       current.config = config;
       current.deadline = performance.now() + config.timeoutMs;
       progress.deadline = performance.timeOrigin + current.deadline;
-      if (current.networkContentObserved) {
-        progress.observeNetworkContent();
-      }
       current.pendingRequests = input.pendingRequests ?? [];
       current.canceledRequestIds = [];
       settle(current, input.settledRequests);
@@ -453,7 +445,6 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
           settlementMode,
           output,
           memoryUsedBytes: getHeapStatistics().used_heap_size,
-          ...(current.networkContentObserved ? { networkContentObserved: true as const } : {}),
         };
         if (!channel || !input.inlineHost) {
           return { status: "waiting", ...boundary, continuation: undefined };
@@ -555,9 +546,6 @@ async function run(input: NodeInput, channel?: WorkerTaskChannel): Promise<NodeR
 serveWorkerTasks<NodeResult, NodeInput>(
   async (input, channel): Promise<NodeResult> => {
     const result = await run(input, channel);
-    if (cell?.networkContentObserved) {
-      result.networkContentObserved = true;
-    }
     if (result.status !== "waiting") {
       cell = undefined;
     }

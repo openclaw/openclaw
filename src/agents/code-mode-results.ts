@@ -10,7 +10,7 @@ import type { CodeModeConfig } from "./code-mode-worker-types.js";
 import { ToolInputError } from "./tool-input-error.js";
 import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-types.js";
 
-type SavedResult = { json: string; bytes: number; networkContent: boolean };
+type SavedResult = { json: string; bytes: number };
 type ResultsStore = {
   scope: string;
   maxBytes: number;
@@ -102,7 +102,7 @@ export function createCodeModeResultsAccess(
     }
     return { store, entry, id };
   };
-  const retainJson = (json: string, networkContent: boolean): CodeModeValueRetention => {
+  const retainJson = (json: string): CodeModeValueRetention => {
     const bytes = Buffer.byteLength(json, "utf8");
     const store = currentStore();
     const allowance = Math.min(store.maxBytes, maxBytes);
@@ -117,7 +117,7 @@ export function createCodeModeResultsAccess(
     }
     const id = `result_${randomUUID()}`;
     const reference = createCodeModeResultReference(id, json, JSON.parse(json) as unknown);
-    store.entries.set(id, { json, bytes, networkContent });
+    store.entries.set(id, { json, bytes });
     store.bytes += bytes;
     return {
       reference,
@@ -129,8 +129,8 @@ export function createCodeModeResultsAccess(
     };
   };
   return {
-    save(value: unknown, networkContent: boolean) {
-      const retained = retainJson(stringifyCodeModeJsonSafe(value), networkContent);
+    save(value: unknown) {
+      const retained = retainJson(stringifyCodeModeJsonSafe(value));
       if ("reason" in retained) {
         throw new ToolInputError(
           "Code Mode results capacity exceeded; delete saved references or save a smaller value. Existing references are unchanged.",
@@ -138,12 +138,12 @@ export function createCodeModeResultsAccess(
       }
       return retained.reference;
     },
-    retain(source: CodeModeJsonSource, networkContent: boolean): CodeModeValueRetention {
+    retain(source: CodeModeJsonSource): CodeModeValueRetention {
       if (source.kind !== "complete") {
         return { reason: "Not retained: result exceeds the data allowance. Return less data." };
       }
       try {
-        return retainJson(source.json, networkContent);
+        return retainJson(source.json);
       } catch (error) {
         if (error instanceof ToolInputError) {
           return {
@@ -154,8 +154,7 @@ export function createCodeModeResultsAccess(
       }
     },
     load(id: unknown) {
-      const { entry } = find(id);
-      return { json: entry.json, networkContent: entry.networkContent };
+      return find(id).entry.json;
     },
     delete(id: unknown) {
       const { store, entry, id: key } = find(id);

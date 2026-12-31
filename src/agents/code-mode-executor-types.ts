@@ -30,6 +30,7 @@ export type CodeModeExecutorInlineHost = {
   gcAttribution?: { runId: string; sessionKeyHash?: string };
   onWorkerAssigned?: (workerId: string) => void;
   onFailure?: (error: unknown, phase: CodeModeFailurePhase, workerId?: string) => void;
+  /** @deprecated */
   onNetworkContent?: () => void;
   onInputConsumed?: () => void;
   onBoundary: (
@@ -65,6 +66,7 @@ export type CodeModeWorkerResult =
       code: CodeModeFailureCode;
       failurePhase: CodeModeFailurePhase;
       bridgeDispatchStarted: boolean;
+      /** @deprecated */
       networkContentObserved?: true;
       output: CodeModeOutputSource;
     };

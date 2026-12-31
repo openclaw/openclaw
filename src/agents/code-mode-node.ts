@@ -394,9 +394,6 @@ async function run(
           if (!inlineHost || !isRecord(value) || value.status !== "boundary") {
             throw new Error("invalid code mode worker boundary");
           }
-          if (value.networkContentObserved === true) {
-            inlineHost?.onNetworkContent?.();
-          }
           const response = inlineHost.onBoundary(
             // SAFETY: The private Node worker emits the shared typed boundary protocol.
             value as CodeModeWorkerBoundary,
@@ -413,9 +410,6 @@ async function run(
         },
       },
     );
-    if (result.networkContentObserved === true) {
-      inlineHost?.onNetworkContent?.();
-    }
     if (result.status === "waiting") {
       retained = true;
       return { ...result, continuation: continuation(pool) };
@@ -431,14 +425,10 @@ async function run(
     const failurePhase = timedOut && progress.deadline ? "guest" : "host";
     inlineHost?.onFailure?.(error, failurePhase, pool.id);
     if (timedOut) {
-      if (progress.networkContentObserved) {
-        inlineHost?.onNetworkContent?.();
-      }
       return {
         ...failure("code mode timeout exceeded", "timeout"),
         failurePhase,
         output: progress.output(),
-        ...(progress.networkContentObserved ? { networkContentObserved: true } : {}),
       };
     }
     if (options.signal?.aborted || reason instanceof CodeModeHeadlessAbortError) {
@@ -450,16 +440,12 @@ async function run(
       (error.cause.code === "ERR_WORKER_OUT_OF_MEMORY" ||
         error.cause.code === "ERR_CODE_MODE_GC_THRASH")
     ) {
-      if (progress.networkContentObserved) {
-        inlineHost?.onNetworkContent?.();
-      }
       return {
         ...failure(
           `${error.cause.code === "ERR_CODE_MODE_GC_THRASH" ? "Code Mode worker stopped after sustained garbage collection near its JavaScript heap limit" : `Code Mode worker exhausted its ${Math.floor(pool.memoryLimitBytes / (1024 * 1024))} MiB JavaScript heap`}. Paginate or narrow tool results and avoid retaining large arrays. Inspect any completed actions before retrying.`,
           "runtime_unavailable",
         ),
         output: progress.output(),
-        ...(progress.networkContentObserved ? { networkContentObserved: true } : {}),
       };
     }
     return failure(

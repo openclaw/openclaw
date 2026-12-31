@@ -26,7 +26,7 @@ import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-
 const MAX_VALUE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 const MAX_LISTED_KEYS = 10;
-type StoredValue = { json: string; bytes: number; networkContent: boolean };
+type StoredValue = { json: string; bytes: number };
 type Values = Map<string, StoredValue>;
 type Projection = Map<string | null, Values>;
 type StoreWrites = ReadonlyMap<string, StoredValue | null>;
@@ -205,7 +205,7 @@ export function bindCodeModeSessionStore(
   });
 }
 
-function encode(value: unknown, networkContent: boolean): StoredValue {
+function encode(value: unknown): StoredValue {
   const json = stringifyCodeModeJsonSafe(value);
   const bytes = Buffer.byteLength(json, "utf8");
   if (bytes > MAX_VALUE_BYTES) {
@@ -213,7 +213,7 @@ function encode(value: unknown, networkContent: boolean): StoredValue {
       `Code Mode store value exceeds 256 KiB of serialized JSON (${bytes} bytes). Store unchanged; catch RangeError and save a summary or smaller value. Use results.save(value) for larger data needed only in this reply.`,
     );
   }
-  return { json, bytes, networkContent };
+  return { json, bytes };
 }
 
 function mergeWrites(values: Values, writes: StoreWrites) {
@@ -249,14 +249,11 @@ function applyWrites(values: Values, writes: StoreWrites, priorWrites?: StoreWri
 }
 
 export class CodeModeStoreCapacityError extends RangeError {
-  readonly networkContent: boolean;
-
   constructor(visible?: Values) {
     const hint = visible?.size ? describeStoredKeys(visible) : undefined;
     super(
-      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${hint?.text ?? ""}`,
+      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${hint ?? ""}`,
     );
-    this.networkContent = hint?.networkContent ?? false;
   }
 }
 
@@ -277,10 +274,7 @@ function describeStoredKeys(values: Values) {
     ([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`,
   );
   const more = values.size - largest.length;
-  return {
-    text: ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
-    networkContent: largest.some(([, value]) => value.networkContent),
-  };
+  return ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`;
 }
 
 function replay(entries: readonly unknown[]): Projection {
@@ -297,7 +291,7 @@ function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): P
         new Map(
           [...scoped].map(([key, entry]) => [
             key,
-            entry === null ? null : encode(entry.value, entry.networkContent),
+            entry === null ? null : encode(entry.value),
           ]),
         ),
       ),
@@ -431,19 +425,17 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
     writes.set(name, value);
   };
   return {
-    async save(key: unknown, value: unknown, networkContent: boolean): Promise<void> {
-      await write(readKey(key), value === undefined ? null : encode(value, networkContent));
+    async save(key: unknown, value: unknown): Promise<void> {
+      await write(readKey(key), value === undefined ? null : encode(value));
     },
     async delete(key: unknown): Promise<void> {
       await write(readKey(key), null);
     },
-    async load(key: unknown): Promise<{ value?: unknown; networkContent: boolean }> {
+    async load(key: unknown): Promise<{ value?: unknown }> {
       const name = readKey(key);
       const current = await projection();
       const value = writes.has(name) ? writes.get(name) : current.get(namespace)?.get(name);
-      return value
-        ? { value: JSON.parse(value.json) as unknown, networkContent: value.networkContent }
-        : { networkContent: false };
+      return value ? { value: JSON.parse(value.json) as unknown } : {};
     },
     async commit(): Promise<void> {
       if (writes.size === 0) {
@@ -466,9 +458,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
           ),
         );
         const deleted = [...writes].filter(([, value]) => value === null).map(([key]) => key);
-        const networkContent = Object.fromEntries(
-          [...writes].flatMap(([key, value]) => (value ? [[key, value.networkContent]] : [])),
-        );
+        const networkContent = Object.fromEntries(Object.keys(set).map((key) => [key, false]));
         const { withSessionManagerWriteAssertion } =
           await import("./sessions/session-manager-write-admission.js");
         assertCell();

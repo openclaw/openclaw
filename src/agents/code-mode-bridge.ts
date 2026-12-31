@@ -14,15 +14,11 @@ import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { getBeforeToolCallFailureDisposition } from "./agent-tools.before-tool-call.js";
 import { redactCodeModeCatalogIds, type CodeModeCatalogProjection } from "./code-mode-catalog.js";
-import {
-  McpNamespaceSchemaInputError,
-  type CodeModeNamespaceRuntime,
-} from "./code-mode-namespaces.js";
+import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import type { CodeModeReplyLease } from "./code-mode-program-data.js";
 import type { CodeModeResultsAccess } from "./code-mode-results.js";
 import { CODE_MODE_EXEC_YIELD_MARGIN_MS, type PendingBridgeRequest } from "./code-mode-runtime.js";
 import {
-  CodeModeStoreCapacityError,
   isCodeModeSessionStoreRequest,
   type CodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
@@ -271,23 +267,16 @@ export async function runBridgeRequest(params: {
         }
         if (params.request.method === "resultSave") {
           if (sessionStore) {
-            await sessionStore.save(values[2], values[0], params.runtime.hasNetworkContent());
+            await sessionStore.save(values[2], values[0]);
           } else {
-            value = params.results.save(values[0], params.runtime.hasNetworkContent());
+            value = params.results.save(values[0]);
           }
         } else if (params.request.method === "resultLoad") {
           if (!sessionStore) {
-            const loaded = params.results.load(values[0]);
-            if (loaded.networkContent) {
-              params.runtime.observeNetworkContent(params.parentToolCallId);
-            }
-            params.reply.settleJson(true, loaded.json);
+            params.reply.settleJson(true, params.results.load(values[0]));
             return;
           }
           const loaded = await sessionStore.load(values[0]);
-          if (loaded.networkContent) {
-            params.runtime.observeNetworkContent(params.parentToolCallId);
-          }
           value = loaded.value === undefined ? {} : { value: loaded.value };
         } else if (sessionStore) {
           await sessionStore.delete(values[0]);
@@ -338,7 +327,6 @@ export async function runBridgeRequest(params: {
                 namespaceId: mcp.namespaceId,
                 path: mcp.path,
                 apiPath: mcp.apiPath,
-                closedWorld: mcp.closedWorld,
                 name: entry.mcp?.toolName ?? entry.name,
                 source: "mcp",
                 description: truncateUtf16Safe(entry.description, 512),
@@ -444,7 +432,6 @@ export async function runBridgeRequest(params: {
             }
             return guestResult;
           },
-          () => params.runtime.observeNetworkContent(params.parentToolCallId),
         );
         break;
       }
@@ -575,12 +562,6 @@ export async function runBridgeRequest(params: {
     }
     params.reply.settle(true, value);
   } catch (error) {
-    if (
-      error instanceof McpNamespaceSchemaInputError ||
-      (error instanceof CodeModeStoreCapacityError && error.networkContent)
-    ) {
-      params.runtime.observeNetworkContent(params.parentToolCallId);
-    }
     const classified =
       getBeforeToolCallFailureDisposition(error) !== undefined && error instanceof Error
         ? (error.cause ?? error)

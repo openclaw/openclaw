@@ -49,7 +49,7 @@ declare const results: {
  */
 declare function store(key: string, value: unknown): Promise<void>;
 /** Read a detached JSON copy, or undefined when missing, including this cell's pending writes.
- * Uses the same key and availability rules as store. Network-content provenance is preserved.
+ * Uses the same key and availability rules as store.
  */
 declare function load(key: string): Promise<unknown>;`;
 

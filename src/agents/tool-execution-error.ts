@@ -1,6 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { attachInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { isTrustedSecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { truncateSanitizedExternalContent } from "../security/external-content.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
@@ -119,7 +118,6 @@ export function protectNetworkToolExecutionError(
     }
   } catch {}
   protectedNetworkToolErrors.add(protectedError);
-  attachInternalToolResultContentSource(protectedError, "network");
   if (timedOut) {
     protectedNetworkToolTimeoutErrors.add(protectedError);
   }

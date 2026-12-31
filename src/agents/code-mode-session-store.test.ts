@@ -54,7 +54,7 @@ function run(manager = SessionManager.inMemory()) {
 
 async function saveCell(owner: Pick<ReturnType<typeof run>, "cell">, key: string, value: unknown) {
   const cell = owner.cell();
-  await cell.save(key, value, false);
+  await cell.save(key, value);
   await cell.commit();
 }
 
@@ -99,7 +99,7 @@ it("reuses committed encodings across admitted turns while isolating loads and b
     stringify.mockClear();
     const second = await loadDurableStore(scope);
     expect(stringify).not.toHaveBeenCalled();
-    expect(second).toEqual({ value: { z: "🦞\n", a: [1, null] }, networkContent: false });
+    expect(second).toEqual({ value: { z: "🦞\n", a: [1, null] } });
     expect(second.value).not.toBe(first.value);
 
     await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
@@ -115,7 +115,6 @@ it("reuses committed encodings across admitted turns while isolating loads and b
     stringify.mockClear();
     await expect(loadDurableStore(scope)).resolves.toEqual({
       value: "appended value",
-      networkContent: false,
     });
     expect(stringify).toHaveBeenCalledTimes(1);
     await admitted(async () => {
@@ -125,7 +124,6 @@ it("reuses committed encodings across admitted turns while isolating loads and b
       try {
         await expect(branch.cell().load("key")).resolves.toEqual({
           value: { z: "🦞\n", a: [1, null] },
-          networkContent: false,
         });
       } finally {
         branch.close();
@@ -179,7 +177,6 @@ it("keeps a longer chat's replay while shorter chats replay, until it ages out",
       stringify.mockClear();
       await expect(loadDurableStore(scope)).resolves.toEqual({
         value: "long chat value",
-        networkContent: false,
       });
       return stringify.mock.calls.length;
     };
@@ -209,7 +206,6 @@ it("keeps cached replays when a larger replay cannot fit beside them, and lets i
     const stringify = vi.spyOn(codeModeJson, "stringifyCodeModeJsonSafe");
     await expect(loadDurableStore(chat("small"))).resolves.toEqual({
       value: "small chat value",
-      networkContent: false,
     });
     await loadDurableStore(chat("large-0"));
     expect(stringify).not.toHaveBeenCalled();
@@ -235,7 +231,6 @@ it("invalidates cached encodings when a transcript rewrite preserves custom entr
     });
     await expect(loadDurableStore(scope)).resolves.toEqual({
       value: { before: 1, after: 2 },
-      networkContent: false,
     });
 
     await admitted(() =>
@@ -258,7 +253,6 @@ it("invalidates cached encodings when a transcript rewrite preserves custom entr
     );
     const loaded = await loadDurableStore(scope);
     expect(JSON.stringify(loaded.value)).toBe('{"after":2,"before":1}');
-    expect(loaded.networkContent).toBe(true);
   }));
 
 it("matches full replay through randomized appends, branch switches, and generation changes", () =>
@@ -339,7 +333,6 @@ it("matches full replay through randomized appends, branch switches, and generat
           const rewritten = run(await SessionManager.openAsync(scope));
           await expect(rewritten.cell().load("key-0")).resolves.toEqual({
             value: "rewritten",
-            networkContent: true,
           });
           rewritten.close();
         });
@@ -351,8 +344,6 @@ it("matches full replay errors after a cached prefix, including later deletes of
   withSessionState("store-replay-errors", async ({ scope }) => {
     const value = "x".repeat(256 * 1024 - 2);
     const cases = [
-      { set: {}, delete: [], networkContent: null },
-      { set: { e: 1 }, delete: [], networkContent: {} },
       { set: { "": 1 }, delete: [], networkContent: { "": false } },
       { set: {}, delete: [1], networkContent: {} },
     ];
@@ -383,7 +374,7 @@ it("matches full replay errors after a cached prefix, including later deletes of
         };
         for (const data of cases) {
           await manager.branchAsync(prefix);
-          expect(await outcome(manager)).toEqual({ value, networkContent: false });
+          expect(await outcome(manager)).toEqual({ value });
           await manager.appendCustomEntryAsync("openclaw.code-mode-store", data);
           await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
             set: {},
@@ -410,12 +401,12 @@ it("keeps the projection unchanged after failed persistence and admits a later c
   const { manager, ...owner } = run();
   await saveCell(owner, "key", "original");
   const failed = owner.cell();
-  await failed.save("key", "lost", true);
+  await failed.save("key", "lost");
   vi.spyOn(manager, "appendCustomEntryAsync").mockRejectedValueOnce(new Error("disk unavailable"));
   await expect(failed.commit()).rejects.toThrow("disk unavailable");
   const next = owner.cell();
-  await expect(next.load("key")).resolves.toEqual({ value: "original", networkContent: false });
-  await next.save("key", "recovered", false);
+  await expect(next.load("key")).resolves.toEqual({ value: "original" });
+  await next.save("key", "recovered");
   await next.commit();
   owner.close();
   await expect(run(manager).cell().load("key")).resolves.toMatchObject({ value: "recovered" });
@@ -427,21 +418,21 @@ it("rechecks total capacity in commit order when cells buffered against the same
   const value = "x".repeat(256 * 1024 - 2);
   const seed = owner.cell();
   for (const key of ["a", "b", "c"]) {
-    await seed.save(key, value, false);
+    await seed.save(key, value);
   }
   await seed.commit();
   expect(manager.buildSessionContext().messages).toEqual([]);
   const first = owner.cell();
   const second = owner.cell();
-  await first.save("d", value, false);
-  await second.save("e", value, false);
+  await first.save("d", value);
+  await second.save("e", value);
   const commits = await Promise.allSettled([first.commit(), second.commit()]);
   expect(commits[0]?.status).toBe("fulfilled");
   expect(commits[1]).toMatchObject({ status: "rejected", reason: expect.any(RangeError) });
   owner.close();
   const reloaded = run(manager).cell();
   await expect(reloaded.load("d")).resolves.toMatchObject({ value });
-  await expect(reloaded.load("e")).resolves.toEqual({ networkContent: false });
+  await expect(reloaded.load("e")).resolves.toEqual({});
   expect(manager.getEntries()).toHaveLength(2);
 });
 
@@ -461,7 +452,7 @@ it("names the largest stored keys when the store is full so a later cell can fre
 
   const blocked = owner.cell();
   const error = await blocked
-    .save("latest", "y".repeat(64 * 1024), false)
+    .save("latest", "y".repeat(64 * 1024))
     .catch((rejection: unknown) => rejection);
   expect(error).toBeInstanceOf(RangeError);
   const message = (error as RangeError).message;
@@ -474,12 +465,12 @@ it("names the largest stored keys when the store is full so a later cell can fre
   const recovery = owner.cell();
   const [, largest] = /Stored keys, largest first: "([^"]+)"/.exec(message) ?? [];
   await recovery.delete(largest);
-  await recovery.save("latest", "y".repeat(64 * 1024), false);
+  await recovery.save("latest", "y".repeat(64 * 1024));
   await recovery.commit();
   owner.close();
   const reloaded = run(manager).cell();
   await expect(reloaded.load("latest")).resolves.toMatchObject({ value: "y".repeat(64 * 1024) });
-  await expect(reloaded.load("quote-sheet")).resolves.toEqual({ networkContent: false });
+  await expect(reloaded.load("quote-sheet")).resolves.toEqual({});
 });
 
 it.each(["empty", "previously saved"])(
@@ -495,47 +486,40 @@ it.each(["empty", "previously saved"])(
       await cell.delete("removed");
     }
     for (const key of ["a", "b", "c", "d"]) {
-      await cell.save(key, value, false);
+      await cell.save(key, value);
     }
 
-    const error = await cell.save("extra", true, false).catch((reason: unknown) => reason);
+    const error = await cell.save("extra", true).catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(RangeError);
     const message = (error as RangeError).message;
     expect(message).toContain('"d" (256 KiB)');
     expect(message).not.toContain('"removed"');
     expect(message).not.toContain('"extra"');
     await cell.delete("d");
-    await cell.save("extra", true, false);
+    await cell.save("extra", true);
     await cell.commit();
     await expect(owner.cell().load("extra")).resolves.toMatchObject({ value: true });
   },
 );
 
-it.each([
-  { networkIndex: 39, listed: true },
-  { networkIndex: 0, listed: false },
-])(
-  "preserves network provenance for listed keys only (listed=$listed)",
-  async ({ networkIndex, listed }) => {
+it("lists the largest stored keys when the store is full", async () => {
     const owner = run();
     const seed = owner.cell();
     for (let index = 0; index < 40; index += 1) {
-      await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index), index === networkIndex);
+      await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index));
     }
     await seed.commit();
     const error = await owner
       .cell()
-      .save("more", "y".repeat(64 * 1024), false)
+      .save("more", "y".repeat(64 * 1024))
       .catch((rejection: unknown) => rejection);
     expect(error).toBeInstanceOf(RangeError);
     const message = (error as RangeError).message;
-    expect(error).toMatchObject({ networkContent: listed });
     expect(message.match(/"key-\d+"/g)).toHaveLength(10);
     expect(message).toContain('"key-39"');
     expect(message).toMatch(/, and 30 more\.$/);
     owner.close();
-  },
-);
+});
 
 it("discards a completed cell's buffer when ownership closes before queued write admission", async () => {
   const { manager, ...owner } = run();
@@ -547,7 +531,7 @@ it("discards a completed cell's buffer when ownership closes before queued write
     return operation();
   });
   const cell = owner.cell();
-  await cell.save("never-committed", true, false);
+  await cell.save("never-committed", true);
   const pending = cell.commit();
   try {
     await awaitGateBeforeSettlement(entered.promise, pending, "commit missed write admission");
@@ -557,14 +541,14 @@ it("discards a completed cell's buffer when ownership closes before queued write
   }
   await expect(pending).rejects.toThrow("after the cell closed");
   expect(manager.getEntries()).toEqual([]);
-  await expect(owner.cell().load("never-committed")).resolves.toEqual({ networkContent: false });
+  await expect(owner.cell().load("never-committed")).resolves.toEqual({});
 });
 
 it("retires old accesses on catalog restriction while keeping the session available to new cells", async () => {
   const owner = run();
   await saveCell(owner, "retained", true);
   const old = owner.cell();
-  await old.save("discarded", true, false);
+  await old.save("discarded", true);
   owner.catalogRef.current!.entries.push({
     id: "fixture",
     name: "fixture",
@@ -577,8 +561,8 @@ it("retires old accesses on catalog restriction while keeping the session availa
   await expect(old.commit()).rejects.toThrow("active session-bound run");
   const next = owner.cell();
   await expect(next.load("retained")).resolves.toMatchObject({ value: true });
-  await expect(next.load("discarded")).resolves.toEqual({ networkContent: false });
-  await next.save("new", true, false);
+  await expect(next.load("discarded")).resolves.toEqual({});
+  await next.save("new", true);
   await next.commit();
   owner.close();
   await expect(owner.cell().load("new")).rejects.toThrow("active session-bound run");
@@ -596,7 +580,6 @@ it("encodes only the surviving value when replaying repeated writes to one key",
   const stringify = vi.spyOn(codeModeJson, "stringifyCodeModeJsonSafe");
   await expect(run(manager).cell().load("key")).resolves.toEqual({
     value: { index: 99 },
-    networkContent: false,
   });
   expect(stringify).toHaveBeenCalledTimes(1);
 });
@@ -625,7 +608,7 @@ it.each(["value", "total"] as const)(
       delete: Object.keys(set),
       networkContent: {},
     });
-    await expect(run(manager).cell().load("a")).resolves.toEqual({ networkContent: false });
+    await expect(run(manager).cell().load("a")).resolves.toEqual({});
   },
 );
 
@@ -643,8 +626,8 @@ it("checks total replay capacity after the whole entry, including deletions", as
     networkContent: { e: true, a: false },
   });
   const cell = run(manager).cell();
-  await expect(cell.load("e")).resolves.toEqual({ value, networkContent: true });
-  await expect(cell.load("a")).resolves.toEqual({ networkContent: false });
+  await expect(cell.load("e")).resolves.toEqual({ value });
+  await expect(cell.load("a")).resolves.toEqual({});
 });
 
 function turn(manager: SessionManager, participant?: string) {
@@ -670,7 +653,7 @@ function turn(manager: SessionManager, participant?: string) {
     cell,
     async save(key: string, value: unknown) {
       const access = cell();
-      await access.save(key, value, false);
+      await access.save(key, value);
       await access.commit();
     },
     async load(key: string) {
@@ -738,7 +721,7 @@ it("charges the total capacity to each person separately", async () => {
   const quarter = "x".repeat(250 * 1024);
   const alice = turn(manager, "alice").cell();
   for (const key of ["a", "b", "c", "d"]) {
-    await alice.save(key, quarter, false);
+    await alice.save(key, quarter);
   }
   await alice.commit();
   await expect(turn(manager, "alice").save("e", quarter)).rejects.toThrow(RangeError);
@@ -764,7 +747,6 @@ it("loads owner values saved before namespaces existed and keeps them from parti
       const manager = await SessionManager.openAsync(scope);
       await expect(turn(manager).cell().load("saved")).resolves.toEqual({
         value: { before: true },
-        networkContent: true,
       });
       await expect(turn(manager, "alice").load("saved")).resolves.toBeUndefined();
       await turn(manager, "alice").save("saved", "alice value");
@@ -817,3 +799,23 @@ it.each(["reset", "delete"])(
       });
     }),
 );
+
+it("loads entries saved by earlier releases and keeps writing their per-key map", async () => {
+  const manager = SessionManager.inMemory();
+  await manager.appendCustomEntryAsync(CODE_MODE_STORE_CUSTOM_TYPE, {
+    set: { page: { title: "Guide" } },
+    delete: [],
+    networkContent: { page: true },
+  });
+  const owner = run(manager);
+  const cell = owner.cell();
+  await expect(cell.load("page")).resolves.toEqual({ value: { title: "Guide" } });
+  await cell.save("note", "kept");
+  await cell.commit();
+  expect(manager.getBranch().at(-1)).toMatchObject({
+    type: "custom",
+    customType: CODE_MODE_STORE_CUSTOM_TYPE,
+    data: { set: { note: "kept" }, delete: [], networkContent: { note: false } },
+  });
+  owner.close();
+});

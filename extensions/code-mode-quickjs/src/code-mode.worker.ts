@@ -68,7 +68,6 @@ type BridgeState = {
   replies?: SettledBridgeRequest[];
   replyIndex: number;
   admissionFailure?: CodeModeWorkerFailure;
-  networkContentObserved?: true;
 };
 
 function formatQuickJsError(
@@ -286,13 +285,6 @@ async function createVm(input: CodeModeWorkerPayload, bridge: BridgeState) {
             request.json = "";
           }
           return reply;
-        },
-      ],
-      [
-        "__openclawHostObserveNetworkContent",
-        () => {
-          bridge.networkContentObserved = true;
-          return vm.undefined;
         },
       ],
     ] as const;
@@ -537,7 +529,6 @@ async function run(
               pauseBudget();
               const response = await channel.request({
                 status: "boundary",
-                ...(bridge.networkContentObserved ? { networkContentObserved: true as const } : {}),
                 pendingRequests: bridge.pendingRequests,
                 canceledRequestIds: bridge.canceledRequestIds,
                 settlementMode,
@@ -610,9 +601,7 @@ async function run(
       vm.dispose();
     }
   })();
-  return bridge.networkContentObserved
-    ? { ...executionResult, networkContentObserved: true }
-    : executionResult;
+  return executionResult;
 }
 
 function settleRequests(vm: QuickJS, bridge: BridgeState, requests: SettledBridgeRequest[]): void {

@@ -4,7 +4,6 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  attachInternalToolResultContentSource,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
@@ -821,7 +820,6 @@ export function formatToolSearchControlResult<T>(
     modelContent?: AgentToolResult<unknown>["content"];
   } = {},
 ): AgentToolResult<T> {
-  const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
   const result: AgentToolResult<T> = {
     content: options.modelContent ?? [
       {
@@ -831,9 +829,6 @@ export function formatToolSearchControlResult<T>(
     ],
     details: payload,
   };
-  if (networkContent) {
-    attachInternalToolResultContentSource(result, "network");
-  }
   const terminal =
     options.terminalBatchStatus !== "waiting" &&
     runtime?.takeTerminalTargetBatch(options.parentToolCallId) === true;
