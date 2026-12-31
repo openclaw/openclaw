@@ -150,9 +150,30 @@ struct DashboardCloseShortcutTests {
         try await controller.webView.evaluateJavaScript("""
         window.addEventListener('openclaw:native-close-focused-panel', event => event.preventDefault());
         """)
-        AppNavigationActions.closeWindow(window)
+        AppNavigationActions.closeWindow(keyWindow: window, mainWindow: nil)
         try await TestWait.state("close window command") { !window.isVisible }
         #expect(!window.isVisible)
+    }
+
+    @Test func `close window command closes the focused window rather than the main window`() async throws {
+        let server = try await DashboardHTTPFixture.start()
+        defer { server.stop() }
+        let controller = self.makeController(server: server)
+        defer { controller.closeDashboard() }
+        try await controller.waitForDocumentLoad()
+        let dashboard = try #require(controller.window)
+        let panel = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 240, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.orderFront(nil)
+        defer { panel.close() }
+        AppNavigationActions.closeWindow(keyWindow: panel, mainWindow: dashboard)
+        try await TestWait.state("focused window close") { !panel.isVisible }
+        #expect(!panel.isVisible)
+        #expect(dashboard.isVisible)
     }
 
     private func installCloseMenu() -> NSMenu? {

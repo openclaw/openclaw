@@ -4,6 +4,10 @@ extension AppNavigationActions {
     /// Opens another window for the frontmost Gateway without showing the Gateway picker.
     static func newWindow() {
         let generation = self.presentationGeneration
+        if let source = self.selectedGatewayTarget {
+            self.openGateway(source, newWindow: true)
+            return
+        }
         Task { @MainActor in
             do {
                 let entries = try await DashboardGatewayCatalog.loadEntries()
@@ -12,7 +16,7 @@ extension AppNavigationActions {
                     AppNavigationActions.openConnection()
                     return
                 }
-                let preferred = self.selectedGatewayTarget ?? MacGatewaySelectionPreferences.shared.target
+                let preferred = MacGatewaySelectionPreferences.shared.target
                 guard
                     let target = AppNavigationActions.newWindowTarget(
                         entries: entries, preferred: preferred)
@@ -39,10 +43,10 @@ extension AppNavigationActions {
 
     /// Closes the focused window without first asking a hosted page to close a panel.
     static func closeWindow() {
-        self.closeWindow(NSApp.mainWindow ?? NSApp.keyWindow)
+        self.closeWindow(keyWindow: NSApp.keyWindow, mainWindow: NSApp.mainWindow)
     }
 
-    static func closeWindow(_ window: NSWindow?) {
-        window?.performClose(nil)
+    static func closeWindow(keyWindow: NSWindow?, mainWindow: NSWindow?) {
+        (keyWindow ?? mainWindow)?.performClose(nil)
     }
 }
