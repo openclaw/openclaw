@@ -1087,6 +1087,12 @@ openclaw-session-diff [role="alert"] {
   white-space: pre-line;
 }
 
+.workspace-desktop:has(> .workspace-desktop__notice > [role="alert"]),
+.chat-files-panel__page:has(> .chat-files-panel__reader > [role="alert"]),
+.session-diff:has(> [role="alert"]) {
+  overflow: auto;
+}
+
 .chat-files-panel__page[hidden] {
   display: none;
 }

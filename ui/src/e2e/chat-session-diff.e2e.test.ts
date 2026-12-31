@@ -17,6 +17,7 @@ import {
 import { diffResponse, nextPaint, singleFileDiff } from "./chat-session-diff.test-support.ts";
 import {
   activateChatHeaderPanelAction,
+  expectPanelScrollsToEnd,
   focusChatSidePanel,
   openChatSidePanelType,
 } from "./chat-side-panel.test-support.ts";
@@ -429,15 +430,20 @@ suite.define(() => {
   });
 
   it("preserves line breaks in workspace recovery instructions", async () => {
-    const reason =
-      "This workspace needs recovery.\nRun the named recovery command.\nRetry when ready.";
+    const reason = [
+      "This workspace needs recovery.",
+      ...Array.from({ length: 64 }, (_, index) => `Check runtime ${index + 1}.`),
+      "Retry when ready.",
+    ].join("\n");
     const { page, gateway } = await openDiff({
       "sessions.diff": { __mockError: { code: "UNAVAILABLE", message: reason } },
     });
     await openChatSidePanelType(page, "Review");
-    const alert = page.locator(".session-diff").getByRole("alert");
+    const panel = page.locator(".session-diff");
+    const alert = panel.getByRole("alert");
     // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed line breaks.
     await expect.poll(() => alert.innerText()).toContain(reason);
+    await expectPanelScrollsToEnd(panel);
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 

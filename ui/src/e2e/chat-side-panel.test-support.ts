@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright";
+import { expect } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 
 export async function failNextDeviceIdentityMint(page: Page): Promise<void> {
@@ -38,6 +39,20 @@ export async function openChatSidePanelType(page: Page | Locator, label: string)
     return;
   }
   await selectChatLayoutAction(page, panel?.action ?? label);
+}
+
+export async function expectPanelScrollsToEnd(panel: Locator): Promise<void> {
+  await panel.hover();
+  await panel.page().mouse.wheel(0, 10_000);
+  await expect
+    .poll(() =>
+      panel.evaluate(
+        (element) =>
+          element.scrollTop > 0 &&
+          element.scrollHeight - element.clientHeight - element.scrollTop <= 1,
+      ),
+    )
+    .toBe(true);
 }
 
 export async function focusChatSidePanel(page: Page): Promise<void> {
