@@ -449,6 +449,9 @@ class GatewaySettingsScreenTest {
     }
     code.performTextReplacement("correcting the code")
     composeRule.onNodeWithText("Code not accepted").assertDoesNotExist()
+    code.performTextReplacement(Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.example.test","bootstrapToken":"synthetic"}""".toByteArray()))
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Connect to Gateway?").assertIsDisplayed()
   }
 
   @Test fun changingToHttpRetiresThePreviousBrowserAccount() = switchBrowserGatewayToHttp(GatewayProxyAuthAction.Keep)

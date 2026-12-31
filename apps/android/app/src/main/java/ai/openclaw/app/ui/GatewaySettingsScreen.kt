@@ -354,7 +354,7 @@ private fun GatewaySetupCodeScreen(
       when {
         saved != null -> ClawPrimaryButton(text = nativeString("Open \$gatewayName", saved.displayName), onClick = { onOpenSaved(saved.stableId) }, modifier = fill)
         code.isBlank() -> ClawSecondaryButton(text = nativeString("Continue"), onClick = {}, modifier = fill, enabled = false)
-        else -> ClawPrimaryButton(text = nativeString("Continue"), onClick = ::submit, modifier = fill)
+        else -> ClawPrimaryButton(text = nativeString("Continue"), onClick = { submit() }, modifier = fill)
       }
     },
   ) {
