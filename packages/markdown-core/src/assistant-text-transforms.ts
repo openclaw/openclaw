@@ -25,7 +25,7 @@ const MEMORY_TAG_QUICK_RE = /<\s*\/?\s*relevant[-_]memories\b/i;
 const LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE = /\[\s*\/?\s*TOOL_(?:CALL|RESULT)\s*\]/i;
 const LEGACY_BRACKET_OPEN_HEADERS = ["[TOOL_CALL]", "[TOOL_RESULT]"];
 
-export { INTERNAL_TRACE_LINE_RE, traceLineHeads } from "./assistant-trace-lines.js";
+export { INTERNAL_TRACE_LINE_RE, createTraceLineHeads } from "./assistant-trace-lines.js";
 
 export function stripMinimaxToolCallXml(
   text: string,
@@ -399,70 +399,72 @@ export function stripRelevantMemoriesTags(
 
 const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
 
-function stripStructuredTracePayloads(text: string, boundary = 0) {
-  let retainStart = boundary;
-  if (
-    !text.includes("{") &&
-    !text.includes("[") &&
-    (!retainStart || text.slice(retainStart).trim())
-  ) {
-    return { text, retainStart, removed: 0 };
+function stripStructuredTracePayloads(
+  text: string,
+  skipped?: (line: number, start: number, end: number) => void,
+): string {
+  if (!text.includes("{") && !text.includes("[")) {
+    return text;
   }
   let regions: ReturnType<typeof findCodeRegions> | undefined;
   let cursor = 0;
   let result = "";
-  let removed = 0;
   for (const match of text.matchAll(/^[^\n]+/gm)) {
-    if (
-      match.index < cursor ||
-      !isTrace(match[0]) ||
-      isInsideCode(match.index, (regions ??= findCodeRegions(text)))
-    ) {
+    if (match.index < cursor || !isTrace(match[0])) {
       continue;
     }
     const opening = match[0].search(/[[{]/);
-    const from = match.index + (opening < 0 ? match[0].length : opening);
-    const start = skipWhitespace(text, from);
-    if (start === text.length) {
-      retainStart = 0;
-      break;
+    const prefix = opening < 0 ? match[0] : match[0].slice(0, opening);
+    const label = prefix.trim().replace(INTERNAL_TRACE_LINE_RE, "").trim();
+    if (label && !/^[\w.-]+$/.test(label)) {
+      continue;
     }
-    if (text[start] !== "{" && (opening < 0 || text[start] !== "[")) {
+    const from = match.index + prefix.length;
+    const start = skipWhitespace(text, from);
+    if (
+      text[start] !== "{" &&
+      !(text[start] === "[" && /^\[\s*(?:[[{"\d-]|true\b|false\b|null\b)/.test(text.slice(start)))
+    ) {
+      continue;
+    }
+    if (isInsideCode(match.index, (regions ??= findCodeRegions(text)))) {
       continue;
     }
     const end = consumeJsonish(text, start) ?? text.length;
-    if (match.index < retainStart) {
+    skipped?.(match.index, from, end);
+    result += text.slice(cursor, from);
+    cursor = end;
+  }
+  return cursor ? result + text.slice(cursor) : text;
+}
+
+export function projectAssistantTraceLines(text: string, boundary: number) {
+  let retainStart = boundary && text.slice(boundary).trim() ? boundary : 0;
+  let removed = 0;
+  const source = stripStructuredTracePayloads(text, (line, from, end) => {
+    if (line < retainStart) {
       if (end > retainStart) {
         retainStart = 0;
       } else {
         removed += end - from;
       }
     }
-    result += text.slice(cursor, from);
-    cursor = end;
-  }
-  return { text: cursor ? result + text.slice(cursor) : text, retainStart, removed };
-}
-
-export function projectAssistantTraceLines(text: string, retainStart: number) {
-  const source = stripStructuredTracePayloads(text, retainStart);
-  const projected = projectLinesOutsideCode(
-    source.text,
-    isTrace,
-    Math.max(0, source.retainStart - source.removed),
-  );
-  return { ...projected, retainStart: source.retainStart };
+  });
+  const projected = projectLinesOutsideCode(source, isTrace, Math.max(0, retainStart - removed));
+  return { ...projected, retainStart };
 }
 
 export function stripAssistantInternalTraceLines(text: string): string {
-  return INTERNAL_TRACE_HEAD_RE.test(text) ? projectAssistantTraceLines(text, 0).text : text;
+  return INTERNAL_TRACE_HEAD_RE.test(text)
+    ? stripLinesOutsideCode(stripStructuredTracePayloads(text), isTrace)
+    : text;
 }
 
 export function stripTraceLinesBeforeDelivery(input: string): string {
   if (!INTERNAL_TRACE_HEAD_RE.test(input)) {
     return input;
   }
-  const { text } = stripStructuredTracePayloads(input);
+  const text = stripStructuredTracePayloads(input);
   if (!/<\s*\//.test(text)) {
     return stripLinesOutsideCode(text, isTrace);
   }

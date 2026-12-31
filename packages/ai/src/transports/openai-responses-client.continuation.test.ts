@@ -1832,6 +1832,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "hook",
       "lost state",
       "lost with guidance",
+      "lost with queued context",
       "new input",
     ].flatMap((change) =>
       [
@@ -1951,8 +1952,15 @@ describe("native OpenAI Responses SSE continuation", () => {
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
       const messages: Context["messages"] = [userMessage("checkpoint"), ...round];
-      if (change === "lost state" || change === "lost with guidance" || change === "new input") {
+      if (change.startsWith("lost ") || change === "new input") {
         delete state.persistentReasoning;
+        if (change === "lost with queued context") {
+          messages.push({
+            ...userMessage("Earlier update."),
+            runtimeContext: {},
+            operatorMessage: { turnScoped: true },
+          });
+        }
         if (change !== "lost state") {
           messages.push({
             ...userMessage("Use the existing result."),

@@ -261,31 +261,41 @@ export async function streamAgentResponse(
         };
       }),
     );
-    const original = messages.at(-1);
-    const last = converted.at(-1);
-    if (
-      original?.role === "user" &&
-      original.operatorMessage?.turnScoped &&
-      original.runtimeContext &&
-      last?.role === "user" &&
-      last.timestamp === original.timestamp &&
-      (!last.operatorMessage || !last.runtimeContext) &&
-      (last.content === original.content ||
-        (typeof original.content === "string" &&
-          Array.isArray(last.content) &&
-          last.content.every((item) => item.type === "text") &&
-          last.content.map((item) => item.text).join("") === original.content))
-    ) {
-      return [
-        ...converted.slice(0, -1),
-        {
-          ...last,
-          operatorMessage: original.operatorMessage,
-          runtimeContext: original.runtimeContext,
-        },
-      ];
+    let restored: Context["messages"] | undefined;
+    for (let offset = 1; offset <= converted.length; offset++) {
+      const original = messages.at(-offset);
+      const row = converted.at(-offset);
+      if (
+        original?.role !== "user" ||
+        !original.operatorMessage?.turnScoped ||
+        !original.runtimeContext ||
+        row?.role !== "user" ||
+        row.timestamp !== original.timestamp
+      ) {
+        break;
+      }
+      if (row.operatorMessage && row.runtimeContext) {
+        continue;
+      }
+      if (
+        row.content !== original.content &&
+        !(
+          typeof original.content === "string" &&
+          Array.isArray(row.content) &&
+          row.content.every((block) => block.type === "text") &&
+          row.content.map((block) => block.text).join("") === original.content
+        )
+      ) {
+        break;
+      }
+      restored ??= converted.slice();
+      restored[converted.length - offset] = {
+        ...row,
+        operatorMessage: original.operatorMessage,
+        runtimeContext: original.runtimeContext,
+      };
     }
-    return converted;
+    return restored ?? converted;
   };
   const llmMessages = await convertMessages(sourceMessages);
   let requestPrefix: string | undefined;

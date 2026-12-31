@@ -6,7 +6,7 @@ import {
   scanLegacyBracketToolCallBlocks,
   plainToolCallTransform,
   stripInvisibleAssistantText,
-  traceLineHeads,
+  createTraceLineHeads,
   projectAssistantTraceLines,
 } from "../../../packages/markdown-core/src/assistant-text-transforms.js";
 import { orderDeliveryStages } from "../../../packages/markdown-core/src/delivery-stages.js";
@@ -190,6 +190,8 @@ export const legacyBracketToolCallTextFilter: TextFilter = {
     };
   },
 };
+
+const traceLineHeads = createTraceLineHeads();
 
 export const assistantTraceTextFilter: TextFilter = {
   transform: stripAssistantInternalTraceLines,

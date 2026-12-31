@@ -181,12 +181,13 @@ function replyBlockSeparators(
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
   }
-  return controlSeparators(source, separators);
+  return controlSeparators(source, separators, startsItem);
 }
 
 function controlSeparators(
   parts: readonly string[],
   separators: readonly string[],
+  startsItem?: (index: number) => boolean,
 ): readonly string[] {
   if (parts.length < 2 || !parts.some((part) => /[<[]/.test(part))) {
     return separators;
@@ -246,7 +247,9 @@ function controlSeparators(
     while (boundary < end && index + 1 < parts.length) {
       index++;
       padding += separators[index]?.length ?? 0;
-      adjusted[index] = "";
+      if (!startsItem?.(index)) {
+        adjusted[index] = "";
+      }
       boundary += parts[index]?.length ?? 0;
     }
   }
