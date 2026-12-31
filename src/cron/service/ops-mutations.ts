@@ -220,7 +220,9 @@ export async function add(
               (!matchingJobIds || matchingJobIds.includes(job.id)),
           )
         : undefined;
-    const alert = normalizedInput.failureAlert ?? declared?.failureAlert;
+    const hasAlertAccount = [declared?.failureAlert, normalizedInput.failureAlert].some(
+      (alert) => alert && alert.accountId,
+    );
     const mutation: CronJobMutation = {
       kind: "add",
       createdAtMs: opts?.streamExecApproval?.createdAtMs,
@@ -249,7 +251,7 @@ export async function add(
       configuredChannels,
       deliveryChannel: opts?.deliveryChannel,
       deliveryRead:
-        declared && alert && alert.accountId
+        declared && hasAlertAccount
           ? prepareLastCronChannel(state, declared, { delivery: normalizedInput.delivery })
           : undefined,
       prepareDelivery(storedJob, nextJob, lastChannel) {

@@ -448,9 +448,11 @@ it("clears a retained alert account when a declaration moves the report", async 
 
 it.each([
   ["Slack to Telegram", "slack", toTelegram.delivery, undefined],
+  ["Slack to Telegram, repeating only the threshold", "slack", toTelegram.delivery, undefined, {}],
   ["Slack to a pinned Slack chat", "slack", slackReports, "ops"],
   ["Telegram to a pinned Telegram chat", "telegram", toTelegram.delivery, "ops"],
-])("re-declares a report from its last chat: %s", async (_name, chat, delivery, accountId) => {
+] as const)("re-declares a report from its last chat: %s", async (...row) => {
+  const [, chat, delivery, accountId, alert = { accountId: "ops" }] = row;
   const routes = {
     "agent:main:slack": slackReports,
     "agent:main:telegram": { channel: "telegram", to: "7" },
@@ -465,7 +467,11 @@ it.each([
       failureAlert: { after: 4, accountId: "ops" },
     });
     const { id } = await fixture.cron.add(input);
-    const moved = { ...input, delivery: { mode: "announce" as const, ...delivery } };
+    const moved = {
+      ...input,
+      delivery: { mode: "announce" as const, ...delivery },
+      failureAlert: { after: 4, ...alert },
+    };
     expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
     expect((await readJob(fixture, id))?.failureAlert).toEqual({
       after: 4,
