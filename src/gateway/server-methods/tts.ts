@@ -49,10 +49,10 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
   const configuredByProvider = new Map(
     await Promise.all(
       speechProviders.map(
-        async (provider) =>
+        async (entry) =>
           [
-            provider.id,
-            await isTtsProviderConfiguredAsync(settings.config, provider, cfg, undefined, settings),
+            entry.id,
+            await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, settings),
           ] as const,
       ),
     ),
