@@ -21,6 +21,7 @@ import { isPathInside } from "../../security/scan-paths.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
+import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 const log = createSubsystemLogger("skills");
@@ -280,7 +281,15 @@ function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenCla
       records.set(loaded.skill.filePath, loaded);
     }
   }
-  return [...records.values()];
+  const loaded = [...records.values()];
+  const directoryNames = new Set(
+    loaded
+      .filter(({ skill }) => isDirectorySkillInstruction(skill.filePath))
+      .map(({ skill }) => skill.name),
+  );
+  return loaded.filter(
+    ({ skill }) => isDirectorySkillInstruction(skill.filePath) || !directoryNames.has(skill.name),
+  );
 }
 
 export function resolvePluginSkillDetails(

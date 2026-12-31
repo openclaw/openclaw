@@ -22,6 +22,7 @@ import {
   canonicalSkillDirForSource,
   discoverPluginSkills,
   discoverSkillCandidates,
+  isDirectorySkillInstruction,
   resolveSkillDiscoveryLimits,
   type CandidateSkillDir,
 } from "./skill-root-discovery.js";
@@ -419,10 +420,10 @@ function selectPluginEntries(
   }
   const strongestFirst = files.toSorted(
     (a, b) =>
+      Number(isDirectorySkillInstruction(b.filePath)) -
+        Number(isDirectorySkillInstruction(a.filePath)) ||
       b.sourceOrder - a.sourceOrder ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
-      Number(path.basename(b.filePath) === "SKILL.md") -
-        Number(path.basename(a.filePath) === "SKILL.md") ||
       (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
       Number("entry" in b) - Number("entry" in a) ||
       Number(b.published) - Number(a.published),
@@ -430,8 +431,9 @@ function selectPluginEntries(
   const entries: SourceEntry[] = [];
   for (const file of strongestFirst) {
     if ("entry" in file) {
-      unresolved.delete(file.entry.skill.name);
-      entries.push(file.entry);
+      if (unresolved.delete(file.entry.skill.name)) {
+        entries.push(file.entry);
+      }
       continue;
     }
     const known = knownNames.get(file.filePath);

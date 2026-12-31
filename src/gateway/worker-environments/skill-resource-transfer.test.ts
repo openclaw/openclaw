@@ -7,7 +7,10 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
 import { readCodeModeSkill, resolveCodeModeSkills } from "../../agents/code-mode-skills.js";
-import { resolveSandboxSkillRuntimeInputs } from "../../agents/embedded-agent-runner/sandbox-skills.js";
+import {
+  remapSkillReferencePaths,
+  resolveSandboxSkillRuntimeInputs,
+} from "../../agents/embedded-agent-runner/sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { bindHostSkillCatalog } from "../../agents/harness/host-skills.js";
 import {
@@ -255,7 +258,7 @@ it.each(["ssh", "node"])(
     const agents = path.join(workspace, "agents");
     const body = (name: string) =>
       `---\nname: ${name}\ndescription: Transfer\n---\n${name} bytes.\n`;
-    for (const name of ["review-one", "review-two"]) {
+    for (const name of ["review", "review.md.notes"]) {
       await writeFile(agents, `${name}.md`, body(name));
     }
     await writeFile(agents, "directory/SKILL.md", body("directory"));
@@ -300,9 +303,28 @@ it.each(["ssh", "node"])(
               readPath: delivered.filePath,
             });
           }
-          expect(
-            await fs.readFile(resolve(path.join(agents, "directory/reference.txt")), "utf8"),
-          ).toBe("Companion bytes.\n");
+          const short = path.join(agents, "review.md");
+          const long = path.join(agents, "review.md.notes.md");
+          const companion = path.join(agents, "directory/reference.txt");
+          const references = [
+            short,
+            long,
+            `${short}#section`,
+            `${short}.unknown`,
+            `${short}.`,
+            companion,
+          ];
+          expect(remapSkillReferencePaths(references.join("\n"), harness.skillReferencePaths)).toBe(
+            [
+              resolve(short),
+              resolve(long),
+              `${resolve(short)}#section`,
+              `${short}.unknown`,
+              `${resolve(short)}.`,
+              resolve(companion),
+            ].join("\n"),
+          );
+          expect(await fs.readFile(resolve(companion), "utf8")).toBe("Companion bytes.\n");
         });
       });
       await expectMissing(carrier.allocated!);
