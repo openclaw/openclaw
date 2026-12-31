@@ -25,7 +25,10 @@ import {
   appendTranscriptEvent,
   appendTranscriptMessage,
 } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
-import { sessionTranscriptIndexNeedsReconcile } from "../../config/sessions/session-transcript-index.js";
+import {
+  markSessionTranscriptIndexDirtyInTransaction,
+  sessionTranscriptIndexNeedsReconcile,
+} from "../../config/sessions/session-transcript-index.js";
 import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
@@ -749,6 +752,16 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await reconcileSessionTranscriptIndexes(options);
     expect(await hitIds("quartz")).toEqual(["retained"]);
     await reconcileSessionTranscriptIndexes(options);
+    expect(await hitIds("quartz")).toEqual(["retained"]);
+    withEngineStoreAdmission(() =>
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, "rewrite"),
+        options,
+      ),
+    );
+    await expect(
+      reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: "rewrite" }),
+    ).resolves.toEqual({ reconciledSessions: 1 });
     expect(await hitIds("quartz")).toEqual(["retained"]);
     const target = scope("rewrite");
     expect(

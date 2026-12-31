@@ -652,7 +652,7 @@ describe("session transcript reconcile worker lifecycle", () => {
         try {
           await seed(primaryScope, "primary-message", "primary");
           if (failAfterFirstPlan) {
-            await seed(scopeFor("cleanup-malformed"), "malformed-message", "malformed");
+            await seed(scopeFor("cleanup-unreadable"), "malformed-message", "malformed");
           }
           await waitForReconcile({ agentId: "main" });
           await closeDatabase(databasePathFor({ agentId: "main" }));
@@ -661,21 +661,19 @@ describe("session transcript reconcile worker lifecycle", () => {
           const databasePath = database.path;
           markDirty(database.db, primarySessionId);
           if (failAfterFirstPlan) {
-            markDirty(database.db, "cleanup-malformed");
+            markDirty(database.db, "cleanup-unreadable");
             database.db
               .prepare(
                 "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
               )
-              .run("cleanup-malformed");
+              .run("cleanup-unreadable");
           }
 
           const baselineLeases = readAgentDatabaseLeaseIds(databasePath);
           expect(baselineLeases).toHaveLength(1);
           const probe = createCleanupFenceProbe();
           let settled = false;
-          const outcome = settledOutcome(
-            reconcile({ agentId: "main", preferredSessionId: primarySessionId }),
-          );
+          const outcome = settledOutcome(reconcile({ agentId: "main" }));
 
           void outcome.then(() => {
             settled = true;
