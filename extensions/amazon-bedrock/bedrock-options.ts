@@ -120,7 +120,7 @@ export interface BedrockOptions extends StreamOptions {
   thinkingDisplay?: BedrockThinkingDisplay;
   requestMetadata?: Record<string, string>;
   bearerToken?: string;
-  reasoningReplay?: BedrockReasoningReplay;
+  reasoningReplay?: BedrockReasoningReplay | (() => Promise<BedrockReasoningReplay>);
 }
 
 function resolveBedrockClaudeCachePolicy(

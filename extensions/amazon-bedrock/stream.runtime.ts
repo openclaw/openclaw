@@ -90,7 +90,6 @@ import {
   resolveOpenAiGptConverseModel,
   resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
-  type BedrockReasoningReplay,
 } from "./thinking-policy.js";
 
 type Block = (TextContent | ThinkingContent | ToolCall) & { index?: number };
@@ -376,12 +375,12 @@ function streamBedrock(
       );
       let commandInput = {
         modelId: model.id,
-        messages: convertMessages(
+        messages: await convertMessages(
           context,
           model,
           cachePoint,
           toolConfig !== undefined,
-          options.reasoningReplay ?? resolveReasoningReplay(model),
+          options.reasoningReplay,
         ),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
         inferenceConfig: {
@@ -764,16 +763,37 @@ function formatToolResultReplayHeader(message: ToolResultMessage): string {
   return `[Tool result: ${message.toolName}${message.isError ? " (error)" : ""}]:`;
 }
 
-function convertMessages(
+function hasUnsignedThinking(messages: Context["messages"]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (block) =>
+          block.type === "thinking" &&
+          !block.redacted &&
+          block.thinking.trim() &&
+          !block.thinkingSignature?.trim(),
+      ),
+  );
+}
+
+async function convertMessages(
   context: Context,
   model: Model<"bedrock-converse-stream">,
   cachePoint: CachePointBlock | undefined,
   includeToolBlocks: boolean,
-  reasoningReplay: BedrockReasoningReplay,
-): Message[] {
+  configuredReplay: BedrockOptions["reasoningReplay"],
+): Promise<Message[]> {
   const result: Message[] = [];
   let firstVolatileMessageIndex: number | undefined;
   const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
+  const lookedUpReplay =
+    typeof configuredReplay !== "function"
+      ? configuredReplay
+      : hasUnsignedThinking(transformedMessages)
+        ? await configuredReplay()
+        : undefined;
+  const reasoningReplay = lookedUpReplay ?? resolveReasoningReplay(model);
 
   for (let i = 0; i < transformedMessages.length; i++) {
     const m = expectDefined(transformedMessages[i], "message conversion index is in bounds");

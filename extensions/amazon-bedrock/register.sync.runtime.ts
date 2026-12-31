@@ -27,6 +27,7 @@ import {
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
   resolveModelProfileClasses,
+  type BedrockOptions,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
@@ -164,17 +165,6 @@ async function resolveAppProfileTraits(
   } finally {
     client?.destroy();
   }
-}
-
-function hasUnsignedThinking(context: Context): boolean {
-  return context.messages.some(
-    (message) =>
-      message.role === "assistant" &&
-      message.content.some(
-        (block) =>
-          block.type === "thinking" && block.thinking.trim() && !block.thinkingSignature?.trim(),
-      ),
-  );
 }
 
 type BedrockContentBlock = Record<string, unknown>;
@@ -472,51 +462,53 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           }
           return originalOnPayload?.(payload, payloadModel);
         };
-        const withReasoningReplay = ({ reasoningReplay }: BedrockAppProfileTraits) => ({
+        let pendingTraits: Promise<BedrockAppProfileTraits> | undefined;
+        const loadTraits = () =>
+          (pendingTraits ??= resolveAppProfileTraits(
+            modelId,
+            region,
+            merged.signal,
+            streamModel.name,
+          ));
+        const replayFor = ({ reasoningReplay }: BedrockAppProfileTraits) =>
+          reasoningReplay && reasoningReplay !== "unknown"
+            ? reasoningReplay
+            : resolveReasoningReplay(streamModel);
+        const withReplay = (reasoningReplay: BedrockOptions["reasoningReplay"]) => ({
           ...merged,
-          reasoningReplay:
-            reasoningReplay && reasoningReplay !== "unknown"
-              ? reasoningReplay
-              : resolveReasoningReplay(streamModel),
+          reasoningReplay,
         });
         if (needsProfileIdentity) {
-          return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
-            (traits) => {
-              if (mayNeedCacheInjection || traits.omitTemperature) {
-                merged.onPayload = (payload, payloadModel) =>
-                  patchPayload(payload, payloadModel, traits);
-              } else if (shouldPatchPayload) {
-                merged.onPayload = patchPayload;
-              }
-              return underlying(
-                traits.canonicalModelId
-                  ? {
-                      ...streamModel,
-                      params: { ...streamModel.params, canonicalModelId: traits.canonicalModelId },
-                    }
-                  : streamModel,
-                context,
-                withReasoningReplay(traits),
-              );
-            },
-          );
+          return loadTraits().then((traits) => {
+            if (mayNeedCacheInjection || traits.omitTemperature) {
+              merged.onPayload = (payload, payloadModel) =>
+                patchPayload(payload, payloadModel, traits);
+            } else if (shouldPatchPayload) {
+              merged.onPayload = patchPayload;
+            }
+            return underlying(
+              traits.canonicalModelId
+                ? {
+                    ...streamModel,
+                    params: { ...streamModel.params, canonicalModelId: traits.canonicalModelId },
+                  }
+                : streamModel,
+              context,
+              withReplay(replayFor(traits)),
+            );
+          });
         }
         if (mayNeedCacheInjection) {
           merged.onPayload = async (payload, payloadModel) =>
-            patchPayload(
-              payload,
-              payloadModel,
-              await resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name),
-            );
+            patchPayload(payload, payloadModel, await loadTraits());
         } else if (shouldPatchPayload) {
           merged.onPayload = patchPayload;
         }
-        if (isAppProfile && hasUnsignedThinking(context)) {
-          return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
-            (traits) => underlying(streamModel, context, withReasoningReplay(traits)),
-          );
-        }
-        return underlying(streamModel, context, merged);
+        return underlying(
+          streamModel,
+          context,
+          isAppProfile ? withReplay(async () => replayFor(await loadTraits())) : merged,
+        );
       };
     },
     matchesContextOverflowError: ({ errorMessage }) =>

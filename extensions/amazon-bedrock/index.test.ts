@@ -615,6 +615,43 @@ describe("amazon-bedrock provider plugin", () => {
     reasoningContent: { reasoningText: { text: "private notes", signature: "sig" } },
   };
   let replayProfileCount = 0;
+  async function captureReplay(
+    provider: Awaited<ReturnType<typeof registerWithConfig>>,
+    model: ReturnType<typeof bedrockModel>,
+    authorId: string,
+    thinkingSignature: string,
+  ) {
+    let messages: { content?: unknown }[] | undefined;
+    const stream = await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId: model.id,
+      model,
+      streamFn: provider.createStreamFn?.({ model } as never),
+    } as never)?.(
+      model,
+      {
+        messages: [
+          {
+            ...replayAssistant(authorId, [
+              { type: "thinking", thinking: "private notes", thinkingSignature },
+              { type: "text", text: "visible" },
+            ]),
+            stopReason: "stop",
+            timestamp: 0,
+          },
+        ],
+      } as never,
+      {
+        onPayload: (payload) => {
+          messages = (payload as { messages: typeof messages }).messages;
+          throw new Error("captured");
+        },
+      },
+    );
+    await stream?.result();
+    return messages;
+  }
+
   const names = ["Production deployment", "Claude migration backup", "US Claude Fable 5.1"];
   it.each<[string[] | null, string, string | undefined, unknown[]]>([
     [[gptOss], "", undefined, []],
@@ -647,38 +684,32 @@ describe("amazon-bedrock provider plugin", () => {
         );
         const modelId = profileArn(`replay-${replayProfileCount++}`);
         const model = bedrockModel({ id: modelId, name, params: { canonicalModelId } });
-        let messages: { content?: unknown }[] | undefined;
-        const stream = await provider.wrapStreamFn?.({
-          provider: "amazon-bedrock",
-          modelId,
-          model,
-          streamFn: provider.createStreamFn?.({ model } as never),
-        } as never)?.(
-          model,
-          {
-            messages: [
-              {
-                ...replayAssistant(modelId, [
-                  { type: "thinking", thinking: "private notes", thinkingSignature },
-                  { type: "text", text: "visible" },
-                ]),
-                stopReason: "stop",
-                timestamp: 0,
-              },
-            ],
-          } as never,
-          {
-            onPayload: (payload) => {
-              messages = (payload as { messages: typeof messages }).messages;
-              throw new Error("captured");
-            },
-          },
-        );
-        await stream?.result();
+        const messages = await captureReplay(provider, model, modelId, thinkingSignature);
         expect(messages?.[0]?.content, name).toEqual([...expected, wireText("visible")]);
         const skipsLookup = canonicalModelId?.startsWith("claude-") && thinkingSignature;
         expect(inferenceProfileGetResults).toHaveLength(skipsLookup ? 1 : 0);
       }
+    },
+  );
+
+  it.each([
+    { canonicalModelId: "claude-sonnet-4", authorId: undefined, lookups: 1 },
+    { canonicalModelId: "claude-opus-4-8", authorId: undefined, lookups: 1 },
+    { canonicalModelId: "claude-opus-4-8", authorId: kimi, lookups: 0 },
+  ])(
+    "makes $lookups denied lookups for $canonicalModelId with thinking from $authorId",
+    async ({ canonicalModelId, authorId, lookups }) => {
+      inferenceProfileGetResults.push(
+        { error: new Error("AccessDeniedException") },
+        { error: new Error("AccessDeniedException") },
+      );
+      const id = profileArn(`replay-${replayProfileCount++}`);
+      const model = bedrockModel({ id, params: { canonicalModelId } });
+      const messages = await captureReplay(await registerWithConfig(), model, authorId ?? id, "");
+      expect(messages?.[0]?.content).toEqual(
+        authorId ? [wireText("private notes"), wireText("visible")] : [wireText("visible")],
+      );
+      expect(inferenceProfileGetResults).toHaveLength(2 - lookups);
     },
   );
 
