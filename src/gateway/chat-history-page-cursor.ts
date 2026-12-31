@@ -15,14 +15,18 @@ const cursorSchema = z.object({
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
   direction: z.enum(["older", "newer"]),
-  read: z.object({
-    beforeSeq: z.number().int().positive(),
-    expectedReadWindow: z.object({
-      source: z.string().min(1).max(128),
-      latestResetRawSeq: z.number().int().nonnegative().nullable(),
-      anchor: z.object({ rawSeq: z.number().int().nonnegative(), seq: z.number().int().positive() }).optional(),
-    }),
-  }).optional(),
+  read: z
+    .object({
+      beforeSeq: z.number().int().positive(),
+      expectedReadWindow: z.object({
+        source: z.string().min(1).max(128),
+        latestResetRawSeq: z.number().int().nonnegative().nullable(),
+        anchor: z
+          .object({ rawSeq: z.number().int().nonnegative(), seq: z.number().int().positive() })
+          .optional(),
+      }),
+    })
+    .optional(),
 });
 const encodedCursorSchema = z.union([
   cursorSchema,

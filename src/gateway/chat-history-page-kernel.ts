@@ -255,9 +255,11 @@ export async function readChatHistoryPageKernel(
     ...options,
   });
   const { readPage } = incrementalTail;
-  const currentOffset = incrementalTail.windowReset ? 0 : pageCursor?.read
-    ? Math.max(0, readPage.totalMessages - pageCursor.read.beforeSeq + 1)
-    : offset;
+  const currentOffset = incrementalTail.windowReset
+    ? 0
+    : pageCursor?.read
+      ? Math.max(0, readPage.totalMessages - pageCursor.read.beforeSeq + 1)
+      : offset;
   const isOffsetPage = currentOffset !== undefined;
   const includeActiveLeaf = !isOffsetPage || currentOffset === 0;
   const activeLeafEntryId = includeActiveLeaf
@@ -280,9 +282,11 @@ export async function readChatHistoryPageKernel(
     !incrementalTail.projection.assistantErrorPending
       ? { deltaCursor: readPage.deltaCursor }
       : {}),
-    readWindow: readPage.readWindow ?? (readPage.displaySource
-      ? { source: readPage.displaySource, latestResetRawSeq: null }
-      : undefined),
+    readWindow:
+      readPage.readWindow ??
+      (readPage.displaySource
+        ? { source: readPage.displaySource, latestResetRawSeq: null }
+        : undefined),
     messages: await attachReplyMessages(incrementalTail.projected),
     ...(incrementalTail.projection.activity.length
       ? { activity: incrementalTail.projection.activity }

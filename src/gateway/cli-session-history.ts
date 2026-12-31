@@ -231,10 +231,18 @@ export async function prepareCliSessionHistoryReader(
   const keyForWindow = (
     window: Pick<CachedIndex, "displaySource" | "readWindow"> & { index: CliSessionHistoryIndex },
     count = window.index.count,
-  ) => createTranscriptDisplaySource([JSON.stringify([
-    identity, source[0], params.entry?.sessionStartedAt, window.displaySource,
-    window.readWindow?.latestResetRawSeq, count, mergedPrefix(window.index, count),
-  ])]);
+  ) =>
+    createTranscriptDisplaySource([
+      JSON.stringify([
+        identity,
+        source[0],
+        params.entry?.sessionStartedAt,
+        window.displaySource,
+        window.readWindow?.latestResetRawSeq,
+        count,
+        mergedPrefix(window.index, count),
+      ]),
+    ]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
@@ -401,7 +409,12 @@ export async function prepareCliSessionHistoryReader(
     let count = index.count;
     let source = cached.readSource;
     const retained = expected?.anchor?.seq;
-    if (cached.database && index instanceof CliSessionHistoryIndex && retained !== undefined && retained < count) {
+    if (
+      cached.database &&
+      index instanceof CliSessionHistoryIndex &&
+      retained !== undefined &&
+      retained < count
+    ) {
       count = retained;
       if (cached.prefixKey?.count !== count) {
         cached.prefixKey = { count, key: keyForWindow({ ...cached, index }, count) };
@@ -410,9 +423,18 @@ export async function prepareCliSessionHistoryReader(
     }
     return {
       count,
-      readWindow: { source, latestResetRawSeq: null, anchor: count ? { rawSeq: count, seq: count } : undefined },
-      reset: Boolean(expected && (expected.source !== source || expected.latestResetRawSeq !== null ||
-        expected.anchor?.seq !== count || expected.anchor?.rawSeq !== count)),
+      readWindow: {
+        source,
+        latestResetRawSeq: null,
+        anchor: count ? { rawSeq: count, seq: count } : undefined,
+      },
+      reset: Boolean(
+        expected &&
+        (expected.source !== source ||
+          expected.latestResetRawSeq !== null ||
+          expected.anchor?.seq !== count ||
+          expected.anchor?.rawSeq !== count),
+      ),
     };
   };
   let canonicalAnchorPage = false;
@@ -574,20 +596,15 @@ export async function prepareCliSessionHistoryReader(
         if (
           ordinal === undefined ||
           canonicalAnchorPage ||
-          (params.pageCursor !== undefined && !params.pageCursor.read && params.pageCursor.source !== indexCursorSource)
+          (params.pageCursor !== undefined && params.pageCursor.source !== indexCursorSource)
         ) {
           canonicalAnchorPage = true;
           return await readers.readSessionMessagesAroundIdWithStatsAsync(anchorScope, options);
         }
-        const window = windowFor(options.expectedReadWindow);
-        if (window.reset || ordinal >= window.count) {
-          return { found: true, windowReset: true, messages: [], totalMessages: window.count, offset: 0 };
-        }
-        const range = resolveHistoryAnchorPageRange(window.count, ordinal, options);
+        const range = resolveHistoryAnchorPageRange(index.count, ordinal, options);
         return {
           messages: await readRange(range.readStart, range.endExclusive, options.maxBytes),
-          totalMessages: window.count,
-          readWindow: window.readWindow,
+          totalMessages: index.count,
           found: true,
           offset: range.offset,
           hasOverreadContext: range.hasOverreadContext,

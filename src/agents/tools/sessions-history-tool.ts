@@ -208,9 +208,12 @@ function continueConversationPage(
   history: ConversationHistoryPage | undefined,
 ): HistoryPage {
   const reset = { messages: [], windowReset: true };
-  if (!history?.readWindow?.source || page.windowReset ||
+  if (
+    !history?.readWindow?.source ||
+    page.windowReset ||
     page.readWindow?.source !== history.readWindow.source ||
-    page.readWindow.latestResetRawSeq !== history.readWindow.latestResetRawSeq) {
+    page.readWindow.latestResetRawSeq !== history.readWindow.latestResetRawSeq
+  ) {
     return reset;
   }
   if (!history.readWindow.anchor) {
@@ -868,10 +871,12 @@ export function createSessionsHistoryTool(opts?: {
             const continuation = older
               ? encodeChatHistoryPageCursor({
                   ...older,
-                  read: history?.readWindow ? {
-                    beforeSeq: history.total - (readOffset ?? 0) + 1,
-                    expectedReadWindow: history.readWindow,
-                  } : undefined,
+                  read: history?.readWindow
+                    ? {
+                        beforeSeq: history.total - (readOffset ?? 0) + 1,
+                        expectedReadWindow: history.readWindow,
+                      }
+                    : undefined,
                 })
               : undefined;
             const response =

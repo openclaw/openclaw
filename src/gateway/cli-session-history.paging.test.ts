@@ -461,7 +461,11 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
         withCliReader(options, readers, async (cli) => {
           const page = await readPreparedPage(options, cli);
           cli.applyPagination(page);
-          return { ...prepareChatHistoryResponsePage(page, options), offset: page.responseOffset, windowReset: page.windowReset };
+          return {
+            ...prepareChatHistoryResponsePage(page, options),
+            offset: page.responseOffset,
+            windowReset: page.windowReset,
+          };
         }),
       );
     });
@@ -728,7 +732,10 @@ it.each(["released", "replaced"])("preserves archive cursor behavior: %s", async
             messageId: "native-only",
             direction: "older",
             source: first.anchor!.source,
-            read: { expectedReadWindow: expectDefined(first.readWindow, "captured archive window"), beforeSeq: 3 },
+            read: {
+              expectedReadWindow: expectDefined(first.readWindow, "captured archive window"),
+              beforeSeq: 3,
+            },
           },
         },
         readers,

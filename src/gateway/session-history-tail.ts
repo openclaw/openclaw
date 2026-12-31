@@ -495,9 +495,15 @@ async function readIncrementalChatHistoryTailAttempt(params: {
           expectedReadWindow: params.expectedReadWindow,
           readOnly: params.readOnly,
         });
-  if (params.expectedReadWindow && (readPage.windowReset ||
-    (!readPage.readWindow && readPage.displaySource !== params.expectedReadWindow.source))) {
-    throw new SessionTranscriptProjectionUnavailableError(params.readScope.sessionId, "window-changed");
+  if (
+    params.expectedReadWindow &&
+    (readPage.windowReset ||
+      (!readPage.readWindow && readPage.displaySource !== params.expectedReadWindow.source))
+  ) {
+    throw new SessionTranscriptProjectionUnavailableError(
+      params.readScope.sessionId,
+      "window-changed",
+    );
   }
   const readWindow = readPage.readWindow;
   const availableMessages = resolveTranscriptPageEnd(readPage.totalMessages, {
