@@ -6,6 +6,7 @@ import ai.openclaw.app.chat.ChatSubagentState
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
+import ai.openclaw.app.ui.design.providerIconSlug
 import ai.openclaw.app.ui.design.personHue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -164,7 +165,7 @@ internal fun SubagentFacts(
       child.model?.let { model ->
         add {
           Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-            child.modelProvider?.let { ProviderBrandIcon(it, 12.dp) }
+            child.modelProvider?.takeIf { providerIconSlug(it) != null }?.let { ProviderBrandIcon(it, 12.dp, tint = muted) }
             Text(model.substringAfterLast('/'), style = style, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
