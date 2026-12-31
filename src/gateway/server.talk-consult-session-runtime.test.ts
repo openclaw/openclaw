@@ -598,13 +598,11 @@ it.each([
 it.each([
   "spoken",
   "spoken with a command pending",
-  "spoken before a second question",
   "stopped after an update",
   "refused",
   "failed",
   "failed after an update",
   "failed with two questions",
-  "failed after the newest question was cancelled",
 ] as const)(
   "settles a steered follow-up with the outcome of the running task (%s)",
   async (mode) => {
@@ -624,7 +622,7 @@ it.each([
     const bridge = makeRelayTransport({
       supportsToolResultContinuation: true,
       supportsToolResultSuppression: mode === "failed",
-      sendUserMessage: vi.fn(),
+      sendUserMessage: vi.fn((_text: string) => {}),
       submitToolResult: vi.fn(
         (_callId: string, _result: unknown, options?: { willContinue?: boolean }) => {
           if (mode === "refused" && options?.willContinue) {
@@ -720,64 +718,45 @@ it.each([
             kind: "preamble",
             phase: "end",
             itemId: "answer",
-            progressText: mode.startsWith("spoken")
-              ? "The guest network is Blue Pelican."
-              : "Checking the disks.",
+            progressText: "Checking the disks.",
           },
         });
         await vi.waitFor(() =>
           expect(sent().filter(({ callId }) => callId === "storage")).toHaveLength(1),
         );
       }
-      const newestCancelled = mode === "failed after the newest question was cancelled";
-      if (
-        mode === "spoken before a second question" ||
-        mode === "failed with two questions" ||
-        newestCancelled
-      ) {
+      const twoQuestions = mode === "failed with two questions";
+      if (twoQuestions) {
         await followUp("printer", "Which printer is online?");
       }
-      if (newestCancelled) {
-        request?.onEvent?.({
-          direction: "server",
-          type: "tool.call.cancelled",
-          itemId: "printer",
-        });
-      }
-      const followUps = () => sent().filter(({ callId }) => callId !== "storage");
-      expect(followUps()).toEqual([]);
-      const stopped = mode === "stopped after an update";
-      if (stopped) {
+      if (mode === "stopped after an update") {
         await rpc("chat.abort", { sessionKey });
       }
       finish.resolve();
-      const outcome = failed
-        ? "OpenClaw stopped before finishing. Details are in the chat."
-        : stopped
-          ? "cancelled"
-          : "already_delivered";
-      const expected =
-        mode === "failed with two questions"
-          ? [
-              ["wifi", "cancelled"],
-              ["printer", outcome],
-            ]
-          : mode === "spoken before a second question"
-            ? [
-                ["wifi", outcome],
-                ["printer", outcome],
-              ]
-            : [["wifi", outcome]];
+      const updated = mode !== "failed" && mode !== "refused";
       await vi.waitFor(() =>
-        expect(followUps().map(({ callId, text }) => [callId, text])).toEqual(expected),
+        expect(
+          bridge.submitToolResult.mock.calls
+            .filter(([id]) => id !== "storage")
+            .map(([id, result]) => [
+              id,
+              asOptionalRecord(result)?.status,
+              asOptionalRecord(result)?.reason,
+            ]),
+        ).toEqual([
+          [
+            "wifi",
+            mode === "failed" ? "cancelled" : "already_delivered",
+            updated || failed ? "steered_follow_up" : undefined,
+          ],
+          ...(twoQuestions ? [["printer", "cancelled", "steered_follow_up"]] : []),
+        ]),
       );
-      const reasonFor = (callId: string) =>
-        asOptionalRecord(bridge.submitToolResult.mock.calls.findLast(([id]) => id === callId)?.[1])
-          ?.reason;
-      const closesSilently =
-        stopped || mode.startsWith("spoken") || mode === "failed with two questions";
-      expect(reasonFor("wifi")).toBe(closesSilently ? "steered_follow_up" : undefined);
-      expect(reasonFor("printer")).toBeUndefined();
+      const notices = () =>
+        bridge.sendUserMessage.mock.calls.filter(([text]) =>
+          text.includes("OpenClaw stopped before finishing."),
+        );
+      await vi.waitFor(() => expect(notices()).toHaveLength(failed ? 1 : 0));
       if (mode === "spoken with a command pending") {
         await submit("storage", "OpenClaw finished with no text.");
         expect(sent().at(-1)).toEqual({
@@ -785,11 +764,6 @@ it.each([
           text: expect.stringContaining("still working"),
           continues: false,
         });
-      }
-      if (failed) {
-        expect(followUps().every(({ continues }) => !continues)).toBe(true);
-        const lastCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id !== "storage");
-        expect(lastCall?.[2]?.suppressResponse).not.toBe(true);
       }
     } finally {
       deleteSession(command.id);

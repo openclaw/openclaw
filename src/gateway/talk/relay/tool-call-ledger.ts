@@ -8,7 +8,6 @@ type RelayToolCallEntry = {
   providerCompleted?: true;
   cancelledTurnId?: string;
   stopped?: true;
-  updated?: true;
 };
 
 export class RelayToolCallLedger {
@@ -109,16 +108,6 @@ export class RelayToolCallLedger {
   markStopped(callIds: Iterable<string>): boolean {
     return this.mark(callIds, (entry) => {
       entry.stopped = true;
-    });
-  }
-
-  isUpdated(callId: string): boolean {
-    return this.entries.get(callId)?.updated === true;
-  }
-
-  markUpdated(callIds: Iterable<string>): boolean {
-    return this.mark(callIds, (entry) => {
-      entry.updated = true;
     });
   }
 

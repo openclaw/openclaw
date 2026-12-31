@@ -1634,7 +1634,6 @@ describe("talk realtime gateway relay", () => {
     async function createSteered(
       start: "forced" | "native",
       overrides: Partial<RealtimeVoiceBridge> = {},
-      backend?: ReturnType<typeof embeddedBackend>,
     ) {
       vi.useFakeTimers();
       const spoken: string[] = [];
@@ -1658,7 +1657,7 @@ describe("talk realtime gateway relay", () => {
           sendUserMessage,
           ...overrides,
         },
-        { register: false, forceAgentConsult: true, backend },
+        { register: false, forceAgentConsult: true },
       );
       const request = fixture.captured.request;
       request?.onTranscript?.("user", "Start the original task", true);
@@ -1681,20 +1680,11 @@ describe("talk realtime gateway relay", () => {
             expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
           );
         },
-        ask: async (
-          id: string,
-          question: string,
-          call: "at once" | "before the update" | "after the update" = "before the update",
-        ) => {
+        ask: async (id: string, question: string) => {
           request?.onTranscript?.("user", question, true);
-          if (call === "at once") {
-            consultCall(request, id, id, question);
-          }
           await vi.advanceTimersByTimeAsync(250);
           const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
-          if (call === "before the update") {
-            consultCall(request, id, id, question);
-          }
+          consultCall(request, id, id, question);
           request?.onResponseDone?.({ status: "completed" });
           await registerRun(fixture.session, forcedId);
           followSteeredRelayRun(
@@ -1984,98 +1974,42 @@ describe("talk realtime gateway relay", () => {
       expect(fixture.spoken).toEqual(["forty-two", "Still checking"]);
     });
 
-    it.each([true, false])(
-      "closes an older forced follow-up as cancelled when the run fails (suppression=%s)",
-      async (suppression) => {
+    it.each([
+      { suppression: true, updated: true },
+      { suppression: true, updated: false },
+      { suppression: false, updated: true },
+      { suppression: false, updated: false },
+    ])(
+      "says once that the run failed (suppression=$suppression, update before it=$updated)",
+      async ({ suppression, updated }) => {
         const submitToolResult = vi.fn();
         const fixture = await createSteered("native", {
           submitToolResult,
           supportsToolResultSuppression: suppression,
         });
-        await fixture.ask("older-native", "What is the guest network called?");
-        await fixture.ask("newest-native", "Which printer is online?");
-        submitToolResult.mockClear();
-        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
-        await vi.advanceTimersByTimeAsync(0);
-        consultCall(fixture.request, "late", "late", "What is the guest network called?");
-
-        const cancelled = expect.objectContaining({ status: "cancelled" });
-        const quiet = suppression ? { suppressResponse: true } : undefined;
-        const notice = { result: "OpenClaw stopped before finishing. Details are in the chat." };
-        expect(submitToolResult.mock.calls).toEqual([
-          ["older-native", cancelled, quiet],
-          ["newest-native", suppression ? DELIVERED_RESULT : notice, quiet],
-          ["late", cancelled, quiet],
-        ]);
-        expect(fixture.sendUserMessage).toHaveBeenCalledTimes(suppression ? 1 : 0);
-      },
-    );
-
-    it.each([
-      ["the run fails", "before the update"],
-      ["the run fails", "after the update"],
-      ["the user says stop", "before the update"],
-      ["the user says stop", "after the update"],
-      ["the turn is cancelled", "at once"],
-      ["the turn is cancelled", "before the update"],
-      ["the turn is cancelled", "after the update"],
-    ] as const)(
-      "closes a follow-up silently after an update when %s (provider call %s)",
-      async (end, call) => {
-        const submitToolResult = vi.fn();
-        const fixture = await createSteered("native", { submitToolResult }, embeddedBackend());
-        const question = "What is the guest network called?";
-        await fixture.ask("older-native", question, call);
-        fixture.reply("Checking the disks");
-        if (call === "after the update") {
-          await vi.advanceTimersByTimeAsync(0);
-          consultCall(fixture.request, "older-native", "older-native", question);
-        }
-        await fixture.ask("newest-native", "Which printer is online?");
-        submitToolResult.mockClear();
-        if (end === "the run fails") {
-          emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
-        } else if (end === "the user says stop") {
-          await steerCancel(fixture.session);
-        } else {
-          void cancelTurn(
-            fixture.session,
-            ensureActiveRelayTurnId(fixture.session.relaySessionId),
-            "user",
-          );
-        }
-        await vi.advanceTimersByTimeAsync(0);
-
-        const reasons = submitToolResult.mock.calls.map(([id, result]) => [id, result.reason]);
-        expect(reasons).toContainEqual(["older-native", "steered_follow_up"]);
-        expect(reasons).toContainEqual(["newest-native", undefined]);
-      },
-    );
-
-    it.each([true, false])(
-      "closes a provider call that arrives after the answer (update before it=%s)",
-      async (updated) => {
-        const submitToolResult = vi.fn();
-        const fixture = await createSteered("native", { submitToolResult }, embeddedBackend());
-        const question = "What is the guest network called?";
-        await fixture.ask("late", question, "after the update");
+        await fixture.ask("older", "What is the guest network called?");
+        await fixture.ask("newest", "Which printer is online?");
         if (updated) {
           fixture.reply("Checking the disks");
-          await vi.advanceTimersByTimeAsync(0);
+          await fixture.finishSpeaking();
         }
-        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "end" } });
-        await vi.advanceTimersByTimeAsync(0);
-        submitToolResult.mockClear();
-        consultCall(fixture.request, "late", "late", question);
+        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
 
-        expect(submitToolResult.mock.calls.map(([id, result]) => [id, result])).toEqual([
-          ["late", { ...DELIVERED_RESULT, ...(updated ? { reason: "steered_follow_up" } : {}) }],
+        expect(
+          fixture.spoken.filter((text) => text.startsWith("OpenClaw stopped before finishing.")),
+        ).toHaveLength(1);
+        const closed = submitToolResult.mock.calls.filter(([id]) => id !== "native");
+        expect(closed.map(([id, result]) => [id, result.reason])).toEqual([
+          ["older", "steered_follow_up"],
+          ["newest", "steered_follow_up"],
         ]);
       },
     );
 
     it.each(["the call closed", "a reconnect lost the conversation"])(
-      "does not start a turn when a run fails after %s",
+      "says nothing when a run fails after %s",
       async (before) => {
         const fixture = await createSteered("native");
         await fixture.ask("follow-up", "What is the number?");
@@ -2085,10 +2019,11 @@ describe("talk realtime gateway relay", () => {
         } else {
           fixture.request?.onEvent?.({ direction: "client", type: "session.continuity.reset" });
         }
+        fixture.sendUserMessage.mockClear();
         fixture.broadcastToConnIds.mockClear();
         emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
         await vi.advanceTimersByTimeAsync(0);
-        expect(fixture.eventsOf("inputAudio")).toEqual([]);
+        expect(fixture.sendUserMessage).not.toHaveBeenCalled();
         expect(fixture.broadcastToConnIds).not.toHaveBeenCalled();
       },
     );
