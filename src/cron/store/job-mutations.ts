@@ -457,6 +457,17 @@ export function planCronJobMutation(
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
         userTimezone,
       });
+      if (options.retireTemporary) {
+        if (
+          previousJob.lifetime !== "temporary" ||
+          patch.enabled !== false ||
+          nextJob.enabled ||
+          nextJob.lifetime !== "temporary"
+        ) {
+          throw new TypeError("Refresh the temporary automation and review it again.");
+        }
+        nextJob.state.retiredAtMs ??= now;
+      }
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
       }

@@ -676,6 +676,45 @@ function expectDownloadFetchTimeout(url: string, totalTimeoutMs: number): void {
 }
 
 describe("minimax music generation provider", () => {
+  it("keeps complete music events separated by a single newline", async () => {
+    mockResponse(
+      [
+        streamFrame({ status: 1, audio: "66" }),
+        streamFrame({ status: 1, audio: "6f" }),
+        ' data: {"data":\n data: {"status":2}}',
+        "data: [DONE]",
+      ]
+        .map((frame) => frame.trimEnd())
+        .join("\n"),
+    );
+    expect((await generateMusic()).tracks[0]?.buffer?.toString()).toBe("fo");
+  });
+
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+    ["CR", "\r"],
+  ])("joins the data lines of one streamed event with %s endings", async (_name, eol) => {
+    const event = (data: Record<string, unknown>) =>
+      JSON.stringify({ data, base_resp: { status_code: 0 } }, null, 2)
+        .split("\n")
+        .map((line) => `data: ${line}`)
+        .join(eol);
+    mockResponse(
+      [
+        ": keep-alive",
+        event({ status: 1, audio: Buffer.from("fo").toString("hex") }),
+        event({ status: 2, audio: "" }),
+        "data: [DONE]",
+        "",
+      ].join(eol + eol),
+    );
+
+    const { tracks } = await generateMusic();
+
+    expect(tracks[0]?.buffer?.toString()).toBe("fo");
+  });
+
   it.each(["minimax", "minimax-portal"])(
     "advertises music-3.0 and music-3.0-free alongside music-2.6 on %s",
     (providerId) => {

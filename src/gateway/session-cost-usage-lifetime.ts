@@ -6,6 +6,7 @@ import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requestCostUsageCacheRefresh } from "../infra/session-cost-usage-cache-runtime.js";
+import type { UsageCostRefreshRequest } from "../infra/session-cost-usage-refresh.types.js";
 import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -165,6 +166,17 @@ export function startSessionCostUsageProjectionLifetime(params: {
   }
   return {
     name: "session-cost-usage",
+    requestBackfill: (target: UsageCostRefreshRequest) =>
+      inOwnerContext(() => {
+        if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(target.agentId)) {
+          return;
+        }
+        const config = params.getConfig();
+        if (config.session?.store !== target.config?.session?.store) {
+          return;
+        }
+        work.run(() => requestCostUsageCacheRefresh({ ...target, config }));
+      }),
     async stop() {
       offTranscript();
       offRows();
