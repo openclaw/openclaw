@@ -19,6 +19,10 @@ import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
 import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
+import {
+  type ManagedComputerDeclaration,
+  registerCodexComputerTool,
+} from "./computer-tool-catalog.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import {
   buildDynamicTools,
@@ -40,6 +44,7 @@ import type {
   CaptureNativeWaitDecisions,
 } from "./native-subagent-monitor-types.js";
 import {
+  createCodexCatalogClientHandoff,
   hasCodexNativeToolCatalog,
   loadCodexAttemptNativeToolCatalog,
 } from "./native-tool-catalog.js";
@@ -296,34 +301,54 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         }
       : {}),
   };
-  const nativeSpecs = await loadCodexAttemptNativeToolCatalog({
-    binding: mutable.startupBinding,
-    ephemeral: isIncognitoSessionKey(params.sessionKey),
-    authority: connection.authority,
-    appServer: connection.appServer,
-    agentDir,
-    signal: runAbortController.signal,
-    acquireClient: () =>
-      connection.attemptClientFactory({
-        assertCurrent: connection.assertLegacyCurrent,
-        startOptions: connection.appServer.start,
-        authProfileId: connection.startupClientAuthProfileId,
-        authRequirement: connection.startupAuthRequirement,
-        agentDir,
-        config: params.config,
-        timeoutMs: connection.appServer.requestTimeoutMs,
-      }),
-    releaseClient: (client) =>
-      releaseCodexProbeClient(
-        client,
-        connection.attemptClientFactory,
-        connection.callerOwnedAttemptClient,
-      ),
-    assertCurrent: () => {
-      runAbortController.signal.throwIfAborted();
-      connection.assertCurrent();
-    },
-  });
+  let managedComputer: ManagedComputerDeclaration | undefined;
+  const handoff =
+    connection.callerOwnedAttemptClient &&
+    !connection.workerHostedCloud &&
+    !hasCodexNativeToolCatalog(mutable.startupBinding)
+      ? createCodexCatalogClientHandoff(connection.attemptClientFactory, (cleanup) =>
+          runCleanups.push(cleanup),
+        )
+      : undefined;
+  const loadNativeSpecs = () =>
+    loadCodexAttemptNativeToolCatalog({
+      binding: mutable.startupBinding,
+      onManagedComputer:
+        !params.disableTools && params.model.input?.includes("image")
+          ? (computer) => {
+              managedComputer = computer;
+            }
+          : undefined,
+      ephemeral: isIncognitoSessionKey(params.sessionKey),
+      authority: connection.authority,
+      appServer: connection.appServer,
+      agentDir,
+      signal: runAbortController.signal,
+      acquireClient: () =>
+        connection.attemptClientFactory({
+          ...runtime.clientOptions,
+          requireConfirmedStartupCleanup: Boolean(handoff),
+          startOptions: connection.appServer.start,
+          agentId: sessionAgentId,
+          assertCurrent: () => {
+            connection.assertCurrent();
+            runtime.nativeExecutionPolicy.source?.();
+            connection.assertLegacyCurrent();
+          },
+        }),
+      releaseClient:
+        handoff?.retain ??
+        ((client) =>
+          releaseCodexProbeClient(
+            client,
+            connection.attemptClientFactory,
+            connection.callerOwnedAttemptClient,
+          )),
+      assertCurrent: () => {
+        runAbortController.signal.throwIfAborted();
+        connection.assertCurrent();
+      },
+    });
   let requireExplicitMessageTarget: boolean | undefined;
   let configuredMcp: Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>> | undefined;
   let scopedMcpTools: Awaited<ReturnType<typeof materializeRequesterScopedMcpToolsForHarnessRun>>;
@@ -351,6 +376,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       }
     })());
   try {
+    const nativeSpecs = await loadNativeSpecs();
     const tools = await buildDynamicTools({
       ...commonToolParams,
       registerRunCleanup: (cleanup) => runCleanups.push(cleanup),
@@ -368,11 +394,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     });
     const registeredTools = nativeSpecs
       ? []
-      : await buildDynamicTools({
-          ...commonToolParams,
-          ignoreDisableMessageTool: true,
-          ignoreRuntimePlan: true,
-        });
+      : registerCodexComputerTool(
+          tools,
+          await buildDynamicTools({
+            ...commonToolParams,
+            ignoreDisableMessageTool: true,
+            ignoreRuntimePlan: true,
+          }),
+        );
     const policyContext = {
       config: params.config,
       sessionKey: sandboxSessionKey,
@@ -642,6 +671,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,
       registeredSpecs: nativeSpecs,
+      managedComputer,
       requireExactRegisteredDefinitions:
         nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
       signal: runAbortController.signal,
@@ -765,6 +795,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       };
     }
     return {
+      startupClientFactory: handoff?.acquire,
       tools: toolsWithScopedMcp,
       requireExplicitMessageTarget,
       configuredMcp,

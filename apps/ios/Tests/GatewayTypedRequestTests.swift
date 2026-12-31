@@ -158,6 +158,30 @@ struct GatewayTypedRequestTests {
         }
     }
 
+    @Test func `a refused side chat lookup is an error and not an empty list`() async throws {
+        let refuses = Mutex(true)
+        let sockets = GatewayTestWebSocketSession {
+            GatewayTestWebSocketTask(sendHook: { socket, message, index in
+                guard index > 0 else { return }
+                let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+                let response = refuses.withLock { $0 }
+                    ? Data(#"""
+                    {"type":"res","id":"\#(id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Busy"}}
+                    """#.utf8)
+                    : GatewayWebSocketTestSupport.okResponseData(id: id, payload: #"{"sessions":[]}"#)
+                socket.emitReceiveSuccess(.data(response))
+            })
+        }
+        try await self.withGateway(sockets) { gateway in
+            let route = try #require(await gateway.currentRoute())
+            await #expect(throws: GatewayResponseError.self) {
+                try await ChatSideChat.findExisting(parentKey: "main", on: gateway, route: route)
+            }
+            refuses.withLock { $0 = false }
+            #expect(try await ChatSideChat.findExisting(parentKey: "main", on: gateway, route: route).isEmpty)
+        }
+    }
+
     private func withGateway(
         _ sockets: GatewayTestWebSocketSession,
         _ body: (GatewayNodeSession) async throws -> Void) async throws
