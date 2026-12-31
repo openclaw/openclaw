@@ -376,18 +376,27 @@ describe("shared memory gateway", () => {
     expect(count("notes")).toBe(1);
   }, 180_000);
 
-  it.each(["at once", "after the turn"] as const)(
+  it.each(["during the turn", "after the turn", "as the turn ends"] as const)(
     "saves notes once when the last tool round starts a summary for the size limit that is ready %s",
     async (moment) => {
       await start("memory");
       const key = `agent:main:long-turn-size-${moment.replaceAll(" ", "-")}`;
       vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
-      fx.summaries = moment === "at once" ? "write" : "hold";
-      await runLongTurn(key, [{ size: 70_000 }], 72_000);
+      fx.summaries = moment === "as the turn ends" ? "write" : "hold";
+      const before = { "during the turn": finishSummary, "after the turn": summaryAsked };
+      await runLongTurn(
+        key,
+        [
+          { size: 70_000 },
+          ...(moment === "as the turn ends"
+            ? []
+            : [{ size: 72_000, before: before[moment], final: true }]),
+        ],
+        72_000,
+      );
       if (moment === "after the turn") {
         await until(() => expect(stored(key)?.status).toBe("done"));
         await waitForSessionMaintenance(key);
-        await summaryAsked();
         held.shift()?.();
       }
       await until(() => expect(stored(key)?.idleSummary).toBeDefined());

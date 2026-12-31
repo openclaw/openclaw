@@ -92,7 +92,12 @@ const createDefaultFx = () => ({
   notes: "write" as "write" | "hold" | "fail",
 });
 
-export type ToolStep = { size: number; calls?: number; before?: () => Promise<unknown> };
+export type ToolStep = {
+  size: number;
+  calls?: number;
+  before?: () => Promise<unknown>;
+  final?: boolean;
+};
 
 export function createBackgroundCompactionHarness() {
   const requests: RequestKind[] = [];
@@ -409,8 +414,8 @@ export function createBackgroundCompactionHarness() {
         return undefined;
       }
       const step = toolSteps.shift();
-      if (step) {
-        await step.before?.();
+      await step?.before?.();
+      if (step && !step.final) {
         write(response, "", step.size, undefined, {
           name: "session_status",
           input: { changesSince: answers.length },
@@ -418,7 +423,7 @@ export function createBackgroundCompactionHarness() {
         });
         return undefined;
       }
-      write(response, fx.answerText, fx.measured);
+      write(response, fx.answerText, step?.size ?? fx.measured);
       return undefined;
     },
   });
