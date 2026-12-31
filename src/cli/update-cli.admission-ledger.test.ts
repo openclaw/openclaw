@@ -82,8 +82,7 @@ describe("update-cli", () => {
   );
 
   it.each(["", "  "])("rejects a blank tag %j before package dispatch", async (tag) => {
-    await f.mockPackageInstallAtCaseDir();
-    vi.mocked(update.resolveUpdateInstallKind).mockResolvedValue("package");
+    f.mockPackageInstallStatus(f.createCaseDir("openclaw-update-blank-tag"));
     using service = vi
       .spyOn(await import("../update/cli.js"), "tryRunSystemServicePackageUpdate")
       .mockResolvedValue(true);
