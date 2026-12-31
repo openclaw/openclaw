@@ -176,8 +176,8 @@ Startup can take 30 seconds. If the check cannot connect yet, wait and run it ag
 To restart the Gateway later (after config changes or updates):
 
 ```bash
-pkill -f "openclaw gateway"
-pidwait -f "openclaw gateway"
+pkill -f "openclaw[ -]gateway"
+pidwait -f "openclaw[ -]gateway"
 setsid --fork openclaw gateway run > /tmp/gateway.log 2>&1 < /dev/null
 ```
 
@@ -364,13 +364,18 @@ After a start, connect via SSH and [start the Gateway](#start-the-gateway). Prev
 after an hour by default, and each one has a different host. Set `gateway.controlUi.allowedOrigins`
 to the new URL and restart the Gateway.
 
-In these sandboxes, `openclaw update` fails because root owns the npm directory. Update from the
-sandbox SSH session instead. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
+In these sandboxes, `openclaw update` fails because root owns the npm directory. Stop the Gateway
+and update from the sandbox SSH session instead. On npm 11.15 and earlier, omit
+`--allow-scripts=openclaw`.
 
 ```bash
+pkill -f "openclaw[ -]gateway"
+pidwait -f "openclaw[ -]gateway"
 sudo env "PATH=$PATH" npm install --global openclaw@latest --allow-scripts=openclaw
-openclaw doctor
+openclaw doctor --fix
 ```
+
+Then [start the Gateway](#start-the-gateway).
 
 ### Gateway port not reachable
 
