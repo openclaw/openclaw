@@ -12,6 +12,7 @@ import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
+  OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_MODEL,
   resolveOllamaSetupDefaultBaseUrl,
 } from "./defaults.js";
@@ -59,6 +60,7 @@ const OLLAMA_HOSTED_BASE_URL_MESSAGE =
 type OllamaSetupOptions = {
   customBaseUrl?: string;
   customModelId?: string;
+  reset?: boolean;
 };
 
 type OllamaInteractiveMode = "cloud-local" | "local-only";
@@ -392,6 +394,29 @@ function requireOllamaChatModel(model: OllamaTagModel): void {
   }
 }
 
+const CONTEXT_WINDOW_HARD_MIN_TOKENS = 4_000;
+
+function isUsableOllamaChatModel(
+  cfg: OpenClawConfig,
+  baseUrl: string,
+  model: OllamaModelWithContext,
+): boolean {
+  const configured = applyOllamaProviderConfig(
+    cfg,
+    baseUrl,
+    [model.name],
+    new Map([[model.name, model]]),
+  ).models?.providers?.ollama?.models[0];
+  if (!configured) {
+    return false;
+  }
+  const contextWindow = configured.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
+  return (
+    Math.min(contextWindow, configured.contextTokens ?? contextWindow) >=
+    CONTEXT_WINDOW_HARD_MIN_TOKENS
+  );
+}
+
 export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
 ): Promise<boolean> {
@@ -525,7 +550,7 @@ export async function configureOllamaNonInteractive(params: {
     availableModelNames,
   );
   const requestedCloudModel = isOllamaCloudModel(requestedDefaultModelId);
-  let pulledRequestedModel = false;
+  let pulledRequestedModel: boolean | undefined;
 
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
@@ -578,12 +603,35 @@ export async function configureOllamaNonInteractive(params: {
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
+    let undersizedFallbackModelId: string | undefined;
     for (const name of allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
-      if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
+      if (!availableName) {
+        continue;
+      }
+      const model = await inspectAvailableModel(availableName);
+      if (isOllamaNonChatModel(model)) {
+        continue;
+      }
+      if (
+        params.opts.reset ||
+        pulledRequestedModel !== false ||
+        isUsableOllamaChatModel(params.nextConfig, baseUrl, model)
+      ) {
         fallbackModelId = availableName;
         break;
       }
+      undersizedFallbackModelId ??= availableName;
+    }
+    if (!fallbackModelId && undersizedFallbackModelId) {
+      fallbackModelId = undersizedFallbackModelId;
+      params.runtime.error(
+        [
+          "Installed Ollama chat models are too small for this chat.",
+          "Setup will use the first installed chat model. Pull a larger chat model before chatting.",
+          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        ].join("\n"),
+      );
     }
     if (!fallbackModelId) {
       throw new Error(
