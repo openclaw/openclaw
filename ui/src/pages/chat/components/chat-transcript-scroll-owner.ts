@@ -205,9 +205,10 @@ export class TranscriptScrollOwner {
   readerInput(event?: Event): void {
     this.#moved();
     if (event) {
+      const pending = this.#wheel ?? 0;
       this.#wheel =
         event instanceof WheelEvent && event.deltaMode === WheelEvent.DOM_DELTA_PIXEL
-          ? (this.#wheel ?? 0) + Math.max(0, -event.deltaY)
+          ? (event.deltaY > 0 ? Math.min(0, pending) : Math.max(0, pending)) - event.deltaY
           : null;
     }
     this.#control = null;
@@ -265,11 +266,14 @@ export class TranscriptScrollOwner {
       return;
     }
     const landsTooFar =
-      grown > 0 && !this.touching && !this.gliding && up >= grown - 1 && up - asked > grown / 2;
+      grown > 0 &&
+      !this.touching &&
+      !this.gliding &&
+      up >= grown + Math.min(0, asked) - 1 &&
+      up - Math.max(0, asked) > grown / 2;
     if (landsTooFar) {
       nativeScrollTop?.set?.call(element, top + grown);
     }
-    this.#wheel = Math.max(0, asked - Math.max(0, landsTooFar ? up - grown : up));
   }
 
   #clamped(element: HTMLElement, top: number): boolean {
@@ -374,6 +378,13 @@ export class TranscriptScrollOwner {
       this.#write(this.#top);
     }
     this.#takeBackGrowth(element);
+    const asked = this.#wheel;
+    if (asked) {
+      const moved = this.#top - this.#read(element);
+      if (Math.sign(moved) === Math.sign(asked)) {
+        this.#wheel = Math.abs(moved) < Math.abs(asked) ? asked - moved : 0;
+      }
+    }
     if (this.gliding) {
       this.#top = this.#read(element);
       this.#growth.forget();

@@ -167,10 +167,10 @@ async function mount(
       ),
       "visible row",
     )[0];
-  const wheel = async (deltaY: number, steps = 1) => {
+  const wheel = async (deltaY: number, steps = 1, stepY = deltaY) => {
     for (let step = 0; step < steps; step++) {
       thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
-      thread.scrollBy(0, deltaY);
+      thread.scrollBy(0, stepY);
       await frame();
     }
   };
@@ -407,36 +407,42 @@ it("moves only as far as the wheel while rows around the reader change size", as
 });
 
 it.each([
-  ["", 0],
-  [" after pushing against the start", 40],
+  ["", 0, -60],
+  [" after pushing against the start", 40, -60],
+  [" after turning back down", 40, 60],
 ])(
   "keeps the message being read when a wheel step also lands on the height just added above%s",
-  async (_, pushes) => {
+  async (_, pushes, deltaY) => {
     const { host, thread, top, visible, wheel } = await mount();
     await wheel(-120, 30);
     await wheel(-1500);
     await wheel(-600, pushes);
     await wheel(60, pushes ? 2 : 0);
+    if (deltaY > 0) {
+      await wheel(2 * deltaY, 1, deltaY);
+    }
     const box = expectDefined(host.querySelector<HTMLElement>(".chat-thread-content"), "box");
     const before = box.offsetHeight;
     host.add(keys(40, "older"), 100, true);
     host.requestRender();
     for (let index = 0; index < 30 && box.offsetHeight === before; index++) {
-      await wheel(-1);
+      await (deltaY > 0 ? frame() : wheel(-1));
     }
     const added = box.offsetHeight - before;
     expect(added).toBeGreaterThan(1000);
     const reading = visible();
     const position = top(reading);
     const offsets = observeOffsets(thread);
-    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true, cancelable: true }));
-    thread.scrollBy(0, -60 - added);
+    if (deltaY < 0) {
+      thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+    }
+    thread.scrollBy(0, deltaY - added);
     await painted();
-    expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
+    expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
     await frames(30);
-    expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
+    expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
     const movement = offsets.filter((event) => event.scrolling && !event.programmatic);
-    expect(movement.map((event) => event.delta)).toEqual([-60]);
+    expect(movement.map((event) => event.delta)).toEqual([deltaY]);
   },
 );
 
