@@ -473,6 +473,7 @@ describe("MCP HTTP keepalive", () => {
         return attachInternalToolResultAcknowledgement({ content: [block] }, acknowledged);
       });
       const response = await mcp.request(mcp.runtime(), toolCall, client);
+      expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toBe("application/json");
       const body = await response.json();
       expect(body).toMatchObject({ jsonrpc: "2.0", id: 1 });
@@ -480,7 +481,6 @@ describe("MCP HTTP keepalive", () => {
         expect(body.error.code).toBe(-32603);
         expect(acknowledged).not.toHaveBeenCalled();
       } else {
-        expect(response.status).toBe(200);
         expect(body.result).toEqual({ content: [block], isError: false });
         expect(acknowledged).toHaveBeenCalledOnce();
       }

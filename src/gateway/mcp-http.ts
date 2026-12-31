@@ -219,6 +219,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
     void work.track(async () => {
       let parsed: unknown;
       let stopKeepalive: (() => void) | undefined;
+      let deferHeadersUntilResult = false;
       function endResponse(body: unknown, delivered?: object[]) {
         if (res.destroyed || res.writableEnded) {
           return;
@@ -469,7 +470,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             cronVisible: scopedTools.toolSchema.some((tool) => isAutomationsToolName(tool.name)),
           });
           if (messages.some(shouldSendJsonRpcResponse)) {
-            const deferHeadersUntilResult =
+            deferHeadersUntilResult =
               isAntigravity &&
               isJsonRpcRequest(parsed) &&
               parsed.method === "tools/call" &&
@@ -735,7 +736,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           : formatErrorMessage(error);
         logWarn(`mcp-loopback: request handling failed: ${message}`);
         logMcpLoopbackTraffic("request-failed", { message });
-        if (res.headersSent) {
+        if (res.headersSent || deferHeadersUntilResult) {
           endResponse(jsonRpcInternalError(parsed));
         } else if (
           isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
