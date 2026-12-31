@@ -4,6 +4,7 @@ import { iterateSessionContextMessages } from "../../../packages/agent-core/src/
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { SessionActorMemoryHistoryScope } from "./session-actor-memory-history-projection.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
+import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
@@ -140,7 +141,11 @@ export function readSessionActorMemoryContextMessages(
   return {
     ...(seed
       ? readSessionContextSeed(entries, seed)
-      : { messages: Array.from(iterateSessionContextMessages(entries)) }),
+      : {
+          messages: Array.from(
+            iterateSessionContextMessages(entries, undefined, reportUnavailableBackgroundResult),
+          ),
+        }),
     header: window.events.find((row) => isRecord(row.event) && row.event.type === "session")?.event,
     version: window.hot.transcript.version,
   };

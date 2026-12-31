@@ -9,6 +9,10 @@ export type BackgroundResultPlacement = {
   resultEntryIds: string[];
 };
 
+export function retiresPendingBackgroundResults(type: unknown): boolean {
+  return type === "reset" || type === "branch_summary";
+}
+
 export function isPendingBackgroundResultMessage(message: unknown): message is Extract<
   AgentMessage,
   { role: "assistant" }
@@ -61,7 +65,7 @@ export function selectUnplacedBackgroundResults<T extends SessionTreeEntry>(
 ): T[] {
   const unplaced = new Map<string, T>();
   for (const entry of entries) {
-    if (entry.type === "reset" || entry.type === "branch_summary") {
+    if (retiresPendingBackgroundResults(entry.type)) {
       unplaced.clear();
     }
     if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {

@@ -14,6 +14,7 @@ import {
   isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
+  retiresPendingBackgroundResults,
 } from "./background-result-placement.js";
 import { selectResetKeptMessageFacts, type ToolPairingMessageFact } from "./tool-pairing-facts.js";
 import { collectToolPairingMessageFact, selectResetKeptEntries } from "./tool-result-pairing.js";
@@ -130,6 +131,7 @@ export function selectResetKeptContextEntryFacts<T extends SessionContextEntryFa
 
 type ContextEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKeptEntryId">;
 type ContextSelectionSource<T> = {
+  onUnavailableResult?: (id: string) => void;
   promptBoundary: (entry: T) => boolean;
   placement: (entry: T) => readonly string[] | undefined;
   pending: (entry: T) => boolean;
@@ -140,8 +142,10 @@ type ContextSelectionSource<T> = {
 
 export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
+  onUnavailableResult?: (id: string) => void,
 ) {
   yield* iterateContextSource(pathEntries, {
+    onUnavailableResult,
     promptBoundary: isSystemPromptUpdateBoundary,
     placement: (entry) => readBackgroundResultPlacement(entry)?.resultEntryIds,
     pending: (entry) => entry.type === "message" && isPendingBackgroundResultMessage(entry.message),
@@ -158,8 +162,10 @@ export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
 
 export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFact>(
   pathEntries: readonly T[],
+  onUnavailableResult?: (id: string) => void,
 ) {
   yield* iterateContextSource(pathEntries, {
+    onUnavailableResult,
     promptBoundary: (entry) => entry.promptBoundary,
     placement: (entry) => {
       if (entry.placementResultIds && "invalid" in entry.placementResultIds) {
@@ -186,22 +192,40 @@ function* iterateContextSource<T extends ContextEntry>(
   const { boundaryIndex, firstKeptIndex } = resolveSessionContextWindow(pathEntries);
   const operatorBoundaryIndex = pathEntries.findLastIndex(source.promptBoundary);
   const boundary = pathEntries[boundaryIndex];
-  let byId: Map<string, T> | undefined;
-  const placedEntries = (entry: T) => {
+  const pending = new Map<string, T>();
+  let cursor = 0;
+  let { onUnavailableResult } = source;
+  const placedEntries = (entry: T, at: number) => {
     const placement = source.placement(entry);
     if (!placement) {
       return undefined;
     }
-    const sourcesById = (byId ??= new Map(
-      pathEntries.map((candidate) => [candidate.id, candidate]),
-    ));
-    return placement.map((id) => {
-      const result = sourcesById.get(id);
-      if (result?.type !== "message" || !source.pending(result)) {
-        throw new Error(`Background result placement payload is unavailable: ${id}`);
+    if (at < cursor) {
+      cursor = 0;
+      pending.clear();
+    }
+    for (; cursor < at; cursor++) {
+      const candidate = pathEntries[cursor];
+      if (!candidate) {
+        throw new Error(`Missing session context entry at index ${cursor}`);
       }
-      return result;
-    });
+      if (retiresPendingBackgroundResults(candidate.type)) {
+        pending.clear();
+      } else if (candidate.type === "message" && source.pending(candidate)) {
+        pending.set(candidate.id, candidate);
+      }
+    }
+    const resolved: T[] = [];
+    for (const id of placement) {
+      const result = pending.get(id);
+      if (!result) {
+        onUnavailableResult?.(id);
+        onUnavailableResult = undefined;
+        continue;
+      }
+      resolved.push(result);
+    }
+    return resolved;
   };
   const resetKept =
     boundary?.type === "reset"
@@ -209,8 +233,8 @@ function* iterateContextSource<T extends ContextEntry>(
           pathEntries
             .slice(firstKeptIndex, boundaryIndex)
             .flatMap(
-              (entry) =>
-                placedEntries(entry) ??
+              (entry, offset) =>
+                placedEntries(entry, firstKeptIndex + offset) ??
                 (entry.type === "message" && source.pending(entry) ? [] : [entry]),
             ),
         )
@@ -227,7 +251,7 @@ function* iterateContextSource<T extends ContextEntry>(
       continue;
     }
     const context = retained ? (resetKept ? "reset-retained" : "retained") : "current";
-    const results = placedEntries(entry);
+    const results = placedEntries(entry, index);
     if (results) {
       for (const result of results) {
         if ((!retained || !resetKept || resetKept.has(result)) && !placed.has(result.id)) {
@@ -266,8 +290,9 @@ function* iterateContextSource<T extends ContextEntry>(
 export function* iterateSessionContextMessages<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
   readEntry: (entry: T) => SessionTreeEntry = (entry) => entry,
+  onUnavailableResult?: (id: string) => void,
 ): Generator<AgentMessage> {
-  for (const selected of iterateSessionContextEntries(pathEntries)) {
+  for (const selected of iterateSessionContextEntries(pathEntries, onUnavailableResult)) {
     const message = projectSessionContextMessage(selected, readEntry);
     if (message) {
       yield message;
@@ -320,6 +345,13 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
 }
 
 export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): SessionContext {
+  return buildSessionContextWithReporter(pathEntries, undefined);
+}
+
+export function buildSessionContextWithReporter(
+  pathEntries: readonly SessionTreeEntry[],
+  onUnavailableResult: ((id: string) => void) | undefined,
+): SessionContext {
   let thinkingLevel = "off";
   let model: { provider: string; modelId: string } | null = null;
   for (const entry of pathEntries) {
@@ -335,5 +367,11 @@ export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): S
       model = { provider: entry.message.provider, modelId: entry.message.model };
     }
   }
-  return { messages: Array.from(iterateSessionContextMessages(pathEntries)), thinkingLevel, model };
+  return {
+    messages: Array.from(
+      iterateSessionContextMessages(pathEntries, undefined, onUnavailableResult),
+    ),
+    thinkingLevel,
+    model,
+  };
 }

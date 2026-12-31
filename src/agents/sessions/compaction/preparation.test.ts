@@ -1,8 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { Logger } from "tslog";
+import { describe, expect, it, vi } from "vitest";
 import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { createBackgroundResultReporter } from "../../../config/sessions/session-background-result-dependencies.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { resolveProjectedRequestPressure } from "../../embedded-agent-runner/run/preemptive-compaction.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
+import { preflightManualSessionCompaction } from "../manual-compaction-preflight.js";
 import type { SessionEntry, SessionMessageEntry } from "../session-manager-types.js";
 import { prepareAgentCompactionWork } from "./preparation.js";
 import type { AgentCompactionPreparationOptions } from "./preparation.types.js";
@@ -44,6 +49,61 @@ function options() {
 }
 
 describe("prepareAgentCompactionWork", () => {
+  it("reports one missing placement across budgeting, retention and manual retries", () => {
+    const history = userEntry("history", "Earlier turn. ".repeat(100));
+    const placement: SessionEntry = {
+      id: "marker",
+      type: "custom",
+      customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+      parentId: history.id,
+      timestamp: history.timestamp,
+      data: { afterEntryId: history.id, resultEntryIds: ["absent", "second"] },
+    };
+    const pending = userEntry("pending", "Continue", placement.id);
+    const entries = [history, placement, pending];
+    const base = options();
+    const settings = { ...base.settings, keepRecentTokens: 20_000 };
+    using warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+    const check = () => {
+      const reports = warn.mock.calls
+        .map(([record]) => record as { event?: string })
+        .filter((record) => record?.event === "background-result-placement-unavailable");
+      expect(reports).toEqual([
+        {
+          event: "background-result-placement-unavailable",
+          resultEntryIdHash: redactIdentifier("absent"),
+        },
+      ]);
+      warn.mockClear();
+    };
+    const selection = { ...base, onUnavailableResult: createBackgroundResultReporter() };
+    const prepared = prepareAgentCompactionWork(entries, selection);
+    expect(prepared).toMatchObject({
+      status: "prepared",
+      contextMessages: [history.message, pending.message],
+    });
+    expect(
+      prepareAgentCompactionWork(entries, {
+        ...selection,
+        historyGuard: { maxBytes: 100_000, maxEvents: 64, checkpointBytes: 100 },
+      }).status,
+    ).toBe("prepared");
+    check();
+    expect(preflightManualSessionCompaction(entries, settings).compactable).toBe(true);
+    check();
+    expect(
+      prepareAgentCompactionWork(entries, { ...base, settings, requestBudget: undefined }).status,
+    ).toBe("prepared");
+    check();
+    expect(() =>
+      prepareAgentCompactionWork(entries, {
+        ...base,
+        requestBudget: { ...base.requestBudget, fixedTokens: 12_001 },
+      }),
+    ).toThrow("No further history compaction can make this request fit");
+    check();
+  });
+
   it("keeps the next foreground request within the window when its fixed prefix consumes the reserve", () => {
     const contextWindow = 32_768;
     const reserveTokens = 8_192;

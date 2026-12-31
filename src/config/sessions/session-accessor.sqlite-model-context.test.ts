@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { Logger } from "tslog";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { sessionManagerReadInitialContext } from "../../agents/sessions/session-manager-current-turn.js";
+import { buildSessionContext, SessionManager } from "../../agents/sessions/session-manager.js";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../../agents/test-helpers/agent-message-fixtures.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
 import {
@@ -31,7 +37,14 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { restoreHeldTranscriptEntries } from "./session-actor-transcript-replica.js";
 import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
+import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
+import {
+  createRetainedPlacementHistory,
+  createTightPlacementHistory,
+  retainedPlacementOrders,
+} from "./transcript-message.test-support.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -77,9 +90,255 @@ it("streams long full-fidelity contexts and closes early readers", () =>
       expect(retained.next().value).toEqual(messages[0]);
     });
     expect(retained?.next().done).toBe(true);
-    expect(() => readSessionTranscriptContextMessages(scope, (context) => [...context])).toThrow(
-      "Background result placement payload is unavailable",
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
     );
+  }));
+
+it("keeps later reads working when a background-result placement payload is unavailable", () =>
+  withOpenClawTestState({ label: "dangling-placement-recovery" }, async (state) => {
+    const scope = await seedScope(state, "dangling");
+    const manager = await SessionManager.openAsync(scope);
+    let lastEntryId: string | undefined;
+    for (const [index, content] of ["First", "Second", "Third"].entries()) {
+      const entryId = await manager.appendMessageAsync(
+        makeAgentUserMessage({ content, timestamp: index + 1 }),
+      );
+      assert(entryId);
+      lastEntryId = entryId;
+    }
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: lastEntryId ?? null,
+      resultEntryIds: ["never-persisted-result"],
+    });
+    const finalEntryId = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "Continue", timestamp: 4 }),
+    );
+    assert(finalEntryId);
+    const expectedRoles = ["user", "user", "user", "user"];
+    const full = readSessionTranscriptContextMessages(scope, (context) => [...context]);
+    expect(full.map((message) => message.role)).toEqual(expectedRoles);
+    const bounded = await SessionManager.openBoundedAsync(scope, {
+      maxBytes: 16384,
+      maxEvents: 10,
+    });
+    expect(bounded.buildSessionContext().messages.map(({ role }) => role)).toEqual(expectedRoles);
+    expect(
+      (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+    ).toHaveLength(4);
+    expect(
+      (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+    ).toHaveLength(4);
+  }));
+
+it("reports only the first unavailable result per read without exposing identifiers", () =>
+  withOpenClawTestState({ label: "dangling-placement-reporting" }, async (state) => {
+    const scope = await seedScope(state, "dangling-reporting");
+    const manager = await SessionManager.openAsync(scope);
+    const valid = makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text", text: "Available" }],
+    });
+    const pending = { ...valid, excludeFromContext: true, openclawModelPlacement: "pending" };
+    const validId = await manager.appendMessageAsync(pending);
+    assert(validId);
+    const entryId = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "First", timestamp: 1 }),
+    );
+    assert(entryId);
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: entryId,
+      resultEntryIds: ["missing-only"],
+    });
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: entryId,
+      resultEntryIds: ["never-persisted-result", validId, "another-absent-result", validId],
+    });
+    const last = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "Second", timestamp: 2 }),
+    );
+    assert(last);
+    await waitForSessionTranscriptProjection(scope);
+    const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+    try {
+      const checkReport = (id = "missing-only") => {
+        const reports = warn.mock.calls
+          .map(([record]) => record as { event?: string })
+          .filter((record) => record?.event === "background-result-placement-unavailable");
+        expect(reports).toEqual([
+          {
+            event: "background-result-placement-unavailable",
+            resultEntryIdHash: redactIdentifier(id),
+          },
+        ]);
+        warn.mockClear();
+      };
+      readSessionTranscriptContextMessages(scope, (context) => [...context]);
+      checkReport();
+      const limits = { maxBytes: 16384, maxEvents: 10 };
+      readSessionTranscriptBoundedActiveContextCore(scope, limits);
+      checkReport("never-persisted-result");
+      const expected = [
+        { role: "user", content: "First" },
+        { role: "assistant", content: valid.content },
+        { role: "user", content: "Second" },
+      ];
+      const read = () => readSessionTranscriptModelContext(scope, undefined, limits);
+      const cold = read();
+      expect(cold.events.slice(1)).toMatchObject(expected.map((message) => ({ message })));
+      checkReport();
+      const sql = observeHostDataSql();
+      try {
+        expect(read()).toEqual(cold);
+        expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+        checkReport();
+      } finally {
+        sql.restore();
+      }
+      expect(manager.buildSessionContext().messages).toMatchObject(expected);
+      checkReport();
+      expect(buildSessionContext(manager.getBranch()).messages).toMatchObject(expected);
+      checkReport();
+      expect((await manager[sessionManagerReadInitialContext]()).messages).toMatchObject(expected);
+      checkReport();
+      const boundary = buildSessionResetBoundaryEvent({
+        events: manager.getBranch(),
+        context: "preserve-tail",
+        reason: "daily",
+      });
+      expect(boundary.firstKeptEntryId).toBe(entryId);
+      checkReport();
+      warn.mockImplementation(() => {
+        throw new Error("diagnostic sink unavailable");
+      });
+      expect(manager.buildSessionContext().messages).toMatchObject(expected);
+      checkReport();
+      warn.mockImplementation(() => {});
+      await manager.appendCompactionAsync("Summary", last, 100);
+      await waitForSessionTranscriptProjection(scope);
+      warn.mockClear();
+      const retained = read();
+      expect(retained.events.slice(1)).toHaveLength(2);
+      expect(retained.events).toContainEqual(expect.objectContaining({ id: last }));
+      expect(retained.events).toContainEqual(
+        expect.objectContaining({ type: "compaction", firstKeptEntryId: last }),
+      );
+      expect(read()).toEqual(retained);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.objectContaining({ event: "background-result-placement-unavailable" }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  }));
+
+it.each([false, true])(
+  "keeps the latest SQLite turn ahead of an over-budget placement (summary last: %s)",
+  (summaryStoredLast) =>
+    withOpenClawTestState({ label: "tight-placement" }, async (state) => {
+      const scope = await seedScope(state, "tight-placement");
+      const { events, limits, retained, serializedBytes } = createTightPlacementHistory(
+        scope.sessionId,
+        summaryStoredLast,
+      );
+      await replaceTranscriptEvents(scope, events);
+      await waitForSessionTranscriptProjection(scope);
+      const snapshot = readSessionTranscriptBoundedActiveContextCore(scope, limits);
+      expect(snapshot.events).toEqual(retained);
+      expect(snapshot.serializedBytes).toBe(serializedBytes);
+      expect(snapshot.truncated).toBe(true);
+      expect(snapshot.opaqueParents.get("marker")).toBe("summary");
+      expect(snapshot.firstKeptRanges.get("summary")).toEqual({
+        startIndex: 1,
+        endIndex: 1,
+        truncated: true,
+      });
+      const manager = await SessionManager.openBoundedAsync(scope, limits);
+      expect(manager.getBranch()[0]).toMatchObject({ id: "summary", firstKeptEntryId: "summary" });
+    }),
+);
+
+it.each(retainedPlacementOrders)("reopens a retained placement in active order (%s)", (order) =>
+  withOpenClawTestState({ label: "kept-placement" }, async (state) => {
+    const scope = await seedScope(state, "kept-placement");
+    const { events, windows } = createRetainedPlacementHistory(scope.sessionId, order);
+    await replaceTranscriptEvents(scope, events);
+    await waitForSessionTranscriptProjection(scope);
+    for (const { limits, dropped, retained, range, firstKeptEntryId, messages } of windows) {
+      let residentRows: Array<{ rawSeq: number; serializedBytes: number }> = [];
+      const snapshot = readSessionTranscriptBoundedActiveContextCore(scope, {
+        ...limits,
+        onRead: (_projection, rows) => {
+          residentRows = rows;
+        },
+      });
+      expect(snapshot.events).toEqual(retained);
+      expect(snapshot.firstKeptRanges.get("summary")).toEqual(range);
+      const manager = await SessionManager.openBoundedAsync(scope, limits);
+      expect(manager.getBranch().find((entry) => entry.id === "summary")).toMatchObject({
+        firstKeptEntryId,
+      });
+      expect(manager.getHistoryGuardPressure(limits).historyDropped).toBe(dropped);
+      expect(manager.buildSessionContext().messages).toMatchObject(messages);
+
+      if (order === "turn-first" && dropped) {
+        expect(snapshot.firstKeptEventIndexes).toEqual([0, 1, 3, 4, 2]);
+        const rawSeq = residentRows[2]!.rawSeq;
+        residentRows = [];
+        const reused = readSessionTranscriptBoundedActiveContextCore(scope, {
+          ...limits,
+          held: { version: snapshot.version, ranges: [[rawSeq, rawSeq]] },
+          onRead: (_projection, rows) => {
+            residentRows = rows;
+          },
+        });
+        expect(reused.events[2]).toBeUndefined();
+        const restored = restoreHeldTranscriptEntries(
+          { kind: "bounded", snapshot: reused, residentRows },
+          new Map([[rawSeq, snapshot.events[2]]]),
+        );
+        expect(restored.snapshot).toEqual(snapshot);
+      }
+    }
+  }),
+);
+
+it("keeps a valid placed result reachable across an injected compaction and an omitted parent", () =>
+  withOpenClawTestState({ label: "bounded-placed-result" }, async (state) => {
+    const scope = await seedScope(state, "bounded-placement");
+    const manager = await SessionManager.openAsync(scope);
+    const result = makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text", text: "Deferred result" }],
+    });
+    const pending = { ...result, excludeFromContext: true, openclawModelPlacement: "pending" };
+    const id = await manager.appendMessageAsync(pending);
+    const kept = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "Question", timestamp: 1 }),
+    );
+    assert(id && kept);
+    await manager.appendCompactionAsync("Summary", kept, 100);
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: kept,
+      resultEntryIds: ["missing", id, id],
+    });
+    const next = makeAgentUserMessage({ content: "Continue", timestamp: 2 });
+    await manager.appendMessageAsync(next);
+    await waitForSessionTranscriptProjection(scope);
+
+    const limits = { maxBytes: 16384, maxEvents: 2 };
+    const snapshot = readSessionTranscriptBoundedActiveContextCore(scope, limits);
+    expect(snapshot.opaqueParents.get(kept)).toBe(id);
+    const bounded = await SessionManager.openBoundedAsync(scope, limits);
+    expect(bounded.getBranch().some((entry) => entry.id === id)).toBe(true);
+    expect(bounded.buildSessionContext().messages).toEqual([
+      expect.objectContaining({ role: "compactionSummary", summary: "Summary" }),
+      result,
+      next,
+    ]);
+    expect(manager.getEntry(id)).toMatchObject({ message: pending });
   }));
 
 it("retains accepted background artifacts across bounded placement and compaction without rewriting legacy history", () =>

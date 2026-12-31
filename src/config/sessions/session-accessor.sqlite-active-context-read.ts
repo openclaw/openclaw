@@ -16,7 +16,7 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { currentSqliteOperationTiming } from "../../infra/sqlite-reader-lifecycle.js";
 import {
-  readBoundedRetentionRanges,
+  readBoundedRetentionPositions,
   transcriptPositionSet,
 } from "./session-accessor.sqlite-context-navigation.js";
 import type {
@@ -42,9 +42,13 @@ import {
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
+import {
+  fitBackgroundResultDependencies,
+  reportUnavailableBackgroundResult,
+} from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
+  selectBoundedContextNavigation,
   selectBoundedContextRows,
 } from "./session-bounded-context-selection.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
@@ -216,6 +220,7 @@ export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContext
   onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
+  onUnavailableResult?: (id: string) => void;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
   onRead?: (
     projection: CurrentTranscriptProjection,
@@ -465,13 +470,22 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = undefined;
     }
     let { truncated } = selection;
-    const candidateSequences = selectedRows.map((row) => row.event_seq);
-    candidateSequences.sort((left, right) => left - right);
+    const selectedBySeq = new Map(selectedRows.map((row) => [row.event_seq, row]));
+    const selectedNewestFirst = selectedRows.map((row) => ({
+      seq: row.event_seq,
+      activePosition: row.active_position,
+      serialized_bytes:
+        row.event_seq === boundary?.seq ? boundary.serialized_bytes : row.serialized_bytes,
+    }));
     let injectedBoundarySeq: number | undefined;
-    if (boundary && !candidateSequences.includes(boundary.seq)) {
+    if (boundary && !selectedBySeq.has(boundary.seq)) {
       if (!limits || boundaryReserved) {
         injectedBoundarySeq = boundary.seq;
-        candidateSequences.unshift(boundary.seq);
+        selectedNewestFirst.push({
+          seq: boundary.seq,
+          activePosition: boundary.active_position,
+          serialized_bytes: boundary.serialized_bytes,
+        });
       } else {
         truncated = true;
       }
@@ -566,11 +580,10 @@ export function createSessionTranscriptActiveContextReader(
         event: JSON.parse(row.navigation_json) as unknown,
       }),
     );
-    const selectedBySeq = new Map(selectedRows.map((row) => [row.event_seq, row]));
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
-    const settings: Array<{ seq: number; serialized_bytes: number; active_position?: number }> = [];
+    const settings: Array<{ seq: number; serialized_bytes: number; activePosition: number }> = [];
     if (limits || forkFrom) {
       for (const type of [
         "model_change",
@@ -614,7 +627,7 @@ export function createSessionTranscriptActiveContextReader(
           settings.push({
             seq: row.seq,
             serialized_bytes: row.serialized_bytes + 1,
-            ...("active_position" in row ? { active_position: row.active_position } : {}),
+            activePosition: row.active_position,
           });
           break;
         }
@@ -642,18 +655,12 @@ export function createSessionTranscriptActiveContextReader(
               readBackgroundResultPlacement(row.event),
           )
         : [];
+    const toFit = retainedPlacements.length
+      ? selectedNewestFirst.concat(retainedPlacements.toReversed())
+      : selectedNewestFirst;
     const fit = (custom: Iterable<(typeof settings)[number]>) =>
       fitBackgroundResultDependencies(
-        [
-          ...candidateSequences.map((seq) => ({
-            seq,
-            serialized_bytes:
-              seq === boundary?.seq
-                ? boundary.serialized_bytes
-                : selectedBySeq.get(seq)!.serialized_bytes,
-          })),
-          ...retainedPlacements,
-        ],
+        toFit,
         dependencyCandidates,
         headerBytes,
         limits?.maxBytes,
@@ -669,6 +676,10 @@ export function createSessionTranscriptActiveContextReader(
       const reason = tooMany ? "over 10,000 entries" : "over 16 MiB";
       options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
       fitted = fit(customRows);
+    }
+    if (fitted.unavailableResultId !== undefined) {
+      const report = options.onUnavailableResult ?? reportUnavailableBackgroundResult;
+      report(fitted.unavailableResultId);
     }
     const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
@@ -771,24 +782,13 @@ export function createSessionTranscriptActiveContextReader(
       : (indexedParents ?? readIndexedLogicalParents(projection, contextSequences));
     const events: TranscriptEvent[] =
       materializeEvents && header ? [payloads.get(header.seq)!] : [];
-    const rows = contextSequences.map((seq) => ({ event: payloads.get(seq)!, seq }));
-    const opaqueParents = new Map<string, string | null>();
-    let previousId: unknown;
-    for (const { event, seq } of rows) {
-      const entry = asOptionalRecord(event);
-      if (seq === injectedBoundarySeq) {
-        previousId = entry?.id;
-      } else if (entry && "id" in entry && "parentId" in entry) {
-        if (
-          typeof previousId === "string" &&
-          typeof entry.parentId === "string" &&
-          entry.parentId !== previousId
-        ) {
-          opaqueParents.set(entry.parentId, previousId);
-        }
-        previousId = entry.id;
-      }
-      if (materializeEvents) {
+    const rows = fitted.rows.map(({ seq, activePosition }) => ({
+      event: payloads.get(seq)!,
+      seq,
+      activePosition,
+    }));
+    if (materializeEvents) {
+      for (const { event, seq } of rows) {
         events.push(heldEntries.has(seq) ? undefined : event);
       }
     }
@@ -815,30 +815,26 @@ export function createSessionTranscriptActiveContextReader(
       return prefix ? [prefix] : [];
     });
     const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
-    if (activeLeafEntryId && previousId !== activeLeafEntryId) {
-      opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
-    }
     const omittedPosition = selectedRows.reduce(
       (newest, row) => (sizes.has(row.event_seq) ? newest : Math.max(newest, row.active_position)),
       selection.omittedRow === undefined
         ? -1
         : selection.omittedRow.active_position - Number(sizes.has(selection.omittedRow.event_seq)),
     );
-    const firstKeptRanges = readBoundedRetentionRanges(
-      projection,
-      rows,
-      header ? 1 : 0,
-      new Set(settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq)),
-      omittedPosition,
-      new Map([
-        ...selectedRows.map((row) => [row.event_seq, row.active_position] as const),
-        ...dependencyCandidates.map((row) => [row.seq, row.activePosition] as const),
-        ...settings.flatMap((row) =>
-          row.active_position === undefined ? [] : [[row.seq, row.active_position] as const],
-        ),
-        ...(boundary ? [[boundary.seq, boundary.active_position] as const] : []),
-      ]),
+    const detached = new Set(
+      settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq),
     );
+    const retention = selectBoundedContextNavigation(rows, {
+      parents,
+      leafId: activeLeafEntryId,
+      injected: injectedBoundarySeq === undefined ? undefined : payloads.get(injectedBoundarySeq),
+      firstBackgroundId: fitted.firstBackgroundId,
+      headerOffset: header ? 1 : 0,
+      omittedPosition,
+      detached: (row) => detached.has(row.seq),
+      firstPositions: (ids) =>
+        readBoundedRetentionPositions(projection, rows, ids, fence?.beforeRawSeq),
+    });
     const omittedAfterBoundary = boundary && omittedPosition > boundary.active_position;
     const version = projection.version;
     consume(
@@ -851,9 +847,8 @@ export function createSessionTranscriptActiveContextReader(
     return {
       version,
       activeLeafEntryId,
-      opaqueParents,
+      ...retention,
       parents,
-      firstKeptRanges,
       persistedSuffixStartSeq: contextSequences[0] ?? (header ? header.seq + 1 : 0),
       boundaryCount,
       events,

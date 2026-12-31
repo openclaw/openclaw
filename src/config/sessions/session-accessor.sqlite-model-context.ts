@@ -47,6 +47,7 @@ import {
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
   SessionContextSeedRequest,
@@ -64,12 +65,11 @@ import {
   projectModelContextJson,
   projectPostgresModelContextRowsSql,
 } from "./session-model-context-projection.js";
-import { projectSessionModelContext } from "./session-model-context-read.js";
-import type {
-  ContextEntry,
-  ModelContextRequest,
-  ModelContextPrefix,
-} from "./session-model-context-window.js";
+import {
+  projectSessionModelContext,
+  type PreparedModelContext,
+} from "./session-model-context-read.js";
+import type { ContextEntry, ModelContextRequest } from "./session-model-context-window.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
@@ -97,7 +97,7 @@ import { transcriptRowOwnerSql } from "./transcript-v2-reads.js";
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
-  prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
+  prepared?: PreparedModelContext;
   header: TranscriptEvent;
   entries: ContextEntry[];
   version: SessionTranscriptContextVersion;
@@ -797,10 +797,17 @@ function withTranscriptContextSnapshot<T>(
             readEntry,
             *readMessages() {
               if (isPostgresSqlConnection(database.db)) {
-                yield* iterateSessionContextMessages(entries, readEntry);
+                yield* iterateSessionContextMessages(
+                  entries,
+                  readEntry,
+                  reportUnavailableBackgroundResult,
+                );
                 return;
               }
-              const selections = iterateSessionContextEntries(entries);
+              const selections = iterateSessionContextEntries(
+                entries,
+                reportUnavailableBackgroundResult,
+              );
               let next = selections.next();
               while (!next.done) {
                 const batch: Array<

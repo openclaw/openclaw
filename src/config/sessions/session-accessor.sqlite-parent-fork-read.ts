@@ -114,6 +114,7 @@ export function* iterateUnindexedForkRows(
     selectActiveTranscriptEventRows(projection.database)
       .select([
         "event.seq",
+        "active.active_position",
         transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
         transcriptEventModelNavigationSql(db, "event").as("navigation_json"),
       ])
@@ -164,7 +165,7 @@ export function* iterateForkCustomRows(
   beforeRawSeq?: number,
   carryAll = false,
   older?: { beforePosition: number; limit: number },
-): Generator<{ seq: number; serialized_bytes: number }> {
+): Generator<{ seq: number; serialized_bytes: number; activePosition: number }> {
   const { db } = projection.database;
   const skipped = [...SKIPPED_CUSTOM_TYPES, ...(older ? [CODE_MODE_STORE_CUSTOM_TYPE] : [])];
   const navigation = transcriptEventModelNavigationSql(db, "event");
@@ -191,6 +192,7 @@ export function* iterateForkCustomRows(
           )
           .select([
             "identity.seq",
+            "active.active_position",
             transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
             navigation.as("navigation_json"),
           ])
@@ -218,7 +220,11 @@ export function* iterateForkCustomRows(
         ? typeof customType !== "string" || !skipped.includes(customType)
         : customType === CODE_MODE_STORE_CUSTOM_TYPE
     ) {
-      yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1 };
+      yield {
+        seq: row.seq,
+        serialized_bytes: row.serialized_bytes + 1,
+        activePosition: row.active_position,
+      };
     }
   }
 }

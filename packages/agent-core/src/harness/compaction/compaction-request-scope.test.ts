@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../types.js";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../session/background-result-placement.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   collectCompactionPreparationEntryFact,
+  estimateContextTokens,
+  prepareCompactionEntries,
   prepareCompactionEntryFacts,
 } from "./compaction-preparation.js";
 import { prepareCompaction } from "./compaction.js";
@@ -121,6 +124,57 @@ describe("run-owned compaction requests", () => {
     expect(preparation.requestSelection).toEqual({ state: "none" });
     expect(preparation.latestUnresolvedUserRequest).toBeUndefined();
   });
+});
+
+it("reports the same first missing placement from live entries and detached facts", () => {
+  const first = user("Earlier request", 1);
+  const available = assistantMessage("Available", {
+    provider: "openclaw",
+    model: "automation-result",
+    usage: createContextUsage(223),
+  });
+  const pending = {
+    ...available,
+    excludeFromContext: true,
+    openclawModelPlacement: "pending" as const,
+  };
+  const last = user("Continue", 3);
+  const placement: SessionTreeEntry = {
+    type: "custom",
+    id: "entry-2",
+    parentId: "entry-1",
+    timestamp: new Date(2).toISOString(),
+    customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    data: {
+      afterEntryId: "entry-1",
+      resultEntryIds: ["missing", "entry-1", "other", "entry-1"],
+    },
+  };
+  const entries = [
+    messageEntry(first, 0),
+    messageEntry(pending, 1),
+    placement,
+    messageEntry(last, 3),
+  ];
+  const facts = structuredClone(entries.map(collectCompactionPreparationEntryFact));
+  const live: string[] = [];
+  const detached: string[] = [];
+  const direct = prepareCompactionEntries(
+    entries,
+    settings,
+    undefined,
+    undefined,
+    undefined,
+    (id) => live.push(id),
+  );
+  const prepared = prepareCompactionEntryFacts(facts, settings, undefined, (id) =>
+    detached.push(id),
+  );
+  const tokensBefore = estimateContextTokens([first, available, last]).tokens;
+  expect(direct).toMatchObject({ ok: true, value: { tokensBefore } });
+  expect(prepared).toMatchObject({ ok: true, value: { tokensBefore } });
+  expect(live).toEqual(["missing"]);
+  expect(detached).toEqual(live);
 });
 
 it("prepares detached source indexes with reset retention, exact usage and unchanged file outcomes", () => {

@@ -32,6 +32,7 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
+import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -325,16 +326,17 @@ function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): Se
     const resetKept = new Set(selectResetKeptEntries(kept));
     entries = [...kept.filter((entry) => resetKept.has(entry)), ...branch.slice(boundaryIndex + 1)];
   }
-  if (hooks) {
-    entries = entries.filter((entry) => entry.type === "message");
+  const contextEntries = hooks
+    ? undefined
+    : Array.from(iterateSessionContextEntries(branch, reportUnavailableBackgroundResult));
+  if (contextEntries) {
+    const eligible = new Set(contextEntries.map(({ entry }) => entry));
+    entries = branch.filter((entry) => eligible.has(entry));
   } else {
-    const contextEntries = new Set(
-      Array.from(iterateSessionContextEntries(branch), ({ entry }) => entry),
-    );
-    entries = branch.filter((entry) => contextEntries.has(entry));
+    entries = entries.filter((entry) => entry.type === "message");
   }
   const limit = hooks ? MAX_CLI_SESSION_HISTORY_MESSAGES : MAX_CLI_SESSION_HISTORY_EVENTS;
-  const selected: SessionEntry[] = [];
+  let selected: SessionEntry[] = [];
   let bytes = 0;
   for (const entry of entries.slice(-limit).toReversed()) {
     const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
@@ -347,7 +349,25 @@ function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): Se
     selected.push(entry);
     bytes += size;
   }
-  selected.reverse();
+  if (contextEntries) {
+    const admitted = new Set(selected);
+    const retained: SessionEntry[] = [];
+    const current: SessionEntry[] = [];
+    for (const { entry, placement, context } of contextEntries) {
+      if (!admitted.has(entry)) {
+        continue;
+      }
+      const target = context === "current" ? current : retained;
+      target.push(
+        placement && entry.type === "message"
+          ? { ...entry, message: projectPlacedBackgroundResultMessage(entry.message) }
+          : entry,
+      );
+    }
+    selected = retained.concat(current);
+  } else {
+    selected.reverse();
+  }
   if (!hooks && (boundary?.type === "reset" || boundary?.type === "compaction")) {
     if (
       !selected.includes(boundary) &&

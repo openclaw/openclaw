@@ -1,11 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
-import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
+import {
+  fitBackgroundResultDependencies,
+  reportUnavailableBackgroundResult,
+} from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
+  selectBoundedContextNavigation,
   selectBoundedContextRows,
 } from "./session-bounded-context-selection.js";
 import { collectCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix-values.js";
@@ -39,7 +42,7 @@ export function readSessionActorBoundedHistory(
       const row = state.events[node.index]!;
       const event = row.event;
       return {
-        rawSeq: row.rawSeq,
+        seq: row.rawSeq,
         event,
         node,
         activePosition,
@@ -86,7 +89,7 @@ export function readSessionActorBoundedHistory(
         ? resetKept.has(row.event)
         : row.activePosition >= contextStart && transcriptEventContextEligibility(row.event) === 1;
     }
-    return transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq);
+    return transcriptEventContextEligibility(row.event) === 1 || retained.has(row.seq);
   });
   const selection = selectBoundedContextRows(
     eligible.toReversed(),
@@ -96,12 +99,12 @@ export function readSessionActorBoundedHistory(
   );
   const { selectedRows, skippedRows, boundaryReserved } = selection;
   let { truncated } = selection;
-  const rows = selectedRows.toSorted((left, right) => left.rawSeq - right.rawSeq);
+  const selectedNewestFirst = selectedRows.slice();
   let injected: typeof boundary;
   if (boundary && !selectedRows.includes(boundary)) {
     if (!boundedLimits || boundaryReserved) {
       injected = boundary;
-      rows.unshift(boundary);
+      selectedNewestFirst.push(boundary);
     } else {
       truncated = true;
     }
@@ -119,20 +122,15 @@ export function readSessionActorBoundedHistory(
     : [];
   const detachedSettings = new Set(settings.filter((row) => !selectedRows.includes(row)));
   const fitted = fitBackgroundResultDependencies(
-    rows.map((row) => ({ seq: row.rawSeq, serialized_bytes: row.serialized_bytes })),
-    active.map((row) => ({
-      seq: row.rawSeq,
-      serialized_bytes: row.serialized_bytes,
-      event: row.event,
-    })),
+    selectedNewestFirst,
+    active,
     headerBytes,
     boundedLimits?.maxBytes,
-    boundaryReserved ? boundary?.rawSeq : undefined,
-    settings.map((row) => ({ seq: row.rawSeq, serialized_bytes: row.serialized_bytes })),
+    boundaryReserved ? boundary?.seq : undefined,
+    settings,
   );
-  const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
-  rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
-  const serializedBytes = fitted.serializedBytes;
+  reportUnavailableBackgroundResult(fitted.unavailableResultId);
+  const { rows, serializedBytes } = fitted;
   const retainedRows = new Set(rows);
   const omittedPosition = selectedRows.reduce(
     (newest, row) => (retainedRows.has(row) ? newest : Math.max(newest, row.activePosition)),
@@ -148,54 +146,27 @@ export function readSessionActorBoundedHistory(
   const parents = new Map(
     rows.map((row) => [row.node.id, active[row.activePosition - 1]?.node.id ?? null]),
   );
-  const opaqueParents = new Map<string, string | null>();
-  let previousId: string | undefined;
-  for (const row of rows) {
-    const event = row.event;
-    if (row === injected) {
-      previousId = row.node.id;
-    } else if (isRecord(event) && "parentId" in event) {
-      if (
-        previousId !== undefined &&
-        typeof event.parentId === "string" &&
-        event.parentId !== previousId
-      ) {
-        opaqueParents.set(event.parentId, previousId);
+  const retention = selectBoundedContextNavigation(rows, {
+    parents,
+    leafId: navigation.leafId,
+    injected: injected?.event,
+    firstBackgroundId: fitted.firstBackgroundId,
+    headerOffset: header ? 1 : 0,
+    omittedPosition,
+    detached: (row) => detachedSettings.has(row),
+    firstPositions: (ids) => {
+      const positions = new Map<string, number>();
+      for (const { node, activePosition } of active) {
+        if (ids.has(node.id) && !positions.has(node.id)) {
+          positions.set(node.id, activePosition);
+          if (positions.size === ids.size) {
+            break;
+          }
+        }
       }
-      previousId = row.node.id;
-    }
-  }
-  if (navigation.leafId && navigation.leafId !== previousId) {
-    opaqueParents.set(navigation.leafId, previousId ?? null);
-  }
-  const headerOffset = header ? 1 : 0;
-  const firstKeptRanges: SessionTranscriptBoundedActiveContext["firstKeptRanges"] = new Map();
-  for (const [endIndex, row] of rows.entries()) {
-    const event = row.event;
-    if (
-      !isRecord(event) ||
-      (event.type !== "reset" && event.type !== "compaction") ||
-      typeof event.firstKeptEntryId !== "string"
-    ) {
-      continue;
-    }
-    const first = active.find((candidate) => candidate.node.id === event.firstKeptEntryId);
-    if (!first) {
-      continue;
-    }
-    let startIndex = endIndex > 0 && rows[0]!.rawSeq >= first.rawSeq ? 0 : Math.min(1, endIndex);
-    while (
-      startIndex < endIndex &&
-      (rows[startIndex]!.rawSeq < first.rawSeq || detachedSettings.has(rows[startIndex]!))
-    ) {
-      startIndex++;
-    }
-    firstKeptRanges.set(row.node.id, {
-      startIndex: startIndex + headerOffset,
-      endIndex: endIndex + headerOffset,
-      ...(omittedPosition >= first.activePosition ? { truncated: true as const } : {}),
-    });
-  }
+      return positions;
+    },
+  });
   const firstSelected = selectedRows.findLast((row) => rows.includes(row));
   const anchors = [
     ...(injected && isRecord(injected.event) && injected.event.type === "compaction"
@@ -218,10 +189,9 @@ export function readSessionActorBoundedHistory(
     snapshot: {
       version,
       activeLeafEntryId: navigation.leafId,
-      opaqueParents,
+      ...retention,
       parents,
-      firstKeptRanges,
-      persistedSuffixStartSeq: rows[0]?.rawSeq ?? (header ? header.rawSeq + 1 : 0),
+      persistedSuffixStartSeq: rows[0]?.seq ?? (header ? header.rawSeq + 1 : 0),
       boundaryCount: boundaries.length,
       events: [...(header ? [header.event] : []), ...rows.map((row) => row.event)],
       cacheTtlProjectionPrefixes,
@@ -235,7 +205,7 @@ export function readSessionActorBoundedHistory(
         : {}),
       ...(skippedRows.length > 0
         ? {
-            skippedPromptCheckpoints: skippedRows.flatMap(({ rawSeq, event }) =>
+            skippedPromptCheckpoints: skippedRows.flatMap(({ seq: rawSeq, event }) =>
               isIndexedSessionEntry(event)
                 ? [{ rawSeq, event: projectSessionModelContextNavigation(event) }]
                 : [],

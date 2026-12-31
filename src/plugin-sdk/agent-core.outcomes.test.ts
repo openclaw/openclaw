@@ -13,12 +13,33 @@ import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import {
   Agent,
+  buildSessionContext,
   compact,
   DEFAULT_COMPACTION_SETTINGS,
   generateSummary,
   shouldCompact,
   type AgentEvent,
+  type SessionTreeEntry,
 } from "./agent-core.js";
+
+it("replays histories with missing background results through the SDK map callback", () => {
+  const timestamp = "2026-07-17T00:00:00.000Z";
+  const message = { role: "user" as const, content: "Continue", timestamp: Date.parse(timestamp) };
+  const entries: SessionTreeEntry[] = [
+    { id: "turn", parentId: null, timestamp, type: "message", message },
+    {
+      id: "marker",
+      parentId: "turn",
+      timestamp,
+      type: "custom",
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "turn", resultEntryIds: ["missing"] },
+    },
+  ];
+  expect([entries].map(buildSessionContext)).toEqual([
+    { messages: [message], thinkingLevel: "off", model: null },
+  ]);
+});
 
 const admissionFailurePhases = [
   "prepare-throw",

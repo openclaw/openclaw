@@ -1,86 +1,63 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
+  retiresPendingBackgroundResults,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { getLogger } from "../../logging/logger.js";
 
-export function fitBackgroundResultDependencies(
-  selected: readonly { seq: number; serialized_bytes: number }[],
-  candidates: readonly { seq: number; serialized_bytes: number; event: unknown }[],
+export function fitBackgroundResultDependencies<
+  Row extends { seq: number; serialized_bytes: number },
+>(
+  selectedNewestFirst: readonly Row[],
+  candidates: readonly (Row & { event: unknown })[],
   headerBytes: number,
   maxBytes?: number,
   reservedSeq?: number,
-  requiredRows: readonly { seq: number; serialized_bytes: number }[] = [],
+  requiredRows: readonly Row[] = [],
 ): {
-  rows: { seq: number; serialized_bytes: number }[];
+  rows: Row[];
   serializedBytes: number;
   truncated: boolean;
+  unavailableResultId?: string;
+  firstBackgroundId?: string;
 } {
-  return fitBackgroundResultDependencyFacts(
-    selected,
-    candidates.map((row) => {
-      const entry = asOptionalRecord(row.event);
-      return {
-        ...row,
-        type: entry?.type,
-        id: entry?.id,
-        pending: entry?.type === "message" && isPendingBackgroundResultMessage(entry.message),
-        placement: readBackgroundResultPlacement(entry)?.resultEntryIds,
-      };
-    }),
-    headerBytes,
-    maxBytes,
-    reservedSeq,
-    requiredRows,
-  );
-}
-
-function fitBackgroundResultDependencyFacts(
-  selected: readonly { seq: number; serialized_bytes: number }[],
-  candidates: readonly {
-    seq: number;
-    serialized_bytes: number;
-    type: unknown;
-    id: unknown;
-    pending: boolean;
-    placement?: readonly string[];
-  }[],
-  headerBytes: number,
-  maxBytes?: number,
-  reservedSeq?: number,
-  requiredRows: readonly { seq: number; serialized_bytes: number }[] = [],
-): {
-  rows: { seq: number; serialized_bytes: number }[];
-  serializedBytes: number;
-  truncated: boolean;
-} {
-  const placements = new Map<number, readonly string[]>();
-  const sources = new Map<string, (typeof candidates)[number]>();
+  const placements = new Map<number, { ids: readonly string[]; after: number; before: number }>();
+  let after = -1;
+  const sources = new Map<string, number>();
   const pending = new Map<string, (typeof candidates)[number]>();
-  for (const row of candidates) {
-    if (row.type === "reset" || row.type === "branch_summary") {
+  for (const [position, row] of candidates.entries()) {
+    const entry = asOptionalRecord(row.event);
+    if (retiresPendingBackgroundResults(entry?.type)) {
+      after = position;
       pending.clear();
     }
-    if (row.pending && typeof row.id === "string") {
-      sources.set(row.id, row);
-      pending.set(row.id, row);
+    if (
+      entry?.type === "message" &&
+      typeof entry.id === "string" &&
+      isPendingBackgroundResultMessage(entry.message)
+    ) {
+      sources.set(entry.id, position);
+      pending.set(entry.id, row);
     }
-    if (row.placement) {
-      placements.set(row.seq, row.placement);
-      for (const id of row.placement) {
+    const placement = readBackgroundResultPlacement(entry);
+    if (placement) {
+      placements.set(row.seq, { ids: placement.resultEntryIds, after, before: position });
+      for (const id of placement.resultEntryIds) {
         pending.delete(id);
       }
     }
   }
   if (sources.size === 0 && placements.size === 0 && requiredRows.length === 0) {
     return {
-      rows: [...selected],
+      rows: selectedNewestFirst.toSorted((left, right) => left.seq - right.seq),
       serializedBytes:
-        headerBytes + selected.reduce((total, row) => total + row.serialized_bytes, 0),
+        headerBytes + selectedNewestFirst.reduce((total, row) => total + row.serialized_bytes, 0),
       truncated: false,
     };
   }
-  const retained = new Map<number, { seq: number; serialized_bytes: number }>();
+  const retained = new Map<number, Row>();
   let serializedBytes = headerBytes;
   for (const row of [...requiredRows, ...pending.values()]) {
     if (!retained.has(row.seq)) {
@@ -95,7 +72,7 @@ function fitBackgroundResultDependencyFacts(
         : "Required background result payload exceeds the session context limit",
     );
   }
-  const boundary = selected.find((row) => row.seq === reservedSeq);
+  const boundary = selectedNewestFirst.find((row) => row.seq === reservedSeq);
   if (
     boundary &&
     !retained.has(boundary.seq) &&
@@ -104,19 +81,26 @@ function fitBackgroundResultDependencyFacts(
     retained.set(boundary.seq, boundary);
     serializedBytes += boundary.serialized_bytes;
   }
+  let unavailableResultId: string | undefined;
   let truncated = false;
-  for (const row of selected.toSorted((left, right) => right.seq - left.seq)) {
-    const additions = new Map<number, { seq: number; serialized_bytes: number }>();
+  for (const row of selectedNewestFirst) {
+    const additions = new Map<number, Row>();
     if (!retained.has(row.seq)) {
       additions.set(row.seq, row);
     }
-    for (const id of placements.get(row.seq) ?? []) {
-      const source = sources.get(id);
-      if (!source) {
-        throw new Error(`Background result placement payload is unavailable: ${id}`);
-      }
-      if (!retained.has(source.seq)) {
-        additions.set(source.seq, source);
+    let missing: string | undefined;
+    const placement = placements.get(row.seq);
+    if (placement) {
+      for (const id of placement.ids) {
+        const position = sources.get(id);
+        if (position === undefined || position <= placement.after || position >= placement.before) {
+          missing ??= id;
+          continue;
+        }
+        const source = candidates[position]!;
+        if (!retained.has(source.seq)) {
+          additions.set(source.seq, source);
+        }
       }
     }
     const bytes = [...additions.values()].reduce(
@@ -127,14 +111,61 @@ function fitBackgroundResultDependencyFacts(
       truncated = true;
       break;
     }
+    unavailableResultId ??= missing;
     for (const addition of additions.values()) {
       retained.set(addition.seq, addition);
     }
     serializedBytes += bytes;
   }
+  let firstBackgroundId: string | undefined;
+  for (const [id, position] of sources) {
+    if (retained.has(candidates[position]!.seq)) {
+      firstBackgroundId = id;
+      break;
+    }
+  }
   return {
     rows: [...retained.values()].toSorted((left, right) => left.seq - right.seq),
     serializedBytes,
     truncated,
+    unavailableResultId,
+    firstBackgroundId,
+  };
+}
+
+export type UnavailableBackgroundResult = { readonly resultEntryIdHash: string };
+
+export function captureUnavailableBackgroundResult(
+  id: string,
+): UnavailableBackgroundResult | undefined {
+  try {
+    return { resultEntryIdHash: redactIdentifier(id) };
+  } catch {
+    return undefined;
+  }
+}
+
+export function reportUnavailableBackgroundResult(
+  value?: string | UnavailableBackgroundResult,
+): void {
+  const result = typeof value === "string" ? captureUnavailableBackgroundResult(value) : value;
+  if (!result) {
+    return;
+  }
+  try {
+    getLogger().warn({
+      event: "background-result-placement-unavailable",
+      resultEntryIdHash: result.resultEntryIdHash,
+    });
+  } catch {}
+}
+
+export function createBackgroundResultReporter() {
+  let reported = false;
+  return (id: string) => {
+    if (!reported) {
+      reported = true;
+      reportUnavailableBackgroundResult(id);
+    }
   };
 }

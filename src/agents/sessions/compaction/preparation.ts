@@ -8,9 +8,13 @@ import type {
   CompactionResult,
   CompactionSettings,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
+import {
+  buildSessionContext,
+  buildSessionContextWithReporter,
+} from "../../../../packages/agent-core/src/harness/session/session.js";
 import type { CompactionError, Result } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { createBackgroundResultReporter } from "../../../config/sessions/session-background-result-dependencies.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "../context-token-pressure.js";
 import { preflightManualCompactionPreparation } from "../manual-compaction-preflight.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -66,10 +70,11 @@ export function measureStoredEntryBytes(entries: readonly SessionEntry[]): Map<s
 
 export function prepareAgentCompactionWork(
   pathEntries: SessionEntry[],
-  options: AgentCompactionPreparationOptions,
+  options: AgentCompactionPreparationOptions & { onUnavailableResult?: (id: string) => void },
   onMessageProjection?: CompactionMessageProjection,
 ): AgentCompactionWorkPreparation {
   let contextMessages: AgentMessage[] = [];
+  const onUnavailableResult = options.onUnavailableResult ?? createBackgroundResultReporter();
   const projectReplacement = createCompactionReplacementProjector(pathEntries, options.itemId);
   const work = prepareAgentCompactionSource(
     pathEntries,
@@ -90,7 +95,9 @@ export function prepareAgentCompactionWork(
           ? entry.id === options.pendingUserEntryId
           : "idempotencyKey" in entry.message && entry.message.idempotencyKey === key),
       historyEstimator: (budget) => {
-        contextMessages = budget ? buildSessionContext(pathEntries).messages : [];
+        contextMessages = budget
+          ? buildSessionContextWithReporter(pathEntries, onUnavailableResult).messages
+          : [];
         return () => estimateCompactionHistoryTokens(contextMessages, budget);
       },
       prepare: (settings, state, constraints, budget) =>
@@ -112,6 +119,7 @@ export function prepareAgentCompactionWork(
               }
             : undefined,
           onMessageProjection,
+          onUnavailableResult,
         ),
       emptyReplacementTokens: (preparation, budget) =>
         estimateCompactedRequestTokens(projectReplacement(preparation, ""), budget),

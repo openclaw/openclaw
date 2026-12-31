@@ -1,6 +1,7 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { buildSessionContextWithReporter } from "../../../packages/agent-core/src/harness/session/session.js";
+import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import { bindCacheTtlProjectionPrefixes } from "../../config/sessions/session-cache-ttl-prefix.js";
 import {
   isIndexedSessionEntry,
@@ -109,7 +110,7 @@ export function prepareSessionManagerBoundedIndexes(
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
-      const entry = entriesByOriginalIndex[index];
+      const entry = entriesByOriginalIndex[bounded.firstKeptEventIndexes?.[index] ?? index];
       if (isIndexedSessionEntry(entry)) {
         firstKeptEntryId = entry.id;
         break;
@@ -408,10 +409,17 @@ export function reuseResidentSessionEntryStrings(
   }
 }
 
+function restoreSessionBranch(entries: SessionEntry[]): SessionContext {
+  return buildSessionContextWithReporter(
+    entries as CoreSessionTreeEntry[],
+    reportUnavailableBackgroundResult,
+  ) as SessionContext;
+}
+
 export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
-  restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
+  restore: (entries: SessionEntry[]) => SessionContext = restoreSessionBranch,
   pending?: ReadonlyMap<object, SessionEntry | undefined>,
 ): SessionContext {
   if (residentEntries) {
@@ -462,7 +470,7 @@ export function buildSessionContext(
     current = current.parentId ? byId.get(current.parentId) : undefined;
   }
   path.reverse();
-  return buildCoreSessionContext(path as CoreSessionTreeEntry[]) as SessionContext;
+  return restoreSessionBranch(path);
 }
 
 export function buildSessionTree(

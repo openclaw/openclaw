@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -14,7 +15,11 @@ import { withContextHandoff } from "../harness/context-handoff.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { cliBackendLog } from "./log.js";
-import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
+import {
+  loadCliSessionContextEngineMessages,
+  loadCliSessionPromptContext,
+  prepareCliSessionHistoryInput,
+} from "./session-history.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
@@ -42,6 +47,72 @@ async function createSession() {
     params: { sessionTarget: target },
   };
 }
+
+async function appendPendingResult(manager: SessionManager, text: string) {
+  const pending = {
+    ...buildAssistantMessage({
+      model: { api: "cli", provider: "openclaw", id: "automation-result" },
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: buildUsageWithNoCost({}),
+    }),
+    excludeFromContext: true,
+    openclawModelPlacement: "pending",
+  };
+  const id = await manager.appendMessageAsync(pending);
+  assert(id);
+  return id;
+}
+
+it("keeps the latest caller request when a result placed after it exceeds the history budget", async () => {
+  const manager = SessionManager.inMemory();
+  const result = await appendPendingResult(manager, "a".repeat(4 * 1024 * 1024));
+  const text = "q".repeat(2 * 1024 * 1024);
+  const question = await manager.appendMessageAsync(makeUserMessage(text, 1234));
+  assert(question);
+  await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+    afterEntryId: question,
+    resultEntryIds: [result],
+  });
+  const params = { sessionManager: manager };
+  const expected = [{ role: "user", content: text }];
+  expect(await loadCliSessionContextEngineMessages(params)).toMatchObject(expected);
+  expect((await loadCliSessionPromptContext(params)).reseedMessages).toMatchObject(expected);
+  expect(manager.getEntry(result)).toMatchObject({
+    message: { openclawModelPlacement: "pending", excludeFromContext: true },
+  });
+});
+
+it("replays placed results once in marker order through both caller-owned CLI history reads", async () => {
+  const { manager } = await createSession();
+  const first = await appendPendingResult(manager, "one");
+  const second = await appendPendingResult(manager, "two");
+  const question = await manager.appendMessageAsync(makeUserMessage("Question", 1234));
+  assert(question);
+  await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+    afterEntryId: question,
+    resultEntryIds: [second, "absent", first, second],
+  });
+  await manager.appendCompactionAsync("Earlier work", question, 100);
+  const params = { sessionManager: manager };
+  const before = structuredClone(manager.getBranch());
+  const expected = [
+    { role: "compactionSummary", summary: "Earlier work" },
+    { role: "user" },
+    { role: "assistant", content: [{ type: "text", text: "two" }] },
+    { role: "assistant", content: [{ type: "text", text: "one" }] },
+  ];
+  const messages = await loadCliSessionContextEngineMessages(params);
+  expect(messages).toMatchObject(expected);
+  for (const result of messages.slice(2)) {
+    expect(result).not.toHaveProperty("openclawModelPlacement");
+    expect(result).not.toHaveProperty("excludeFromContext");
+  }
+  const replay = await loadCliSessionPromptContext(params);
+  expect(replay.reseedMessages).toMatchObject(expected);
+  expect(replay.transcriptCursor).toBeUndefined();
+  expect(manager.getBranch()).toEqual(before);
+});
 
 describe("Claude session gaps after a reset", () => {
   const assistant = (provider: string, timestamp: number) => ({

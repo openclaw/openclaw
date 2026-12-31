@@ -1,8 +1,17 @@
-import { expect, it } from "vitest";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { Logger } from "tslog";
+import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { SessionManagerCore } from "../../agents/sessions/session-manager-core.js";
 import { readSessionActorBoundedHistory } from "./session-actor-bounded-history.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
-import { timedMessageEvent } from "./transcript-message.test-support.js";
+import {
+  createRetainedPlacementHistory,
+  createTightPlacementHistory,
+  retainedPlacementOrders,
+  timedMessageEvent,
+} from "./transcript-message.test-support.js";
 
 const timestamp = "2026-10-12T00:00:00.000Z";
 const message = (id: string, parentId: string | null, content = id) =>
@@ -445,4 +454,224 @@ it("keeps a summary-only checkpoint restored at the event limit", () => {
   ]);
   expect(snapshot.truncated).toBe(true);
   expect(snapshot.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+});
+
+it.each([false, true])(
+  "keeps the newest turn when its later-stored placement exceeds the budget (summary last: %s)",
+  (summaryStoredLast) => {
+    const { events, bytes, limits, retained, serializedBytes } = createTightPlacementHistory(
+      "session",
+      summaryStoredLast,
+    );
+    const { snapshot } = readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: bytes(event) })),
+      },
+      limits,
+    );
+    expect(snapshot.events).toEqual(retained);
+    expect(snapshot.serializedBytes).toBe(serializedBytes);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.opaqueParents.get("marker")).toBe("summary");
+    expect(snapshot.firstKeptRanges.get("summary")).toEqual({
+      startIndex: 1,
+      endIndex: 1,
+      truncated: true,
+    });
+    const manager = new SessionManagerCore("/synthetic", undefined, snapshot.events, {
+      ...snapshot,
+      limits,
+    });
+    expect(manager.getBranch()[0]).toMatchObject({ id: "summary", firstKeptEntryId: "summary" });
+  },
+);
+
+it.each([false, true])(
+  "links a placed result across an injected compaction (stored before its parent: %s)",
+  (reversed) => {
+    const header = { type: "session", id: "session", version: 3 };
+    const pending = {
+      type: "message",
+      id: "pending",
+      parentId: null,
+      timestamp,
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "automation-result",
+        content: [{ type: "text", text: "Background accepted" }],
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      },
+    };
+    const boundary = {
+      type: "compaction",
+      id: "boundary",
+      parentId: "kept",
+      firstKeptEntryId: "kept",
+      summary: "Earlier work.",
+      tokensBefore: 100,
+      timestamp,
+    };
+    const placement = {
+      type: "custom",
+      id: "placement",
+      parentId: "boundary",
+      timestamp,
+      customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+      data: { afterEntryId: "kept", resultEntryIds: ["pending"] },
+    };
+    const next = message("next", "placement");
+    const kept = message("kept", "pending");
+    const stored = reversed
+      ? [
+          { ...boundary, appendMode: "side" },
+          { ...kept, appendMode: "side" },
+          { ...pending, appendMode: "side" },
+          {
+            type: "leaf",
+            id: "selected",
+            parentId: "boundary",
+            targetId: "boundary",
+            appendParentId: "boundary",
+            timestamp,
+          },
+        ]
+      : [pending, kept, boundary];
+    const events = [header, ...stored, placement, next];
+    const { snapshot } = readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({
+          event,
+          rawSeq,
+          serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
+        })),
+      },
+      { maxEvents: 2, maxBytes: 16384 },
+    );
+    expect(snapshot.events).toEqual([header, stored[0], stored[2], placement, next]);
+    expect(snapshot.opaqueParents.get("kept")).toBe("pending");
+    expect(snapshot.firstKeptRanges.get("boundary")).toEqual({
+      startIndex: 2,
+      endIndex: 2,
+      truncated: true,
+    });
+    const branch = new SessionManagerCore("/synthetic", undefined, snapshot.events, {
+      ...snapshot,
+      limits: { maxEvents: 2, maxBytes: 16384 },
+    }).getBranch();
+    expect(branch.find((entry) => entry.id === "boundary")).toMatchObject({
+      firstKeptEntryId: "boundary",
+    });
+    expect(buildSessionContext(branch).messages).toMatchObject([
+      { role: "compactionSummary", summary: "Earlier work." },
+      { role: "assistant", content: pending.message.content },
+      { role: "user", content: "next" },
+    ]);
+  },
+);
+
+it.each(retainedPlacementOrders)(
+  "keeps the marker on the correct side of a compaction (%s)",
+  (order) => {
+    const { events, windows } = createRetainedPlacementHistory("session", order);
+    for (const { limits, dropped, retained, range, firstKeptEntryId, messages } of windows) {
+      const { snapshot } = readSessionActorBoundedHistory(
+        {
+          hot: hotState(events.length - 1),
+          events: events.map((event, rawSeq) => ({
+            event,
+            rawSeq,
+            serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
+          })),
+        },
+        limits,
+      );
+      expect(snapshot.events).toEqual(retained);
+      expect(snapshot.persistedSuffixStartSeq).toBe(1);
+      expect(snapshot.firstKeptRanges.get("summary")).toEqual(range);
+      const manager = new SessionManagerCore("/synthetic", undefined, snapshot.events, {
+        ...snapshot,
+        limits,
+      });
+      const branch = manager.getBranch();
+      expect(branch.find((entry) => entry.id === "summary")).toMatchObject({ firstKeptEntryId });
+      expect(manager.getHistoryGuardPressure(limits).historyDropped).toBe(dropped);
+      expect(buildSessionContext(branch).messages).toMatchObject(messages);
+    }
+  },
+);
+
+it("keeps a later turn out of the summary range with no background results", () => {
+  const summary = {
+    type: "compaction",
+    id: "summary",
+    parentId: "kept",
+    firstKeptEntryId: "kept",
+    summary: "Earlier work.",
+    tokensBefore: 100,
+    timestamp,
+  };
+  const events = [
+    message("kept", null),
+    { ...message("next", "summary"), appendMode: "side" },
+    summary,
+    { type: "leaf", id: "pick", parentId: "summary", targetId: "next", timestamp },
+  ];
+  const limits = { maxEvents: 1, maxBytes: 4096 };
+  const { snapshot } = readSessionActorBoundedHistory(
+    {
+      hot: hotState(events.length - 1),
+      events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: 100 })),
+    },
+    limits,
+  );
+  expect(snapshot.events).toEqual([events[1], summary]);
+  expect(snapshot.persistedSuffixStartSeq).toBe(1);
+  expect(snapshot.firstKeptEventIndexes).toEqual([1, 0]);
+  expect(snapshot.firstKeptRanges.get("summary")).toEqual({
+    startIndex: 0,
+    endIndex: 0,
+    truncated: true,
+  });
+});
+
+it("reports an unavailable background-result placement while fitting the window", () => {
+  const header = { type: "session", id: "session", version: 3 };
+  const first = message("entry-0", null);
+  const placement = {
+    type: "custom",
+    id: "placement",
+    parentId: "entry-0",
+    customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    data: { afterEntryId: "entry-0", resultEntryIds: ["ghost-result"] },
+  };
+  const events = [header, first, placement];
+  const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
+  try {
+    readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({
+          event,
+          rawSeq,
+          serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
+        })),
+      },
+      { maxEvents: 10, maxBytes: 16384 },
+    );
+    const reports = warn.mock.calls
+      .map(([record]) => record as { event?: string })
+      .filter((record) => record?.event === "background-result-placement-unavailable");
+    expect(reports).toEqual([
+      {
+        event: "background-result-placement-unavailable",
+        resultEntryIdHash: redactIdentifier("ghost-result"),
+      },
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
 });
