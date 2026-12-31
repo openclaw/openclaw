@@ -15,8 +15,7 @@ function normalizeGatewayScope(gatewayUrl: string, includeSearch: boolean): stri
   if (!parsed) {
     return trimmed;
   }
-  const pathname =
-    parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "") || parsed.pathname;
+  const pathname = parsed.pathname.replace(/\/+$/, "");
   return `${parsed.protocol}//${parsed.host}${pathname}${includeSearch ? parsed.search : ""}`;
 }
 

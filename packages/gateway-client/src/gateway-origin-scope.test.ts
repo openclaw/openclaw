@@ -4,6 +4,8 @@ import { gatewayCredentialScope, gatewayOriginScope } from "./gateway-origin-sco
 describe("gateway origin scope", () => {
   it.each([
     ["wss://Gateway.Example:443/", "wss://gateway.example"],
+    ["wss://gateway.example:443//", "wss://gateway.example"],
+    ["wss://gateway.example:443///", "wss://gateway.example"],
     ["ws://gateway.example:80/rpc///", "ws://gateway.example/rpc"],
   ])("normalizes token scope %s", (input, expected) => {
     expect(gatewayOriginScope(input)).toBe(expected);
@@ -14,6 +16,13 @@ describe("gateway origin scope", () => {
 
     expect(gatewayCredentialScope(input)).toBe("wss://gateway.example/rpc?account=work");
     expect(gatewayOriginScope(input)).toBe("wss://gateway.example/rpc");
+  });
+
+  it("retains the query after stripping multiple root slashes", () => {
+    const input = "wss://gateway.example:443//?account=work#fragment";
+
+    expect(gatewayCredentialScope(input)).toBe("wss://gateway.example?account=work");
+    expect(gatewayOriginScope(input)).toBe("wss://gateway.example");
   });
 
   it.each([
