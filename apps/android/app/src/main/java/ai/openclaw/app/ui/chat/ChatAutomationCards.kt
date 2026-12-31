@@ -53,7 +53,8 @@ internal fun ChatAutomationReceipts(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val jobs by viewModel.cronJobs.collectAsState()
   var states by remember(owner, jobIds) { mutableStateOf<Map<String, ChatAutomationState>>(emptyMap()) }
-  LaunchedEffect(owner, jobIds, connection.isConnected, jobs) {
+  val revisions by viewModel.cronJobRevisions.collectAsState()
+  LaunchedEffect(owner, jobIds, connection.isConnected, jobs, jobIds.map(revisions::get)) {
     if (!connection.isConnected) return@LaunchedEffect
     val lease = viewModel.chatRequestLease(owner) ?: return@LaunchedEffect
     for (id in jobIds) loadChatAutomation(lease, automationJson, id)?.let { states = states + (id to it) }
@@ -135,7 +136,8 @@ internal fun ChatInfoAutomations(
 ) {
   val changes by viewModel.cronJobs.collectAsState()
   var jobs by remember(owner) { mutableStateOf<List<GatewayCronJobSummary>>(emptyList()) }
-  LaunchedEffect(owner, connected, changes) {
+  val revisions by viewModel.cronJobRevisions.collectAsState()
+  LaunchedEffect(owner, connected, changes, revisions) {
     if (!connected) return@LaunchedEffect
     val lease = viewModel.chatRequestLease(owner)?.takeIf { it.supportsMethod("cron.list") } ?: return@LaunchedEffect
     try {
