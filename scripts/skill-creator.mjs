@@ -213,7 +213,10 @@ const valueTag = yamlTag("value");
 const projectionTags = new Set(["str", "null", "bool", "int", "float", "binary"].map(yamlTag));
 
 function valueKey(node) {
-  return node?.tag === valueTag || (!node?.tag && node?.type === "PLAIN" && node.source === "=");
+  return (
+    node?.tag === valueTag ||
+    (node?.source === "=" && (node.tag === "!" || (!node.tag && node.type === "PLAIN")))
+  );
 }
 
 function projectionText(map, targets, strings) {

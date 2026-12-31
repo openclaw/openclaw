@@ -87,6 +87,14 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    ["name: valid\ndescription: !<!> yes", false, "Description must be a string"],
+    ['name: valid\ndescription: ! "yes"', false, "Description must be a string"],
+    ["name: valid\ndescription: !<%21> words", true, "valid"],
+    ['name: valid\ndescription: !!str {!<!> "=": text}', true, "valid"],
+    ['name: valid\ndescription: !<!> "="', false, "Invalid YAML"],
+    ["%CUSTOM payload\t\n--- {name: valid, description: useful}", true, "valid"],
+    ["%CUSTOM\tpayload\n--- {name: valid, description: useful}", false, "Invalid YAML"],
+    ["%YAML 1.1\t\n--- {name: valid, description: useful}", false, "Invalid YAML"],
     ["<<: !<tag:yaml.org,2002:map%ZZ> {name: valid, description: useful}", false, "Invalid YAML"],
     ["name: valid\ndescription: !<tag:yaml.org,2002:%73tr> yes", true, "valid"],
     ["name: valid\ndescription: useful\nmetadata: [\none\x1btwo\n]", false, "Invalid YAML"],
@@ -258,6 +266,7 @@ describe("detached skill-creator CLI", () => {
   ];
   it("keeps the regular YAML parser's indentation and anchor rules", () => {
     expect(parseDocument("items: [\none\n]").errors.length).toBeGreaterThan(0);
+    expect(parseDocument("value: ! yes", { version: "1.1" }).toJS()).toEqual({ value: "yes" });
     expect(parseDocument("item: &a.b one\ncopy: *a.b").toJS()).toEqual({
       item: "one",
       copy: "one",

@@ -1,5 +1,5 @@
 diff --git a/browser/dist/compose/compose-collection.js b/browser/dist/compose/compose-collection.js
-index cb8eff768529c2ef6dfbb537dd72b76626aef2e3..c3f5062ac5c17b1b0d81917c79e4cefec939bd47 100644
+index cb8eff768529c2ef6dfbb537dd72b76626aef2e3..e7ca70a8b9aeb0e000d390d17c9a59cbf9aa3da2 100644
 --- a/browser/dist/compose/compose-collection.js
 +++ b/browser/dist/compose/compose-collection.js
 @@ -27,7 +27,7 @@ function composeCollection(CN, ctx, token, props, onError) {
@@ -7,23 +7,32 @@ index cb8eff768529c2ef6dfbb537dd72b76626aef2e3..c3f5062ac5c17b1b0d81917c79e4cefe
      const tagName = !tagToken
          ? null
 -        : ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg));
-+        : (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)));
++        : (tagToken.resolvedTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)));
      if (token.type === 'block-seq') {
          const { anchor, newlineAfterProp: nl } = props;
          const lastProp = anchor && tagToken
 diff --git a/browser/dist/compose/compose-scalar.js b/browser/dist/compose/compose-scalar.js
-index 13ceda554be26b128c984ff349e84670abd6b327..16744e01510b5a8bf2a5e30b7674d1965ace4592 100644
+index 13ceda554be26b128c984ff349e84670abd6b327..9576a624272fcd177ee3c5f5fcf689796a3a1ec9 100644
 --- a/browser/dist/compose/compose-scalar.js
 +++ b/browser/dist/compose/compose-scalar.js
-@@ -8,7 +8,7 @@ function composeScalar(ctx, token, tagToken, onError) {
+@@ -8,12 +8,16 @@ function composeScalar(ctx, token, tagToken, onError) {
          ? resolveBlockScalar(ctx, token, onError)
          : resolveFlowScalar(token, ctx.options.strict, onError);
      const tagName = tagToken
 -        ? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg))
-+        ? (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)))
++        ? (tagToken.resolvedTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)))
          : null;
      let tag;
      if (ctx.options.stringKeys && ctx.atKey) {
+         tag = ctx.schema[SCALAR];
+     }
++    // The SafeLoader non-specific tag resolves the scalar by its value even
++    // when quoted. Ordinary YAML composition keeps its string semantics.
++    else if (tagToken?.resolvedTag === '!')
++        tag = findScalarTagByTest(ctx, value, token, onError);
+     else if (tagName)
+         tag = findScalarTagByName(ctx.schema, value, tagName, tagToken, onError);
+     else if (token.type === 'scalar')
 diff --git a/browser/dist/compose/resolve-props.js b/browser/dist/compose/resolve-props.js
 index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689f22d7677 100644
 --- a/browser/dist/compose/resolve-props.js
@@ -38,7 +47,7 @@ index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689
              case 'tag': {
                  if (tag)
 diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
-index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c536d7afa79 100644
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..fba0efb030c027dd7ebf9a47a76a3658c307c9de 100644
 --- a/browser/dist/parse/lexer.js
 +++ b/browser/dist/parse/lexer.js
 @@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -70,7 +79,25 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                  ? offset + indent
                  : -1;
          }
-@@ -339,7 +340,7 @@ class Lexer {
+@@ -249,6 +250,17 @@ class Lexer {
+             line = line.substring(1);
+         }
+         if (line[0] === '%') {
++            if (this.pyYaml) {
++                const name = /^%([a-zA-Z0-9_-]+)(?: |$)/.exec(line)?.[1];
++                if (!name) throw new SyntaxError('Invalid directive name');
++                // SafeLoader skips the whole payload of an unknown directive,
++                // including tabs that would be invalid token separators elsewhere.
++                if (name !== 'YAML' && name !== 'TAG') {
++                    yield* this.pushCount(line.length);
++                    yield* this.pushNewline();
++                    return 'stream';
++                }
++            }
+             let dirEnd = line.length;
+             let cs = line.indexOf('#');
+             while (cs !== -1) {
+@@ -339,7 +351,7 @@ class Lexer {
                  yield* this.pushCount(1);
                  return 'doc';
              case '*':
@@ -79,7 +106,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                  return 'doc';
              case '"':
              case "'":
-@@ -372,7 +373,7 @@ class Lexer {
+@@ -372,7 +384,7 @@ class Lexer {
          const line = this.getLine();
          if (line === null)
              return this.setNext('flow');
@@ -88,7 +115,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
              (indent === 0 &&
                  (line.startsWith('---') || line.startsWith('...')) &&
                  isEmpty(line[3]))) {
-@@ -415,7 +416,8 @@ class Lexer {
+@@ -415,7 +427,8 @@ class Lexer {
                  this.flowLevel -= 1;
                  return this.flowLevel ? 'flow' : 'doc';
              case '*':
@@ -98,7 +125,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                  return 'flow';
              case '"':
              case "'":
-@@ -423,7 +425,7 @@ class Lexer {
+@@ -423,7 +436,7 @@ class Lexer {
                  return yield* this.parseQuotedScalar();
              case ':': {
                  const next = this.charAt(1);
@@ -107,7 +134,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                      this.flowKey = false;
                      yield* this.pushCount(1);
                      yield* this.pushSpaces(true);
-@@ -459,12 +461,14 @@ class Lexer {
+@@ -459,12 +472,14 @@ class Lexer {
          let nl = qb.indexOf('\n', this.pos);
          if (nl !== -1) {
              while (nl !== -1) {
@@ -123,7 +150,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                  // this is an error caused by an unexpected unindent
                  end = nl - (qb[nl - 1] === '\r' ? 2 : 1);
              }
-@@ -472,6 +476,8 @@ class Lexer {
+@@ -472,6 +487,8 @@ class Lexer {
          if (end === -1) {
              if (!this.atEnd)
                  return this.setNext('quoted-scalar');
@@ -132,7 +159,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
              end = this.buffer.length;
          }
          yield* this.pushToIndex(end + 1, false);
-@@ -580,6 +586,7 @@ class Lexer {
+@@ -580,6 +597,7 @@ class Lexer {
                  end = i;
              }
              else if (isEmpty(ch)) {
@@ -140,7 +167,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                  let next = this.buffer[i + 1];
                  if (ch === '\r') {
                      if (next === '\n') {
-@@ -593,14 +600,14 @@ class Lexer {
+@@ -593,14 +611,14 @@ class Lexer {
                  if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
                      break;
                  if (ch === '\n') {
@@ -157,7 +184,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                      break;
                  end = i;
              }
-@@ -639,7 +646,7 @@ class Lexer {
+@@ -639,7 +657,7 @@ class Lexer {
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '&':
@@ -166,7 +193,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
-@@ -647,7 +654,7 @@ class Lexer {
+@@ -647,7 +665,7 @@ class Lexer {
                  case ':': {
                      const inFlow = this.flowLevel > 0;
                      const ch1 = this.charAt(1);
@@ -175,7 +202,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -663,6 +670,23 @@ class Lexer {
+@@ -663,6 +681,23 @@ class Lexer {
          return n;
      }
      *pushTag() {
@@ -199,7 +226,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
          if (this.charAt(1) === '<') {
              let i = this.pos + 2;
              let ch = this.buffer[i];
-@@ -703,12 +727,23 @@ class Lexer {
+@@ -703,12 +738,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -224,7 +251,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..5709a0021abbfd0d34838e2087147c53
          let i = this.pos;
          let ch = this.buffer[i];
 diff --git a/browser/dist/parse/parser.js b/browser/dist/parse/parser.js
-index 2009ddc2b96bed1b71d02054725f602876a96dc5..89bca33040aec405366f86335f1e5b8ad252e152 100644
+index 2009ddc2b96bed1b71d02054725f602876a96dc5..254af6837375664628197ed2b835c74113a83833 100644
 --- a/browser/dist/parse/parser.js
 +++ b/browser/dist/parse/parser.js
 @@ -126,6 +126,15 @@ function fixFlowSeqItems(fc) {
@@ -243,20 +270,23 @@ index 2009ddc2b96bed1b71d02054725f602876a96dc5..89bca33040aec405366f86335f1e5b8a
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -230,6 +239,11 @@ class Parser {
+@@ -230,6 +239,14 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
 +        if (this.lexer.pyYaml) {
 +            if (this.type === 'anchor') st.terminatorChecked = true;
-+            if (this.type === 'tag' && this.source.startsWith('!<'))
-+                st.verbatimTag = decodeURIComponent(this.source.slice(2, -1));
++            if (this.type === 'tag') {
++                if (this.source === '!') st.resolvedTag = '!';
++                else if (this.source.startsWith('!<'))
++                    st.resolvedTag = decodeURIComponent(this.source.slice(2, -1));
++            }
 +        }
          return st;
      }
      *step() {
 diff --git a/dist/compose/compose-collection.js b/dist/compose/compose-collection.js
-index 852efe2a4d0240e6a260435c22d4220008ff19c5..a8d98f4a7b932adda1d8ec0bcddd25a04f286ae1 100644
+index 852efe2a4d0240e6a260435c22d4220008ff19c5..55f627712e827fe3715b7f1edfefda2493c7631a 100644
 --- a/dist/compose/compose-collection.js
 +++ b/dist/compose/compose-collection.js
 @@ -29,7 +29,7 @@ function composeCollection(CN, ctx, token, props, onError) {
@@ -264,23 +294,32 @@ index 852efe2a4d0240e6a260435c22d4220008ff19c5..a8d98f4a7b932adda1d8ec0bcddd25a0
      const tagName = !tagToken
          ? null
 -        : ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg));
-+        : (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)));
++        : (tagToken.resolvedTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)));
      if (token.type === 'block-seq') {
          const { anchor, newlineAfterProp: nl } = props;
          const lastProp = anchor && tagToken
 diff --git a/dist/compose/compose-scalar.js b/dist/compose/compose-scalar.js
-index 7fc7ed4d8ef417f275ad59f9c9f231bff865d12f..c20b8d323d788a53b24097508d4a8d720f01c48a 100644
+index 7fc7ed4d8ef417f275ad59f9c9f231bff865d12f..928c2facd40183843c7a4cb440975cd54d48de8e 100644
 --- a/dist/compose/compose-scalar.js
 +++ b/dist/compose/compose-scalar.js
-@@ -10,7 +10,7 @@ function composeScalar(ctx, token, tagToken, onError) {
+@@ -10,12 +10,16 @@ function composeScalar(ctx, token, tagToken, onError) {
          ? resolveBlockScalar.resolveBlockScalar(ctx, token, onError)
          : resolveFlowScalar.resolveFlowScalar(token, ctx.options.strict, onError);
      const tagName = tagToken
 -        ? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg))
-+        ? (tagToken.verbatimTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)))
++        ? (tagToken.resolvedTag ?? ctx.directives.tagName(tagToken.source, msg => onError(tagToken, 'TAG_RESOLVE_FAILED', msg)))
          : null;
      let tag;
      if (ctx.options.stringKeys && ctx.atKey) {
+         tag = ctx.schema[identity.SCALAR];
+     }
++    // The SafeLoader non-specific tag resolves the scalar by its value even
++    // when quoted. Ordinary YAML composition keeps its string semantics.
++    else if (tagToken?.resolvedTag === '!')
++        tag = findScalarTagByTest(ctx, value, token, onError);
+     else if (tagName)
+         tag = findScalarTagByName(ctx.schema, value, tagName, tagToken, onError);
+     else if (token.type === 'scalar')
 diff --git a/dist/compose/resolve-props.js b/dist/compose/resolve-props.js
 index a3598c892d68c6da0c86b11042981abca5354090..be8344b0c1acdabf358527f862da2a442dc0be0a 100644
 --- a/dist/compose/resolve-props.js
@@ -295,7 +334,7 @@ index a3598c892d68c6da0c86b11042981abca5354090..be8344b0c1acdabf358527f862da2a44
              case 'tag': {
                  if (tag)
 diff --git a/dist/parse/cst.d.ts b/dist/parse/cst.d.ts
-index 3606c0cf341cf0cb74d04986b3f4e23353ec8573..22bb3c058ec21dabbccd54cb38dcff731cbd3186 100644
+index 3606c0cf341cf0cb74d04986b3f4e23353ec8573..2f541d0ab985f562b5145edc758b8598117445f8 100644
 --- a/dist/parse/cst.d.ts
 +++ b/dist/parse/cst.d.ts
 @@ -7,6 +7,10 @@ export interface SourceToken {
@@ -304,8 +343,8 @@ index 3606c0cf341cf0cb74d04986b3f4e23353ec8573..22bb3c058ec21dabbccd54cb38dcff73
      source: string;
 +    /** The lexer already checked this anchor terminator. */
 +    terminatorChecked?: true;
-+    /** The decoded URI of a PyYAML verbatim tag. */
-+    verbatimTag?: string;
++    /** A tag resolved directly by the SafeLoader scanner. */
++    resolvedTag?: string;
  }
  export interface ErrorToken {
      type: 'error';
@@ -329,7 +368,7 @@ index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f78
      private pushUntil;
  }
 diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
-index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc953202e3c12ff 100644
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..f73056372426045b7ea8017a05f90bd29a7fc5c9 100644
 --- a/dist/parse/lexer.js
 +++ b/dist/parse/lexer.js
 @@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -361,7 +400,25 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                  ? offset + indent
                  : -1;
          }
-@@ -341,7 +342,7 @@ class Lexer {
+@@ -251,6 +252,17 @@ class Lexer {
+             line = line.substring(1);
+         }
+         if (line[0] === '%') {
++            if (this.pyYaml) {
++                const name = /^%([a-zA-Z0-9_-]+)(?: |$)/.exec(line)?.[1];
++                if (!name) throw new SyntaxError('Invalid directive name');
++                // SafeLoader skips the whole payload of an unknown directive,
++                // including tabs that would be invalid token separators elsewhere.
++                if (name !== 'YAML' && name !== 'TAG') {
++                    yield* this.pushCount(line.length);
++                    yield* this.pushNewline();
++                    return 'stream';
++                }
++            }
+             let dirEnd = line.length;
+             let cs = line.indexOf('#');
+             while (cs !== -1) {
+@@ -341,7 +353,7 @@ class Lexer {
                  yield* this.pushCount(1);
                  return 'doc';
              case '*':
@@ -370,7 +427,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                  return 'doc';
              case '"':
              case "'":
-@@ -374,7 +375,7 @@ class Lexer {
+@@ -374,7 +386,7 @@ class Lexer {
          const line = this.getLine();
          if (line === null)
              return this.setNext('flow');
@@ -379,7 +436,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
              (indent === 0 &&
                  (line.startsWith('---') || line.startsWith('...')) &&
                  isEmpty(line[3]))) {
-@@ -417,7 +418,8 @@ class Lexer {
+@@ -417,7 +429,8 @@ class Lexer {
                  this.flowLevel -= 1;
                  return this.flowLevel ? 'flow' : 'doc';
              case '*':
@@ -389,7 +446,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                  return 'flow';
              case '"':
              case "'":
-@@ -425,7 +427,7 @@ class Lexer {
+@@ -425,7 +438,7 @@ class Lexer {
                  return yield* this.parseQuotedScalar();
              case ':': {
                  const next = this.charAt(1);
@@ -398,7 +455,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                      this.flowKey = false;
                      yield* this.pushCount(1);
                      yield* this.pushSpaces(true);
-@@ -461,12 +463,14 @@ class Lexer {
+@@ -461,12 +474,14 @@ class Lexer {
          let nl = qb.indexOf('\n', this.pos);
          if (nl !== -1) {
              while (nl !== -1) {
@@ -414,7 +471,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                  // this is an error caused by an unexpected unindent
                  end = nl - (qb[nl - 1] === '\r' ? 2 : 1);
              }
-@@ -474,6 +478,8 @@ class Lexer {
+@@ -474,6 +489,8 @@ class Lexer {
          if (end === -1) {
              if (!this.atEnd)
                  return this.setNext('quoted-scalar');
@@ -423,7 +480,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
              end = this.buffer.length;
          }
          yield* this.pushToIndex(end + 1, false);
-@@ -582,6 +588,7 @@ class Lexer {
+@@ -582,6 +599,7 @@ class Lexer {
                  end = i;
              }
              else if (isEmpty(ch)) {
@@ -431,7 +488,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                  let next = this.buffer[i + 1];
                  if (ch === '\r') {
                      if (next === '\n') {
-@@ -595,14 +602,14 @@ class Lexer {
+@@ -595,14 +613,14 @@ class Lexer {
                  if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
                      break;
                  if (ch === '\n') {
@@ -448,7 +505,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                      break;
                  end = i;
              }
-@@ -641,7 +648,7 @@ class Lexer {
+@@ -641,7 +659,7 @@ class Lexer {
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '&':
@@ -457,7 +514,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
-@@ -649,7 +656,7 @@ class Lexer {
+@@ -649,7 +667,7 @@ class Lexer {
                  case ':': {
                      const inFlow = this.flowLevel > 0;
                      const ch1 = this.charAt(1);
@@ -466,7 +523,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -665,6 +672,23 @@ class Lexer {
+@@ -665,6 +683,23 @@ class Lexer {
          return n;
      }
      *pushTag() {
@@ -490,7 +547,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..4bb8dfaf1b6ddab43589232e9fc95320
          if (this.charAt(1) === '<') {
              let i = this.pos + 2;
              let ch = this.buffer[i];
-@@ -705,12 +729,23 @@ class Lexer {
+@@ -705,12 +740,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -528,7 +585,7 @@ index b7ab5451171a2fdd3e8743b315c26bd7f63a7e2f..944f62eab023efc9387b1afd7e53217a
       * Parse `source` as a YAML stream.
       * If `incomplete`, a part of the last line may be left as a buffer for the next call.
 diff --git a/dist/parse/parser.js b/dist/parse/parser.js
-index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..ead05fee56de2f9b322171d9b23ba69a33daeec2 100644
+index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..b85cf8b2e1fc21909883d20bcc1707111e456a88 100644
 --- a/dist/parse/parser.js
 +++ b/dist/parse/parser.js
 @@ -129,6 +129,15 @@ function fixFlowSeqItems(fc) {
@@ -547,14 +604,17 @@ index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..ead05fee56de2f9b322171d9b23ba69a
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -235,6 +244,11 @@ class Parser {
+@@ -235,6 +244,14 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
 +        if (this.lexer.pyYaml) {
 +            if (this.type === 'anchor') st.terminatorChecked = true;
-+            if (this.type === 'tag' && this.source.startsWith('!<'))
-+                st.verbatimTag = decodeURIComponent(this.source.slice(2, -1));
++            if (this.type === 'tag') {
++                if (this.source === '!') st.resolvedTag = '!';
++                else if (this.source.startsWith('!<'))
++                    st.resolvedTag = decodeURIComponent(this.source.slice(2, -1));
++            }
 +        }
          return st;
      }
