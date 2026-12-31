@@ -9,17 +9,20 @@ import {
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
 
-const MAX_LINE_CHARS = 8 * 1024 * 1024;
+const MAX_LINE_CHARS = 72 * 1024 * 1024;
 const CLOSE_GRACE_MS = 500;
+const DISCOVERY_EXIT_GRACE_MS = 8_000;
 const KILL_GRACE_MS = 1_000;
 const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
+  finishDiscovery(): Promise<void> | undefined;
   drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
+  mcpStatus(): Promise<Record<string, unknown>>;
 };
 
 export async function createClaudeCliTransport({
@@ -58,13 +61,13 @@ export async function createClaudeCliTransport({
     throw error;
   }
   const requests = new Map<string, AbortController>();
-  const initializeId = randomUUID();
-  const {
-    promise: ready,
-    resolve: resolveReady,
-    reject: rejectReady,
-  } = createDeferred<Record<string, unknown>>();
-  void ready.catch(() => {});
+  let startupRequest:
+    | {
+        id: string;
+        subtype: string;
+        reply: ReturnType<typeof createDeferred<Record<string, unknown>>>;
+      }
+    | undefined;
   let closed = false;
   let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
@@ -117,7 +120,7 @@ export async function createClaudeCliTransport({
       return;
     }
     closed = true;
-    rejectReady(new Error("Claude CLI closed before initialization completed."));
+    startupRequest?.reply.reject(new Error("Claude CLI closed before initialization completed."));
     abortRequests();
     owner[Symbol.dispose]();
     beginShutdown();
@@ -151,7 +154,7 @@ export async function createClaudeCliTransport({
     }
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
-      rejectReady(diagnostic);
+      startupRequest?.reply.reject(diagnostic);
       onError(diagnostic);
       close();
     }
@@ -202,6 +205,22 @@ export async function createClaudeCliTransport({
         }
       });
     });
+  };
+  const requestStartup = async (subtype: "initialize" | "mcp_status") => {
+    const id = randomUUID();
+    const reply = createDeferred<Record<string, unknown>>();
+    void reply.promise.catch(() => {});
+    startupRequest = { id, subtype, reply };
+    try {
+      await send({
+        type: "control_request",
+        request_id: id,
+        request: subtype === "initialize" ? { subtype, ...initialize } : { subtype },
+      });
+      return await reply.promise;
+    } finally {
+      startupRequest = undefined;
+    }
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
     if (requests.has(id)) {
@@ -261,9 +280,11 @@ export async function createClaudeCliTransport({
     }
     if (message.type === "control_response") {
       const response = message.response;
-      if (isRecord(response) && response.request_id === initializeId) {
+      if (startupRequest && isRecord(response) && response.request_id === startupRequest.id) {
         if (response.subtype === "success") {
-          resolveReady(isRecord(response.response) ? response.response : {});
+          startupRequest.reply.resolve(isRecord(response.response) ? response.response : {});
+        } else if (startupRequest.subtype === "mcp_status") {
+          startupRequest.reply.resolve({});
         } else {
           throw new Error("Claude CLI initialization failed.");
         }
@@ -318,6 +339,13 @@ export async function createClaudeCliTransport({
   void reading.catch(fail);
   return {
     close,
+    finishDiscovery() {
+      if (child.jobKillOnClose && !closed && !hasExited) {
+        child.stdin?.end();
+        return raceWithTimeout(exited, DISCOVERY_EXIT_GRACE_MS, () => undefined);
+      }
+      return undefined;
+    },
     async drainReplyUsage(emit) {
       const result = createDeferred<unknown>();
       afterReply = async (frame) => {
@@ -390,13 +418,7 @@ export async function createClaudeCliTransport({
       child.dispose();
     },
     send,
-    async initialize() {
-      await send({
-        type: "control_request",
-        request_id: initializeId,
-        request: { subtype: "initialize", ...initialize },
-      });
-      return await ready;
-    },
+    initialize: () => requestStartup("initialize"),
+    mcpStatus: () => requestStartup("mcp_status"),
   };
 }

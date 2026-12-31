@@ -109,6 +109,26 @@ describe("embedded lifecycle", () => {
     });
   });
 
+  it("sends the wrong provider address to the live chat and history", async () => {
+    const { ctx, onAgentEvent } = errorContext(
+      "200: proofsrv/proof-model: OpenAI-compatible streamed responses must be text/event-stream or JSON; got text/html.",
+      {
+        provider: "proofsrv",
+        model: "proof-model",
+        errorCode: "invalid_provider_content_type",
+      },
+    );
+    await handleAgentEnd(ctx);
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: expect.stringContaining("Check the provider's base URL."),
+      livenessState: "blocked",
+      errorObservation: expect.objectContaining({
+        providerErrorCode: "invalid_provider_content_type",
+      }),
+    });
+  });
+
   it("omits raw HTML auth bodies from console diagnostics", async () => {
     const { ctx, onAgentEvent } = errorContext(
       "403 <!DOCTYPE html><html><body>Access denied</body></html>",

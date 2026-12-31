@@ -335,25 +335,8 @@ suite.define(() => {
             { match: warm.params, exactParams: true },
           );
           await gateway.resolveDeferred("sessions.messages.subscribe");
-          if (
-            isRecord(replacementSubscription.params) &&
-            isRecord(replacementSubscription.params.initialHistory)
-          ) {
-            await gateway.deferNext("chat.startup");
-            await gateway.resolveDeferred("chat.startup");
-          }
-          const replacementHistory = isRecord(replacementSubscription.params)
-            ? replacementSubscription.params.initialHistory
-            : undefined;
-          const scopedRefill =
-            isRecord(replacementHistory) && !("cursor" in replacementHistory)
-              ? replacementSubscription
-              : await gateway.waitForRequest("sessions.messages.subscribe", {
-                  match: { key: sessionKey },
-                  after: subscriptions + 1,
-                });
-          expect(scopedRefill.params).toHaveProperty("initialHistory");
-          expect(scopedRefill.params).not.toHaveProperty("initialHistory.cursor");
+          expect(replacementSubscription.params).toHaveProperty("initialHistory.limit", 8);
+          expect(replacementSubscription.params).not.toHaveProperty("initialHistory.cursor");
           for (const text of ["Next question", "Next answer"]) {
             expect(
               await page.locator(".chat-thread").getByText(text, { exact: true }).count(),
@@ -362,21 +345,29 @@ suite.define(() => {
           await gateway.resolveDeferred("chat.startup");
           await expectTranscriptReady(page);
           const currentRows = otherMessages.map((entry) => entry.content);
+          const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
           const expectCurrentAccountChat = async () => {
             await expectTranscript(page, currentRows);
-            const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
             for (const text of currentRows) {
               expect(await thread.getByText(text, { exact: true }).isVisible()).toBe(true);
             }
             expect(await composer.inputValue()).toBe("Draft for the current account");
             expect(await composer.isEditable()).toBe(true);
           };
+          await expect
+            .poll(async () =>
+              (await thread.locator(".chat-text:visible").allTextContents()).map((text) =>
+                text.trim(),
+              ),
+            )
+            .toEqual(currentRows);
           await expectCurrentAccountChat();
           expect(await gateway.getRequests("chat.startup")).toEqual([]);
           const reconnects = (await gateway.getRequests("connect")).length;
           const priorSubscriptions = (
             await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
           ).length;
+          expect(priorSubscriptions).toBe(subscriptions + 1);
           await gateway.deferNext("connect");
           await gateway.closeLatest(4000, "Synthetic same-owner reconnect");
           await gateway.waitForRequest("connect", { after: reconnects });

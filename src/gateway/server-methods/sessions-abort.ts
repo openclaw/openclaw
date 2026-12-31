@@ -14,7 +14,11 @@ import {
 } from "../../agents/embedded-agent-runner/runs.js";
 import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  composeSessionSourceAssertion,
+  sessionEntryCommitGuardOptions,
+} from "../../config/sessions/session-source-authority.js";
 import { resolveExistingAgentSessionStoreTargetsAsync } from "../../config/sessions/targets-runtime.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -22,6 +26,7 @@ import {
 } from "../../infra/agent-events.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   getRpcSourceIdentity,
@@ -78,6 +83,14 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const { params, respond, context, client, sessionMutationAuthorization } = options;
     const { requester, assertRequesterCurrent, narrow } = captureChatAbortAuthority(options);
     if (!assertValidParams(params, validateSessionsAbortParams, "sessions.abort", respond)) {
+      return;
+    }
+    if (params.pauseQueued && (params.runId || params.clearQueued)) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "pauseQueued stops the whole session; it cannot be combined with runId or clearQueued",
+      );
       return;
     }
     using timing =
@@ -481,6 +494,32 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         }
       }
     };
+    let pausePersistence: Promise<unknown> | undefined;
+    const pauseQueued =
+      p.pauseQueued && loadedSession
+        ? (queued: readonly SessionControllerInput[]) => {
+            const queuePausedAt = Date.now();
+            const held = queued.filter((input) => !input.paused);
+            for (const input of held) {
+              input.paused = true;
+            }
+            pausePersistence = patchSessionEntryCore(
+              {
+                agentId: targetAgentId,
+                sessionKey: canonicalKey,
+                storePath: loadedSession.storePath,
+              },
+              () => ({ queuePausedAt }),
+              { preserveActivity: true, ...sessionEntryCommitGuardOptions(assertAbortCurrent) },
+            );
+            void pausePersistence.catch(() => {
+              for (const input of held) {
+                input.paused = undefined;
+                input.mailbox.wake();
+              }
+            });
+          }
+        : undefined;
     const dormant = captureDormantSubagentStop({
       sessionKey: canonicalKey,
       agentId: targetAgentId,
@@ -510,6 +549,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         dormant,
       );
       await settleAbortPersistence(result.ok ? result.value.runIds : [], result.ok);
+      await pausePersistence;
       if (!result.ok) {
         respond(false, undefined, result.error);
       } else {
@@ -592,6 +632,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+        onStopAuthorized: pauseQueued,
         pointRead,
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
@@ -606,6 +647,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       },
     );
     await settleAbortPersistence(abortedRunIds, chatAbortSucceeded);
+    await pausePersistence;
     if (!chatAbortSucceeded) {
       if (failedResponse) {
         respond(...failedResponse);

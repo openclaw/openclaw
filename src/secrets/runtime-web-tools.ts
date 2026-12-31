@@ -619,6 +619,7 @@ export async function resolveRuntimeWebTools(params: {
         } else {
           try {
             const resolved = await resolveSecretRefValues([ref], {
+              assertCurrent: context.assertCurrent,
               config: sourceConfig,
               env: context.env,
               cache: context.cache,

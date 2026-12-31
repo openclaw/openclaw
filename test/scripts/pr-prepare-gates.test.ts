@@ -4,6 +4,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -76,7 +77,13 @@ function makeRetryRepo() {
   return { repoDir, headSha: retryTemplate.headSha };
 }
 
-function changePlan(base: string, files = "''", docsOnly = false, changelogUpdate = false) {
+function changePlan(
+  base: string,
+  files = "''",
+  docsOnly = false,
+  changelogUpdate = false,
+  includeTestTypes = false,
+) {
   return `derive_prepare_gate_change_plan() {
   PREPARE_GATE_BASE_SHA=${base}
   PREPARE_GATE_CHANGED_FILES=${files}
@@ -84,6 +91,7 @@ function changePlan(base: string, files = "''", docsOnly = false, changelogUpdat
   PREPARE_GATE_CHANGELOG_ONLY=false
   PREPARE_GATE_CHANGELOG_UPDATE=${changelogUpdate}
   PREPARE_GATE_CHANGELOG_REQUIRED=false
+  PREPARE_GATE_INCLUDE_TEST_TYPES=${includeTestTypes}
 }`;
 }
 
@@ -142,6 +150,41 @@ it("keeps pending evidence when the protected publisher fails in a conditional c
     "GATES_MODE=remote_crabbox_aws_pending\n",
   );
 });
+
+it("skips Node for ordinary changes and rechecks release paths on each plan", () => {
+  const result = runGatesBash(
+    `
+PR_MAIN_SHA=main
+pr_git() {
+  case "$1" in
+    merge-base) echo base ;;
+    diff) printf '%s' "$files" ;;
+    *) return 1 ;;
+  esac
+}
+plan() {
+  files="$1"
+  derive_prepare_gate_change_plan || return 1
+  echo "$PREPARE_GATE_CHANGELOG_UPDATE $PREPARE_GATE_CHANGELOG_ONLY"
+}
+plan CHANGELOG.md
+plan docs/CHANGELOG.md
+plan $'src/app.ts\\nCHANGELOG/records/2026.9.1.md'
+node() { return 17; }
+plan docs/guide.md
+if plan CHANGELOG/Unreleased.md; then exit 99; fi
+`,
+    { gatesOnly: true },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim().split("\n")).toEqual([
+    "true true",
+    "false false",
+    "true false",
+    "false false",
+  ]);
+});
+
 it("scans changed files without temporary input storage", () => {
   const { repoDir: workDir, headSha } = makeRetryRepo();
   writeFileSync(join(workDir, ".local", "pr-meta.env"), "PR_AUTHOR=steipete\n");
@@ -149,7 +192,13 @@ it("scans changed files without temporary input storage", () => {
     [
       "enter_worktree() { :; }",
       "checkout_prep_branch() { :; }",
-      changePlan(headSha, "$'CHANGELOG.md\\nchangelog/fragments/stale.md'", true, true),
+      "shopt -s failglob",
+      changePlan(
+        headSha,
+        "$'changelog/fragments/first note.md\\ndocs/changelog/fragments/skip.md\\nCHANGELOG.md\\nchangelog/fragments/*.md'",
+        true,
+        true,
+      ),
       "prepare_gates 4242",
     ].join("\n"),
     {
@@ -159,9 +208,27 @@ it("scans changed files without temporary input storage", () => {
   );
 
   expect(result.status).toBe(1);
-  expect(result.stdout, result.stderr).toContain("Unsupported changelog fragment files detected:");
-  expect(result.stdout).toContain("changelog/fragments/stale.md");
+  expect(result.stdout, result.stderr).toBe(
+    [
+      "Unsupported changelog fragment files detected:",
+      "changelog/fragments/first note.md",
+      "changelog/fragments/*.md",
+      "",
+      "Move release-note context into the PR body or commit message and remove changelog/fragments files.",
+      "",
+    ].join("\n"),
+  );
   expect(result.stderr).not.toContain("cannot create temp file");
+  expect(existsSync(join(workDir, ".local/gates.env"))).toBe(false);
+});
+
+it.each([
+  ["changelog/fragments/first.md", 1],
+  ["README.md\\nchangelog/fragments/last.md", 1],
+  ["README.md\\ndocs/changelog/fragments/guide.md", 0],
+] as const)("checks root changelog fragments at path boundaries in %s", (paths, status) => {
+  const result = runGatesBash(`validate_no_changelog_fragments $'${paths}'`);
+  expect(result.status, result.stderr).toBe(status);
 });
 
 function runBuildGate(
@@ -170,6 +237,7 @@ function runBuildGate(
     workers?: string;
     failBuild?: boolean;
     conditional?: boolean;
+    includeTestTypes?: boolean;
   } = {},
 ) {
   const { repoDir, headSha } = makeRetryRepo();
@@ -179,7 +247,7 @@ function runBuildGate(
       `enter_worktree() { PR_MAIN_SHA=${headSha}; }`,
       "checkout_prep_branch() { :; }",
       'bootstrap_deps_if_needed() { test "${OPENCLAW_BUNDLED_PLUGINS_DIR-}" = "$PWD/extensions"; }',
-      changePlan(headSha),
+      changePlan(headSha, "''", false, false, options.includeTestTypes === true),
       "run_quiet_logged() {",
       '  local label="$1"; shift 2',
       '  printf \'%s\\t%s\' "$label" "${OPENCLAW_BUILD_PRIVATE_QA-<unset>}" >> .local/commands',
@@ -215,6 +283,55 @@ it("prepares local full-test artifacts without changing caller QA or explicit wo
     ["pnpm test", "0", "env", "OPENCLAW_VITEST_MAX_WORKERS=2", "pnpm", "test"],
   ]);
   expect(readFileSync(stamp, "utf8")).toContain(`FULL_GATES_HEAD_SHA=${headSha}\n`);
+});
+it("includes test typechecking when changed files include test or test-helper sources", () => {
+  const { result, commands, headSha } = runBuildGate({
+    qa: "0",
+    workers: "2",
+    includeTestTypes: true,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(commands[1]).toEqual([
+    "pnpm check",
+    "0",
+    "pnpm",
+    "check",
+    "--base",
+    headSha,
+    "--include-test-types",
+  ]);
+
+  const planResult = runGatesBash(
+    `
+PR_MAIN_SHA=main
+pr_git() {
+  case "$1" in
+    merge-base) echo base ;;
+    diff) printf '%s' "$files" ;;
+    *) return 1 ;;
+  esac
+}
+for sample in \
+  "src/app.ts" \
+  "src/app.test.ts" \
+  "extensions/demo/src/fixture.test-utils.ts" \
+  "extensions/demo/src/test-support/helper.ts" \
+  "test/scripts/sample.ts"; do
+  files="$sample"
+  derive_prepare_gate_change_plan || exit 1
+  echo "$sample:$PREPARE_GATE_INCLUDE_TEST_TYPES"
+done
+`,
+    { gatesOnly: true },
+  );
+  expect(planResult.status, planResult.stderr).toBe(0);
+  expect(planResult.stdout.trim().split("\n")).toEqual([
+    "src/app.ts:false",
+    "src/app.test.ts:true",
+    "extensions/demo/src/fixture.test-utils.ts:true",
+    "extensions/demo/src/test-support/helper.ts:true",
+    "test/scripts/sample.ts:true",
+  ]);
 });
 it("stops at build failure without a success stamp in a conditional caller", () => {
   const { result, commands, stamp } = runBuildGate({ failBuild: true, conditional: true });
@@ -334,6 +451,7 @@ it.each([
       fixtureGit(repoDir, ["rm", "file.txt"]);
       fixtureGit(repoDir, ["commit", "-qm", "delete"]);
     }
+    const scratch = join(repoDir, ".local");
     const result = runGatesBash(
       [
         ...(stage === "diff"
@@ -350,12 +468,13 @@ it.each([
         "pr_gh_plain() { touch .local/gh-called; return 99; }",
         `graphql_push_to_fork example/repo topic ${base} 42 '{}' HEAD || exit $?`,
       ].join("\n"),
-      { cwd: repoDir, sourcePush: true },
+      { cwd: repoDir, sourcePush: true, env: { TMPDIR: scratch } },
     );
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("fixture-failure");
-    expect(existsSync(join(repoDir, ".local/gh-called"))).toBe(false);
+    expect(existsSync(join(scratch, "gh-called"))).toBe(false);
+    expect(readdirSync(scratch)).toEqual([]);
   },
 );
 
@@ -382,12 +501,12 @@ it("batches ordered deletions with empty and large committed blobs before transp
   );
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("GraphQL push failed: transport refused");
-  const { input } = JSON.parse(
-    readFileSync(join(repoDir, ".local/payload.json"), "utf8"),
-  ).variables;
+  const payload = JSON.parse(readFileSync(join(repoDir, ".local/payload.json"), "utf8"));
+  expect(payload.query).toContain("createCommitOnBranch(input: $input)");
+  const { input } = payload.variables;
   expect(input.expectedHeadOid).toBe(headSha);
   expect(input.fileChanges.deletions).toEqual([{ path: "first.txt" }, { path: "old file.txt" }]);
-  expect(readFileSync(join(repoDir, ".local/jq-calls")).length).toBeLessThanOrEqual(4);
+  expect(readFileSync(join(repoDir, ".local/jq-calls")).length).toBeLessThanOrEqual(3);
   expect(input.fileChanges.additions).toEqual([
     { path: "empty file.txt", contents: "" },
     { path: "large.txt", contents: Buffer.from(contents).toString("base64") },

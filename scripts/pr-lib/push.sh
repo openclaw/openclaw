@@ -126,15 +126,17 @@ GRAPHQL
   additions_file=$(mktemp) || return 1
   printf '%s\n' "$additions" >"$additions_file" || { rm -f "$additions_file"; return 1; }
 
-  local variables
-  variables=$(jq -Rn \
+  local payload_file
+  payload_file=$(mktemp) || { rm -f "$additions_file"; return 1; }
+  if ! jq -Rn \
+    --arg query "$query" \
     --arg nwo "$repo_nwo" \
     --arg branch "$branch" \
     --arg oid "$expected_oid" \
     --arg headline "$commit_headline" \
     --arg body "$commit_body" \
     --slurpfile additions "$additions_file" \
-    '{input: {
+    '{query: $query, variables: {input: {
       branch: { repositoryNameWithOwner: $nwo, branchName: $branch },
       message: { headline: $headline, body: $body },
       fileChanges: {
@@ -142,21 +144,12 @@ GRAPHQL
         deletions: [inputs | select(length > 0) | {path: .}]
       },
       expectedHeadOid: $oid
-    }}' <<< "$deleted_files") || { rm -f "$additions_file"; return 1; }
+    }}}' <<< "$deleted_files" > "$payload_file"; then
+    rm -f "$additions_file" "$payload_file"
+    return 1
+  fi
   rm -f "$additions_file"
 
-  local variables_file
-  variables_file=$(mktemp)
-  printf '%s\n' "$variables" >"$variables_file"
-
-  local payload
-  payload=$(jq -n --arg query "$query" --slurpfile variables "$variables_file" \
-    '{query: $query, variables: $variables[0]}')
-  rm -f "$variables_file"
-
-  local payload_file
-  payload_file=$(mktemp) || return 1
-  printf '%s\n' "$payload" > "$payload_file"
   if ! revalidate_pr_publication "$pr" "$observation" "$branch" "$expected_oid" "$prepared_head"; then
     rm -f "$payload_file"
     return 1

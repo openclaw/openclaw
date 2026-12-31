@@ -95,6 +95,7 @@ function renderSnippet(text: string, query: string) {
 export function CommandPaletteResult(props: {
   item: CommandPaletteItem;
   query: string;
+  channelLabel?: string;
   agent?: GatewayAgentRow;
   identity?: AgentIdentityResult | null;
   pluginIconUrls?: Readonly<Record<string, string>>;
@@ -181,6 +182,9 @@ export function CommandPaletteResult(props: {
         <Show when={session()}>
           <span class="cmd-palette__item-meta">
             {agentName()}
+            <Show when={props.channelLabel}>
+              {(channel) => <> · {t("sessionsView.viaChannel", { channel: channel() })}</>}
+            </Show>
             <Show when={archived() && props.item.messageHit}> · {t("palette.archived")}</Show>
             <Show when={owner()?.id}>
               <span aria-hidden="true"> · </span>

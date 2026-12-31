@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -587,6 +588,8 @@ internal fun ChatMessageAttachmentGroup(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                   ChatManagedImage(
                     artifactId = imageLoadKey,
+                    historyWidth = part.width ?: 0,
+                    historyHeight = part.height ?: 0,
                     label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
                     resolverReady = resolverReady,
                     inboundMediaBasePath = inboundMediaBasePath,
@@ -638,25 +641,28 @@ internal fun ChatManagedImage(
   resolverReady: Boolean,
   inboundMediaBasePath: String? = null,
   compact: Boolean = false,
+  historyWidth: Int = 0,
+  historyHeight: Int = 0,
   attachment: ChatAttachmentDescriptor? = null,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
+  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
   var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
+  var loadedPath by remember(artifactId) { mutableStateOf<String?>(null) }
   var failed by remember(artifactId) { mutableStateOf(false) }
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
-  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
   var imageWidth by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
   var imageHeight by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
 
   LaunchedEffect(artifactId, resolverReady, retryGeneration, decodeDispatcher, reloadPath) {
+    if (image != null && (reloadPath == null || reloadPath == loadedPath)) return@LaunchedEffect
+    image = null
     if (!resolverReady) {
       failed = true
-      image = null
       return@LaunchedEffect
     }
     failed = false
-    image = null
     val loaded = runCatching { loadImage(artifactId) }.getOrNull()
     // A path change cancels the previous load; its late result must not replace the new image.
     currentCoroutineContext().ensureActive()
@@ -665,6 +671,7 @@ internal fun ChatManagedImage(
         withContext(decodeDispatcher) { decodeImageBytes(value.bytes)?.asImageBitmap() }
       }
     image?.let {
+      loadedPath = reloadPath
       imageWidth = it.width
       imageHeight = it.height
     }
@@ -685,6 +692,17 @@ internal fun ChatManagedImage(
         modifier = Modifier.fillMaxWidth(),
       ) {
         ChatImageStatus(nativeString("Image unavailable · Tap to retry"))
+      }
+    }
+
+    imageWidth == 0 && imageHeight == 0 && historyWidth > 0 && historyHeight > 0 -> {
+      val loadingLabel = nativeString("Loading image…")
+      Box(Modifier.chatImagePreviewSize(historyWidth, historyHeight, compact), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp).semantics { contentDescription = loadingLabel },
+          strokeWidth = 2.dp,
+          color = ClawTheme.colors.textMuted,
+        )
       }
     }
 
