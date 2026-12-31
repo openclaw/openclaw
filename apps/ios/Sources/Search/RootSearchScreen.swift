@@ -275,6 +275,9 @@ struct RootSearchScreen: View {
                     String(localized: "Indexing older messages — search again shortly."),
                     systemImage: "clock")
             }
+            if results.hasAny, self.model.searchedRecentOnly {
+                self.notice(self.recentOnly, systemImage: "clock.arrow.circlepath")
+            }
             if !results.hasAny, results.isSettled, self.model.messagePhase != .failed {
                 if !self.model.isIndexing || self.model.searchedRecentOnly { self.noResults(query) }
             } else {
@@ -530,12 +533,14 @@ struct RootSearchScreen: View {
         .padding(.horizontal, 10)
     }
 
+    private var recentOnly: String {
+        String(localized: "No matching messages in recent history. Add a distinctive word to search older messages.")
+    }
+
     private func noResults(_ query: String) -> some View {
-        let recentOnly = String(
-            localized: "No matching messages in recent history. Add a distinctive word to search older messages.")
-        return VStack(spacing: 12) {
+        VStack(spacing: 12) {
             Text(self.model.searchedRecentOnly
-                ? recentOnly
+                ? self.recentOnly
                 : String(format: String(localized: "No results for “%@”"), query))
                 .font(OpenClawType.subheadSemiBold)
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)

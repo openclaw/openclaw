@@ -17,6 +17,7 @@ import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js
 import { hasLegacyCronRunLogs } from "../infra/state-legacy-cron-presence.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
@@ -36,6 +37,7 @@ import {
 import {
   findMissingLazyStateStartupColumn,
   STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+  allowWithdrawnStateIndex,
 } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
@@ -86,6 +88,7 @@ function inspectStateSchemaRepair(
     assertSupportedStateSchemaVersion(database, pathname);
     const needsRepair =
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
+      readStateSchemaContentVersion(database) === WITHDRAWN_STATE_SCHEMA_VERSION ||
       hasLegacyCronRunLogs(database) ||
       (scope === "doctor" && hasHistoricalImageReserveSnapshots(database));
     if (!needsRepair) {
@@ -119,7 +122,10 @@ export function assertCurrentStateRuntimeSchema(
     database,
     pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(
+      readStateSchemaContentVersion(database),
+      STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+    ),
     readTable,
   );
 }
@@ -145,7 +151,11 @@ export function isOpenClawStateSchemaFastPathEligible(
       database,
       () => {
         const userVersion = assertSupportedStateSchemaVersion(database, pathname);
-        if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+        const contentVersion = readStateSchemaContentVersion(database);
+        if (
+          contentVersion < OPENCLAW_STATE_SCHEMA_VERSION ||
+          contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+        ) {
           return false;
         }
         const schemaVersion = readSqliteSchemaCookie(database);

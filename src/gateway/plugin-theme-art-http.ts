@@ -4,23 +4,18 @@ import {
   THEME_LOCAL_ID_PATTERN,
 } from "../../packages/gateway-protocol/src/theme.js";
 import { resolvePluginThemeArtwork } from "../plugins/theme-catalog.js";
-import type { AuthRateLimiter } from "./auth-rate-limit.js";
-import type { ResolvedGatewayAuth } from "./auth.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { parseControlUiResourcePath } from "./control-ui-resource-routes.js";
 import { sendMethodNotAllowed } from "./http-common.js";
 import { resolveHttpImageRepresentation, sendHttpImageResponse } from "./http-image-response.js";
+import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-utils.js";
 
 export async function handlePluginThemeArtHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: {
-    auth: ResolvedGatewayAuth;
+  opts: GatewayHttpRequestAuthOptions & {
     basePath?: string;
-    trustedProxies?: string[];
-    allowRealIpFallback?: boolean;
-    rateLimiter?: AuthRateLimiter;
   },
 ): Promise<boolean> {
   const pathname = req.url ? new URL(req.url, "http://localhost").pathname : undefined;
@@ -40,6 +35,7 @@ export async function handlePluginThemeArtHttpRequest(
       trustedProxies: opts.trustedProxies,
       allowRealIpFallback: opts.allowRealIpFallback,
       rateLimiter: opts.rateLimiter,
+      resolveDeviceLogin: opts.resolveDeviceLogin,
       allowTailscalePresentationRead: true,
     }))
   ) {

@@ -148,21 +148,26 @@ export abstract class ChatPaneStateOwner {
       return;
     }
     this.composerActivityLayout = detached ? null : layout;
-    this.transcript.syncViewportGeometry();
+    this.syncComposerGeometry();
   };
+  private syncComposerGeometry(): void {
+    if (this.usesMobileHost) {
+      this.transcript.syncViewportGeometry();
+    }
+  }
   private registerPaneElement(
     key: "headerElement" | "transcriptAnnouncement" | "composerShell" | "composerFloat",
   ) {
     return (element: HTMLElement) => {
       this[key] = element;
       if (key === "composerFloat") {
-        this.transcript.syncViewportGeometry();
+        this.syncComposerGeometry();
       }
       return () => {
         if (this[key] === element) {
           this[key] = null;
           if (key === "composerFloat") {
-            this.transcript.syncViewportGeometry();
+            this.syncComposerGeometry();
           }
         }
       };
@@ -260,7 +265,11 @@ export abstract class ChatPaneStateOwner {
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
+  subagentReader?: {
+    component: typeof SubagentReaderHeader;
+    globalParentAgentId?: string;
+    onBack: () => void;
+  } = undefined;
   workContext?: ChatWorkContext = undefined;
   workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
   private conversationVisible?: boolean;
@@ -515,6 +524,7 @@ export abstract class ChatPaneStateOwner {
     getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
+    onRequestStart: () => this.requestHistoryStart(),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),
     onReaderScroll: (towardEnd) => this.state && handleChatScrollTakeover(this.state, towardEnd),
     onRequestEnd: () => this.state?.scrollToBottom({ smooth: true }),
@@ -751,7 +761,7 @@ export abstract class ChatPaneStateOwner {
   protected historyReaderIntent = false;
   protected historyAutoLoadBlocked = false;
   protected historyIntentTimer: number | null = null;
-  protected transcriptScrollTop: number | null = null;
+  protected transcriptEndDistance: number | null = null;
   protected readonly olderCursorsSeen = new Set<string>();
 
   constructor(
@@ -815,6 +825,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract cancelHeaderRename(): void;
   protected abstract handleArchiveSessionShortcut(event: KeyboardEvent): boolean;
   protected abstract resetOlderMessagesViewport(): void;
+  protected abstract requestHistoryStart(): void;
   protected abstract evaluateHistoryEdge(beforeInitialReveal?: boolean): boolean | void;
   protected abstract handleTranscriptScroll(event: Event): void;
   protected abstract syncQueuedEditRetention(): void;

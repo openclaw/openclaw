@@ -15,15 +15,40 @@ const enCron = {
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
     changedOnGateway:
-      "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
+      "This automation changed on the Gateway. Check the latest settings shown here, then try again.",
     changedOnGatewayLoadFailed:
-      "This automation changed, but its latest settings couldn’t load. Copy any edits you want to keep before reloading the page.",
-    saveConflictReloaded:
-      "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
-    saveConflictReloadFailed:
-      "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them.",
+      "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
+    saveConflict:
+      "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+    saveConflictOwner:
+      "{name} took over this automation while you were editing. Your text is still here. Saving again can undo changes {name} made.",
     runQueued: "Run queued. Run ID: {runId}",
-    adminRequired: "Only the owner with automation access or an admin can change this automation.",
+    adminRequired: "Only this automation’s owner or an administrator can change it.",
+    adminRequiredCreate: "Only an administrator can create automations here.",
+    owner: {
+      line: "Owner: {name}",
+      takeOver: "Take over",
+      contact: "Email {name}",
+      reviewPaused: "Review paused automations",
+      signIn: "To take over this automation, sign in with your own profile.",
+      recreate: "This automation can’t be taken over. Create it again from your own chat.",
+      access:
+        "Waiting: {name} no longer has access to this Gateway. The automation continues by itself when they have access again.",
+      role: "Waiting: {name}’s role no longer allows this automation. It continues by itself when their role allows it again.",
+      stopped:
+        "Stopped: {name} can no longer run this automation. When they have access again, turn it off and on.",
+      invitation:
+        "Switched off: {name}’s invitation has ended. Taking over the automation turns it on again.",
+      removed: "Waiting: the owner’s profile no longer exists, so this automation can’t run.",
+      confirmTitle: "Take over “{name}”?",
+      confirmOn: "You become the owner. From now on, this runs with your access:",
+      confirmInput: "Input passed to the command:",
+      confirmEnv: "Environment settings (values hidden): {names}",
+      confirmOff:
+        "You become the owner. This stays off until you turn it on. Then it runs with your access:",
+      turnOnFailed:
+        "You’re the owner now, but the automation is still off. {error} Use the switch to try again.",
+    },
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
       invalidSpec:
@@ -192,27 +217,12 @@ const enCron = {
       deliveryNotRequested: "No delivery requested",
     },
     form: {
-      humanOwner: "Owner",
-      humanOwnerHelp:
-        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
-      sharedTransferHelp:
-        "The current owner keeps this schedule until the OpenClaw ID owner connects as Shared owner with administrator access and accepts. If the owner uses a linked profile, select it instead.",
-      sharedTransferUnavailable:
-        "Transfer to {name} pending. Couldn’t verify your OpenClaw ID. Reopen this automation to try again.",
-      sharedTransferOffered:
-        "Transfer to {name} pending. To accept, connect as the OpenClaw ID owner with administrator access and the Shared owner profile. For a linked profile, the sender can cancel and offer it directly.",
       transferSuspended:
-        "Transfer to {name} pending. This automation needs reauthorization before the transfer can be accepted or canceled.",
-      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+        "Offered to {name}. An OpenClaw ID reset paused this automation. Turn it back on first; then the offer can be accepted or canceled.",
+      transferOffered:
+        "Offered to {name}. It keeps running for its current owner until {name} accepts.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
-      transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
-      transferDraftChanged:
-        "The automation changed. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and review the latest settings.",
-      transferDraftMissing:
-        "This automation is no longer available. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and return to Automations.",
-      transferDraftUnavailable:
-        "Your edits are still here. When connected, choose Cancel to retry loading the latest settings. This keeps your draft.",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",

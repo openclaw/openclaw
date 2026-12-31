@@ -42,6 +42,16 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 Agent turns and main-session events missed while the Gateway was offline wait about two minutes after startup. Those due during startup can run immediately. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
 
+### Job lifetime
+
+| Flag (API field)          | Type                     | Default | Behavior                                                                       |
+| ------------------------- | ------------------------ | ------- | ------------------------------------------------------------------------------ |
+| `--lifetime` (`lifetime`) | `temporary` or `lasting` | Unset   | Labels the job and keeps a completed one-shot disabled instead of deleting it. |
+
+A `temporary` job retires when its one-shot succeeds or it reports that its task is finished and requests a stop. A `lasting` job pauses instead. Do not combine a lifetime with `--delete-after-run` or `deleteAfterRun: true`.
+
+Retired jobs cannot run and are removed after 30 days by default (`cron.retiredJobRetention`). Before removal, use `openclaw automations edit <job-id> --lifetime lasting` to keep the job without restarting it. Enabling it also cancels retirement, but allows scheduled runs. Pausing alone never starts the timer.
+
 ### Heartbeat task migration
 
 Run `openclaw doctor --fix` to convert heartbeat configuration, monitor jobs, and structured scratch tasks into ordinary editable `agentTurn` jobs. Converted jobs keep their IDs, history, scratch, schedules, and disabled state. If an import is ambiguous, Doctor keeps the source and reports it. For older versions, see [Heartbeat migration](/gateway/heartbeat).

@@ -102,15 +102,17 @@ export async function publishStaging(staging: Staging, wait?: RenameWait): Promi
 export async function atomicWrite(file: string, data: string, mode = 0o600): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
-  const handle = await fs.open(temporary, "wx", mode);
   try {
-    await handle.writeFile(data);
-    await handle.sync();
+    {
+      await using handle = await fs.open(temporary, "wx", mode);
+      await handle.writeFile(data);
+      await handle.sync();
+    }
+    await fs.rename(temporary, file);
+    await syncDirectoryIfSupported(path.dirname(file));
   } finally {
-    await handle.close();
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
-  await fs.rename(temporary, file);
-  await syncDirectoryIfSupported(path.dirname(file));
 }
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {

@@ -911,6 +911,7 @@ export function registerExecApprovalsCli(program: Command) {
   const grants = approvals
     .command("grants")
     .description("Standing grants minted by allow-always on automation approvals");
+  applyParentDefaultHelpAction(grants.helpCommand(true));
   const defaultGrantListLimit = 200;
   const grantsListCmd = grants
     .command("list")
@@ -1221,6 +1222,7 @@ export function registerExecApprovalsCli(program: Command) {
           ],
         ])}\n${formatDocsHelp("/cli/approvals")}`,
     );
+  applyParentDefaultHelpAction(allowlist.helpCommand(true));
 
   registerAllowlistMutationCommand({
     allowlist,
