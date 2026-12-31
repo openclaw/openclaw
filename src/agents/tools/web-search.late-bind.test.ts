@@ -180,7 +180,9 @@ it("stamps search details for client source previews but not the model text or C
   const text = result?.content.find((block) => block.type === "text");
   expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
 
-  const tool = createWebSearchTool({ config: { tools: { web: { search: { provider: "brave" } } } } });
+  const tool = createWebSearchTool({
+    config: { tools: { web: { search: { provider: "brave" } } } },
+  });
   const catalogRef = createToolSearchCatalogRef();
   registerHeadlessToolSearchCatalog({ catalogRef, tools: tool ? [tool] : [] });
   const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig());

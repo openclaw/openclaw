@@ -913,7 +913,9 @@ function withoutClientSourceStamp(details: unknown): unknown {
 }
 
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {
-  return isRecord(result) && "details" in result ? withoutClientSourceStamp(result.details) : result;
+  return isRecord(result) && "details" in result
+    ? withoutClientSourceStamp(result.details)
+    : result;
 }
 
 function projectToolResultValue(result: AgentToolResult<unknown>): unknown {

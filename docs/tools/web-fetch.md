@@ -36,15 +36,15 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 
 ## Result
 
-| Field                                | Meaning                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------ |
-| `url`, `finalUrl`, `status`          | The request, the final address after redirects, and the HTTP status.           |
-| `extractMode`, `extractor`           | How the content was extracted.                                                 |
-| `contentType`, `title`, `warning`    | Included when available.                                                       |
-| `text`                               | The content.                                                                   |
-| `truncated`, `length`, `rawLength`   | Whether content was cut, the returned length and the length before truncation. |
-| `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.     |
-| `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                   |
+| Field                                | Meaning                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `url`, `finalUrl`, `status`          | The request, the final address after redirects, and the HTTP status.                                                            |
+| `extractMode`, `extractor`           | How the content was extracted.                                                                                                  |
+| `contentType`, `title`, `warning`    | Included when available.                                                                                                        |
+| `text`                               | The content.                                                                                                                    |
+| `truncated`, `length`, `rawLength`   | Whether content was cut, the returned length and the length before truncation.                                                  |
+| `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.                                                      |
+| `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                                                                    |
 | `externalContent`                    | Client-only source-preview stamp for released mobile apps. Removed in the first mobile release that previews unstamped results. |
 
 The model does not see `extractor`, `length`, `rawLength`, `fetchedAt`, and `tookMs`.
