@@ -23,6 +23,7 @@ internal val GatewayUpdateAvailableSummary.isBehind: Boolean get() = newerVersio
 internal fun GatewayUpdateScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
   onOpenTab: (Tab) -> Unit,
 ) {
   val connected by viewModel.isConnected.collectAsState()
@@ -35,7 +36,7 @@ internal fun GatewayUpdateScreen(
   SettingsPage(title = SettingsRoute.GatewayUpdate.title.resolveNativeTextResource(), onBack = onBack) {
     when {
       !connected -> {
-        GatewayOfflineStatus(viewModel)
+        GatewayOfflineStatus(viewModel) { onOpenRoute(SettingsRoute.Gateway) }
       }
 
       runtime == null -> {
@@ -69,20 +70,25 @@ internal fun GatewayUpdateScreen(
   }
 }
 
-/** Says the Gateway cannot be reached and offers to try again. */
+/** Says why the Gateway cannot be used: try again when it is offline, or [onOpenGateway] when it needs something first. */
 @Composable
-internal fun GatewayOfflineStatus(viewModel: MainViewModel) {
+internal fun GatewayOfflineStatus(
+  viewModel: MainViewModel,
+  onOpenGateway: () -> Unit,
+) {
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val name = settingsGatewayName(viewModel)
+  val state = gatewaySummary(connection)
+  val offline = state == nativeString("Not connected")
   SettingsStatus {
     if (connection.statusText.contains("connecting", ignoreCase = true)) {
       ClawStatusStrip(nativeString("Reconnecting to \$gatewayName", name))
     } else {
       ClawStatusStrip(
-        text = nativeString("\$gatewayName is offline", name),
+        text = if (offline) nativeString("\$gatewayName is offline", name) else state,
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-        actionLabel = nativeString("Retry"),
-        onAction = viewModel::refreshGatewayConnection,
+        actionLabel = if (offline) nativeString("Retry") else nativeString("Open Gateway"),
+        onAction = if (offline) viewModel::refreshGatewayConnection else onOpenGateway,
       )
     }
   }

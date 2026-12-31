@@ -24,7 +24,9 @@ internal fun securityRequests(viewModel: MainViewModel): SecurityRequests {
   val connected by viewModel.isConnected.collectAsState()
   val inbox by viewModel.execApprovalInbox.collectAsState()
   val devices by viewModel.nodesDevicesSummary.collectAsState()
-  return if (connected) SecurityRequests(commands = inbox.approvals.size, pairings = devices.pendingDevices.size) else SecurityRequests()
+  if (!connected) return SecurityRequests()
+  val nodeAccess = devices.nodes.count { nodeCapabilityApprovalNeedsUserAction(it.approvalState) }
+  return SecurityRequests(commands = inbox.approvals.size, pairings = devices.pendingDevices.size + nodeAccess)
 }
 
 internal fun pendingRequestsLabel(count: Int): String? =
