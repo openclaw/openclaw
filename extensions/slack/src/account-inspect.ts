@@ -19,6 +19,7 @@ import {
   resolveDefaultSlackAccountId,
   type SlackTokenSource,
 } from "./accounts.js";
+import { supportsUnqualifiedSlackTargets } from "./detached-target-admission.js";
 
 export type SlackCredentialStatus = "available" | "configured_unavailable" | "missing";
 
@@ -41,6 +42,7 @@ export type InspectedSlackAccount = {
   userTokenStatus: SlackCredentialStatus;
   configured: boolean;
   identity?: "user";
+  supportsUnqualifiedDirectTargets: boolean;
   config: SlackAccountConfig;
 } & SlackAccountSurfaceFields;
 
@@ -118,6 +120,7 @@ export function inspectSlackAccount(params: {
         (identity === "user" ? userCredential : botCredential).status !== "missing",
       appTokenConfigured: appCredential.status !== "missing",
     }),
+    supportsUnqualifiedDirectTargets: supportsUnqualifiedSlackTargets(accountId),
     config: merged,
     ...buildSlackAccountSurfaceFields(merged),
   };

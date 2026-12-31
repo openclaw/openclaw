@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { isSlackPluginAccountConfigured } from "./account-configured.js";
 import { inspectSlackAccount } from "./account-inspect.js";
 import { resolveSlackAccount } from "./accounts.js";
+import { registerSlackInstallationState } from "./installation-identity-state.js";
 
 type SlackConfig = NonNullable<OpenClawConfig["channels"]>["slack"];
 const botToken = "test-bot-token";
@@ -105,4 +106,21 @@ it("keeps incomplete required credentials unconfigured even when another token i
     { configured: false, botTokenStatus: "configured_unavailable", appTokenStatus: "missing" },
     false,
   );
+});
+
+it("tracks unqualified direct target support as the installation changes", () => {
+  const accountId = "notification-test";
+  const inspect = () =>
+    inspectSlackAccount({ cfg: {}, accountId }).supportsUnqualifiedDirectTargets;
+  const state = registerSlackInstallationState(accountId, "enterprise");
+  try {
+    expect(inspect()).toBe(false);
+    state.update("degraded");
+    expect(inspect()).toBe(false);
+    state.update("workspace", "T0TEST0001");
+    expect(inspect()).toBe(true);
+  } finally {
+    state.release();
+  }
+  expect(inspect()).toBe(true);
 });

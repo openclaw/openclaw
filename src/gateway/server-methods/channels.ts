@@ -313,9 +313,14 @@ export const channelsHandlers: GatewayRequestHandlers = {
           accountId,
           runtime: runtimeSnapshot,
         });
-        if (hasGatewayAdminScope(client) && plugin.messaging?.resolveDirectTarget) {
+        const inspection = asNullableRecord(inspected);
+        if (
+          hasGatewayAdminScope(client) &&
+          plugin.messaging?.resolveDirectTarget &&
+          inspection?.supportsUnqualifiedDirectTargets !== false
+        ) {
           snapshot.allowFrom ??= projectSafeChannelAccountSnapshotFields({
-            allowFrom: asNullableRecord(asNullableRecord(inspected)?.config)?.allowFrom,
+            allowFrom: asNullableRecord(inspection?.config)?.allowFrom,
           }).allowFrom;
         }
         return { accountId, snapshot };

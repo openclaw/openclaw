@@ -103,6 +103,16 @@ test("channels.status reports the inspected DM allowlist without probe to admins
           config: { resolveAllowFrom },
         }),
         createStubChannelPlugin({
+          id: "slack",
+          label: "Slack",
+          inspection: {
+            supportsUnqualifiedDirectTargets: false,
+            config: { allowFrom: ["user:U0TEST0001"] },
+          },
+          messaging: { resolveDirectTarget },
+          config: { resolveAllowFrom },
+        }),
+        createStubChannelPlugin({
           id: "telegram",
           label: "Telegram",
           inspection: { config: { allowFrom: ["tg:4242", 42] } },
@@ -119,7 +129,7 @@ test("channels.status reports the inspected DM allowlist without probe to admins
       channelAccounts?: Record<string, ChannelAccountSnapshot[]>;
     }>(client, "channels.status", {});
     expect(res.ok).toBe(true);
-    return ["whatsapp", "telegram"].map((channel) => [
+    return ["whatsapp", "slack", "telegram"].map((channel) => [
       res.payload?.channelAccounts?.[channel]?.[0]?.allowFrom,
       res.payload?.channels?.[channel]?.allowFrom,
     ]);
@@ -128,9 +138,11 @@ test("channels.status reports the inspected DM allowlist without probe to admins
   try {
     expect(await readAllowFrom(ws)).toEqual([
       [undefined, undefined],
+      [undefined, undefined],
       [configured, configured],
     ]);
     expect(await readAllowFrom(reader)).toEqual([
+      [undefined, undefined],
       [undefined, undefined],
       [undefined, undefined],
     ]);
