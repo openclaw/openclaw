@@ -5581,7 +5581,7 @@ class ChatComposerLayoutTest {
       pickComposerDocument(documentUri(supported))
       composeRule.waitUntil {
         model.chatComposerState.attachments.value[owner]
-          ?.size == 2
+          ?.let { items -> items.size == 2 && items.all { it.preparation == AttachmentPreparation.Ready } } == true
       }
       composeRule.onNode(hasContentDescription("${supported.name}, ", substring = true), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
       composerEditor().assertTextEquals(caption)
