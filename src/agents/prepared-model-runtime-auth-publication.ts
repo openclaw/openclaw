@@ -72,7 +72,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   readonly #events: (readonly PreparedModelRuntimeOwner[])[] = [];
   #transaction: PreparedModelRuntimeAuthTransaction | undefined;
   #drainTail: Promise<void> = Promise.resolve();
-  #workAvailable?: Deferred<void>;
+  #workAvailable?: Deferred;
 
   get hasPendingPublication(): boolean {
     return this.#transaction !== undefined;
