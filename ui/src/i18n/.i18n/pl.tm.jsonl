@@ -13860,7 +13860,6 @@
 ["updates.history.errorOutput","Error output","Komunikaty błędów","2026-12-04T22:54:12.309Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Powrót do wcześniejszej wersji","2026-12-07T10:20:24.289Z"]
 ["updates.history.facts.installedAs","Installed as","Zainstalowano jako","2026-12-07T10:20:24.289Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} na gałęzi {branch}","2026-12-07T10:20:24.289Z"]
 ["updates.history.facts.running","Running","W toku","2026-09-04T09:23:30.679Z","sessionsView.statusRunning","configPage.deviceSettings.desktopSharingStates.running","configView.sessionStorage.running","activityFeed.running","activity.status.running","chat.handoffSessionStatus.running","chat.processesPanel.status.running","chat.subagentsPanel.nativeStatus.running","chat.pullRequests.checksRunning","chat.toolCards.running","cron.runs.runStatusRunning"]
 ["updates.history.facts.typical","Typical update","Typowa aktualizacja","2026-12-07T10:20:24.289Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Brama niedostępna przez około {downtime}","2026-12-07T14:39:14.608Z"]

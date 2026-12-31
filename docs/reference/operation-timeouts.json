@@ -186,6 +186,7 @@
     {"surface":"env","key":"OPENCLAW_PODMAN_SETUP_BUILD_TIMEOUT","unit":"s","fallback":1800,"locations":["scripts/podman/setup.sh:40"]},
     {"surface":"env","key":"OPENCLAW_PODMAN_SETUP_PULL_TIMEOUT","unit":"s","fallback":600,"locations":["scripts/podman/setup.sh:39"]},
     {"surface":"env","key":"OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts:237","extensions/qa-lab/src/live-transports/telegram/telegram-api.runtime.ts:137","extensions/qa-lab/src/suite.ts:101"]},
+    {"surface":"env","key":"OPENCLAW_RELEASE_BASELINE_NPM_TIMEOUT_MS","unit":"ms","fallback":30000,"locations":["scripts/lib/release-upgrade-baseline.mjs:325"]},
     {"surface":"env","key":"OPENCLAW_RELEASE_CANDIDATE_GITHUB_API_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["scripts/release-candidate-checklist.mts:812"]},
     {"surface":"env","key":"OPENCLAW_SHELL_ENV_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/infra/shell-env.ts:318"]},
     {"surface":"env","key":"OPENCLAW_TSDOWN_TIMEOUT_MS","unit":"ms","fallback":"set by caller or enclosing policy","locations":["scripts/tsdown-build.mts:1024"]},
