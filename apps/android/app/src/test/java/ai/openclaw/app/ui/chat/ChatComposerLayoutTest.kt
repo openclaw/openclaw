@@ -6875,6 +6875,11 @@ class ChatComposerLayoutTest {
     composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
     composeRule.onNodeWithText(nativeString("Connection settings")).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Retry")).assertIsDisplayed()
+
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.None }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.Panel }
+    composeRule.onNodeWithText(nativeString("Connection settings")).assertDoesNotExist()
   }
 
   @Test
