@@ -2610,7 +2610,7 @@ class MainViewModel internal constructor(
       var selected = false
       ensureRuntime().startNewChatAwait {
         selected = true
-        setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.Replace, owner = currentOrProvisionalChatComposerOwner()))
+        setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.AfterExisting, owner = currentOrProvisionalChatComposerOwner()))
         _requestedHomeDestination.value = HomeDestination.Chat
       }
       if (!selected) onFailed()
