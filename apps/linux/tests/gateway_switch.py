@@ -843,6 +843,23 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Startup did not record the selected native command in place")
         previous.unlink()
 
+        # A named native backup can move while the primary is still online.
+        remaining.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
+        )
+        ordered = f"[Default Applications]\n{mime}={remaining.name};{generated.name};\n".encode()
+        preferences.write_bytes(ordered)
+        cache.write_text(f"[MIME Cache]\n{mime}={remaining.name};{generated.name};\n")
+        indexed = cache.read_bytes()
+        app = restart_for_registration()
+        for opener in (("xdg-open",), ("gio", "open")):
+            if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("Updating the native backup displaced the primary")
+        if preferences.read_bytes() != ordered or cache.read_bytes() != indexed:
+            raise RuntimeError("Updating the native backup reordered desktop handlers")
+        remaining.unlink()
+        expect_current_handler()
+
         # Without qtxdg-mat on LXQt, xdg-utils exits 3. Indexing the launcher
         # still makes links work for GIO without writing a default.
         unavailable = installed / "xdg-mime"
@@ -1234,11 +1251,24 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart_for_registration(inner)
             if cache.read_text() != original or self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("A quoted image displaced a working legacy package")
+            # The other order also needs the package when generic XDG
+            # cannot launch the selected image from its quoted path.
+            preferences.write_bytes(single_default)
+            local_package.write_bytes(link_package)
+            generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{launcher.name};\n")
+            app = restart_for_registration(inner)
+            expect_current_handler(spaced_image, declaration=mime)
+            if preferences.read_bytes() != single_default or local_package.read_bytes() != link_package:
+                raise RuntimeError("Using the package fallback changed the saved choice or launcher")
+            if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                raise RuntimeError("The quoted choice masked the installed package")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The installed package lost the URL")
             cache.unlink()
             local_package.unlink()
             package_binary.unlink()
             package_binary.symlink_to(binary)
-            preferences.write_bytes(single_default)
             for indexed in (True, False):
                 if not indexed:
                     system_cache.unlink()

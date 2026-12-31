@@ -1486,7 +1486,11 @@ fn saved_registration(
                         && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
                     let protect_backup = eligible && !existing_slot && has_backup();
                     let named = rest.iter().any(|id| id.as_str() == generated);
-                    selected = Some(if eligible && (named || !protect_backup) {
+                    selected = Some(if eligible && named && existing_slot && !may_offer {
+                        // A recorded native backup needs its command repaired
+                        // even while the selected router is still available.
+                        Registration::RepairCommand
+                    } else if eligible && (named || !protect_backup) {
                         Registration::Offer {
                             user_defaults,
                             protect_backup,
@@ -1604,7 +1608,7 @@ fn saved_registration(
     }
     // Withdrawing the package and moving the selected AppImage can
     // happen together. Resolve both IDs before admitting either write.
-    let resolve = |action| Ok((action, package_removed && cached_package, local_lists));
+    let resolve = |action| Ok((action, package_removed, local_lists));
     if removed
         || legacy_profile
             .as_ref()
@@ -2060,7 +2064,7 @@ fn register_handler(
         .as_ref()
         .is_some_and(|old| old.leads(gio, &prior_order));
     let may_offer = appimage.is_some() || indexed_legacy;
-    let (action, evict_package, local_lists) = saved_registration(
+    let (action, package_removed, local_lists) = saved_registration(
         &mime,
         &generated,
         &launcher,
@@ -2069,6 +2073,7 @@ fn register_handler(
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
+    let evict_package = package_removed && prior_order.contains(&launcher);
     let local_opt_out = |id: &str| {
         for list in &local_lists {
             if lists_handler(list, "Added Associations", &mime, id) {
@@ -2253,10 +2258,13 @@ fn register_handler(
                     Registration::Selected { .. } | Registration::RepairCommand
                 )) {
             let first = stale_prefix(true).len();
-            // Leave the lower route in its own index so its next update
-            // takes effect and a menu-specific choice stays in that menu.
-            let usable =
-                |id: &str| id != generated && id != launcher && generic_route(id).unwrap_or(false);
+            // Leave lower routes in their own index so menus can change.
+            // A package can be a fallback there unless the user removed it.
+            let usable = |id: &str| {
+                id != generated
+                    && (id != launcher || !package_removed)
+                    && generic_route(id).unwrap_or(false)
+            };
             match prior_order.get(first) {
                 Some(id) => usable(id),
                 None => {
