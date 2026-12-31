@@ -113,7 +113,7 @@ function observeTerminalResponse(
       controller.enqueue(chunk);
     },
     flush() {
-      trace.stream = buffered.trim() ? "partial-frame" : "eof";
+      trace.stream = trace.eventStream && buffered.trim() ? "partial-frame" : "eof";
     },
     cancel() {
       trace.stream = "cancel-or-abort";
