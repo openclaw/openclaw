@@ -250,7 +250,8 @@ it("waits for sandbox changes only before tools that read the project folder", a
   settle = async () => {
     throw new Error("copy refused");
   };
+  await run("dispatch_action");
   await run("subagents");
   await expect(run("sessions_spawn")).rejects.toThrow("copy refused");
-  expect(order.at(-1)).toBe("subagents");
+  expect(order.slice(-2)).toEqual(["dispatch_action", "subagents"]);
 });

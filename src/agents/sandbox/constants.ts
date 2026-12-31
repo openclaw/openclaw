@@ -33,14 +33,13 @@ export const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
   "write",
 ]);
 
-/**
- * Tools that take files from the sandbox or use no files, so they run without the project folder.
- * `exec` waits for that folder itself when it runs on a host.
- */
 export const TOOLS_WITHOUT_PROJECT_FOLDER: ReadonlySet<string> = new Set([
   ...WORKSPACE_CONFINED_SANDBOX_TOOLS,
   "ls",
   "message",
+  "tool_search",
+  "tool_describe",
+  "dispatch_action",
   "subagents",
   "agents_list",
   "agents_wait",
