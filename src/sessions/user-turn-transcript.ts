@@ -7,6 +7,7 @@ import {
   type TranscriptEntryAnchor,
 } from "../config/sessions/session-accessor.js";
 import {
+  bindPendingChatRecovery,
   bindSessionPendingInputMentionInvitation,
   prepareCollectedInputOrigin,
   readRedeliveredPendingInputMedia,
@@ -804,6 +805,12 @@ export function createUserTurnTranscriptRecorder(
   });
   deferredAdmissionBinders.set(recorder, (admission) => {
     deferredAdmission = admission;
+    if (
+      pendingInput &&
+      (!pendingInput.message.provenance || pendingInput.message.provenance.kind === "external_user")
+    ) {
+      bindPendingChatRecovery(pendingInput, admission.sessionLifecyclePatch?.resumeAfterRestart);
+    }
   });
   const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
     markInputAccepted: () => {

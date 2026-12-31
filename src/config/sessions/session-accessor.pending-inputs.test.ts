@@ -5,10 +5,14 @@ import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-sta
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  bindDeferredUserTurnAdmission,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -372,6 +376,32 @@ it("rolls transcript promotion and custody consumption back together", async () 
   custodyFault.disable();
   expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
   expect(await readPending(receipt.inputId)).toBeUndefined();
+});
+
+it("commits deferred chat recovery only with the approved transcript row", async () => {
+  const runId = "deferred-chat";
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const recoverySource = {
+    kind: "gateway",
+    snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+  } as const;
+  const recorder = createUserTurnTranscriptRecorder({
+    target: { ...scope(), config: {}, sessionEntry: undefined },
+    message: message(runId, "Original"),
+    beforeMessageWrite: ({ message }) => ({ ...message, content: "Approved" }),
+  });
+  expect(await recorder.stageApproved?.({ runId, recoverySource, assertCurrent: () => {} })).toBe(
+    true,
+  );
+  const resumeAfterRestart = { sourceRunId: runId, admittedSource: recoverySource };
+  bindDeferredUserTurnAdmission(recorder, { sessionLifecyclePatch: { resumeAfterRestart } });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+  const approved = recorder.getPendingInputMessage?.();
+  assert.isDefined(approved);
+  await recorder.withPendingInput?.(() => append(approved));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(await submitted(`${runId}:user`)).toMatchObject({ content: "Approved" });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(resumeAfterRestart);
 });
 
 it.each([
