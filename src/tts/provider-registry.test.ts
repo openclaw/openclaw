@@ -3,7 +3,11 @@ import type { OpenClawConfig } from "../config/types.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { createSpeechProviderRegistry } from "./provider-registry-core.js";
 import { speechProvider as provider } from "./speech-provider.test-support.js";
-import { resolveTtsProviderAsync, resolveTtsProviderOrder } from "./tts-provider-resolution.js";
+import {
+  resolvePreparedTtsProvider,
+  resolveTtsProviderAsync,
+  resolveTtsProviderOrder,
+} from "./tts-provider-resolution.js";
 import { resolveTtsConfig, type TtsUserPrefs } from "./tts-settings.js";
 
 const mocks = vi.hoisted(() => ({
@@ -121,6 +125,46 @@ describe("speech provider registry", () => {
       agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
     });
     expect(await resolveTtsProviderAsync(explicit, "/unused", registry, {})).toBe("fallback");
+  });
+
+  it.each([
+    { name: "missing", binding: undefined, extraProbes: 0 },
+    { name: "empty", binding: {}, extraProbes: 0 },
+    { name: "applied", binding: { apiKey: "persona-key" }, extraProbes: 1 },
+  ])("reuses prepared readiness with a $name persona binding", async ({ binding, extraProbes }) => {
+    const probe = vi.fn<SpeechProviderPlugin["isConfigured"]>(
+      ({ providerConfig }) => extraProbes === 0 || providerConfig.apiKey === "persona-key",
+    );
+    const providers = [
+      provider("first", { models: ["voice"], isConfigured: () => false }),
+      provider("later", { models: ["voice"], isConfigured: probe }),
+    ];
+    const config = resolveTtsConfig({
+      agents: { defaults: { voiceModel: { fallbacks: ["first/voice", "later/voice"] } } },
+      tts: {
+        persona: "narrator",
+        personas: {
+          narrator: {
+            providers: {
+              first: { voiceId: "first-voice" },
+              ...(binding ? { later: binding } : {}),
+            },
+          },
+        },
+      },
+    });
+    await expect(
+      resolvePreparedTtsProvider({
+        config,
+        prefs: {},
+        providers,
+        configuredByProvider: new Map([
+          ["first", false],
+          ["later", extraProbes === 0],
+        ]),
+      }),
+    ).resolves.toBe("later");
+    expect(probe).toHaveBeenCalledTimes(extraProbes);
   });
 
   it("orders normalized speech-eligible providers once for status", () => {

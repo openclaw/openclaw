@@ -525,8 +525,9 @@ export async function resolvePreparedTtsProvider(params: {
       return choice.chosen;
     }
     const { candidate, persona } = choice;
+    const personaConfig = resolvePersonaProviderConfig(persona, candidate);
     const prepared =
-      !persona && candidate.id !== chosenProvider
+      (!personaConfig || Object.keys(personaConfig).length === 0) && candidate.id !== chosenProvider
         ? params.configuredByProvider.get(candidate.id)
         : undefined;
     if (
