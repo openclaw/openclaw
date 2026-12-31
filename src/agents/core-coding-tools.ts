@@ -1,4 +1,6 @@
 import path from "node:path";
+import { maxBytesForKind } from "@openclaw/media-core/constants";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
 import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
@@ -189,6 +191,7 @@ type CoreCodingToolsOptions = {
   skillInstructionDeliveryCache?: SkillInstructionDeliveryCache;
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
+  mediaMaxMb?: number;
   modelHasVision?: boolean;
   onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   prepareHostFileMutation?: HostFileMutationPreparer;
@@ -331,9 +334,26 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       );
     }
     let viewerAvailable = false;
-    const resolveImageViewerPath = async (filePath: string) => {
+    const resolveImageViewerPath = async (
+      filePath: string,
+      buffer: Buffer,
+      contentType: string,
+    ) => {
       if (!viewerAvailable) {
         return undefined;
+      }
+      const mb = asPositiveFiniteNumber(options.mediaMaxMb);
+      const maxBytes = mb === undefined ? maxBytesForKind("image") : Math.floor(mb * 1024 * 1024);
+      if (buffer.length > maxBytes) {
+        try {
+          const media = await import("../media/web-media.js");
+          if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {
+            return undefined;
+          }
+          await media.optimizeImageBufferForWebMedia({ buffer, contentType, maxBytes });
+        } catch {
+          return undefined;
+        }
       }
       if (sandbox && sandboxFsBridge) {
         try {

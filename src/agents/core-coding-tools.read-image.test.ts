@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { encodePngRgba } from "../media/png-encode.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
+import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import type { SandboxFsMount } from "./sandbox/fs-bridge.types.js";
 import { resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
@@ -19,8 +20,14 @@ import { git, initializeGitFixture } from "./worktrees/git-fixture.test-support.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const png = encodePngRgba(Buffer.from([255, 0, 0, 255]), 1, 1);
 
-function imageTools(root: string, bridge?: ReturnType<typeof createHostSandboxFsBridge>) {
+function imageTools(
+  root: string,
+  bridge?: ReturnType<typeof createHostSandboxFsBridge>,
+  mediaMaxMb?: number,
+) {
+  const config = { agents: { defaults: { imageModel: { primary: "openai/gpt-4o" }, mediaMaxMb } } };
   const tools = createCoreCodingTools({
+    ...prepareCoreToolPolicy({ config }),
     codingRoot: root,
     containmentRoot: root,
     includeBaseCodingTools: true,
@@ -44,7 +51,7 @@ function imageTools(root: string, bridge?: ReturnType<typeof createHostSandboxFs
     agentDir: root,
     workspaceDir: root,
     modelHasVision: false,
-    config: { agents: { defaults: { imageModel: { primary: "openai/gpt-4o" } } } },
+    config,
     fsPolicy: { workspaceOnly: true },
     sandbox: bridge ? { root, bridge } : undefined,
   });
@@ -91,6 +98,29 @@ it.each([false, true])(
     expect(await notice(file)).not.toContain("view_image");
   },
 );
+
+it("suggests the unique on-disk screenshot name after a filename correction", async () => {
+  const root = tempDirs.make("openclaw-read-image-");
+  const stored = "Screenshot 2026-12-18 at 9.51.03\u202fPM.png";
+  await fs.writeFile(path.join(root, stored), png);
+  const { withViewer, notice } = imageTools(root);
+  finalizeAgentToolAvailability(withViewer);
+  const text = await notice(stored.replace("\u202f", " "));
+  expect(text).toContain("Resolved filename");
+  expect(text).toContain("view_image with " + JSON.stringify({ path: "./" + stored }));
+});
+
+it("only suggests a GIF within the viewer's configured byte limit", async () => {
+  const root = tempDirs.make("openclaw-read-image-");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  await fs.writeFile(path.join(root, "tiny.gif"), gif);
+  const { withViewer, notice } = imageTools(root, undefined, (gif.length - 1) / (1024 * 1024));
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("tiny.gif")).not.toContain("view_image");
+  const allowed = imageTools(root, undefined, gif.length / (1024 * 1024));
+  finalizeAgentToolAvailability(allowed.withViewer);
+  expect(await allowed.notice("tiny.gif")).toContain('view_image with {"path":"./tiny.gif"}');
+});
 
 it("omits the viewer hint for a nested bind outside the host workspace", async () => {
   const root = tempDirs.make("openclaw-read-workspace-");
