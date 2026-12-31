@@ -243,12 +243,16 @@ for that server and sign-in only. Codex 0.180.0 or newer uses a direct,
 authenticated local connection even when outbound proxies are configured. Older
 custom app-servers keep their previous connection behavior.
 
-For same-origin startup redirects, use HTTPS unless the server URL uses
-`localhost` or an IP address. OpenClaw never retries redirected or rejected tool
-calls automatically. Signing out, replacing the grant, removing the server from
-the session, or disconnecting the app-server
-closes the old connection, including open event streams. Each JSON-RPC request
-can contain up to 10 MiB, including any encoded attachments.
+For same-origin startup or event-stream redirects, use HTTPS unless the server
+URL uses `localhost` or an IP address. OpenClaw never retries redirected or
+rejected tool calls automatically. Each JSON-RPC request can contain up to
+10 MiB, including any encoded attachments.
+
+Signing out or replacing the grant stops delivery on the old connection. If a
+separate process changes the grant, an idle stream can stay open until the next
+event arrives. OpenClaw checks the grant again and closes the stream without
+delivering that event. Removing the server from the session or disconnecting
+the app-server also closes its streams.
 
 ## Related
 

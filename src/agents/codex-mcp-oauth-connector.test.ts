@@ -218,6 +218,15 @@ it("rejects wrong bearer, Origin, Host, and upgrade path before any HTTP call", 
   expect(local.calls()).toBe(0);
 });
 
+it("accepts an equivalent endpoint spelling only with the registered capability", async () => {
+  const local = await fixture();
+  const { request } = await local.connect();
+  const url = local.origin + "/sub/../mcp";
+  expect(await request({ url, headers: [] })).toMatchObject({ error: { code: -32602 } });
+  expect(await request({ url })).toMatchObject({ result: { status: 200 } });
+  expect(local.calls()).toBe(1);
+});
+
 it("rejects other destinations and route credentials without issuing HTTP", async () => {
   const local = await fixture();
   const { request, rpc } = await local.connect();

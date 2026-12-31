@@ -84,7 +84,6 @@ function readRequest(
   const url = new URL(value.url);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
-    url.href !== value.url ||
     url.username ||
     url.password ||
     url.hash ||
@@ -116,7 +115,7 @@ function readRequest(
   ) {
     throw new ConnectorError(-32602, "The HTTP request requires its MCP route authorization.");
   }
-  const authorization = authorize(value.url, headers, value.method);
+  const authorization = authorize(url.href, headers, value.method);
   if (!authorization || !/^\/mcp(?:\/[a-zA-Z0-9-]+)?$/u.test(authorization.path)) {
     throw new ConnectorError(-32602, "The MCP adapter did not authorize this request.");
   }
