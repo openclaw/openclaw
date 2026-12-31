@@ -62,6 +62,7 @@ import ai.openclaw.app.ui.chat.mergeSharedChatText
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
+import ai.openclaw.app.ui.savedGatewayAddress
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.TalkChime
@@ -341,6 +342,7 @@ class MainViewModel internal constructor(
 
   internal class GatewayAdditionRequest(
     val start: SetupMethodPage = SetupMethodPage.Methods,
+    val manual: Boolean = false,
   ) {
     val proxySaveFailure = MutableStateFlow<GatewayProxySaveResult?>(null)
   }
@@ -348,8 +350,11 @@ class MainViewModel internal constructor(
   private val gatewayAdditionRequestState = MutableStateFlow<GatewayAdditionRequest?>(null)
   internal val gatewayAdditionRequest: StateFlow<GatewayAdditionRequest?> = gatewayAdditionRequestState
 
-  internal fun openGatewayAddition(start: SetupMethodPage = SetupMethodPage.Methods) {
-    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start))
+  internal fun openGatewayAddition(
+    start: SetupMethodPage = SetupMethodPage.Methods,
+    manual: Boolean = false,
+  ) {
+    gatewayAdditionRequestState.compareAndSet(null, GatewayAdditionRequest(start, manual))
   }
 
   internal fun dismissGatewayAddition(request: GatewayAdditionRequest) {
@@ -1579,6 +1584,18 @@ class MainViewModel internal constructor(
 
   fun switchToGateway(stableId: String) {
     launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation) }
+  }
+
+  /** Switches only if [address] is still where [stableId] would connect, so a late change cannot redirect a confirmed review. */
+  internal fun switchToReviewedGateway(
+    stableId: String,
+    address: String,
+    fromSidebar: Boolean = false,
+  ): Boolean {
+    val entry = pairedGateways.value.firstOrNull { it.stableId == stableId } ?: return false
+    if (savedGatewayAddress(gatewaySettingsEntry(entry, gateways.value)) != address) return false
+    if (fromSidebar) switchGatewayFromSidebar(stableId) else switchToGateway(stableId)
+    return true
   }
 
   private suspend fun showUnavailableGateway(isCurrent: () -> Boolean) =

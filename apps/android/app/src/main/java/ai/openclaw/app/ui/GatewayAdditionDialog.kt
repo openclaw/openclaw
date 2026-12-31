@@ -33,7 +33,7 @@ internal fun GatewayAdditionDialog(
       GatewaySetupMethodsState(listOf(if (pickImage) SetupMethodPage.Methods else request.start), pickImage)
     }
   val form = remember(request) { ManualGatewayFormState() }
-  var step by remember(request) { mutableStateOf(GatewayAdditionStep.Methods) }
+  var step by remember(request) { mutableStateOf(if (request.manual) GatewayAdditionStep.Manual else GatewayAdditionStep.Methods) }
   var reviewed by remember(request) { mutableStateOf<GatewayConnectConfig?>(null) }
   val review = reviewed?.let { rememberGatewayDestinationReview(viewModel, it) }
   val handoff by viewModel.gatewayConnectionHandoff.collectAsState()
