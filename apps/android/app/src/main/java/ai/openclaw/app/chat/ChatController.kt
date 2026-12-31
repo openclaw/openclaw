@@ -4205,13 +4205,13 @@ class ChatController internal constructor(
     sessionKey: String,
     ownerAgentId: String,
     text: String,
-    thinking: String,
+    thinking: String?,
     idempotencyKey: String,
     attachments: List<OutgoingAttachment>,
   ): String =
     sessionRequestParams(sessionKey, ownerAgentId) {
       put("message", JsonPrimitive(text))
-      put("thinking", JsonPrimitive(thinking))
+      thinking?.let { put("thinking", JsonPrimitive(it)) }
       // No timeoutMs override: it becomes the server-side run expiry, and agent
       // turns can legitimately run for many minutes. Omitting it applies the
       // gateway's configured default, same as other channels.
@@ -7103,8 +7103,13 @@ class ChatController internal constructor(
         }
       }
       // Reconnect rechecks the visible model; other queued owners keep their captured level.
+      val invited = _sessions.value.any { it.key == sessionKey && it.invitedAccess != null }
       val thinking =
-        if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
+        when {
+          invited -> null
+          direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel() -> "off"
+          else -> item.thinkingLevel
+        }
       val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
       val response =
         when {
@@ -9215,6 +9220,7 @@ class ChatController internal constructor(
       visibility = obj.nonBlankString("visibility"),
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
+      invitedAccess = obj.nonBlankString("invitedAccess"),
       unread = obj["unread"].asBooleanOrNull(),
       lastReadAt = obj["lastReadAt"].asLongOrNull(),
       markedUnreadAt = obj["markedUnreadAt"].asLongOrNull(),
@@ -10683,6 +10689,7 @@ internal fun mergeChatSessionEntry(
     visibility = if (next.hasVisibilityMetadata) next.visibility else existing.visibility,
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,
+    invitedAccess = next.invitedAccess ?: existing.invitedAccess,
     unread = next.unread ?: existing.unread,
     lastReadAt = next.lastReadAt ?: existing.lastReadAt,
     markedUnreadAt =
