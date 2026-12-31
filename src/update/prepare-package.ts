@@ -9,10 +9,12 @@ import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executa
 import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { retryAsync } from "../infra/retry.js";
-import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
+import { readPackageManagerProbeValue, resolveNpmCliPath } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
 import type { PrepareResult } from "./prepare-git.js";
+
+const NODE_EXIT_DEADLOCK_RANGE = ">=24.0.0 <25.0.0 || >=26.0.0 <26.15.1";
 
 export async function preparePackage(params: {
   spec: string;
@@ -50,9 +52,10 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
+  let npm = params.npm;
   const npmArgs = ["--no-dry-run", "--pack-destination=.", "--heading=npm"];
   const runNpm = (args: string[], cwd: string, commandEnv = env) =>
-    retryAsync(() => run([...params.npm, ...args, ...npmArgs], cwd, commandEnv), {
+    retryAsync(() => run([...npm, ...args, ...npmArgs], cwd, commandEnv), {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
@@ -67,6 +70,19 @@ export async function preparePackage(params: {
   let reason = "package-install-failed";
   try {
     await params.onStep?.("pack", "in_progress");
+    const npmCli =
+      !bun && process.platform !== "win32" && params.npm.length === 1
+        ? await resolveNpmCliPath(params.npm[0]!, env)
+        : undefined;
+    if (
+      npmCli &&
+      satisfies(
+        (await run([params.node, "--version"], params.staging)).trim(),
+        NODE_EXIT_DEADLOCK_RANGE,
+      )
+    ) {
+      npm = [params.node, "--no-maglev", "--no-concurrent-sparkplug", npmCli];
+    }
     let archivePath = params.archivePath;
     if (!archivePath) {
       await runNpm(["pack", params.spec, "--ignore-scripts", "--quiet"], params.staging);
