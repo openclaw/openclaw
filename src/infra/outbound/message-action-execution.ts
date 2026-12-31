@@ -126,10 +126,10 @@ export function describeMessageActionPartialDelivery(error: unknown): unknown {
     ...normalizeTrimmedStringList(delivery?.messageIds),
     ...normalizeTrimmedStringList(asResultRecord(delivery?.receipt)?.platformMessageIds),
   ]).filter(isConcreteDeliveryMessageId);
-  const accepted = messageIds.length
-    ? `${messageIds.length} message(s) before the send failed (accepted message ids: ${messageIds.join(", ")})`
-    : "some content before the send failed";
-  const prefix = `Delivered ${accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: `;
+  const acceptedIds = messageIds.length
+    ? ` (accepted message ids, may be incomplete: ${messageIds.join(", ")})`
+    : "";
+  const prefix = `Delivered some content before the send failed${acceptedIds}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: `;
   if (!error.message.startsWith(prefix)) {
     error.message = prefix + error.message;
   }

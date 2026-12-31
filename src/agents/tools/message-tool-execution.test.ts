@@ -435,12 +435,13 @@ it.each([
   {
     name: "ids on the delivery and its receipt",
     delivery: { messageIds: ["m-1"], receipt: receiptFor("m-1", "m-2") },
-    accepted: "2 message(s) before the send failed (accepted message ids: m-1, m-2)",
+    accepted:
+      "some content before the send failed (accepted message ids, may be incomplete: m-1, m-2)",
   },
   {
     name: "ids only on the receipt",
     delivery: { receipt: receiptFor("m-1") },
-    accepted: "1 message(s) before the send failed (accepted message ids: m-1)",
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
   },
   {
     name: "only placeholder ids",
@@ -448,10 +449,15 @@ it.each([
     accepted: "some content before the send failed",
   },
   {
+    name: "an id for only one of two accepted parts",
+    delivery: { messageIds: ["m-1", "unknown"] },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+  {
     name: "ids from a remote Gateway",
     gateway: true,
     delivery: { messageIds: ["m-1"] },
-    accepted: "1 message(s) before the send failed (accepted message ids: m-1)",
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
   },
 ])("keeps a partly delivered send failed with $name", async (testCase) => {
   const partialDelivery = { ...testCase.delivery, visibleReplySent: true as const };
