@@ -112,6 +112,7 @@ it("carries prepared skill directory identities without filesystem lookups or wo
 
 it("reads local skill companions through the worker without exposing escaped, binary or oversized files", async () => {
   const dir = tempDirs.make("code-mode-skill-resources-");
+  const workspaceDir = tempDirs.make("skill-reader-workspace-");
   const root = path.join(dir, "guide");
   await fs.mkdir(path.join(root, "references"), { recursive: true });
   const filePath = path.join(root, "SKILL.md");
@@ -131,11 +132,23 @@ it("reads local skill companions through the worker without exposing escaped, bi
     baseDir: root,
     source: "bundled",
   });
-  const snapshot = await buildSkillSnapshot(dir, { entries: [{ skill, frontmatter: {} }] });
+  const flatPath = path.join(dir, "reviewer.md");
+  const flatContent = "Flat review instructions.";
+  await fs.writeFile(flatPath, flatContent);
+  const flat = createCanonicalFixtureSkill({
+    name: "flat-reviewer",
+    description: "Flat review",
+    filePath: flatPath,
+    baseDir: dir,
+    source: "bundled",
+  });
+  const snapshot = await buildSkillSnapshot(workspaceDir, {
+    entries: [skill, flat].map((entry) => ({ skill: entry, frontmatter: {} })),
+  });
   let active = true;
   const catalog = prepareInstalledSkillCatalog({
     snapshot,
-    workspaceDir: dir,
+    workspaceDir,
     assertCurrent() {
       if (!active) {
         throw new Error("Run retired");
@@ -145,7 +158,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
   const tools = createInstalledSkillTools(catalog);
   const h = createCatalogCodeModeHarness(tools, { codeModeSkills: catalog });
   const prompt = buildAgentSystemPrompt({
-    workspaceDir: dir,
+    workspaceDir,
     codeModeActive: true,
     toolNames: ["exec", "wait"],
     capabilityToolNames: tools.map((tool) => tool.name),
@@ -156,6 +169,10 @@ it("reads local skill companions through the worker without exposing escaped, bi
     const found = await skills.search("guide");
     const whole = await skills.read("guide");
     const companion = await skills.read("guide", "references/workflow.md");
+    const flatWhole = await skills.read("flat-reviewer");
+    let flatDenied = false;
+    try { await skills.read("flat-reviewer", "outside.md"); }
+    catch { flatDenied = true; }
     const denied = [];
     for (const relativePath of ${JSON.stringify([
       "../outside.md",
@@ -178,7 +195,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
       try { await skills.read("guide", relativePath); denied.push(false); }
       catch { denied.push(true); }
     }
-    return { found, whole, companion, denied };
+    return { found, whole, companion, flatWhole, flatDenied, denied };
   `);
   expect(result).toMatchObject({
     status: "completed",
@@ -186,10 +203,18 @@ it("reads local skill companions through the worker without exposing escaped, bi
       found: { skills: [{ name: "guide" }] },
       whole: expect.stringContaining("Read references/workflow.md."),
       companion: "Companion text 😀",
+      flatWhole: expect.stringContaining(flatContent),
+      flatDenied: true,
       denied: Array(16).fill(true),
     },
   });
   const read = tools.find((tool) => tool.name === "skills_read")!;
+  await expect(read.execute("native-flat", { name: "flat-reviewer" })).resolves.toMatchObject({
+    details: { content: flatContent },
+  });
+  await expect(
+    read.execute("native-flat-companion", { name: "flat-reviewer", relativePath: "outside.md" }),
+  ).rejects.toThrow("instruction-only");
   const syncLookups = [
     vi.spyOn(syncFs, "statSync"),
     vi.spyOn(syncFs, "lstatSync"),
@@ -210,7 +235,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
     syncLookups.forEach((lookup) => lookup.mockRestore());
     syncBuiltinESMExports();
   }
-  const resourceRoot = (await catalog[0]!.resourceRoot)!;
+  const resourceRoot = (await catalog.find((entry) => entry.name === "guide")!.resourceRoot)!;
   const readFile = resourceRoot.read.bind(resourceRoot);
   for (const cancel of [false, true]) {
     const controller = new AbortController();
@@ -234,8 +259,8 @@ it("reads local skill companions through the worker without exposing escaped, bi
     spy.mockRestore();
     active = true;
   }
-  const unreadCatalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: dir });
-  await unreadCatalog[0]!.resourceRoot;
+  const unreadCatalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir });
+  await unreadCatalog.find((entry) => entry.name === "guide")!.resourceRoot;
   await fs.rename(root, `${root}-old`);
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, "SKILL.md"), "Replacement marker");

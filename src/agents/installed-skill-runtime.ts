@@ -3,6 +3,7 @@ import {
   hasUnavailableSkillSecretOwners,
   isSkillSecretOwnerUnavailable,
 } from "../skills/loading/config.js";
+import { isDirectorySkillInstruction } from "../skills/loading/skill-root-discovery.js";
 import { prepareSkillResourceRoot } from "../skills/runtime/refresh.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -105,6 +106,7 @@ export function prepareInstalledSkillCatalog(params: {
         !reader &&
         fileHost !== "workspace" &&
         (fileHost === "gateway" || !workspace?.loadSkills) &&
+        isDirectorySkillInstruction(skill.filePath) &&
         path.isAbsolute(skill.filePath)
           ? prepareSkillResourceRoot(path.dirname(skill.filePath), skill.resourceRootIdentity)
           : undefined;
