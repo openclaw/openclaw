@@ -7,6 +7,7 @@ import {
   projectOutboundPayloadPlanForDelivery,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { MarkdownTableMode, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
@@ -734,8 +735,12 @@ async function deliverReplyPlan(
       } else if (mediaList.length > 0) {
         const mediaDelivery = await deliverMediaReply({ ...textReply, reply, mediaList }).catch(
           async (error: unknown) => {
+            const loadError =
+              error instanceof PlatformMessageNotDispatchedError ? error.cause : error;
             if (
-              !(error instanceof MediaFetchError || error instanceof LocalMediaAccessError) ||
+              !(
+                loadError instanceof MediaFetchError || loadError instanceof LocalMediaAccessError
+              ) ||
               deliveredCount() > deliveredCountBeforeReply
             ) {
               throw error;
