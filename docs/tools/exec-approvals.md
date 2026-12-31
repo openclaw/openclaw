@@ -80,7 +80,7 @@ directory has its own approvals. If you use PostgreSQL, the document is stored t
 
 Edit it with the CLI, the Control UI, or the macOS app, not directly in the database.
 
-- **`Exec policy unavailable`**: OpenClaw cannot read the policy, so commands are denied. Check
+- **`Exec policy unavailable`**: Commands cannot start until OpenClaw can read the policy. Check
   `openclaw gateway status` and the database. If you use the macOS app, update the app and the CLI together.
 - **Old `exec-approvals.json` or `plugin-binding-approvals.json` file**: stop the Gateway and run
   `openclaw doctor --fix` once to import it. Then check with `openclaw approvals get`.
