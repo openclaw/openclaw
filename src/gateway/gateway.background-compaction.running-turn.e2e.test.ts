@@ -49,6 +49,10 @@ const unansweredToolCalls = (body: string) => {
 const count = (kind: (typeof requests)[number]) =>
   requests.filter((candidate) => candidate === kind).length;
 const summaryAsked = () => until(() => expect(held).toHaveLength(1));
+const summaryEnded = async () => {
+  await until(() => expect(count("summary")).toBe(1));
+  await settled();
+};
 const finishSummary = async () => {
   await summaryAsked();
   held.shift()?.();
@@ -115,7 +119,7 @@ describe("shared gateway", () => {
     await runLongTurn(key, [
       { size: ABOVE_EARLY_MARK, calls: 2 },
       { size: ABOVE_EARLY_MARK + 5_000 },
-      { size: ABOVE_TRIGGER, before: () => sleep(3_000) },
+      { size: ABOVE_TRIGGER, before: summaryEnded },
       { size: ABOVE_TRIGGER + 1_000 },
     ]);
 
@@ -153,7 +157,7 @@ describe("shared gateway", () => {
       "agent:main:long-turn-twenty",
       Array.from({ length: 20 }, (_, index) => ({
         size: ABOVE_EARLY_MARK + index * 100,
-        before: () => sleep(200),
+        before: index === 1 ? summaryEnded : () => sleep(200),
       })),
     );
     expect(answers).toHaveLength(21);
@@ -170,7 +174,7 @@ describe("shared gateway", () => {
     fx.summaries = "fail once";
     await runLongTurn(key, [
       { size: ABOVE_EARLY_MARK },
-      { size: ABOVE_TRIGGER, before: () => sleep(1_500) },
+      { size: ABOVE_TRIGGER, before: summaryEnded },
       { size: ABOVE_TRIGGER + 1_000 },
     ]);
     expect(count("summary")).toBe(2);
@@ -310,11 +314,14 @@ describe("shared gateway", () => {
       { size: ABOVE_EARLY_MARK + 1_000, before: () => sleep(4_000) },
     ]);
     await summaryAsked();
+    await until(() => expect(answers).toHaveLength(2));
     await chat.restart();
     toolSteps.length = 0;
     held.length = 0;
     promptCacheKeepWarmState.held.clear();
-    await sleep(3_000);
+    await until(() => expect(answers.length).toBeGreaterThan(2));
+    await until(() => expect(stored(key)?.status).toBe("done"));
+    await waitForSessionMaintenance(key);
     fx.summaries = "write";
     await reachTrigger(key, "Asked after the restart");
   }, 180_000);
@@ -329,11 +336,7 @@ describe("shared small-window gateway", () => {
     fx.summaries = "write";
     await runLongTurn(
       "agent:main:long-turn-small-window",
-      [
-        { size: 48_500 },
-        { size: 54_000, before: () => sleep(1_500) },
-        { size: 54_500, before: () => sleep(1_500) },
-      ],
+      [{ size: 48_500 }, { size: 54_000 }, { size: 54_500, before: summaryEnded }],
       55_000,
     );
     await settled();
