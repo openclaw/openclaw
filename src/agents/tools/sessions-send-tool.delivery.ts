@@ -517,6 +517,9 @@ export async function trySessionsSendActiveRunDelivery(
       const releaseAccess = access && holdExecRequestOwners([access], async () => {});
       const recorder = createUserTurnTranscriptRecorder({
         assertOriginalInputCommit: assertInputCurrent,
+        onMessagePersisted: () => {
+          recorder.relinquishPendingInput?.();
+        },
         input: {
           text: messageText,
           provenance: inputProvenance,
@@ -653,6 +656,9 @@ export async function trySessionsSendActiveRunDelivery(
             .catch((error: unknown) =>
               context?.logGateway.warn(`Could not store an unread message: ${String(error)}`),
             ));
+        if (recorder.hasPersisted()) {
+          recorder.relinquishPendingInput?.();
+        }
         stored.resolve(staged === true);
         return {
           ok: true,
