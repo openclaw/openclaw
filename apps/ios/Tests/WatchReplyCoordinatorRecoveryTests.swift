@@ -16,7 +16,7 @@ struct WatchReplyCoordinatorRecoveryTests {
         let fixture = try await WatchDeliveryFixture()
         do {
             let command = fixture.command(body: interruption == .commandCutOff
-                ? .chat(text: "! date")
+                ? .chat(text: " ! date")
                 : .quickReply(promptId: "issued-prompt", actionId: "done", actionLabel: nil, note: nil))
             let now = WatchMessagingPayloadCodec.nowMs()
             _ = try await fixture.journal.admit(command, nowMs: now, destination: .phone)

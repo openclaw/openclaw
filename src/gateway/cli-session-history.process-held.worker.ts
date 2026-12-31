@@ -7,6 +7,7 @@ import type { WorkerTaskChannel } from "../infra/worker-task-server.js";
 import type { CliHistoryReaders } from "./cli-session-history.js";
 import { createPreparedSessionHistorySubagentProjection } from "./session-history-delta-visibility.js";
 import type {
+  SessionTranscriptMessageBatch,
   SessionTranscriptPageOptions,
   SessionTranscriptPageReader,
 } from "./session-transcript-read.types.js";
@@ -17,6 +18,7 @@ export type ProcessHeldCliHistoryRequest =
       messageId: string;
       options: Parameters<SessionTranscriptPageReader["readSessionMessageByIdAsync"]>[2];
     }
+  | { kind: "by-ids"; batch: SessionTranscriptMessageBatch }
   | { kind: "page"; options: SessionTranscriptPageOptions }
   | {
       kind: "around";
@@ -52,6 +54,7 @@ export async function readProcessHeldCliHistoryInWorker(
     },
     readSessionMessageByIdAsync: (_scope, messageId, options) =>
       request({ kind: "by-id", messageId, options }),
+    readSessionMessagesByIdsAsync: (_scope, batch) => request({ kind: "by-ids", batch }),
     readRecentSessionMessagesWithStatsAsync: (_scope, options) =>
       request({ kind: "page", options: { ...options, offset: 0 } }),
     readSessionMessagesPageWithStatsAsync: (_scope, options) => request({ kind: "page", options }),
