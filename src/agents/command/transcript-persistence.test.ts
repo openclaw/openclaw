@@ -8,8 +8,8 @@ import {
   findTranscriptEvent,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { loadCliSessionPromptContext } from "../cli-runner/session-history.js";
