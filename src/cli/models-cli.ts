@@ -399,10 +399,11 @@ export function registerModelsCli(program: Command) {
       .command(name)
       .description(description)
       .argument("<model>", "Model id or alias")
-      .action(async (model: string, _opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (model: string, opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, name, async ({ defaultRuntime }) => {
           const { modelsSetCommand } = await import("../commands/models/set.js");
-          await modelsSetCommand(model, defaultRuntime, field);
+          await modelsSetCommand(model, defaultRuntime, field, { json: hasJsonOutput(opts) });
         });
       });
   }

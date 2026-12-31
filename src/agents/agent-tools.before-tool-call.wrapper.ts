@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
@@ -90,6 +91,7 @@ import {
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
+import { TOOLS_WITHOUT_PROJECT_FOLDER } from "./sandbox/constants.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { prepareToolAttempt } from "./tool-attempt-events.js";
 import {
@@ -115,6 +117,22 @@ const INTERNAL_DISPOSED_RESULT = {
   details: { status: "skipped", deniedReason: "internal-dispose" },
 };
 
+function usesProjectFolder(tool: AnyAgentTool, args: unknown): boolean {
+  const name = normalizeToolPolicyName(tool.name || "tool");
+  if (
+    isCodeModeControlTool(tool) ||
+    getPluginToolMeta(tool)?.workspaceAccess === false ||
+    TOOLS_WITHOUT_PROJECT_FOLDER.has(name)
+  ) {
+    return false;
+  }
+  return !(
+    isRecord(args) &&
+    ((name === "sessions_send" && args.mode === "notify") ||
+      (name === "github_publish" && args.action === "inspect_pr"))
+  );
+}
+
 export async function prepareBeforeToolCallExecutionParams(params: {
   tool: AnyAgentTool;
   params: unknown;
@@ -122,6 +140,10 @@ export async function prepareBeforeToolCallExecutionParams(params: {
   ctx?: HookContext;
   signal?: AbortSignal;
 }): Promise<unknown> {
+  if (params.ctx?.settleSandboxWorkspace && usesProjectFolder(params.tool, params.params)) {
+    await params.ctx.settleSandboxWorkspace();
+    params.signal?.throwIfAborted();
+  }
   const prepare = params.tool.prepareBeforeToolCallParams;
   if (prepare && params.ctx?.awaitSessionDiffBaseline) {
     await params.ctx.awaitSessionDiffBaseline();

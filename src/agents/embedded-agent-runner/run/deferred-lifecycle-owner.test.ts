@@ -14,6 +14,10 @@ import { getDiagnosticSessionState } from "../../../logging/diagnostic-session-s
 import { resetDiagnosticStateForTest } from "../../../logging/diagnostic.test-support.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
+import {
+  beginReplyMessageInjectionTarget,
+  captureCurrentReplyMessageInjectionTarget,
+} from "../../../sessions/session-controller.message-injection.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { assertSessionControllerOperation } from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -205,6 +209,34 @@ describe("deferred logical-turn lifecycle", () => {
     operation.complete();
     expect(isSessionRunActive(sessionId)).toBe(false);
     expect(resolveReplyOperationAbortReason(undefined, manager.signal.reason)).toBe("user");
+  });
+
+  it("leaves a browser message for followup while switching to the CLI", async () => {
+    await withSessionTurn({ sessionId, sessionKey }, async (operation, signal) => {
+      const manager = managerFor("cli-handoff", { replyOperation: operation });
+      try {
+        manager.handoffToCli();
+        const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
+        const attempt = await beginReplyMessageInjectionTarget(target, "followup", {
+          isInboundUserMessage: true,
+          fromChatWindow: true,
+          waitForTranscriptCommit: true,
+          assertCurrent: () => signal.throwIfAborted(),
+          toolAuthorityOverlay: {
+            senderIsOwner: true,
+            disableTools: false,
+            traceAuthorized: false,
+          },
+        });
+        await expect(attempt.acceptance).resolves.toBe(false);
+        await expect(attempt.outcome).resolves.toMatchObject({
+          status: "rejected",
+          reason: "transcript_commit_wait_unsupported",
+        });
+      } finally {
+        await manager.complete();
+      }
+    });
   });
 
   it("keeps native ownership through CLI backend cleanup and returns the completed turn to idle", async () => {

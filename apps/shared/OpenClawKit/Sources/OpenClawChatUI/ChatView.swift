@@ -57,6 +57,7 @@ public struct OpenClawChatView: View {
     @State private var widgetPages = ChatInlineWidgetPageRegistry()
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
+    @State private var workingLabelLine = ChatWorkingLabelLine()
     @State private var olderHistory = ChatOlderHistoryReader()
     @State private var expandedContextKey: String?
     #endif
@@ -648,8 +649,8 @@ extension OpenClawChatView {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
-                    Color.clear
-                        .frame(height: Layout.messageListPaddingBottom + 1)
+                    self.endOfListRow(transcript)
+                        .chatColumn(self.columnLayout)
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
@@ -729,7 +730,7 @@ extension OpenClawChatView {
                 .scrollDismissesKeyboard(.interactively)
                 #endif
                 #if os(iOS)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
+                .onScrollGeometryChange(for: EdgeInsets.self) { $0.contentInsets } action: { _, _ in
                     self.scroll.readingPosition.safeAreaChanged()
                 }
                 #endif
@@ -991,7 +992,8 @@ extension OpenClawChatView {
             rows: transcript.rows,
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
+            hasLive: self.hasVisibleStreamingAssistantText ||
+                (self.viewModel.hasBlockingRunActivity && !self.showsWorkingAtEnd(transcript)),
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers, forwarded: inputs.forwarded)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
@@ -1079,7 +1081,7 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         let key = ChatReadingRowKey(cell)
-        let working = cell.id == .live && self.showsWorkingIndicator
+        let working = cell.id == .live && self.showsWorkingIndicator && !self.showsWorkingAtEnd(transcript)
         return Group {
             if cell.group.runID != nil || cell.isTurnLine {
                 ChatAssistantRunFrame(
@@ -1225,19 +1227,7 @@ extension OpenClawChatView {
         ChatRunStatusContent {
             if self.showsWorkingIndicator {
                 #if os(iOS)
-                let run = self.viewModel.liveUsageRunID
-                let items = self.displayOptions.contains(.toolActivity) ? run.map {
-                    transcript.toolItems(for: $0, live: self.viewModel.toolActivities)
-                } ?? [] : []
-                let pending = items.last(where: \.isPending)
-                let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
-                ChatTypingIndicatorBubble(
-                    showsAssistantAvatar: self.showsAssistantAvatars,
-                    status: self.viewModel.runWorkingLabel,
-                    isAnswering: streaming == .response && self.viewModel.streamingAssistantRunID == run,
-                    toolLabel: pending?.stepTitle(chatName: name),
-                    openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
-                    .id(self.viewModel.workingIndicatorIdentity)
+                if !self.showsWorkingAtEnd(transcript) { self.workingLine(transcript) }
                 #else
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
@@ -1249,6 +1239,56 @@ extension OpenClawChatView {
             }
         }
     }
+
+    #if os(iOS)
+    @ViewBuilder
+    private func workingLine(_ transcript: ChatTranscriptPresentation) -> some View {
+        let run = self.viewModel.liveUsageRunID
+        let items = self.displayOptions.contains(.toolActivity) ? run.map {
+            transcript.toolItems(for: $0, live: self.viewModel.toolActivities)
+        } ?? [] : []
+        let pending = items.last(where: \.isPending)
+        let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
+        let turn = self.viewModel.workingIndicatorIdentity
+        ChatTypingIndicatorBubble(
+            showsAssistantAvatar: self.showsAssistantAvatars,
+            status: self.viewModel.runWorkingLabel,
+            isAnswering: self.visibleStreamingAssistantContent == .response &&
+                self.viewModel.streamingAssistantRunID == run,
+            toolLabel: pending?.stepTitle(chatName: name),
+            openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } },
+            reachesPastRow: self.showsWorkingAtEnd(transcript),
+            line: self.workingLabelLine,
+            turn: turn)
+            .id(turn)
+    }
+
+    /// Under the person's message Working stands where the reply will start. After that it uses the
+    /// empty line that ends every chat, so the words stay put when it goes.
+    private func showsWorkingAtEnd(_ transcript: ChatTranscriptPresentation) -> Bool {
+        self.showsWorkingIndicator &&
+            (self.hasVisibleStreamingAssistantText
+                ? self.listHistory.cells.last?.id == .live
+                : transcript.rows.last?.startsTurn == false)
+    }
+
+    private func endOfListRow(_ transcript: ChatTranscriptPresentation) -> some View {
+        ZStack(alignment: .leading) {
+            Text(verbatim: " ").font(OpenClawChatTypography.transcriptBody).hidden()
+            ChatRunStatusContent {
+                if self.showsWorkingAtEnd(transcript) {
+                    self.workingLine(transcript)
+                        .environment(\.openClawAssistantRunContent, true)
+                        .padding(.leading, self.showsAssistantAvatars ? 36 : 0)
+                        .padding(.top, -5)
+                        .padding(.bottom, -5 - ChatTypingIndicatorBubble.inspectionPadding)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
+    }
+    #endif
 
     /// One value per view model. Its getters run in the leaf that calls them, so only media,
     /// widget and favicon views observe health and the source context.
@@ -1318,7 +1358,8 @@ extension OpenClawChatView {
             liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(calls),
             peers: ChatPeerAuthorship.placements(in: transcript.rows, model: self.viewModel),
             replyLines: transcript.replyLines,
-            forwarded: forwarded)
+            forwarded: forwarded,
+            actionSources: transcript.actionSources)
     }
 
     @ViewBuilder
@@ -1362,7 +1403,7 @@ extension OpenClawChatView {
         #else
         let shown = msg
         #endif
-        let content = {
+        let content = { (inputs: ChatRowPassInputs) in
             #if os(iOS)
             ChatTranscriptMessageContent(
                 chat: self,
@@ -1404,12 +1445,14 @@ extension OpenClawChatView {
                 onboarding: self.style == .onboarding,
                 showsComposer: self.showsComposer,
                 assistantName: self.assistantName)
-            ChatHistoricalTextRow(inputs: key, content: content).equatable()
+            ChatHistoricalTextRow(inputs: key) { [inputs = inputs.forHistoricalText] in
+                content(inputs)
+            }.equatable()
         } else {
-            content()
+            content(inputs)
         }
         #else
-        content()
+        content(inputs)
         #endif
     }
 
@@ -1430,8 +1473,7 @@ extension OpenClawChatView {
         sourcePreviews: [ChatSourcePreview],
         showsActions: Bool) -> some View
     {
-        let actionMessage = msg.presentationBlockIndex == nil ? msg :
-            self.viewModel.transcriptMessages.first(where: { $0.id == msg.id }) ?? msg
+        let actionMessage = inputs.actionMessage(for: msg)
         let isUser = msg.role.lowercased() == "user"
         let isOwn = isUser && inputs.peers[msg.presentationID] == nil
         #if os(iOS)
