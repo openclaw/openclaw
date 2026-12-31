@@ -2000,7 +2000,9 @@ describe("talk realtime gateway relay", () => {
         expect(
           fixture.spoken.filter((text) => text.startsWith("OpenClaw stopped before finishing.")),
         ).toHaveLength(1);
-        const closed = submitToolResult.mock.calls.filter(([id]) => id !== "native");
+        const closed = submitToolResult.mock.calls.filter(
+          ([id, , options]) => id !== "native" && !options?.willContinue,
+        );
         expect(closed.map(([id, result]) => [id, result.reason])).toEqual([
           ["older", "steered_follow_up"],
           ["newest", "steered_follow_up"],

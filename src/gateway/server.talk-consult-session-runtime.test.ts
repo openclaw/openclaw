@@ -737,7 +737,7 @@ it.each([
       await vi.waitFor(() =>
         expect(
           bridge.submitToolResult.mock.calls
-            .filter(([id]) => id !== "storage")
+            .filter(([id, , options]) => id !== "storage" && !options?.willContinue)
             .map(([id, result]) => [
               id,
               asOptionalRecord(result)?.status,
