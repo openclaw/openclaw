@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,9 +10,9 @@ const temps = useAutoCleanupTempDirTracker(afterEach);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 describePosix("scripts/pr workspace preflight", () => {
-  it.each(["canonical", "linked", "materialized"])(
+  it.for(["canonical", "linked", "materialized"])(
     "reports physical artifact paths without dependencies or PR state changes from %s code",
-    (route) => {
+    async (route, { signal }) => {
       const root = realpathSync(temps.make("pr-workspace-"));
       const owner = join(root, "owner");
       const caller = join(root, "task");
@@ -78,6 +79,35 @@ describePosix("scripts/pr workspace preflight", () => {
           artifactDirectory: join(worktree, ".local"),
           reviewJson: join(worktree, ".local/review.json"),
         });
+        if (route === "canonical" && !redirected) {
+          const args = [join(owner, "scripts/pr"), "workspace", "123"];
+          for (const closed of ["descriptor", "reader"]) {
+            const setup = closed === "descriptor" ? 'exec 2>&-; exec "$@"' : 'exec "$@"';
+            const child = spawn(
+              "/bin/bash",
+              ["-c", `IFS= read -r ready && { ${setup}; }`, "--", ...args],
+              {
+                cwd: caller,
+                env: { ...env, OPENCLAW_PR_PHASE_TIMINGS: "1", LC_ALL: "C" },
+                signal,
+                stdio: "pipe",
+              },
+            );
+            const ended = once(child, "close");
+            let stdout = "";
+            child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+              stdout += chunk;
+            });
+            if (closed === "reader") {
+              child.stderr.destroy();
+            }
+            child.stdin.end("\n");
+
+            const [status, exitSignal] = await ended;
+            expect(status, `closed stderr ${closed}: ${String(exitSignal)}`).toBe(result.status);
+            expect(stdout).toBe(result.stdout);
+          }
+        }
         expect(git(owner, "show-ref")).toBe(refs);
         expect(existsSync(worktree)).toBe(false);
         expect(existsSync(join(owner, ".local"))).toBe(false);

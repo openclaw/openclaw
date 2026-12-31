@@ -27,7 +27,9 @@ pr_time_phase() {
   local phase="$1"
   shift
   local timing_file timing_result
+  # A caller can close stderr before starting the wrapper.
   if [ "${OPENCLAW_PR_PHASE_TIMINGS:-}" = 1 ] &&
+    true 5>&2 &&
     timing_file=$(mktemp "${TMPDIR:-/tmp}/openclaw-pr-timing.XXXXXX"); then
     local TIMEFORMAT=$'\n'"openclaw-pr-timing phase=$phase seconds=%3R"
     # Bash 3.2 writes time output from the calling shell. Spool it without touching supervisor fd 3.

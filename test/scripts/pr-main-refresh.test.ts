@@ -611,10 +611,13 @@ process.exit(result.status ?? 1);
 
   it("completes supervised prepare with three fresh checkpoints and exact stamps", () => {
     const f = fixture();
+    f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+    f.env.LC_ALL = "C";
     const result = f.run("prepare-run");
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("prepare-run complete for PR #42");
     expect(result.stdout).toContain("Remote branch already at local prep HEAD; skipping push.");
+    expect(result.stderr).toMatch(/^openclaw-pr-timing phase=operation-lock seconds=\d+\.\d{3}$/m);
     expect(f.events().filter((e) => e.kind === "main-fetch")).toHaveLength(3);
     const stamp = readFileSync(join(f.local, "prep.env"), "utf8");
     expect(stamp).toContain(`PREP_HEAD_SHA=${f.head}\n`);

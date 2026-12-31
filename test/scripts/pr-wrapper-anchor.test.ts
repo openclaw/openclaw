@@ -218,42 +218,6 @@ exec "$anchor/scripts/pr" "$@"
     },
   );
 
-  itPosix("runs workspace when the optional timing reader is closed", async ({ signal }) => {
-    const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
-    const child = spawn(
-      "/bin/bash",
-      [
-        "-c",
-        'IFS= read -r ready && exec "$@"',
-        "--",
-        "/bin/bash",
-        join(fixture.canonical, "scripts/pr"),
-        "workspace",
-        "123",
-      ],
-      {
-        cwd: fixture.canonical,
-        env: { ...fixture.env, OPENCLAW_PR_PHASE_TIMINGS: "1", LC_ALL: "C" },
-        signal,
-        stdio: "pipe",
-      },
-    );
-    const ended = once(child, "close");
-    let stdout = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.destroy();
-    child.stdin.end("\n");
-
-    const [status, exitSignal] = await ended;
-    expect(status, String(exitSignal)).toBe(0);
-    expect(JSON.parse(stdout)).toMatchObject({
-      canonicalRoot: realpathSync(fixture.canonical),
-      worktree: join(realpathSync(fixture.canonical), ".worktrees/pr-123"),
-    });
-  });
-
   it("substitutes the canonical wrapper for a stale-base worktree once main moves the wrapper", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
     const stale = join(fixture.root, "stale");
