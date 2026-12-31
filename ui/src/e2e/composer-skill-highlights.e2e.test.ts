@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { iconData } from "../components/icon-data.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse, controlUiSessionUrl } from "./chat-flow.test-support.ts";
@@ -14,6 +13,9 @@ const suite = createControlUiE2eSuite({
   name: "Composer skill highlights",
   startServer: () => startControlUiE2eServer(undefined, { source: true }),
 });
+
+const sparklesMaskPath =
+  "M9.94 15.5a2 2 0 0 0-1.44-1.44l-6.13-1.58a.5.5 0 0 1 0-.96l6.13-1.58A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0zM20 3v4m2-2h-4M4 17v2m1-1H3";
 
 const skill = {
   name: "s_agent_tra_0123456789abcdefabcd",
@@ -72,9 +74,7 @@ suite.define(() => {
         const mask = await references.evaluate((chip) =>
           decodeURIComponent(getComputedStyle(chip, "::before").maskImage),
         );
-        for (const [, { d }] of iconData.sparkles.children) {
-          expect(mask).toContain(d);
-        }
+        expect(mask).toContain(`<path d='${sparklesMaskPath}'/>`);
         expect(await bubble.locator("code").textContent()).toBe(`$${skill.name}`);
         expect(await bubble.locator(".chat-text").textContent()).toContain(
           `$${skill.name} and $HOME literal`,
