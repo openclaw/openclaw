@@ -259,11 +259,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+            requestHistoryWithReceipts: { sessionKey, agentID, cursor, runIDs in
                 try await self.outboxHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
-                    cursor: nil,
+                    cursor: cursor,
                     inputRunIDs: runIDs,
                     route: route)
             },

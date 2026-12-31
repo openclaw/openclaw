@@ -195,6 +195,27 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(model.forwardedSource(for: legacy), ChatForwardedSource(name: "Field notes", link: nil))
         let unnamed = try message(#""provenance":{"kind":"inter_session","sourceTool":"sessions_send"}"#)
         XCTAssertEqual(model.forwardedSource(for: unnamed), ChatForwardedSource(name: nil, link: nil))
+
+        model.agentCatalog = .init(defaultId: "main", agents: [.init(id: "scout", name: "Trail Scout")])
+        for (tool, key) in [("sessions_spawn", "global"), ("sessions_create", "agent:scout:main")] {
+            let opening = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"user","content":"Check the trail","__openclaw":{"senderId":"agent:scout"},
+            "provenance":{"kind":"inter_session","sourceTool":"\(tool)","sourceSessionKey":"\(key)"}}
+            """.utf8))
+            let peers = ChatPeerAuthorship.placements(in: [.message(opening)], model: model)
+            XCTAssertNil(opening.chatSender)
+            XCTAssertEqual(peers[opening.presentationID]?.author.name, "Trail Scout")
+            model.setReplyTarget(opening, assistantName: "Molty")
+            XCTAssertEqual(model.replyTarget?.senderLabel, "Trail Scout")
+            let people = try ["Alex", "Blair"].map { name in
+                try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+                {"role":"user","content":"Hello","senderLabel":"\(name)"}
+                """.utf8))
+            }
+            let lines = ChatReplyAttribution.lines(in: ([opening, ordinary] + people).map(ChatTranscriptRow.message))
+            XCTAssertEqual(lines[ordinary.presentationID]?.targetID, opening.presentationID)
+            XCTAssertEqual(lines[ordinary.presentationID]?.avatar, .agent("scout"))
+        }
     }
 
     func testForwardedSourceResolvesRosterTitleWithoutChangingTheLink() throws {
