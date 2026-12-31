@@ -4,11 +4,7 @@ import {
   normalizeAccountId,
   resolveAccountKey,
 } from "openclaw/plugin-sdk/account-resolution";
-import type {
-  OpenClawConfig,
-  SlackAccountConfig,
-  SlackChannelConfig,
-} from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createSetupTranslator,
   parseMentionOrPrefixedId,
@@ -18,7 +14,6 @@ import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import { DEFAULT_SLACK_SUGGESTED_PROMPTS } from "./channel-meta.js";
-import { mergeSlackBoundChannelEntries } from "./channel-policy-state.js";
 
 export const SLACK_CHANNEL = "slack" as const;
 
@@ -151,12 +146,12 @@ export function setSlackChannelAllowlist(
   cfg: OpenClawConfig,
   accountId: string,
   channelKeys: string[],
-  existingChannels: NonNullable<SlackAccountConfig["channels"]> = {},
+  existingChannels?: NonNullable<SlackAccountConfig["channels"]>,
   resolved: ReadonlyMap<string, string> = new Map(),
 ): OpenClawConfig {
   const selected = new Set(channelKeys);
   const channels = new Map(
-    Object.entries(existingChannels).filter(
+    Object.entries(existingChannels ?? {}).filter(
       ([key, rule]) => selected.has(key) || rule.enabled === false,
     ),
   );
@@ -167,21 +162,15 @@ export function setSlackChannelAllowlist(
       saved?.enabled === false ? { ...saved, enabled: true } : (saved ?? { enabled: true }),
     );
   }
-  const bindings = new Map(
-    [...channels.keys()].flatMap((key): [string, string][] => {
-      const id = resolved.get(key);
-      return id ? [[key, id]] : [];
-    }),
-  );
-  const merged = mergeSlackBoundChannelEntries(Object.fromEntries(channels), bindings) ?? {};
-  return patchSlackChannelAccess(cfg, accountId, {
+  const patch: Pick<SlackAccountConfig, "channels" | "groupPolicy"> = {
+    groupPolicy: "allowlist",
     channels: Object.fromEntries(
-      [...channels].map(([key, rule]): [string, SlackChannelConfig] => {
-        const id = bindings.get(key);
-        return [id ?? key, merged[id?.toUpperCase() ?? key] ?? rule];
-      }),
+      [...channels].map(([key, rule]) => [resolved.get(key) ?? key, rule]),
     ),
-  });
+  };
+  return existingChannels
+    ? patchSlackChannelAccess(cfg, accountId, patch)
+    : patchChannelConfigForAccount({ cfg, channel: SLACK_CHANNEL, accountId, patch });
 }
 
 export type SlackChannelAllowlist = {

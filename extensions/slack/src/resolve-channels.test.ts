@@ -100,33 +100,54 @@ it.each([true, false])("keeps sibling access disabled (local policy: %s)", async
   );
 });
 
-it("keeps private-room rules on the bot-resolved ID after a wizard edit", async () => {
-  const rule = {
+it.each([true, false])("keeps resolved room rules (quiet enabled: %s)", async (quietEnabled) => {
+  const main = {
     requireMention: false,
     users: ["UOWNER001"],
     systemPrompt: "Private instructions.",
     tools: { deny: ["exec"] },
+  };
+  const quiet = {
+    enabled: quietEnabled,
+    users: ["UOWNER001"],
+    systemPrompt: "Quiet instructions.",
   };
   createClient.mockImplementation((token: string) => ({
     conversations: {
       list: token.startsWith("xoxp-") ? async () => ({ channels: [] }) : list,
     },
   }));
-  const result = await configureChannels({
-    channels: {
-      slack: {
-        enabled: true,
-        defaultAccount: "default",
-        botToken: "xoxb-test",
-        appToken: "xapp-test",
-        userToken: "xoxp-partial",
-        groupPolicy: "allowlist",
-        channels: { "#staff": rule },
+  const result = await configureChannels(
+    {
+      channels: {
+        slack: {
+          enabled: true,
+          defaultAccount: "default",
+          botToken: "xoxb-test",
+          appToken: "xapp-test",
+          userToken: "xoxp-partial",
+          groupPolicy: "allowlist",
+          channels: { "#main": main, "#quiet": quiet },
+        },
       },
     },
-  });
+    {
+      entries: quietEnabled ? "#main, #quiet, #new-room" : "#main, #new-room",
+      channels: [
+        channel("CMAIN0001", "main"),
+        channel("CQUIETA01", "quiet"),
+        channel("CNEW00001", "new-room"),
+      ],
+    },
+  );
   expect(result.cfg.channels?.slack?.channels).toEqual({
-    CMAIN0001: rule,
+    CMAIN0001: {
+      requireMention: false,
+      users: ["UOWNER001"],
+      systemPrompt: "Private instructions.",
+      tools: { deny: ["exec"] },
+    },
+    CQUIETA01: { enabled: quietEnabled, users: ["UOWNER001"], systemPrompt: "Quiet instructions." },
     CNEW00001: { enabled: true },
   });
 });
@@ -208,42 +229,35 @@ it.each<{
   lookup: ReturnType<typeof channel>[];
   expected: Record<string, SlackChannelConfig>;
   allowed: boolean;
+  owned?: boolean;
+  teamId?: string;
+  restricted?: boolean;
 }>([
   {
-    name: "unresolved alias order",
+    name: "unresolved aliases",
     channels: { "#staff": { enabled: true, users: ["UOWNER001"] }, staff: { enabled: false } },
     entries: "#staff, #new-room",
     lookup: [channel("CNEW00001", "new-room")],
-    expected: {
-      "#staff": { enabled: true, users: ["UOWNER001"] },
-      staff: { enabled: false },
-      CNEW00001: { enabled: true },
-    },
+    expected: { CNEW00001: { enabled: true }, "#staff": { enabled: true } },
     allowed: true,
   },
   {
-    name: "resolved hidden alias order",
+    name: "resolved hidden alias",
     channels: { staff: { enabled: false }, "#staff": { enabled: true, users: ["UOWNER001"] } },
     entries: "#staff, #new-room",
     lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
-    expected: {
-      CMAIN0001: { enabled: false, users: ["UOWNER001"] },
-      CNEW00001: { enabled: true },
-    },
-    allowed: false,
+    expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
+    allowed: true,
   },
   {
-    name: "resolved alias fields",
+    name: "duplicate resolved aliases",
     channels: {
       "#staff": { users: ["UOWNER001"], requireMention: false },
       staff: { systemPrompt: "Keep this.", requireMention: true },
     },
     entries: "staff, #staff, #new-room",
     lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
-    expected: {
-      CMAIN0001: { users: ["UOWNER001"], systemPrompt: "Keep this.", requireMention: false },
-      CNEW00001: { enabled: true },
-    },
+    expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
     allowed: true,
   },
   {
@@ -254,20 +268,79 @@ it.each<{
     },
     entries: "#staff, #new-room",
     lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
-    expected: {
-      CMAIN0001: { enabled: false, systemPrompt: "ID rule.", users: ["UOWNER001"] },
-      CNEW00001: { enabled: true },
+    expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
+    allowed: true,
+  },
+  {
+    name: "qualified shadowed disable",
+    channels: {
+      "team:T11111111:channel:CMAIN0001": { systemPrompt: "Active rule." },
+      "TEAM:T11111111:CHANNEL:CMAIN0001": { enabled: false },
     },
+    entries: "team:T11111111:channel:CMAIN0001, team:T11111111:channel:CNEW00001",
+    lookup: [],
+    expected: {
+      "team:T11111111:channel:CMAIN0001": { enabled: true },
+      "team:T11111111:channel:CNEW00001": { enabled: true },
+    },
+    teamId: "T11111111",
+    allowed: true,
+  },
+  {
+    name: "account-owned qualified duplicate",
+    channels: {
+      "team:T11111111:channel:CMAIN0001": { enabled: true },
+      "TEAM:T11111111:CHANNEL:CMAIN0001": { users: ["UOUTSIDE1"] },
+      "*": { enabled: false, users: ["UOWNER001"] },
+    },
+    entries:
+      "team:T11111111:channel:CMAIN0001, TEAM:T11111111:CHANNEL:CMAIN0001, team:T11111111:channel:CNEW00001",
+    lookup: [],
+    expected: {
+      "team:T11111111:channel:CMAIN0001": { enabled: true },
+      "TEAM:T11111111:CHANNEL:CMAIN0001": { users: ["UOUTSIDE1"] },
+      "*": { enabled: false, users: ["UOWNER001"] },
+    },
+    owned: true,
+    teamId: "T11111111",
+    allowed: true,
+    restricted: true,
+  },
+  {
+    name: "account-owned shadowed selector",
+    channels: {
+      "TEAM:T11111111:CHANNEL:CMAIN0001": { enabled: true, users: ["UOUTSIDE1"] },
+      "*": { enabled: false, users: ["UOWNER001"] },
+    },
+    entries: "TEAM:T11111111:CHANNEL:CMAIN0001, team:T11111111:channel:CNEW00001",
+    lookup: [],
+    expected: {
+      "TEAM:T11111111:CHANNEL:CMAIN0001": { enabled: true, users: ["UOUTSIDE1"] },
+      "*": { enabled: false, users: ["UOWNER001"] },
+    },
+    owned: true,
+    teamId: "T11111111",
     allowed: false,
+    restricted: true,
   },
 ])(
-  "preserves saved policy for $name",
-  async ({ channels, entries, lookup: lookupChannels, expected, allowed }) => {
+  "matches main for $name",
+  async ({
+    channels,
+    entries,
+    lookup: lookupChannels,
+    expected,
+    allowed,
+    owned,
+    teamId,
+    restricted,
+  }) => {
+    const account = { botToken: "xoxb-test", appToken: "xapp-test", channels };
     const result = await configureChannels(
-      { channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test", channels } } },
+      { channels: { slack: owned ? { accounts: { default: account } } : account } },
       { entries, channels: lookupChannels },
     );
-    const saved = result.cfg.channels?.slack?.channels;
+    const saved = mergeSlackAccountConfig(result.cfg, "default").channels;
     expect(saved).toEqual(expected);
     expect(Object.keys(saved ?? {})).toEqual(Object.keys(expected));
     const bindings = new Map(
@@ -276,15 +349,70 @@ it.each<{
         .map((key) => [key, "CMAIN0001"]),
     );
     const policy = resolveSlackChannelConfig({
+      teamId,
+      allowUnscoped: !teamId,
       channelId: "CMAIN0001",
       channelName: "staff",
       channels: mergeSlackBoundChannelEntries(saved, bindings),
     });
     expect(policy?.allowed).toBe(allowed);
     expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOWNER001" })).toBe(true);
-    expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOUTSIDE1" })).toBe(false);
+    expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOUTSIDE1" })).toBe(
+      !restricted,
+    );
   },
 );
+
+it("keeps main's account-owned qualified map when replacing the credential", async () => {
+  const result = await configureChannels(
+    {
+      channels: {
+        slack: {
+          groupPolicy: "allowlist",
+          accounts: {
+            default: {
+              mode: "http",
+              botToken: "xoxb-grid",
+              signingSecret: "test-signing-secret",
+              channels: {
+                "team:T11111111:channel:CMAIN0001": { systemPrompt: "Grid instructions." },
+              },
+            },
+          },
+        },
+      },
+    },
+    { token: "xoxb-workspace" },
+  );
+  expect(mergeSlackAccountConfig(result.cfg, "default").channels).toEqual({
+    "team:T11111111:channel:CMAIN0001": { systemPrompt: "Grid instructions." },
+  });
+});
+
+it("keeps stable selections independent of hidden name lookup", async () => {
+  const deniedList = vi.fn().mockRejectedValue(new Error("missing_scope"));
+  createClient.mockReturnValue({ conversations: { list: deniedList } });
+  const result = await configureChannels(
+    {
+      channels: {
+        slack: {
+          botToken: "xoxb-test",
+          appToken: "xapp-test",
+          channels: {
+            CMAIN0001: { users: ["UOWNER001"] },
+            "#quiet": { enabled: false, systemPrompt: "Hidden rule." },
+          },
+        },
+      },
+    },
+    { entries: "CMAIN0001, <#CNEW00001|new-room>" },
+  );
+  expect(result.cfg.channels?.slack?.channels).toEqual({
+    CMAIN0001: { enabled: true },
+    CNEW00001: { enabled: true },
+  });
+  expect(deniedList).not.toHaveBeenCalled();
+});
 
 it("returns stable channel ids without listing a workspace", async () => {
   const res = await lookup(["C01CU3R54A1", "channel:G0AFBKXS3CP", "<#C0AG61APJ3B|general>"]);

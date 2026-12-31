@@ -457,7 +457,9 @@ export function createSlackSetupWizardBase(handlers: {
           ),
       }),
       setPolicy: ({ cfg, accountId, policy }) =>
-        patchSlackChannelAccess(cfg, accountId, { groupPolicy: policy }),
+        policy === "allowlist"
+          ? cfg
+          : patchSlackChannelAccess(cfg, accountId, { groupPolicy: policy }),
     },
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;
