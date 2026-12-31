@@ -19,7 +19,7 @@ In a direct message, `/private on` starts a fresh private session and routes the
 - Memory tools and file edits, including the Claude CLI's native Write and Edit, refuse to change or delete memory files from a private session, but a shell command run through `exec` can still write a memory file directly. On the Codex runtime, a private session uses OpenClaw's file tools instead of Codex's native file editing, so the same refusal applies, and Codex native memories are off for its threads. A `/btw` side question there answers from the conversation without tools.
 - Gemini CLI, Muse, and [ACP agents](/tools/acp-agents) edit files with their own tools, which OpenClaw does not check, so on those runtimes the agent can still write a memory file from a private session. Use another runtime when that matters.
 - Only memory files are refused. Other files the agent writes stay ordinary files: a Markdown file written into a folder listed in `memory.search.extraPaths` is still indexed, and other sessions can find it.
-- A private session never leaves a transcript archive: deleting or resetting it, or one of its subagents or forks, keeps no archive, and disk-budget cleanup does not move its history into one.
+- A private session never leaves a transcript archive: deleting or resetting it, or one of its subagents or forks, keeps no archive, and disk-budget cleanup does not move its history into one. Cold storage still applies: a transcript it already moved to a file stays there after you delete the session.
 - Like Incognito, a private session is left out of plugin observers of model input and output (`llm_input`, `llm_output`, and the messages in `agent_end`), the Web App session observer's headlines, and the opt-in raw-stream, cache-trace and Anthropic payload logs.
 - Notifications about a private session never include its reply text or a summary of it: **Detailed** notifications use the **Names only** wording instead.
 - Not covered yet: scheduler jobs created in another session can still target the private session.
@@ -35,7 +35,7 @@ OpenClaw versions without `/private` treat a private session like any other: the
 openclaw sessions --all-agents --limit all --json
 ```
 
-3. Delete each one. A deleted private session keeps no archive.
+3. Delete each one. If a private session was inactive for 30 days, [cold storage](/reference/session-management-compaction/maintenance#cold-transcript-storage) may have moved its transcript to a compressed file. Deleting the session leaves that file on disk, but memory indexing does not read it.
 
 ```bash
 openclaw sessions delete "<session-key>"
