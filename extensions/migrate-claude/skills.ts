@@ -13,6 +13,7 @@ import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runt
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { exists, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
@@ -30,12 +31,19 @@ async function collectSkillDirs(
   dir: string | undefined,
   targets: PlannedMigrationTargets,
   scope: string,
+  warnings: string[],
 ): Promise<void> {
   if (!dir) {
     return;
   }
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      warnings.push(
+        `Skipped "${sanitizeTerminalText(entry.name)}" in the ${scope} Claude skills folder because it is a link. To import it, replace the link with a copy of the skill folder, then rerun the migration.`,
+      );
+      continue;
+    }
     if (!entry.isDirectory()) {
       continue;
     }
@@ -93,10 +101,18 @@ export async function buildSkillItems(params: {
   source: ClaudeSource;
   targets: PlannedMigrationTargets;
   overwrite?: boolean;
+  warnings: string[];
 }): Promise<MigrationItem[]> {
   const planned: PlannedSkill[] = [];
-  await collectSkillDirs(planned, params.source.userSkillsDir, params.targets, "user");
-  await collectSkillDirs(planned, params.source.projectSkillsDir, params.targets, "project");
+  const { warnings } = params;
+  await collectSkillDirs(planned, params.source.userSkillsDir, params.targets, "user", warnings);
+  await collectSkillDirs(
+    planned,
+    params.source.projectSkillsDir,
+    params.targets,
+    "project",
+    warnings,
+  );
   await collectCommandFiles(planned, params.source.userCommandsDir, params.targets, "user");
   await collectCommandFiles(planned, params.source.projectCommandsDir, params.targets, "project");
 

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -5,6 +6,11 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import {
+  readSessionEventTargetPermissionCeiling,
+  readSessionEventTargetTurnSender,
+} from "../auto-reply/reply/session-event-target.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -14,6 +20,7 @@ import {
   appendTranscriptMessage,
   listSessionPendingInputs,
   patchSessionEntryCore,
+  replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
@@ -51,7 +58,7 @@ import {
   pairedOperator,
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
-import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { continueSessionQueuedInputs, noticeUndeliveredSend } from "./queued-chat-inputs.js";
 import * as inProcess from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
@@ -301,6 +308,22 @@ it.each([
     }
 
     await continueSessionQueuedInputs(fixture.context, retained.target, { ...retained, endCause });
+    if (senderReset) {
+      const sourceSessionKey = fixture.scope.sessionKey;
+      expect(fixture.context.logGateway.warn).toHaveBeenCalledWith(
+        `Queued message ${fixture.params.idempotencyKey} from ${sourceSessionKey} to ${retained.target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      );
+      await noticeUndeliveredSend(fixture.context, retained.target, {
+        provenance: { kind, sourceTool: "sessions_send", sourceSessionKey },
+        inputId: retained.queuedInputIds[0]!,
+        runId: "uncertain",
+        acceptedAt: 1,
+        unconfirmed: true,
+      });
+      expect(fixture.context.logGateway.warn).toHaveBeenCalledWith(
+        `Message uncertain from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`,
+      );
+    }
     if (notices === 1) {
       // A crash after the notice, then an unrelated note, then recovery again: still one notice.
       await appendSessionTranscriptReport(retained.target, {
@@ -331,6 +354,123 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  { sender: "unchanged", endCause: undefined },
+  { sender: "without access", endCause: "revoked" },
+  { sender: "deleted", endCause: "restart-unrecoverable" },
+  { sender: "reset", endCause: "restart-unrecoverable" },
+])(
+  "runs a queued message from another session after the restart only when its sender is unchanged: $sender",
+  async ({ sender, endCause }) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    const inputId = retained.queuedInputIds[0]!;
+    const provenance = {
+      kind: "inter_session",
+      sourceTool: "sessions_send",
+      sourceSessionKey:
+        sender === "deleted" ? "agent:main:deleted-sender" : fixture.scope.sessionKey,
+    };
+    openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+      .db.prepare(
+        "UPDATE session_pending_inputs SET message_json = json_remove(json_set(message_json, '$.provenance', json(?), '$.__openclaw.requesterOrigin', json(?)), '$.__openclaw.senderIdentity'), origin_source_json = json_set(origin_source_json, '$.permissionCeiling', 'read-only') WHERE input_id = ?",
+      )
+      .run(
+        JSON.stringify(provenance),
+        JSON.stringify({
+          sessionKey: fixture.scope.sessionKey,
+          messageProvider: "webchat",
+          senderId: "visitor-7",
+        }),
+        inputId,
+      );
+    if (sender === "without access") {
+      persistDevices(resolveStateDir(), [], "both");
+    }
+    if (sender === "reset") {
+      await patchSessionEntryCore(retained.target, () => ({ sessionStartedAt: Date.now() + 1 }));
+    }
+    using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+      id: "recovered-message",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+    });
+
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(enqueue).toHaveBeenCalledTimes(endCause ? 0 : 1);
+    if (!endCause) {
+      const [text, options] = enqueue.mock.calls[0]!;
+      expect(text).toBe(fixture.params.message);
+      expect(options).toMatchObject({
+        deliver: false,
+        recoverQueuedInput: { input_id: inputId },
+        recoveredInputProvenance: provenance,
+      });
+      expect(readSessionEventTargetPermissionCeiling(options.expectedTarget!)).toBe("read-only");
+      expect(readSessionEventTargetTurnSender(options.expectedTarget!)).toMatchObject({
+        senderId: "visitor-7",
+      });
+      return;
+    }
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { id: inputId, state: "cancelled", endCause },
+    ]);
+    const events = await loadSessionTranscriptEvents(retained.target);
+    expect(
+      events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
+    ).toHaveLength(sender === "without access" ? 1 : 0);
+  },
+);
+
+it("tells the global chat of the agent that sent a queued message when its access is gone", async () => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  const sending = {
+    agentId: "reviewer",
+    sessionKey: "global",
+    storePath: path.join(resolveStateDir(), "global-senders", "reviewer", "sessions.json"),
+    sessionId: "reviewer-global",
+  };
+  await replaceSessionEntry(sending, { sessionId: sending.sessionId, updatedAt: 1 });
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+    .db.prepare(
+      "UPDATE session_pending_inputs SET message_json = json_remove(json_set(message_json, '$.provenance', json(?), '$.__openclaw.replyRecipient', json(?)), '$.__openclaw.senderIdentity') WHERE input_id = ?",
+    )
+    .run(
+      JSON.stringify({
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "global",
+      }),
+      JSON.stringify({ agentId: "reviewer", sessionKey: "global" }),
+      retained.queuedInputIds[0]!,
+    );
+  persistDevices(resolveStateDir(), [], "both");
+  const cfg = structuredClone(getRuntimeConfig());
+  cfg.session = {
+    ...cfg.session,
+    scope: "global",
+    store: path.join(resolveStateDir(), "global-senders", "{agentId}", "sessions.json"),
+  };
+  cfg.agents = { ...cfg.agents, entries: { ...cfg.agents?.entries, main: {}, reviewer: {} } };
+  setRuntimeConfigSnapshot(cfg);
+  fixture.context.getRuntimeConfig = () => cfg;
+
+  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+
+  const events = await loadSessionTranscriptEvents(sending);
+  expect(
+    events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
+  ).toHaveLength(1);
+});
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");

@@ -75,7 +75,10 @@ import { SessionMutationAuthorizationChangedError } from "./session-mutation-aut
 import { restoreSessionOperatorSource } from "./session-operator-sources.js";
 import { bindSessionParticipationSource } from "./session-participation-authorization.js";
 import { resolveSessionSystemTurnProfileId } from "./session-principal-run-authority.js";
-import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import {
+  resolveRequestedSessionAgentId,
+  resolveRequestedSessionReadAgentSelector,
+} from "./session-request-agent.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import {
@@ -580,10 +583,18 @@ export async function resolveSessionMutationAuthorizationAsync({
     })[] = [];
     let invitedSessionWriter = false;
     for (const target of uniqueTargets) {
+      const selector =
+        params.method === "sessions.resolve"
+          ? resolveRequestedSessionReadAgentSelector(cfg, target.agentId)
+          : undefined;
+      if (selector && !selector.ok) {
+        release();
+        return { error: selector.error };
+      }
       const input = resolveRequestedSessionAgentId(
         cfg,
         target.sessionKey,
-        target.agentId,
+        selector?.value ?? target.agentId,
         params.databaseAdmission ?? sessionMethodDatabaseAdmission(params.method),
       );
       if (!input.ok) {
@@ -673,6 +684,14 @@ export async function resolveSessionMutationAuthorizationAsync({
         absent: !initialFacts.target,
         ...readPreparedTargetFacts(retained, initialFacts.readSource, target.sessionKey),
       });
+    }
+    for (;;) {
+      const pending = preparedTargets.flatMap((target) => target.prepareRead() ?? []);
+      if (pending.length === 0) {
+        break;
+      }
+      await Promise.all(pending);
+      preparationSignal?.throwIfAborted();
     }
     phases.mark("sessionAuthority.policy");
     preparationSignal?.throwIfAborted();

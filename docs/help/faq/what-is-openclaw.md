@@ -60,6 +60,8 @@ read_when:
 
     To stop this and automatic updates, set `update.checkOnStart: false` or `OPENCLAW_NO_AUTO_UPDATE=1`. ClawHub has its own setting. See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
+    The Gateway also downloads a public list of models and prices, without sending details about your installation. To stop this, set `models.catalogRefresh.enabled: false`. See [Hosted catalog updates](/concepts/models#hosted-catalog-updates).
+
   </Accordion>
 
   <Accordion title="How is OpenClaw funded, and how does that compare?">

@@ -121,8 +121,9 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
-          script: |
-            const login = context.payload.pull_request?.user?.login;
+          script: &apply-maintainer-label |
+            const target = context.payload.pull_request ?? context.payload.issue;
+            const login = target?.user?.login;
             if (!login) {
               return;
             }
@@ -150,7 +151,7 @@ jobs:
                 core,
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                issueNumber: context.payload.pull_request.number,
+                issueNumber: target.number,
                 labels: ["maintainer"],
               });
               return;
@@ -250,7 +251,7 @@ jobs:
                 .filter((name) => typeof name === "string"),
             );
 
-            if (pullRequest.user?.type === "Bot" || /\[bot\]$/i.test(authorLogin) || authorLogin.startsWith("app/")) {
+            const removeStaleLimitLabel = async () => {
               if (labelNames.has(activePrLimitLabel)) {
                 try {
                   await github.rest.issues.removeLabel({
@@ -265,25 +266,16 @@ jobs:
                   }
                 }
               }
+            };
+
+            if (pullRequest.user?.type === "Bot" || /\[bot\]$/i.test(authorLogin) || authorLogin.startsWith("app/")) {
+              await removeStaleLimitLabel();
               core.info(`Skipping active PR limit for GitHub App author ${authorLogin}.`);
               return;
             }
 
             if (labelNames.has(activePrLimitOverrideLabel)) {
-              if (labelNames.has(activePrLimitLabel)) {
-                try {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: pullRequest.number,
-                    name: activePrLimitLabel,
-                  });
-                } catch (error) {
-                  if (error?.status !== 404) {
-                    throw error;
-                  }
-                }
-              }
+              await removeStaleLimitLabel();
               return;
             }
 
@@ -354,20 +346,7 @@ jobs:
               automationPrHeadPrefixes.some((prefix) => headRefName.startsWith(prefix));
 
             if ((await isPrivilegedAuthor()) || isAutomationPullRequest) {
-              if (labelNames.has(activePrLimitLabel)) {
-                try {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: pullRequest.number,
-                    name: activePrLimitLabel,
-                  });
-                } catch (error) {
-                  if (error?.status !== 404) {
-                    throw error;
-                  }
-                }
-              }
+              await removeStaleLimitLabel();
               return;
             }
 
@@ -404,20 +383,7 @@ jobs:
               return;
             }
 
-            if (labelNames.has(activePrLimitLabel)) {
-              try {
-                await github.rest.issues.removeLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: pullRequest.number,
-                  name: activePrLimitLabel,
-                });
-              } catch (error) {
-                if (error?.status !== 404) {
-                  throw error;
-                }
-              }
-            }
+            await removeStaleLimitLabel();
 
   backfill-pr-labels:
     if: github.event_name == 'workflow_dispatch'
@@ -688,40 +654,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
-          script: |
-            const login = context.payload.issue?.user?.login;
-            if (!login) {
-              return;
-            }
-            let isMaintainer = false;
-            try {
-              const membership = await github.rest.teams.getMembershipForUserInOrg({
-                org: context.repo.owner,
-                team_slug: "maintainer",
-                username: login,
-              });
-              isMaintainer = membership?.data?.state === "active";
-            } catch (error) {
-              if (error?.status !== 404) {
-                throw error;
-              }
-            }
-
-            if (isMaintainer) {
-              const { pathToFileURL } = require("node:url");
-              const { addLabelsWithinCap } = await import(
-                pathToFileURL(`${process.env.GITHUB_WORKSPACE}/scripts/github/labeler-labels.mjs`).href
-              );
-              await addLabelsWithinCap({
-                github,
-                core,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issueNumber: context.payload.issue.number,
-                labels: ["maintainer"],
-              });
-              return;
-            }
+          script: *apply-maintainer-label
       - name: Apply beta-blocker title label
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:

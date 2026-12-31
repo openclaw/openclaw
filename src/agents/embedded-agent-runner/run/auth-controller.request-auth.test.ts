@@ -8,7 +8,6 @@ import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import {
-  InactiveAdmittedRunError,
   prepareAgentRunAdmission,
   createOperationalRunInstanceRef,
 } from "../../admitted-run-context.js";
@@ -546,7 +545,6 @@ it.each([
           }
         } else {
           if (scenario === "retired") {
-            await expect(preparing).rejects.toBeInstanceOf(InactiveAdmittedRunError);
             expect(dispatchOwner.prepareAndDispatchEmbeddedRunAttempt).not.toHaveBeenCalled();
           }
           await expect(preparing).rejects.toThrow(

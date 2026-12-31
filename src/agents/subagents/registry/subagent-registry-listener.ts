@@ -27,6 +27,7 @@ import {
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import {
+  captureSubagentCompletionTrace,
   mutateSubagentObservation,
   persistWatchdogDecision,
   prepareSubagentTerminalObservation,
@@ -141,6 +142,7 @@ export function createSubagentRegistryListener(config: {
       }
       const entry = runs.get(evt.runId);
       if (entry) {
+        captureSubagentCompletionTrace(entry, evt.data.phase);
         void handleLifecycleEvent(evt, entry).catch((err: unknown) => {
           subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
         });

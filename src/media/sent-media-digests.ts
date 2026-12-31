@@ -11,10 +11,23 @@ type SentMediaDigests = {
 };
 export const sentMediaDigestScope = new AsyncLocalStorage<Map<string, string>>();
 
+function sentMediaDigest(data: Buffer): string {
+  return `${data.length}:${sha256Hex(data)}`;
+}
+
+export function createDeliveredMediaContentMatcher(
+  data: Buffer,
+): (send: object & SentMediaDigests) => boolean {
+  const digest = sentMediaDigest(data);
+  return (send) =>
+    send.allMediaDelivered === true &&
+    [...(send[sentMediaDigestsKey]?.values() ?? [])].includes(digest);
+}
+
 export function recordSentMediaDigest(filePath: string, data: Buffer): void {
   const digests = sentMediaDigestScope.getStore();
   if (digests) {
-    const digest = `${data.length}:${sha256Hex(data)}`;
+    const digest = sentMediaDigest(data);
     digests.set(filePath, (digests.get(filePath) ?? digest) === digest ? digest : "");
   }
 }

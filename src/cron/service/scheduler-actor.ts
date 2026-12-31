@@ -264,7 +264,7 @@ export async function startCronScheduler(
       input: {
         storeKey,
         channelName,
-        snapshot: await captureCronSchedulerSnapshot(state),
+        snapshot: captureCronSchedulerSnapshot(state),
         nowMs: state.deps.nowMs(),
         monotonicMs: performance.now(),
         skipJobIds: [...skipJobIds],
@@ -434,7 +434,7 @@ async function runCronSchedulerTick(
           channelName: connection.channelName,
           paused: false,
           requests: getCronRunQueueRequests(state),
-          snapshot: await captureCronSchedulerSnapshot(state),
+          snapshot: captureCronSchedulerSnapshot(state),
           nowMs: state.deps.nowMs(),
           monotonicMs: performance.now(),
         },
@@ -473,7 +473,7 @@ export function refreshCronScheduler(state: CronServiceState): void {
       if (connections.get(state) !== connection || state.stopped) {
         return;
       }
-      const snapshot = await captureCronSchedulerSnapshot(state);
+      const snapshot = captureCronSchedulerSnapshot(state);
       const observedRevision = getCronJobsStoreRevision(state.deps.storeKey);
       await publish(
         state,

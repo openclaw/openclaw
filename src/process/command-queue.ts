@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import { TranscriptContinuationUnsupportedError } from "../agents/model-fallback-transcript-error.js";
 import {
   isAgentRunDirectAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -245,7 +246,9 @@ function drainLane(
               (taskIdentity?.taskKind === "plugin-session-fork" &&
                 isAgentHarnessPreflightError(err) &&
                 err.code === "SIDE_QUESTION_UNAVAILABLE") ||
-              (taskIdentity?.modelFallbackCandidate && readErrorName(err) === "FailoverError");
+              (taskIdentity?.modelFallbackCandidate &&
+                (readErrorName(err) === "FailoverError" ||
+                  err instanceof TranscriptContinuationUnsupportedError));
             if (quietFailure) {
               return;
             }

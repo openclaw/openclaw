@@ -7,6 +7,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../../state/openclaw-state-db.js";
 import { mutateSubagentCompletionInDatabase } from "../completion/subagent-completion-mutation.kernel.js";
+import { resolveSubagentDeliveryStatus } from "./subagent-delivery-state.js";
 import {
   createSubagentStoreRunFixture,
   saveSubagentRegistryToSqlite,
@@ -105,6 +106,7 @@ it.for([
         status: "delivered",
         requesterDelivery: { state: "consumed", runId },
       });
+      expect(resolveSubagentDeliveryStatus(subagent)).toBe("delivered");
       if (kind === "requesterBatch") {
         expect(subagent.requesterSettleWake).toBeUndefined();
       }

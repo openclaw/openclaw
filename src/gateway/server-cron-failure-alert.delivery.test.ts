@@ -105,3 +105,31 @@ it("records an alert whose provider request outlives the deadline as unknown", a
   });
   expect(await sendPastDeadline(provider.promise)).toEqual(["unknown"]);
 });
+
+it.each([
+  { owners: ["matrix:!ops:example"], sent: 1, status: "delivered" },
+  { owners: ["matrix:!other:example"], sent: 0, status: "not-delivered" },
+])("sends an owner notice only to a listed owner: $status", async ({ owners, sent, status }) => {
+  const sendText = vi.fn(async () => ({ channel: "matrix", messageId: "notice-1" }));
+  registerChannel(sendText);
+  mocks.commitConfirmedVisibleMessage.mockResolvedValue(undefined as never);
+  const onDeliverySettled = vi.fn(async (_outcome: CronFailureNotificationDelivery) => {});
+  await sendGatewayCronFailureAlert({
+    job: makeCronJob({}),
+    channel: "last",
+    target: "owner",
+    listedOwnerOnly: true,
+    mode: "announce",
+    deps: {} as CliDeps,
+    logger: { warn: vi.fn() },
+    resolveCronAgent: () => ({
+      agentId: "main",
+      cfg: { commands: { ownerAllowFrom: owners } },
+    }),
+    payload: { text: "Nightly backup cannot start" },
+    routing: { defaultAgentId: "main" },
+    onDeliverySettled,
+  }).catch(() => undefined);
+  expect(sendText).toHaveBeenCalledTimes(sent);
+  expect(onDeliverySettled.mock.lastCall?.[0].status).toBe(status);
+});
