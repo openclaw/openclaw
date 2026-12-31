@@ -613,7 +613,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: this.savingInBackground ? (this.pending.get(sessionKey)?.savedAt ?? 0) : Date.now(),
+      savedAt: this.savingInBackground ? (this.readSavedAt(sessionKey) ?? 0) : Date.now(),
       snapshot,
       weight,
     };

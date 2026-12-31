@@ -441,14 +441,16 @@ describe("saved chat refresh", () => {
       { sessionKey: presentedSessionKey },
       historySnapshot("presented"),
     );
-    for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
-      cacheChatSessionSnapshot(
-        cache,
-        snapshotHost,
-        { sessionKey: `agent:main:stale-${index}` },
-        historySnapshot(`stale-${index}`),
-      );
-    }
+    store.saveInBackground(() => {
+      for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
+        cacheChatSessionSnapshot(
+          cache,
+          snapshotHost,
+          { sessionKey: `agent:main:stale-${index}` },
+          historySnapshot(`stale-${index}`),
+        );
+      }
+    });
     await store.flush();
 
     const request = historyRequest();
@@ -547,7 +549,7 @@ describe("saved chat refresh", () => {
       sessionId: "session-delta",
     };
     expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey })).toEqual(expected);
-    expect(store.readSavedAt(cacheKey(sessionKey))).toBeGreaterThan(previousSavedAt ?? 0);
+    expect(store.readSavedAt(cacheKey(sessionKey))).toBe(previousSavedAt);
     await store.flush();
     expect(await new SessionSnapshotStore().read(cacheKey(sessionKey))).toEqual(expected);
   });
