@@ -204,7 +204,7 @@ function findSubsequence(haystack: readonly string[], needle: readonly string[])
   return -1;
 }
 
-function replacePosixShellInlineCommand(params: {
+export function replacePosixShellInlineCommand(params: {
   argv: string[];
   transportArgv: string[];
   oldCommand: string;

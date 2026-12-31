@@ -24,7 +24,7 @@ import {
   execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
-  loadExecApprovalsReadOnlyAsync,
+  readExecApprovalsSnapshotAsync,
   maxAsk,
   minSecurity,
   resolveApprovalAuditTrustPath,
@@ -701,6 +701,8 @@ async function evaluateSystemRunPolicyPhase(
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
+    relativeScript: allowlistEvaluation.relativeScript,
+    delegated: opts.preferMacAppExecHost && (security === "allowlist" || policy.approvedByAsk),
     plannedAllowlistArgv: plannedAllowlistArgv ?? undefined,
     isWindows,
     approvedCwdSnapshot,
@@ -729,9 +731,10 @@ async function revalidateSystemRunApprovedPathBindings(
       phase.approvalSource !== undefined ||
       phase.security === "allowlist");
   if (!bindOperand && phase.security !== "allowlist" && !phase.policy.approvedByAsk) {
-    return { snapshot: null, receivers: undefined };
+    return { ok: true as const, snapshot: null, receivers: undefined, delegatedArgv: undefined };
   }
   const files = await resolveSystemRunFiles({
+    delegated: phase.delegated && previous === undefined,
     argv: phase.argv,
     cwd: phase.cwd,
     shellCommand: phase.shellPayload,
@@ -814,10 +817,28 @@ async function executeSystemRunPhase(
   if (!files) {
     return;
   }
-  const execArgv = await resolveSystemRunExecArgv({
+  let execArgv = await resolveSystemRunExecArgv({
     ...phase,
     shellCommand: phase.shellPayload,
   });
+  if (phase.delegated && execArgv) {
+    const rendered =
+      execArgv === phase.argv
+        ? files
+        : await resolveSystemRunFiles({
+            argv: execArgv,
+            cwd: phase.cwd,
+            env: phase.env,
+            shellCommand: extractShellWrapperInlineCommand(execArgv),
+            bindOperand: false,
+            delegated: true,
+          });
+    if (!rendered.ok) {
+      await phase.deny(rendered.message);
+      return;
+    }
+    execArgv = rendered.delegatedArgv ?? execArgv;
+  }
   if (!execArgv) {
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
@@ -848,8 +869,9 @@ async function executeSystemRunPhase(
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
   const requireLoginCwd =
     requiresLocalAllowlist &&
-    phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)) &&
-    login;
+    login &&
+    (phase.relativeScript ||
+      phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)));
   if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
     await phase.deny(
       "SYSTEM_RUN_DENIED: login can change the approved directory. Run directly in the approved directory.",
@@ -900,7 +922,7 @@ async function executeSystemRunPhase(
     }
     try {
       assertCurrentUsageAuthorization({
-        file: await loadExecApprovalsReadOnlyAsync(),
+        file: (await readExecApprovalsSnapshotAsync(undefined, { current: true })).file,
         agentId: phase.agentId,
         command: phase.commandText,
         matchKeys: new Set(phase.allowlistMatches.map(buildAllowlistEntryMatchKey)),

@@ -267,6 +267,7 @@ const MAX_SHELL_WRAPPER_INLINE_EVAL_DEPTH = 3;
 
 type SegmentMatchEvaluation = {
   powerShellRenewal?: boolean;
+  relativeScript?: boolean;
   windowsScriptBinding?: string;
   effectiveArgv: string[];
   inlineCommand: string | null;
@@ -492,10 +493,16 @@ async function resolveSegmentAllowlistMatch(params: {
   const invocationRules = params.requireArguments
     ? params.context.allowlist.filter((entry) => entry.argPattern?.trim())
     : params.context.allowlist;
+  const requiresBoundArgPattern =
+    allowlistTargetIsExecutionTarget &&
+    (inlineCommand !== null || (isShellWrapperInvocation && effectiveArgv.length > 1));
+  const executableRules = requiresBoundArgPattern
+    ? invocationRules.filter((entry) => entry.argPattern?.trim() || entry.pattern.trim() === "*")
+    : invocationRules;
   let executableMatch = isPositionalCarrierInvocation
     ? null
     : (matchAllowlist(
-        invocationRules,
+        executableRules,
         candidateResolution,
         effectiveArgv,
         params.context.platform,
@@ -504,7 +511,7 @@ async function resolveSegmentAllowlistMatch(params: {
       ) ??
       (remoteAbsolutePath && executableResolution
         ? matchAllowlist(
-            invocationRules,
+            executableRules,
             {
               ...executableResolution,
               resolvedPath: remoteAbsolutePath,
@@ -522,20 +529,11 @@ async function resolveSegmentAllowlistMatch(params: {
   ) {
     executableMatch =
       matchAllowlist(
-        invocationRules,
+        executableRules,
         candidateResolution,
         effectiveArgv,
         params.context.platform,
       ) ?? executableMatch;
-  }
-  const hasBoundArgPattern =
-    typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
-  const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;
-  const requiresBoundArgPattern =
-    allowlistTargetIsExecutionTarget &&
-    (inlineCommand !== null || (isShellWrapperInvocation && effectiveArgv.length > 1));
-  if (requiresBoundArgPattern && !hasBoundArgPattern && !isBareWildcardMatch) {
-    executableMatch = null;
   }
   const shellPositionalArgvCandidate =
     inlineCommand !== null
@@ -632,6 +630,7 @@ async function resolveSegmentAllowlistMatch(params: {
     effectiveArgv,
     inlineCommand: opaquePosixShellWrapper ? null : inlineCommand,
     powerShellRenewal,
+    relativeScript: Boolean(shellScriptMatch && script?.relative),
     windowsScriptBinding:
       windowsScript &&
       launchers &&
@@ -930,6 +929,9 @@ async function evaluateAuthorizationPlan(params: {
         requireArguments: requiresArguments,
       });
       match = evaluation?.match ?? null;
+      if (evaluation?.relativeScript) {
+        result.relativeScript = true;
+      }
       if (evaluation) {
         result.allowlistMatches.push(...evaluation.matches);
       }
@@ -996,6 +998,7 @@ export async function evaluateExecAllowlist(
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   uncertainCwd?: boolean;
+  relativeScript?: boolean;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;
@@ -1310,7 +1313,14 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const argv: [string, ...string[]] = [candidate, ...segment.argv.slice(index + 1)];
-  return { argv, trustPath, posix, oneShot, launcherMatches };
+  return {
+    argv,
+    trustPath,
+    posix,
+    oneShot,
+    launcherMatches,
+    relative: posix && !path.isAbsolute(token),
+  };
 }
 
 type ShellWrapperPositionalArgvCandidate = {

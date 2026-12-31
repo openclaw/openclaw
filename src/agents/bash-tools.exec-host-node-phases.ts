@@ -35,6 +35,7 @@ import {
   hasNodeCommandAllowAlwaysMarker,
   matchesWindowsDispatchScript,
   matchesWindowsPowerShellScriptRule,
+  minSecurity,
   resolveExecApprovalsFromFile,
   resolveAllowAlwaysPersistenceDecision,
   resolveAllowAlwaysPatternCoverage,
@@ -923,7 +924,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   );
   if (
     isWindowsShellWrapperAllowlistBlocked({
-      security: params.prepared.execPolicy?.security ?? params.hostSecurity,
+      security: minSecurity(params.hostSecurity, params.prepared.execPolicy?.security ?? "full"),
       shellWrapperInvocation: preparedShellPayload !== null,
       isWindows: windows,
       cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",

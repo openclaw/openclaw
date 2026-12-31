@@ -55,6 +55,7 @@ type ExecAuthorizationTransport =
   | {
       kind: "shell-wrapper";
       wrapperSegment: ExecCommandSegment;
+      wrapperStep?: CommandStep;
       wrapperArgv: string[];
       inlineCommand: string;
     };
@@ -80,7 +81,7 @@ export type ExecAuthorizationPlan =
       dialect: ExecAuthorizationDialect;
       originalCommand: string;
       groups: ExecAuthorizationGroup[];
-      nestedSegments?: ExecCommandSegment[];
+      nestedSteps?: CommandStepWithSegment[];
       operators: CommandOperator[];
     }
   | {
@@ -683,6 +684,7 @@ async function wrapperPayloadPlan(params: {
   const transport: ExecAuthorizationTransport = {
     kind: "shell-wrapper",
     wrapperSegment: wrapper.segment,
+    wrapperStep: wrapper.step,
     wrapperArgv: wrapper.segment.argv,
     inlineCommand: wrapperRisk.payload,
   };
@@ -882,7 +884,7 @@ async function planFromExplanation(params: {
     );
     const nested = nestedSteps.filter(({ step }) => !projected.has(step));
     if (nested.length) {
-      plan.nestedSegments = nested.map(({ segment }) => segment);
+      plan.nestedSteps = nested;
     }
   }
   if (bindOutput && !params.context.localFileBinding) {

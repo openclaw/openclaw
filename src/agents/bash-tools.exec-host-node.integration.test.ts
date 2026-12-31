@@ -1017,6 +1017,7 @@ it.each([
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
   { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "updated full", prepareMs: 65_000, probeMs: 30_000 },
   { version: "slow recheck", prepareMs: 15_000, probeMs: 30_000 },
   { version: "slow untimed recheck", prepareMs: 15_000, probeMs: 30_000 },
   { version: "updated untimed", prepareMs: 15_000, probeMs: 1_000 },
@@ -1038,7 +1039,7 @@ it.each([
     onTestCleanup(() => {
       nodeHost.app = false;
     });
-    saveRules([]);
+    saveRules([], version === "updated full" ? { security: "full", ask: "off" } : undefined);
     using capability = vi
       .spyOn(jsonlSocket, "requestJsonlSocket")
       .mockResolvedValue(version.startsWith("updated") ? true : null);
@@ -1061,7 +1062,7 @@ it.each([
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
     });
     const unavailable = version === "older app" || version === "older node";
-    const once = unavailable || version === "updated once";
+    const once = unavailable || version === "updated once" || version === "updated full";
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
     const { signal } = new AbortController();
@@ -1089,6 +1090,8 @@ it.each([
         unavailableDecisions: ["allow-always"],
         warningText: expect.stringContaining("macOS companion app"),
       });
+    } else if (version === "updated full") {
+      expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
     } else {
       expect(approval?.unavailableDecisions).toBeUndefined();
     }
@@ -2250,6 +2253,51 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   }
   expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(true);
 });
+
+it.each(["allow-once", "deny", "saved", "full"])(
+  "applies the Gateway floor to a full Windows node before dispatch (%s)",
+  async (mode) => {
+    const command = "whoami.exe /user";
+    const argv = buildNodeShellCommand(command, "win32");
+    const pattern = `=command:${sha256Hex(formatExecCommand(argv)).slice(0, 16)}`;
+    saveRules(mode === "saved" ? [{ pattern, source: "allow-always" }] : [{ pattern: "*" }], {
+      security: "full",
+      ask: "off",
+    });
+    rpc.mockResolvedValueOnce({
+      nodes: [
+        {
+          nodeId: "node-1",
+          connected: true,
+          platform: "win32",
+          commands: ["system.run", "system.run.prepare"],
+        },
+      ],
+    });
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    using launches = vi.spyOn(nodeCommand, "runCommand").mockResolvedValue({
+      success: true,
+      exitCode: 0,
+      stdout: "reported",
+      stderr: "",
+      timedOut: false,
+      truncated: false,
+    });
+    resolveDecision({ decision: mode === "allow-once" ? mode : "deny" });
+    const result = mode === "full" ? execute({ command }) : executeWithApproval({ command });
+    if (mode === "deny") {
+      await expect(result).rejects.toThrow("user-denied");
+      expect(invokeCount).toBe(0);
+      expect(launches).not.toHaveBeenCalled();
+    } else {
+      expect((await result).details).toMatchObject({ status: "completed", aggregated: "reported" });
+      expect(launches.mock.calls.map(([args]) => args)).toEqual([argv]);
+    }
+    expect(rpc.mock.calls.filter(([method]) => method === "exec.approval.request")).toHaveLength(
+      mode === "full" || mode === "saved" ? 0 : 1,
+    );
+  },
+);
 
 it("requires both node coverage and the saved Windows script rule for the prepared arguments", async () => {
   const cwd = "C:\\Reports";

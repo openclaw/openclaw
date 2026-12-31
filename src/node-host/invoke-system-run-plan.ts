@@ -16,8 +16,10 @@ import type {
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   planShellAuthorization,
+  type ExecAuthorizationCandidate,
   type ExecAuthorizationPlan,
 } from "../infra/exec-authorization-plan.js";
+import { renderBoundShellLaunchers } from "../infra/exec-authorization-render.js";
 import {
   buildCwdBoundHashedArgPattern,
   isInstalledGitExecutable,
@@ -78,6 +80,7 @@ import {
   isAmbiguousShellScriptPath,
 } from "../infra/system-run-shell-file-operand.js";
 import { carriesLoginPath } from "./invoke-run-command.js";
+import { replacePosixShellInlineCommand } from "./invoke-system-run-allowlist.js";
 import { preferMacAppExecHost } from "./runtime-manifest.js";
 
 type SystemRunPrepareEnv =
@@ -251,6 +254,7 @@ export async function resolveSystemRunFiles(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   bindOperand: boolean;
+  delegated?: boolean;
   authorizationPlan?: ExecAuthorizationPlan;
 }): Promise<
   | SystemRunBindingFailure
@@ -258,6 +262,7 @@ export async function resolveSystemRunFiles(params: {
       ok: true;
       snapshot: SystemRunApprovalFileOperand | null;
       shellBound?: boolean;
+      delegatedArgv?: string[];
       authorizationPlan?: ExecAuthorizationPlan;
       receivers?: SystemRunReceiver[];
     }
@@ -297,7 +302,8 @@ export async function resolveSystemRunFiles(params: {
       return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
-  const launches: SystemRunReceiver[] = [];
+  const launches: (SystemRunReceiver & { step?: ExecAuthorizationCandidate["sourceStep"] })[] = [];
+  const files: { argvIndex: number; resolvedPath: string }[] = [];
   const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
   for (let index = 0; index < argvIndex;) {
     const argv = params.argv.slice(index);
@@ -312,6 +318,8 @@ export async function resolveSystemRunFiles(params: {
     execution: await resolveExternalLauncher(params.argv.slice(argvIndex), lookup),
     argvIndex,
   });
+  let delegatedArgv: string[] | undefined;
+  const pins: Parameters<typeof renderBoundShellLaunchers>[1] = [];
   let plan = params.authorizationPlan;
   if (params.shellCommand && isPosixScriptShell(name)) {
     plan ??= await planShellAuthorization({
@@ -333,20 +341,21 @@ export async function resolveSystemRunFiles(params: {
         ? "unbound"
         : "carried";
     const additional = plan.ok
-      ? plan.nestedSegments
+      ? plan.nestedSteps
       : plan.reviewPlan?.ok
-        ? plan.reviewPlan.nestedSegments
+        ? plan.reviewPlan.nestedSteps
         : undefined;
     const nested = candidates[0]?.transport;
     if (nested?.kind === "shell-wrapper") {
       launches.push({
+        step: nested.wrapperStep,
         execution: await resolveExternalLauncher(nested.wrapperArgv, payload),
         argvIndex: null,
         loginPath,
         dynamicArguments: !hasLiteralShellWords(nested.wrapperSegment),
       });
     }
-    const all = additional ? [...segments, ...additional] : segments;
+    const all = additional ? [...segments, ...additional.map(({ segment }) => segment)] : segments;
     const nestedLogin =
       nested?.kind === "shell-wrapper" &&
       hasPosixShellStartupBeforeInlineCommand(nested.wrapperArgv);
@@ -368,16 +377,37 @@ export async function resolveSystemRunFiles(params: {
         ...payload,
         argv: segment.sourceArgv ?? segment.argv,
       });
+      const step = candidates[index]?.sourceStep ?? additional?.[index - segments.length]?.step;
+      const primary = resolution?.execution;
       if (inline) {
         launchers.push(await resolveExternalLauncher(argv, payload));
+      } else if (primary?.resolvedPath) {
+        if (
+          params.bindOperand &&
+          primary.resolvedPath !== operand.snapshot?.path &&
+          !launchers.some((launcher) => launcher.resolvedPath === primary.resolvedPath) &&
+          (await pathLooksMutableForShellPayload(primary.resolvedPath))
+        ) {
+          files.push({ argvIndex, resolvedPath: primary.resolvedPath });
+        }
+        if (
+          params.delegated &&
+          launchers.length &&
+          !resolution?.blockedWrapper &&
+          !path.isAbsolute(primary.rawExecutable)
+        ) {
+          if (!step) {
+            return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+          }
+          pins.push({ step, argv, resolvedPath: primary.resolvedPath });
+        }
       }
       for (const execution of launchers) {
-        launches.push({ ...context, execution });
+        launches.push({ ...context, execution, step });
       }
     }
   }
   const receivers: SystemRunReceiver[] = [];
-  let snapshot = operand.snapshot;
   for (const launch of launches) {
     const { execution, argvIndex: index } = launch;
     const { rawExecutable, resolvedPath, resolvedRealPath } = execution;
@@ -406,10 +436,37 @@ export async function resolveSystemRunFiles(params: {
     if (installed && path.isAbsolute(rawExecutable)) {
       continue;
     }
-    const file = await snapshotFileOperandAtPath({
-      argvIndex: index ?? argvIndex,
-      filePath: resolvedRealPath,
-    });
+    if (params.delegated && !path.isAbsolute(rawExecutable)) {
+      if (index !== null) {
+        delegatedArgv ??= [...params.argv];
+        delegatedArgv[index] = resolvedPath;
+      } else if (launch.step) {
+        pins.push({ step: launch.step, argv: execution.argv, resolvedPath });
+      } else {
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+    }
+    files.push({ argvIndex: index ?? argvIndex, resolvedPath });
+  }
+  if (pins.length && params.shellCommand && plan) {
+    const rendered = renderBoundShellLaunchers(params.shellCommand, pins, plan);
+    const argv = delegatedArgv ?? params.argv;
+    const pinned =
+      rendered.ok &&
+      replacePosixShellInlineCommand({
+        argv,
+        transportArgv: argv.slice(-shell.length),
+        oldCommand: params.shellCommand,
+        nextCommand: rendered.command,
+      });
+    if (!pinned) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+    delegatedArgv = pinned;
+  }
+  let snapshot = operand.snapshot;
+  for (const { argvIndex: index, resolvedPath } of files) {
+    const file = await snapshotFileOperandAtPath({ argvIndex: index, filePath: resolvedPath });
     if (!file.ok) {
       return file;
     }
@@ -423,6 +480,7 @@ export async function resolveSystemRunFiles(params: {
   return {
     ok: true,
     receivers,
+    delegatedArgv,
     authorizationPlan: plan,
     snapshot,
     shellBound: snapshot !== operand.snapshot,
@@ -554,12 +612,13 @@ export async function buildSystemRunApprovalPlan(
   const mutableFileOperand = bindApproval
     ? await resolveSystemRunFiles({
         bindOperand: true,
+        delegated: preferMacAppExecHost,
         argv: hardening.argv,
         env: preparedEnv.env,
         cwd: hardening.cwd,
         shellCommand: command.shellPayload,
       })
-    : { ok: true as const, snapshot: null };
+    : { ok: true as const, snapshot: null, delegatedArgv: undefined };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
@@ -611,7 +670,9 @@ export async function buildSystemRunApprovalPlan(
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,
       commandText,
-      commandPreview,
+      commandPreview: mutableFileOperand.delegatedArgv
+        ? formatExecCommand(mutableFileOperand.delegatedArgv)
+        : commandPreview,
       agentId: normalizeNullableString(params.agentId),
       sessionKey: normalizeNullableString(params.sessionKey),
       mutableFileOperand: mutableFileOperand.snapshot ?? undefined,

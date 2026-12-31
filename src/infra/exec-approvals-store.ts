@@ -102,11 +102,12 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
 
 async function readPreparedExecApprovals(
   context: OpenClawStateWorkerContext,
+  options?: { current?: boolean },
 ): Promise<ExecApprovalsSnapshot> {
-  const options = { path: context.admission.databasePath, env: context.environment };
+  const owner = { path: context.admission.databasePath, env: context.environment };
   const read = async () => {
     const reply = await executeExistingOpenClawStateRead(
-      options,
+      owner,
       { type: "exec-approvals.read" },
       { context, current: true },
     );
@@ -114,9 +115,10 @@ async function readPreparedExecApprovals(
     return freezeTrustedJsonSnapshot(snapshotFromReadReply(reply, context.environment));
   };
   if (
+    options?.current ||
     isArtifactPreservingStateRead() ||
     getOpenClawDatabaseMaintenanceScope() ||
-    getActiveOpenClawStateDatabaseReadSnapshot(options)
+    getActiveOpenClawStateDatabaseReadSnapshot(owner)
   ) {
     return read();
   }
@@ -162,9 +164,10 @@ export function readExecApprovalsSnapshot(): ExecApprovalsSnapshot {
 
 export async function readExecApprovalsSnapshotAsync(
   context = captureOpenClawStateWorkerContext(),
+  options?: { current?: boolean },
 ): Promise<ExecApprovalsSnapshot> {
   try {
-    return await readPreparedExecApprovals(context);
+    return await readPreparedExecApprovals(context, options);
   } catch (error) {
     if (error instanceof ExecApprovalsMigrationRequiredError) {
       throw error;
@@ -633,10 +636,11 @@ export function restoreExecApprovalsSnapshotLocked(
 export async function ensureExecApprovalsSnapshot(
   assertCurrent?: () => void,
   assertPreparationCurrent = assertCurrent,
+  options?: { current?: boolean },
 ): Promise<ExecApprovalsSnapshot> {
   const context = captureOpenClawStateWorkerContext();
   assertPreparationCurrent?.();
-  let snapshot = await readExecApprovalsSnapshotAsync(context);
+  let snapshot = await readExecApprovalsSnapshotAsync(context, options);
   assertPreparationCurrent?.();
   const normalized = stripExecApprovalsSocketCredentials(
     normalizeExecApprovalsInternal(snapshot.file),

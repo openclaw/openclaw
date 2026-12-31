@@ -53,7 +53,7 @@ export async function resolveExecApprovalsLocked(
 ): Promise<ExecApprovalsResolved> {
   const path = resolveExecApprovalsDisplayPath();
   const file = overrides?.requireSocket
-    ? (await ensureExecApprovalsSnapshot()).file
+    ? (await ensureExecApprovalsSnapshot(undefined, undefined, { current: true })).file
     : await loadCurrentExecApprovalsPolicy();
   return resolveExecApprovalsFromFileInternal({
     file,

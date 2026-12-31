@@ -714,17 +714,19 @@ export async function handleInvoke(
             agentId: prepared.plan.agentId ?? undefined,
           }),
         };
-        const coverage = bindApproval
-          ? await buildSystemRunAllowAlwaysCoverage({
-              authorizationPlan: prepared.authorizationPlan,
-              argv: prepared.plan.argv,
-              allowlist: execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
-              rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
-              cwd: prepared.plan.cwd,
-              env: prepared.env,
-              strictInlineEval: params.strictInlineEval === true,
-            })
-          : { complete: false, patterns: [] };
+        const coverage =
+          bindApproval && (!preferMacAppExecHost || plan.policySnapshot.security === "allowlist")
+            ? await buildSystemRunAllowAlwaysCoverage({
+                authorizationPlan: prepared.authorizationPlan,
+                argv: prepared.plan.argv,
+                allowlist:
+                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
+                rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
+                cwd: prepared.plan.cwd,
+                env: prepared.env,
+                strictInlineEval: params.strictInlineEval === true,
+              })
+            : { complete: false, patterns: [] };
         const { shellPayload } = prepared;
         const launcher =
           prepared.receivers?.length && shellPayload
