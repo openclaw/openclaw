@@ -444,6 +444,8 @@ export function registerMattermostPreviewDeliveryTests(harness: {
         mockState.sendMessageMattermost.mockResolvedValueOnce({
           messageId: "partial-post-1",
           channelId: "chan-1",
+          receipt,
+          content: "Visible partial reply",
         });
       }
       mockState.createMattermostDraftStream.mockReturnValue(

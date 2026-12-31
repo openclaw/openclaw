@@ -96,6 +96,7 @@ export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: Re
   const blockSource = info.kind === "block" ? readReplyPayloadSourceOccurrence(payload) : undefined;
   return {
     kind: info.kind,
+    ...(info.completedReply ? { completedReply: info.completedReply } : {}),
     ...(info.participant ? { participant: info.participant } : {}),
     ...(info.assistantMessageIndex === undefined
       ? {}

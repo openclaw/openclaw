@@ -686,7 +686,7 @@ describe("channel turn delivery", () => {
         expectNoCalls(resolveOutboundDurableFinalDeliverySupport, sendDurableMessageBatch);
         expect(deliver).toHaveBeenCalledExactlyOnceWith(
           payload,
-          expect.objectContaining({ kind: "block" }),
+          expect.objectContaining({ kind: "block", completedReply: true }),
         );
         expect(result.dispatchResult.settledReceipt?.counts.block.delivered).toBe(1);
         expect(result.dispatchResult.settledReceipt?.counts.final.delivered).toBe(0);
