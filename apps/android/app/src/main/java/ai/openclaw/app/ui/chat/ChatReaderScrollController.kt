@@ -86,7 +86,7 @@ internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
           readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
           readingOffset = saved.getOrNull(12) as? Int ?: 0,
         )
-      restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
+      if (expectedSessionKey == null || restored.ownerSessionKey == expectedSessionKey) restored else ChatReaderState(ownerSessionKey = expectedSessionKey)
     },
   )
 
