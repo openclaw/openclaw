@@ -512,49 +512,56 @@ it.each(["paused", "finished"])(
   },
 );
 
-it("rechecks a settling failure without a roster change or a second command", async () => {
-  const selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
-  const recheck = createDeferred<unknown>();
-  onTestFinished(() => recheck.resolve({ status: "inspect-only", actions: [] }));
-  const reason = "The helper is still finishing its previous run.";
-  const recovery = vi
-    .fn()
-    .mockResolvedValueOnce({ status: "unconfirmed", actions: [], reason })
-    .mockImplementationOnce(() => recheck.promise)
-    .mockResolvedValue({
-      status: "accepted",
-      actions: [],
-      target: recoveryTarget,
-      operation: "retry",
-    });
-  const f = mountRows(() => [selected], false, { recovery });
-  await f.waitForCount(openSelector(false), 1);
-  f.find(openSelector(false))!.click();
-  await waitForSolid(() => expect(f.panel.textContent).toContain(reason));
-  const button = f.find(recoveryButtons);
-  expect(button?.textContent).toBe("Check again");
-  expect(f.panel.textContent).not.toContain("wasn’t repeated");
-  button!.click();
-  button!.click();
-  recheck.resolve({ status: "available", actions: ["retry"], target: recoveryTarget });
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
-  expect(f.panel.textContent).not.toContain(reason);
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
-  const read = {
-    key: selected.key,
-    parentKey,
-    agentId: "worker",
-    sessionId: selected.sessionId,
-    action: "inspect",
-    lastRunId: recoveryTarget.runId,
-  };
-  expect(recovery.mock.calls).toEqual([
-    [read],
-    [read],
-    [{ ...read, action: "retry", target: recoveryTarget }],
-  ]);
-});
+it.each(["settling failure", "changed inspection"])(
+  "rechecks a %s without a roster change or a second command",
+  async (state) => {
+    const selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
+    const recheck = createDeferred<unknown>();
+    onTestFinished(() => recheck.resolve({ status: "inspect-only", actions: [] }));
+    const reason =
+      state === "settling failure" ? "The helper is still finishing its previous run." : undefined;
+    const message = reason ?? "Couldn’t confirm recovery. The request wasn’t repeated.";
+    const recovery = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "unconfirmed", actions: [], reason })
+      .mockImplementationOnce(() => recheck.promise)
+      .mockResolvedValue({
+        status: "accepted",
+        actions: [],
+        target: recoveryTarget,
+        operation: "retry",
+      });
+    const f = mountRows(() => [selected], false, { recovery });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain(message));
+    const button = f.find(recoveryButtons);
+    expect(button?.textContent).toBe("Check again");
+    if (reason) {
+      expect(f.panel.textContent).not.toContain("wasn’t repeated");
+    }
+    button!.click();
+    button!.click();
+    recheck.resolve({ status: "available", actions: ["retry"], target: recoveryTarget });
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
+    expect(f.panel.textContent).not.toContain(message);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    const read = {
+      key: selected.key,
+      parentKey,
+      agentId: "worker",
+      sessionId: selected.sessionId,
+      action: "inspect",
+      lastRunId: recoveryTarget.runId,
+    };
+    expect(recovery.mock.calls).toEqual([
+      [read],
+      [read],
+      [{ ...read, action: "retry", target: recoveryTarget }],
+    ]);
+  },
+);
 
 const waitingChild = (id: string): GatewaySessionRow => ({
   ...child(id),

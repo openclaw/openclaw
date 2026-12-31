@@ -796,7 +796,11 @@ export class SubagentsPanelData {
         } else {
           recovery.reason = formatUiExternalText(
             result.reason,
-            result.status === "rejected" ? t("chat.subagentsPanel.recovery.refused") : "",
+            result.status === "rejected"
+              ? t("chat.subagentsPanel.recovery.refused")
+              : result.status === "unconfirmed"
+                ? t("chat.subagentsPanel.recovery.uncertain")
+                : "",
           );
         }
       }
