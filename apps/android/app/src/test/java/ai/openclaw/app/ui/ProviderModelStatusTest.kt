@@ -3,13 +3,20 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayModelProviderSummary
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
+import ai.openclaw.app.GatewayProviderAccess
+import ai.openclaw.app.GatewayProviderAccount
+import ai.openclaw.app.parseGatewayModelProviders
 import ai.openclaw.app.parseGatewayModels
+import ai.openclaw.app.parseProviderSignInMethods
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.util.Locale
 
 class ProviderModelStatusTest {
   @Test
@@ -196,6 +203,53 @@ class ProviderModelStatusTest {
     assertEquals(3, entries.count { it.matches("SHARED") })
     assertEquals(listOf("Model ID" to "shared", "Context" to "1M tokens", "Input" to "Text, documents", "Reasoning" to "Supported"), entries.first().facts)
     assertEquals("128K tokens", entries.last().facts[1].second)
+  }
+
+  @Test
+  fun accountsKeepTheirOwnLimitsAndEnvironmentKeysStayManagedOnTheGateway() {
+    fun openai(usageOwner: String) =
+      parseGatewayModelProviders(
+        Json
+          .parseToJsonElement(
+            """[{"provider":"openai","displayName":"OpenAI","status":"ok","apiKey":{"source":"env","shadowedByProfiles":true},
+            "profiles":[{"profileId":"one","type":"oauth","status":"ok","planLabel":"Plus"},{"profileId":"two","type":"oauth","status":"expired","email":"two@example.com"}],
+            "usage":{$usageOwner"windows":[{"label":"5h","usedPercent":72,"resetAt":1767208200000},{"label":"Broken"}]}}]""",
+          ).jsonArray,
+      ).single()
+
+    val (first, second, environment) = openai(""" "authProfileId":"one", """).accounts
+    val usage = requireNotNull(openai(""" "authProfileId":"one", """).usage)
+    assertEquals(listOf(true, false, false), listOf(first, second, environment).map(usage::belongsTo))
+    assertFalse("Usage without an owner belongs to the provider", requireNotNull(openai("").usage).belongsTo(first))
+    assertEquals(listOf("5 hours"), usage.windows.map(::usageWindowTitle))
+    assertEquals(listOf("Account 1", "two@example.com", "Account 3"), listOf(first, second, environment).mapIndexed { index, account -> providerAccountName(account, index) })
+    assertEquals(listOf("Signed in", "Sign-in needed", "Configured"), listOf(first, second, environment).map(::providerAccountStatus))
+    assertEquals(listOf(false, false, true), listOf(first, second, environment).map { it.managedOnGateway })
+  }
+
+  @Test
+  fun resetTimesNameTheDayOnlyWhenItIsNotToday() {
+    val now = ZonedDateTime.of(2026, 12, 30, 9, 0, 0, 0, ZoneOffset.UTC)
+    val texts = listOf(2L, 48L, 24L * 20).map { usageResetText(now.plusHours(it).toInstant().toEpochMilli(), now, Locale.UK) }
+
+    assertEquals(listOf("Resets at 11:00", "Resets Friday at 09:00", "Resets 19 Jan 2027 at 09:00"), texts)
+  }
+
+  @Test
+  fun signInMethodsListEveryOfferedRouteBesideConnectedAccounts() {
+    val methods =
+      parseProviderSignInMethods(
+        Json
+          .parseToJsonElement(
+            """[{"provider":"openai","apiKeySupported":true,"quickApiKeySetup":true,"loginOptions":[{"id":"openai/browser","label":"ChatGPT","kind":"oauth"}]},
+            {"provider":"local","apiKeySupported":true,"quickApiKeySetup":false}]""",
+          ).jsonArray,
+      )
+    val connected = GatewayModelProviderSummary("openai", "OpenAI", "ok", 1, accounts = listOf(GatewayProviderAccount("profile:one", GatewayProviderAccess.BrowserSignIn, "ok", "one")))
+    val rows = providerMethodRows(listOf(connected), methods)
+
+    assertEquals(listOf("View connected accounts", "Sign in with your browser", "API key"), rows.map { it.detail })
+    assertEquals(listOf("API key"), rows.filter { it.matches("api key") }.map { it.detail })
   }
 
   private fun model(
