@@ -26,6 +26,8 @@ const origin = "https://reader.example.test";
 const scopes = ["operator.read", "operator.write"];
 const sessionKey = "agent:main:dashboard:reader-tools";
 const deny = ["exec", "process"];
+const refused =
+  /exec is (?:outside the tools this run allows|not available during a child-completion turn)/;
 
 it.skipIf(process.platform === "win32").for([
   { reader: "bob", rule: "bob may not", ran: false },
@@ -38,8 +40,9 @@ it.skipIf(process.platform === "win32").for([
     void failed.promise.catch(() => {});
     const requested = createDeferred();
     const helper = createDeferred<() => void>();
-    const probes = [createDeferred<string>(), createDeferred<string>()];
-    let restarted = 0;
+    const beforeStop = { word: "BEFORE", callId: "", output: createDeferred<string>() };
+    const afterStart = { word: "AFTER", callId: "", output: createDeferred<string>() };
+    let probe = beforeStop;
     let ordinal = 0;
     const provider = await reserveTestPortListener({
       offsets: [0],
@@ -91,12 +94,19 @@ it.skipIf(process.platform === "win32").for([
               }
               return;
             }
-            if (!outputs.length) {
-              call("exec", { command: "printf RAN_%s EXEC" });
+            const output = input.find(
+              (item) =>
+                isRecord(item) &&
+                item.type === "function_call_output" &&
+                item.call_id === probe.callId,
+            );
+            if (!output) {
+              probe.callId = `call_reader_${id}`;
+              call("exec", { command: `printf RAN_%s ${probe.word}` });
               return;
             }
-            probes[restarted]!.resolve(JSON.stringify(outputs));
-            if (restarted) {
+            probe.output.resolve(JSON.stringify(output));
+            if (probe === afterStart) {
               reply("RESULT_READ");
             }
           },
@@ -185,19 +195,21 @@ it.skipIf(process.platform === "win32").for([
         );
         await within(requested.promise);
         (await within(helper.promise))();
-        const before = await within(probes[0]!.promise);
+        const before = await within(beforeStop.output.promise);
 
         const child = instance.child;
         assert(child?.pid, "Owned Gateway process unavailable");
         const closed = once(child, "close");
-        restarted = 1;
         expect(child.kill("SIGTERM")).toBe(true);
         await closed;
         await instance.stopGateway();
+        probe = afterStart;
         await instance.startGateway();
-        const after = await within(probes[1]!.promise);
+        const after = await within(afterStart.output.promise);
 
-        expect([before, after].map((output) => output.includes("RAN_EXEC"))).toEqual([ran, ran]);
+        expect(afterStart.callId).not.toBe(beforeStop.callId);
+        expect(before).toMatch(ran ? /RAN_BEFORE/ : refused);
+        expect(after).toMatch(ran ? /RAN_AFTER/ : refused);
       },
       () => instance.cleanup(),
       async () => {

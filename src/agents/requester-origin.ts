@@ -53,11 +53,11 @@ type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | 
   chatType?: string;
 };
 
-export const appMessageSender = (sender?: { id: string; name?: string | null }) => ({
+export const appMessageSender = (sender?: { id?: string | null; name?: string | null }) => ({
   messageProvider: INTERNAL_MESSAGE_CHANNEL,
   chatType: "direct" as const,
   senderId: sender?.id,
-  senderName: sender?.name ?? undefined,
+  senderName: sender?.name,
 });
 
 type RequesterPrincipalFacts = {
