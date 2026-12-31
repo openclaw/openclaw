@@ -14,10 +14,16 @@ type TaskReceipt = {
   createdAt: number;
 };
 
+type UnsettledPeer = {
+  readonly reports: Set<Promise<void>>;
+  readonly closedTasks: Set<string>;
+  closed: boolean;
+};
+
 const receipts = new Map<string, TaskReceipt>();
 const preparedSends = new Map<string, TaskSend>();
 const activeSends = new Set<TaskSend>();
-const pendingReports = new Map<string, Set<Promise<void>>>();
+const unsettledPeers = new Map<string, UnsettledPeer>();
 const MAX_ENTRIES = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PEER_ID_BYTES = 512;
@@ -27,12 +33,20 @@ function isExpired({ createdAt }: { createdAt: number }): boolean {
   return Date.now() - createdAt >= RECEIPT_TTL_MS;
 }
 
-function dropOldest(entries: Map<string, unknown>): void {
-  for (const oldest of entries.keys()) {
+function dropReceipt(readId: string, { peerScope, taskId }: TaskReceipt): void {
+  receipts.delete(readId);
+  unsettledPeers.get(peerScope)?.closedTasks.add(taskId);
+}
+
+function dropOldest<T>(
+  entries: Map<string, T>,
+  drop: (id: string, entry: T) => void = (id) => entries.delete(id),
+): void {
+  for (const [id, entry] of entries) {
     if (entries.size <= MAX_ENTRIES) {
       break;
     }
-    entries.delete(oldest);
+    drop(id, entry);
   }
 }
 
@@ -115,11 +129,14 @@ export function finishTaskSend(send: TaskSend | undefined): TaskOwner | undefine
 }
 
 export function endSessionTasks(sessionId: string): void {
-  for (const entries of [receipts, preparedSends]) {
-    for (const [id, { owner }] of entries) {
-      if (owner.sessionId === sessionId) {
-        entries.delete(id);
-      }
+  for (const [readId, receipt] of receipts) {
+    if (receipt.owner.sessionId === sessionId) {
+      dropReceipt(readId, receipt);
+    }
+  }
+  for (const [sendId, { owner }] of preparedSends) {
+    if (owner.sessionId === sessionId) {
+      preparedSends.delete(sendId);
     }
   }
   for (const send of activeSends) {
@@ -137,35 +154,52 @@ export function getTaskReceipt(readId: string): TaskReceipt | undefined {
 export function revokeTaskReceipts(peerScope: string, taskId: string): void {
   for (const [readId, receipt] of receipts) {
     if (receipt.peerScope === peerScope && receipt.taskId === taskId) {
-      receipts.delete(readId);
+      dropReceipt(readId, receipt);
     }
+  }
+  if (isStorablePeerId(taskId)) {
+    unsettledPeers.get(peerScope)?.closedTasks.add(taskId);
   }
 }
 
 export function revokePeerReceipts(peerScope: string): void {
   for (const [readId, receipt] of receipts) {
     if (receipt.peerScope === peerScope) {
-      receipts.delete(readId);
+      dropReceipt(readId, receipt);
     }
+  }
+  const peer = unsettledPeers.get(peerScope);
+  if (peer) {
+    peer.closed = true;
   }
 }
 
 export function trackPeerReport(peerScope: string, report: Promise<void>): void {
-  const reports = pendingReports.get(peerScope) ?? new Set();
-  pendingReports.set(peerScope, reports.add(report));
+  const peer = unsettledPeers.get(peerScope) ?? {
+    reports: new Set(),
+    closedTasks: new Set(),
+    closed: false,
+  };
+  unsettledPeers.set(peerScope, peer);
+  peer.reports.add(report);
   void report.finally(() => {
-    reports.delete(report);
-    if (reports.size === 0) {
-      pendingReports.delete(peerScope);
+    peer.reports.delete(report);
+    if (peer.reports.size === 0) {
+      unsettledPeers.delete(peerScope);
     }
   });
 }
 
-export async function settlePeerReports(peerScope: string, signal: AbortSignal): Promise<void> {
-  const reports = pendingReports.get(peerScope);
-  if (reports) {
-    await racePromiseWithAbortSignal(Promise.all(reports), signal);
+export async function settleTaskReceipt(
+  peerScope: string,
+  readId: string,
+  signal: AbortSignal,
+): Promise<TaskReceipt | undefined> {
+  let peer: UnsettledPeer | undefined;
+  while ((peer = unsettledPeers.get(peerScope))) {
+    await racePromiseWithAbortSignal(Promise.all(peer.reports), signal);
   }
+  return getTaskReceipt(readId);
 }
 
 export function issueTaskReadId(input: {
@@ -181,10 +215,14 @@ export function issueTaskReadId(input: {
       receipts.delete(readId);
     }
   }
-  const reported = [...receipts.values()].filter(
-    (receipt) => receipt.peerScope === peerScope && receipt.taskId === taskId,
+  const unsettled = unsettledPeers.get(peerScope);
+  const foreign = [...receipts.values()].some(
+    (receipt) =>
+      receipt.peerScope === peerScope &&
+      receipt.taskId === taskId &&
+      !(owner && isTaskOwner(receipt.owner, owner)),
   );
-  if (!owner || reported.some((receipt) => !isTaskOwner(receipt.owner, owner))) {
+  if (!owner || foreign || unsettled?.closed || unsettled?.closedTasks.has(taskId)) {
     revokeTaskReceipts(peerScope, taskId);
     return undefined;
   }
@@ -199,6 +237,6 @@ export function issueTaskReadId(input: {
     owner,
     createdAt: Date.now(),
   });
-  dropOldest(receipts);
+  dropOldest(receipts, dropReceipt);
   return readId;
 }

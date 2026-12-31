@@ -15,7 +15,7 @@ import {
   resolveA2aOutboundPeer,
 } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { getTaskReceipt, isTaskOwner, settlePeerReports } from "./task-receipts.js";
+import { getTaskReceipt, isTaskOwner, settleTaskReceipt } from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -72,16 +72,16 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
+  let issued = getTaskReceipt(messageId);
   if (!directOperator) {
     try {
-      await settlePeerReports(peer.scope, signal);
+      issued = await settleTaskReceipt(peer.scope, messageId, signal);
     } catch (error) {
       throw readFailure(error, ctx.abortSignal);
     }
   }
   assertAuthority?.();
   ctx.assertDirectAdapterHandoff?.();
-  const issued = getTaskReceipt(messageId);
   const receipt =
     issued?.peerScope === peer.scope && isTaskOwner(issued.owner, ctx) ? issued : undefined;
   if (!directOperator && (!assertAuthority || !receipt)) {

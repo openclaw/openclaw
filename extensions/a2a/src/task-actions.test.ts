@@ -502,6 +502,90 @@ describe("A2A task reads", () => {
     },
   );
 
+  function heldAnswers(f: ReturnType<typeof fixture>) {
+    const answers = new Map<string, ReturnType<typeof createDeferred<object | Error>>>();
+    f.fetchMock.mockImplementation(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as {
+        id: string;
+        method: string;
+        params: { message: { parts: { text: string }[] } };
+      };
+      f.methods.push(rpc.method);
+      if (rpc.method !== "SendMessage") {
+        return reply(rpc.id, { ...reassigned, status: { state: "TASK_STATE_COMPLETED" } });
+      }
+      const answer = createDeferred<object | Error>();
+      answers.set(rpc.params.message.parts[0]!.text, answer);
+      const result = await answer.promise;
+      return result instanceof Error
+        ? new Response(new ReadableStream({ start: (stream) => stream.error(result) }))
+        : reply(rpc.id, { task: result });
+    });
+    const reassigned = { id: "task-1", contextId: "ctx-oc-alpha" };
+    return {
+      reassigned,
+      send: async (message: string, sessionId: string) => {
+        const sent = handleA2aTaskAction({
+          ...f.context,
+          sessionId,
+          params: { to: "alpha", message },
+        });
+        sent.catch(() => undefined);
+        await vi.waitFor(() => expect(answers.has(message)).toBe(true));
+        return { sent, answer: (result: object | Error) => answers.get(message)!.resolve(result) };
+      },
+    };
+  }
+
+  it("holds a read behind sends that start while it waits", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.methods.length = 0;
+    const held = heldAnswers(f);
+    const first = await held.send("first", "incarnation-5");
+    const refused = expect(f.read()).rejects.toThrow("requires the readId");
+    const second = await held.send("second", "incarnation-6");
+    first.answer({ id: "task-9", contextId: "ctx-oc-alpha" });
+    await first.sent;
+    second.answer(held.reassigned);
+    await Promise.all([refused, second.sent]);
+    expect(f.methods).toEqual(["SendMessage", "SendMessage"]);
+  });
+
+  it.each(["another session's answer", "a torn answer", "a reset of the new owner"])(
+    "gives no read ID to a delayed answer after %s",
+    async (event) => {
+      const f = fixture();
+      const reset = event === "a reset of the new owner";
+      if (!reset) {
+        await handleA2aTaskAction(f.context);
+      }
+      const held = heldAnswers(f);
+      const delayed = await held.send("delayed", "incarnation-1");
+      const other = await held.send("other", "incarnation-5");
+      other.answer(event === "a torn answer" ? new Error("cut") : held.reassigned);
+      await other.sent.catch(() => undefined);
+      if (reset) {
+        endSessionTasks("incarnation-5");
+      }
+      delayed.answer(held.reassigned);
+      expect((await delayed.sent).details).toMatchObject({ ok: true, readAvailable: false });
+      const fresh = await held.send("fresh", "incarnation-1");
+      fresh.answer(held.reassigned);
+      expect((await fresh.sent).details).toMatchObject({ readAvailable: true });
+    },
+  );
+
+  it("rejects a payload without text before it reaches the peer", async () => {
+    const f = fixture();
+    const send = a2aChannelPlugin.message!.send!.payload!;
+    const payload = { mediaUrl: "file:///voice.ogg", audioAsVoice: true };
+    await expect(
+      Promise.resolve().then(() => send({ cfg: f.cfg, to: "alpha", text: "", payload })),
+    ).rejects.toThrow("A2A sends only text");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
   it("runs reads beside the read IDs, where no Gateway result can be replayed", () => {
     expect(a2aMessageActions.resolveExecutionMode?.({ action: "read", args: {} }) ?? "local").toBe(
       "local",
