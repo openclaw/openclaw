@@ -175,7 +175,7 @@ export function registerPollingStallRestartTests({
           stopped = true;
         });
         const watchdog = await watchdogHarness.waitForWatchdog();
-        watchdogHarness.setNow(31_000);
+        watchdogHarness.setNow(30_000);
         watchdog?.();
 
         const disconnect = setStatus.mock.calls.at(-1)?.[0]?.lastDisconnect;

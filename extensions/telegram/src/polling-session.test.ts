@@ -1209,10 +1209,10 @@ describe("TelegramPollingSession", () => {
   );
 
   it.each([
-    { request: 180_000, configured: undefined, explicit: undefined, stopsAt: 210_000 },
-    { request: 180_000, configured: 120_000, explicit: undefined, stopsAt: 150_000 },
-    { request: 180_000, configured: 240_000, explicit: 30_000, stopsAt: 60_000 },
-    { request: 900_000, configured: 900_000, explicit: undefined, stopsAt: 630_000 },
+    { request: 180_000, configured: undefined, explicit: undefined, stopsAt: 180_000 },
+    { request: 180_000, configured: 120_000, explicit: undefined, stopsAt: 120_000 },
+    { request: 180_000, configured: 240_000, explicit: 30_000, stopsAt: 30_000 },
+    { request: 900_000, configured: 900_000, explicit: undefined, stopsAt: 600_000 },
   ])(
     "stops a stuck $request-ms request at the $stopsAt-ms watchdog tick",
     async ({ request, configured, explicit, stopsAt }) => {
@@ -1229,7 +1229,13 @@ describe("TelegramPollingSession", () => {
             watchdog();
             expect(worker.workerStop).not.toHaveBeenCalled();
           }
+          harness.setNow(stopsAt - 1);
+          watchdog();
+          expect(worker.workerStop).not.toHaveBeenCalled();
           harness.setNow(stopsAt);
+          watchdog();
+          expect(worker.workerStop).toHaveBeenCalledOnce();
+          harness.setNow(stopsAt + 1);
           watchdog();
           expect(worker.workerStop).toHaveBeenCalledOnce();
         },
@@ -1264,10 +1270,10 @@ describe("TelegramPollingSession", () => {
             queued: 1,
           });
         }
-        harness.setNow(780_000);
+        harness.setNow(779_999);
         watchdog();
         expect(worker.workerStop).not.toHaveBeenCalled();
-        harness.setNow(810_000);
+        harness.setNow(780_000);
         watchdog();
         expect(worker.workerStop).toHaveBeenCalledOnce();
       });
@@ -1280,12 +1286,15 @@ describe("TelegramPollingSession", () => {
       harness.setNow(250_000);
       watchdog();
       expect(worker.workerStop).not.toHaveBeenCalled();
-      for (let now = 280_000; now <= 430_000; now += 30_000) {
+      for (let now = 280_000; now < 430_000; now += 30_000) {
         harness.setNow(now);
         watchdog();
       }
       expect(worker.workerStop).not.toHaveBeenCalled();
-      harness.setNow(460_000);
+      harness.setNow(429_999);
+      watchdog();
+      expect(worker.workerStop).not.toHaveBeenCalled();
+      harness.setNow(430_000);
       watchdog();
       expect(worker.workerStop).toHaveBeenCalledOnce();
     });

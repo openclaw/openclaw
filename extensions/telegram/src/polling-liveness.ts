@@ -85,7 +85,7 @@ export class TelegramPollingLivenessTracker {
       return null;
     }
     const elapsed = monotonicNow - this.#lastGetUpdatesActivityMonotonicAt;
-    if (elapsed <= Math.max(params.thresholdMs, params.activeRequestTimeoutMs ?? 0)) {
+    if (elapsed < Math.max(params.thresholdMs, params.activeRequestTimeoutMs ?? 0)) {
       return null;
     }
     if (

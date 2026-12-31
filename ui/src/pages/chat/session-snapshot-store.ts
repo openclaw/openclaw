@@ -379,8 +379,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
-  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
   warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
     if (this.warmed?.sessionKey !== sessionKey) {
       const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
