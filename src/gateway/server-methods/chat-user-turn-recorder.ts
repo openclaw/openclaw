@@ -268,7 +268,7 @@ export function createGatewayChatUserTurnController(params: {
       return {
         sessionId,
         expectedSessionId: sessionId,
-        ...(request.p.expectedSessionId &&
+        ...(request.targetPrecondition &&
         request.normalizedAttachments.some((attachment) => attachment.type === "native-audio")
           ? { recordingLeaf: session.expectedLeafEntryId }
           : {}),
