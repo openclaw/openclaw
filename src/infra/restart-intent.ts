@@ -96,6 +96,8 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
   runtimePid?: number;
   readRuntime: () => Promise<GatewayServiceRuntime>;
   assertCurrent: () => void;
+  deadline?: number;
+  onWait?: () => void;
 }): Promise<GatewayRestartIntentLegacyProcess | undefined> {
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
@@ -146,9 +148,11 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
     ) {
       return undefined;
     }
-    const deadline = Date.now() + resolveGatewayStartupTiming().deadlineMs;
+    const deadline = opts.deadline ?? performance.now() + resolveGatewayStartupTiming().deadlineMs;
     while (true) {
-      const published = await readOwner(AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+      const published = await readOwner(
+        AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))),
+      );
       signal?.throwIfAborted();
       opts.assertCurrent();
       if (published && published.state !== "dead") {
@@ -164,12 +168,13 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
       }
       opts.assertCurrent();
       if (
-        Date.now() >= deadline ||
+        performance.now() >= deadline ||
         !isPidAlive(pid) ||
         getFileLockProcessStartTime(pid, opts.env) !== startTime
       ) {
         return undefined;
       }
+      opts.onWait?.();
       await sleep(200, signal);
     }
     return { pid, startTime };
