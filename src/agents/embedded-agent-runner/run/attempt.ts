@@ -539,6 +539,8 @@ async function runEmbeddedAttemptOwned(
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      const providerRetry =
+        preparedSessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
       executionPhaseStarted = true;
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,
@@ -551,6 +553,7 @@ async function runEmbeddedAttemptOwned(
         prepared: {
           bootstrap: preparedBootstrap,
           bundleTools: preparedBundleTools,
+          providerRetry,
           sessionRuntime: preparedSessionRuntime,
           systemPrompt: preparedSystemPrompt,
           toolBase: preparedToolBase,
@@ -602,12 +605,11 @@ async function runEmbeddedAttemptOwned(
           )
         : undefined;
       const catalogSession = toolSearchCatalogRef?.current;
-      const providerRetry =
-        preparedSessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
       return {
         ...executionResult,
         codeModeEngaged: codeModeControlsEnabledForRun,
         providerRetryMaxRetries: providerRetry.maxRetries,
+        providerRetryMaxWindowMs: providerRetry.maxRetryWindowMs,
         providerRequestTimeoutExplicit:
           providerRetry.timeoutMs !== undefined || params.model.requestTimeoutMs !== undefined,
         providerRetryMaxDelayMs: providerRetry.maxRetryDelayMs,

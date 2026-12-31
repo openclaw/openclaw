@@ -49,7 +49,7 @@ const CONNECTION_FAILURE_CODES = new Set([
   "ENETUNREACH",
 ]);
 const MAX_OUTPUT_LIMIT_RETRIES = 1;
-const MAX_TRANSIENT_RETRY_TIME_MS = 90_000;
+const DEFAULT_TRANSIENT_RETRY_WINDOW_MS = 90_000;
 const TRANSIENT_RETRY_BASE_DELAY_MS = 1_000;
 const TRANSIENT_RETRY_MAX_DELAY_MS = 30_000;
 const RATE_LIMIT_RETRY_MAX_DELAY_MS = 60_000;
@@ -65,14 +65,10 @@ function resolveTransientRetryDelayMs(params: {
   retryNumber: number;
   retryAfterMs?: number;
   retryDelaysMs?: readonly number[];
-  elapsedMs?: number;
-  maxElapsedMs?: number;
+  remainingMs: number;
   rateLimit: boolean;
 }): number | undefined {
-  const remainingMs =
-    params.elapsedMs === undefined
-      ? Infinity
-      : (params.maxElapsedMs ?? MAX_TRANSIENT_RETRY_TIME_MS) - Math.max(0, params.elapsedMs);
+  const { remainingMs } = params;
   if (
     remainingMs <= 0 ||
     (params.retryDelaysMs === undefined && params.retryAfterMs === Infinity)
@@ -150,6 +146,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     retries.sharedTpmFallback = false;
   }
   let transientRetryBudget: number | undefined;
+  let transientRetryWindowMs = DEFAULT_TRANSIENT_RETRY_WINDOW_MS;
   let providerRequestTimeoutExplicit = false;
   let rateLimitRetriesExhausted: number | undefined;
   let connectionFailureFallback = false;
@@ -366,7 +363,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
     observeAttempt: (
       attempt: Pick<
         EmbeddedRunAttemptResult,
-        "providerRetryMaxRetries" | "providerRequestTimeoutExplicit" | "hasSuccessfulModelResponse"
+        | "providerRetryMaxRetries"
+        | "providerRetryMaxWindowMs"
+        | "providerRequestTimeoutExplicit"
+        | "hasSuccessfulModelResponse"
       > &
         Partial<
           Pick<
@@ -382,6 +382,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ? null
         : preparedRuntime.getApiKeyInfo();
       transientRetryBudget = attempt.providerRetryMaxRetries;
+      transientRetryWindowMs =
+        attempt.providerRetryMaxWindowMs ?? DEFAULT_TRANSIENT_RETRY_WINDOW_MS;
       providerRequestTimeoutExplicit = attempt.providerRequestTimeoutExplicit === true;
       rateLimitRetriesExhausted = undefined;
       connectionFailureFallback = false;
@@ -641,13 +643,18 @@ export function createEmbeddedRunFailoverRetryController(input: {
           (retryDelayCapMs !== undefined && retry.retryAfterMs <= retryDelayCapMs));
       const honorStatedWait =
         retry.retryDelaysMs === undefined && windowed && noFallbackAvailable && statedWaitWithinCap;
+      const maxWindowMs = retries.sharedTpmFallback
+        ? SHARED_TPM_FALLBACK_RETRY_TIME_MS
+        : rateLimit || retry.reason === "output_limit"
+          ? DEFAULT_TRANSIENT_RETRY_WINDOW_MS
+          : transientRetryWindowMs;
+      const windowRemainingMs = maxWindowMs - Math.max(0, nowMs - retryWindowStartMs);
       const delayMs = resolveTransientRetryDelayMs({
         retryNumber: retryCount + 1,
         retryAfterMs: retry.retryAfterMs,
         retryDelaysMs: retry.retryDelaysMs,
         rateLimit,
-        maxElapsedMs: retries.sharedTpmFallback ? SHARED_TPM_FALLBACK_RETRY_TIME_MS : undefined,
-        elapsedMs: windowed && !honorStatedWait ? nowMs - retryWindowStartMs : undefined,
+        remainingMs: windowed && !honorStatedWait ? windowRemainingMs : Infinity,
       });
       const reserveFallback =
         !noFallbackAvailable &&
@@ -667,14 +674,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
           "rejected",
           connectionFailureFallback ? "connection_fallback" : "retry_delay_unavailable",
         );
-        const maxWindowMs = retries.sharedTpmFallback
-          ? SHARED_TPM_FALLBACK_RETRY_TIME_MS
-          : MAX_TRANSIENT_RETRY_TIME_MS;
-        const windowRemainingMs = maxWindowMs - (nowMs - retryWindowStartMs);
         const exceedsExplicitCap =
           noFallbackAvailable &&
           retryDelayCapMs !== undefined &&
-          retryDelayCapMs > MAX_TRANSIENT_RETRY_TIME_MS &&
+          retryDelayCapMs > maxWindowMs &&
           retry.retryAfterMs !== undefined &&
           retry.retryAfterMs > retryDelayCapMs;
         const cause =

@@ -330,6 +330,7 @@ export type EmbeddedRunAttemptResult = {
   finalPromptText?: string;
   modelIterations?: number;
   providerRetryMaxRetries?: number;
+  providerRetryMaxWindowMs?: number;
   providerRequestTimeoutExplicit?: boolean;
   providerRetryMaxDelayMs?: number;
   messagesSnapshot: AgentMessage[];
