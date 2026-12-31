@@ -141,21 +141,20 @@ describe("cli session history", () => {
   );
 
   it("imports Claude progress updates as text and keeps reasoning as thinking", async () => {
-    const row = (uuid: string, signature: string, fields = {}) => ({
+    const row = (uuid: string, signature: string, fields = {}, thinking = `${uuid} body`) => ({
       type: "assistant",
       uuid,
-      message: {
-        role: "assistant",
-        content: [{ type: "thinking", thinking: `${uuid} body`, signature }],
-      },
+      message: { role: "assistant", content: [{ type: "thinking", thinking, signature }] },
       ...fields,
     });
     const reasoningSignature = "EgwKCkIIdGhpbmtpbmc=";
+    const cutOff = "This part of the response was interrupted before it finished.";
     const { messages } = await readImportedHistory([
       row("signed-note", "Eg0KC0IJbmFycmF0aW9u"),
       row("labeled-note", reasoningSignature, { thinkingDisplay: "updates" }),
       row("summary", reasoningSignature, { thinkingDisplay: "summarized" }),
       row("unlabeled", "not a signature"),
+      row("cut-off", reasoningSignature, { thinkingDisplay: "updates" }, cutOff),
     ]);
 
     expect(messages.map((message) => readRecord(message).content)).toEqual([
@@ -163,6 +162,7 @@ describe("cli session history", () => {
       [{ type: "text", text: "labeled-note body" }],
       [{ type: "thinking", thinking: "summary body", signature: reasoningSignature }],
       [{ type: "thinking", thinking: "unlabeled body", signature: "not a signature" }],
+      [{ type: "thinking", thinking: cutOff, signature: reasoningSignature }],
     ]);
   });
 

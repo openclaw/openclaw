@@ -410,11 +410,12 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     const note = "Yes, the videos are included.";
     const narration = "Eg0KC0IJbmFycmF0aW9u";
     const thinkingSignature = "EgwKCkIIdGhpbmtpbmc=";
+    const cutOffStandIn = "This part of the response was interrupted before it finished.";
 
     function runToolTurn(
       labels: Record<string, unknown>,
       signature: string,
-      commentaryLane = true,
+      { commentaryLane = true, noteText = note } = {},
     ) {
       const commentary: string[] = [];
       const replies = new Map<string, { text: string; phase?: string }>();
@@ -445,10 +446,10 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         row("reasoning", "msg-1", [thought("", thinkingSignature)], labels),
         claudeBlockStop(0),
         claudeBlockStart({ type: "thinking", thinking: "" }, 1),
-        ...["Yes,", " ", "the videos are included."].map((part) =>
+        ...[noteText.slice(0, 4), noteText.slice(4)].map((part) =>
           Object.assign(claudeThinkingDelta(part, 1), labels),
         ),
-        row("note", "msg-1", [thought(note, signature)], labels),
+        row("note", "msg-1", [thought(noteText, signature)], labels),
         claudeBlockStop(1),
         claudeBlockStart(tool, 2),
         row("tool", "msg-1", [tool]),
@@ -478,8 +479,8 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         replies: { note: noteReply, answer: finalReply },
         thinking: undefined,
       });
-      expect(runToolTurn(labels, narration, false)).toEqual({
-        assistant: ["Yes,", " ", "the videos are included.", "\n\nThe backup is complete."],
+      expect(runToolTurn(labels, narration, { commentaryLane: false })).toEqual({
+        assistant: [note, "\n\nThe backup is complete."],
         commentary: [],
         replies: { note: noteReply, answer: finalReply },
         thinking: undefined,
@@ -492,6 +493,13 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         commentary: [note],
         replies: { note: noteReply, answer: finalReply },
       });
+    });
+
+    it("shows a note that quotes the cut-off sentence among other words", () => {
+      const noteText = `${cutOffStandIn} I will run it again.`;
+      expect(
+        runToolTurn({ thinking_display: "updates" }, narration, { noteText }).commentary,
+      ).toEqual([noteText]);
     });
 
     it("shows every summarized note of a message that calls several tools", () => {
@@ -533,13 +541,25 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         signature: narration,
         reasoning: undefined,
       },
+      {
+        name: "a cut-off response",
+        labels: { thinking_display: "updates" },
+        signature: narration,
+        noteText: cutOffStandIn,
+      },
+      {
+        name: "a cut-off response and summarized display",
+        labels: { thinking_display: "summarized" },
+        signature: narration,
+        noteText: cutOffStandIn,
+      },
     ])("keeps thinking text private with $name", (testCase) => {
-      const { labels, signature = thinkingSignature } = testCase;
-      expect(runToolTurn(labels, signature)).toEqual({
+      const { labels, signature = thinkingSignature, noteText = note } = testCase;
+      expect(runToolTurn(labels, signature, { noteText })).toEqual({
         assistant: ["The backup is complete."],
         commentary: [],
         replies: { answer: finalReply },
-        thinking: "reasoning" in testCase ? testCase.reasoning : note,
+        thinking: "reasoning" in testCase ? testCase.reasoning : noteText,
       });
     });
   });

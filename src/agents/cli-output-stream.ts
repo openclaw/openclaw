@@ -596,16 +596,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       });
     }
 
-    const isUnstreamedNote =
-      parsed !== record &&
-      record.thinking_display !== "updates" &&
-      Array.isArray(assistant?.content) &&
-      assistant.content.length === 1;
+    const isCompletedNote = assistant && parsed !== record;
     const delta = parseClaudeCliStreamingDelta({
       backend,
       providerId,
       parsed,
-      previousText: isUnstreamedNote ? "" : currentClaudeMessageText,
+      previousText: isCompletedNote ? "" : currentClaudeMessageText,
     });
     if (delta) {
       currentClaudeMessageText += delta;

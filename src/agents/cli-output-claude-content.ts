@@ -3,10 +3,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isClaudeSubagentRecord } from "./cli-output-records.js";
 import { isThinkingLikeBlock } from "./thinking-block.js";
 
+const CUT_OFF_STAND_IN = "This part of the response was interrupted before it finished.";
+
 /**
- * Claude Code sends notes written for the user as thinking blocks. This returns the frame or saved
- * row with those notes as text. With display "updates", Anthropic leaves reasoning blocks empty, so
- * any text is a note. With other displays only the signature tells a note from reasoning.
+ * Claude Code sends notes written for the user as thinking blocks. This returns the row with those
+ * notes as text. With display "updates", Anthropic leaves reasoning blocks empty, so any text is a
+ * note, and its fragments wait for the complete row. With other displays the signature decides.
+ * Anthropic's stand-in for a cut-off response stays thinking.
  */
 export function projectClaudeProgressUpdates<T extends Record<string, unknown>>(record: T): T {
   if (isClaudeSubagentRecord(record)) {
@@ -17,7 +20,7 @@ export function projectClaudeProgressUpdates<T extends Record<string, unknown>>(
   if (record.type === "stream_event" && isRecord(event) && isRecord(event.delta)) {
     const { type, thinking } = event.delta;
     return updatesOnly && type === "thinking_delta" && typeof thinking === "string" && thinking
-      ? { ...record, event: { ...event, delta: { type: "text_delta", text: thinking } } }
+      ? { ...record, event: { ...event, delta: { type, thinking: "" } } }
       : record;
   }
   if (record.type !== "assistant" || !isRecord(message) || !Array.isArray(message.content)) {
@@ -30,10 +33,10 @@ export function projectClaudeProgressUpdates<T extends Record<string, unknown>>(
     }
     const { thinking, signature } = block;
     const thinkingSignature = typeof signature === "string" ? signature : undefined;
-    const isUpdate = updatesOnly
+    const noteText = updatesOnly
       ? thinking.trim()
-      : toAnthropicProgressUpdateText({ thinking, thinkingSignature });
-    if (!isUpdate) {
+      : toAnthropicProgressUpdateText({ thinking, thinkingSignature })?.text.trim();
+    if (!noteText || noteText === CUT_OFF_STAND_IN) {
       return block;
     }
     changed = true;
