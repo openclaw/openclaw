@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { applyCliProfileEnv } from "../cli/profile.js";
 import { summarizeMigrationItems } from "../plugin-sdk/migration.js";
 import type { MigrationApplyResult, MigrationPlan } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -88,4 +89,31 @@ it("stages, promotes, and acknowledges an explicit import", async () => {
       ),
     ).rejects.toThrow();
   });
+});
+
+it.each([
+  ["default", "openclaw --profile default doctor --fix"],
+  [undefined, "openclaw doctor --fix"],
+] as const)("prints the invalid-config repair for profile %s", async (profile, command) => {
+  const env: NodeJS.ProcessEnv = {};
+  if (profile) {
+    env.OPENCLAW_PROFILE = "work";
+    applyCliProfileEnv({ profile, env });
+  }
+  await withOpenClawTestState(
+    {
+      label: "onboard-invalid",
+      env: { OPENCLAW_PROFILE: env.OPENCLAW_PROFILE, OPENCLAW_CONTAINER_HINT: undefined },
+    },
+    async (state) => {
+      await state.writeConfig({ gateway: { port: "invalid" } });
+      const runtime = createThrowingTestRuntime();
+      await expect(
+        runNonInteractiveSetup({ nonInteractive: true, importFrom: "hermes" }, runtime),
+      ).rejects.toThrow("exit");
+      expect(runtime.error).toHaveBeenCalledWith(
+        `Config invalid. Run \`${command}\` to apply supported repairs, then re-run setup.`,
+      );
+    },
+  );
 });

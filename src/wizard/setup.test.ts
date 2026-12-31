@@ -10,6 +10,7 @@ import {
 } from "../agents/auth-profiles/oauth-test-utils.js";
 import { upsertAuthProfileWithLock } from "../agents/auth-profiles/profiles.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
+import { applyCliProfileEnv } from "../cli/profile.js";
 import { committedConfigFiles } from "../commands/committed-config.test-support.js";
 import { createConfigIO as createRealConfigIO } from "../config/io.factory.js";
 import { createConfigFileSnapshot } from "../config/io.snapshot-shared.js";
@@ -515,6 +516,25 @@ describe("runSetupWizard", () => {
     runWizard,
     createRuntime,
     readInitialConfig,
+  });
+
+  it.each([
+    ["default", "openclaw --profile default doctor --fix"],
+    [undefined, "openclaw doctor --fix"],
+  ] as const)("prints the invalid-config repair for profile %s", async (profile, command) => {
+    const env: NodeJS.ProcessEnv = {};
+    if (profile) {
+      env.OPENCLAW_PROFILE = "work";
+      applyCliProfileEnv({ profile, env });
+    }
+    vi.stubEnv("OPENCLAW_PROFILE", env.OPENCLAW_PROFILE);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    readConfigFileSnapshot.mockResolvedValueOnce({ ...configSnapshot({}), valid: false });
+    const prompter = buildWizardPrompter();
+    await runWizard({ importFrom: "hermes" }, createRuntime(), prompter);
+    expect(prompter.outro).toHaveBeenCalledWith(
+      `Config invalid. Run \`${command}\` to apply supported repairs, then re-run setup.`,
+    );
   });
 
   it("leaves the saved configuration alone when the existing agent needs migration", async () => {

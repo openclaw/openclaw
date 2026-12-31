@@ -37,7 +37,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
     rejectOnboardingOption(
       opts,
       runtime,
-      `Config invalid. Run \`${formatCliCommand("openclaw doctor --fix")}\` to apply supported repairs, then re-run setup.`,
+      `Config invalid. Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` to apply supported repairs, then re-run setup.`,
     );
     return undefined;
   }
