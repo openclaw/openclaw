@@ -20,7 +20,6 @@ import {
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
-  CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,
   stageNextOlderPage,
   type StagedOlderHistory,
@@ -266,7 +265,7 @@ async function applyOlderHistoryPage({
     return { current, next, visible };
   };
   let page = prepare();
-  if (readerIntent && !pendingRunIds.length && messages.length >= CHAT_HISTORY_OLDER_PAGE_LIMIT) {
+  if (readerIntent && !pendingRunIds.length) {
     const display = () => [
       state.chatRunId,
       state.chatReasoning,
