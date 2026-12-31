@@ -445,6 +445,31 @@ describe("GatewayChatClient", () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
+  it("retains the server delay when a reset replaces a waiting history read", async () => {
+    vi.useFakeTimers();
+    const data = { messages: [] };
+    const { request, client } = mockClient(data);
+    request.mockRejectedValueOnce(startupError("history unavailable", { method: "chat.history" }));
+    const selected = { sessionKey: "main", agentId: "work" };
+    const controller = new AbortController();
+    const initial = client.loadHistory({ ...selected, signal: controller.signal, limit: 10 });
+    await vi.advanceTimersByTimeAsync(50);
+    controller.abort();
+    const replacement = client.loadHistory({ ...selected, limit: 20 });
+    await expect(initial).rejects.toMatchObject({ name: "AbortError" });
+    const other = client.loadHistory({ ...selected, agentId: "other" });
+    expect(request.mock.calls[1]?.[1]).toEqual({ ...selected, agentId: "other" });
+    await expect(other).resolves.toEqual(data);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls[2]?.[1]).toEqual({ ...selected, limit: 20 });
+    await expect(replacement).resolves.toEqual(data);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("retries startup-unavailable history only while the backend is active", async () => {
     vi.useFakeTimers();
 

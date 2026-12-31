@@ -49,6 +49,7 @@ export function isLegacyParameterError(err: unknown, method: string, parameter: 
 export class GatewayChatRequests {
   private readonly lifetime = new AbortController();
   private readonly pendingWrites = new Set<TuiRequestScope & { controller: AbortController }>();
+  private startupHistoryRetry?: { sessionKey: string; agentId?: string; at: number };
 
   constructor(private readonly client: Pick<GatewayClient, "request">) {}
 
@@ -180,6 +181,13 @@ export class GatewayChatRequests {
 
   private async requestHistory(opts: TuiHistoryRequest, signal: AbortSignal, recovery?: boolean) {
     const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
+    const retry = this.startupHistoryRetry;
+    if (retry && retry.sessionKey === opts.sessionKey && retry.agentId === opts.agentId) {
+      const remaining = Math.ceil(retry.at - performance.now());
+      if (remaining > 0) {
+        await sleep(remaining, signal);
+      }
+    }
     for (;;) {
       signal.throwIfAborted();
       try {
@@ -191,6 +199,13 @@ export class GatewayChatRequests {
         const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
         if (delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS || performance.now() + delay > deadline) {
           throw err;
+        }
+        if (err.retryAfterMs !== undefined && err.retryAfterMs > 0 && !signal.aborted) {
+          this.startupHistoryRetry = {
+            sessionKey: opts.sessionKey,
+            agentId: opts.agentId,
+            at: performance.now() + err.retryAfterMs,
+          };
         }
         await sleep(delay, signal);
       }

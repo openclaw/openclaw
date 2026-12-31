@@ -454,6 +454,65 @@ describe("runTui progressive non-blocking startup", () => {
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
   });
 
+  it("applies Ctrl+T on the pending history read without restarting recovery", async () => {
+    const first = createDeferredCore<unknown>();
+    const recovered = createDeferredCore<unknown>();
+    const loadHistory = vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementation(() => recovered.promise);
+    const ctrl = createControlledBackend({ loadHistory });
+    connectGateway.mockResolvedValueOnce(ctrl.backend);
+    const run = runTui({ config: {}, session: "agent:main:main" });
+    await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
+    const term = terminalRef.current!;
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledOnce());
+      term.emitInput("\x14");
+      expect(loadHistory).toHaveBeenCalledOnce();
+      vi.useFakeTimers();
+      first.reject(
+        new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: "history unavailable",
+          retryable: true,
+          retryAfterMs: 120_000,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      term.emitInput("\x14");
+      await vi.advanceTimersByTimeAsync(119_499);
+      expect(loadHistory).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(loadHistory).toHaveBeenCalledTimes(2);
+      term.emitInput("\x14");
+      expect(loadHistory.mock.calls[1]?.[0].signal?.aborted).toBe(false);
+      recovered.resolve({
+        messages: [
+          {
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking: "visible thinking marker" },
+              { type: "text", text: "recovered answer" },
+            ],
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(loadHistory).toHaveBeenCalledTimes(2);
+      expect(term.renderedText()).toContain("visible thinking marker");
+      expect(term.renderedText()).toContain("recovered answer");
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      term.emitInput("\u0003");
+      term.emitInput("\u0003");
+      await run;
+    }
+  });
+
   it.each([
     { retryAfterMs: 0, remaining: 0, callsBeforeDeadline: 4 },
     { retryAfterMs: 1_000, remaining: 500, callsBeforeDeadline: 3 },

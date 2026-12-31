@@ -1539,6 +1539,9 @@ async function runConfiguredTui(
     reason?: "reset" | "reconnect" | "toggle-thinking",
     recovery = false,
   ): Promise<TuiHistoryLoadResult> => {
+    if (reason === "toggle-thinking" && !isLocalMode && !state.historyLoaded) {
+      return { loaded: false };
+    }
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
