@@ -90,8 +90,46 @@ openclaw plugins install @openclaw/zai-provider
 first. If your Coding Plan key cannot use `glm-5.4`, it selects `glm-5.1` or
 `glm-4.7` instead. Use an explicit choice to force an endpoint.
 
-Do not use Z.AI's Anthropic-compatible URL, `https://api.z.ai/api/anthropic`, with
-the `zai` provider.
+The standard `zai` provider uses the OpenAI Chat Completions endpoints above.
+Only the optional Claude Code CLI runtime uses Z.AI's Anthropic-compatible URL.
+
+<a id="native-claude-agent-sdk-runtime" />
+
+## Claude Code CLI runtime
+
+For a Z.AI Global Coding Plan model, OpenClaw can run the Claude Code CLI
+against Z.AI's Anthropic-compatible endpoint. The runtime ID is
+`zai-claude-agent-sdk`, but OpenClaw launches the CLI, not the Agent SDK.
+The CLI uses OpenClaw's MCP bridge, tool permissions, and resumable sessions.
+Z.AI still supplies the model and credentials.
+
+This option requires a host with the shared Claude Code backend and its bundled
+Anthropic plugin. If either is unavailable, leave the runtime unset to use
+standard Z.AI Chat Completions.
+
+Choose the runtime explicitly for the model you want to run:
+
+```json5
+{
+  agents: {
+    defaults: {
+      model: { primary: "zai/glm-4.7" },
+      models: {
+        "zai/glm-4.7": {
+          agentRuntime: { id: "zai-claude-agent-sdk" },
+        },
+      },
+    },
+  },
+}
+```
+
+The backend clears inherited `ANTHROPIC_*` routing variables and applies
+`https://api.z.ai/api/anthropic` itself. It passes the selected Z.AI API key as
+Claude Code's protected bearer-token input; do not add an Anthropic key or
+endpoint override to this configuration. Z.AI currently documents this
+Anthropic endpoint for its Global Coding Plan, so use the normal OpenAI
+Chat-Completions route for regional endpoints.
 
 ## Rate limits and overloads
 

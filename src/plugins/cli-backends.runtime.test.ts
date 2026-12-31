@@ -42,6 +42,43 @@ describe("runtime CLI backend consumers", () => {
     return { builder, owner };
   }
 
+  it("defers runtime loading until selection and retires loaded callbacks with the owner", async () => {
+    const builder = createRuntimeTestRegistry(createPluginRuntime());
+    const record = createPluginRecord({ id: "lazy-provider" });
+    const api = builder.createApi(record, { config: {} });
+    const identity = { id: "lazy-cli", modelProvider: "lazy-provider" };
+    let loads = 0;
+    api.registerCliBackend({
+      ...identity,
+      config: { command: "" },
+      loadRuntime: () => {
+        loads++;
+        return {
+          ...identity,
+          config: { command: "selected-cli" },
+          resolveModelId: ({ modelId }) => modelId,
+        };
+      },
+    });
+    const owner = getPluginInstance(record);
+    if (!owner) {
+      throw new Error("Missing lazy backend owner");
+    }
+    owners.push(owner);
+    setActivePluginRegistry(builder.registry);
+    expect(resolveCliRuntimeCanonicalProvider({ runtime: "lazy-cli" })).toBe("lazy-provider");
+    expect(loads).toBe(0);
+    const selected = resolveCliBackendConfig("lazy-cli");
+    expect(selected?.config.command).toBe("selected-cli");
+    expect(selected?.pluginId).toBe("lazy-provider");
+    expect(loads).toBe(1);
+    expect(selected?.resolveModelId?.({ modelId: "demo" })).toBe("demo");
+    await owner.dispose();
+    expect(() => selected?.resolveModelId?.({ modelId: "demo" })).toThrow(
+      /reloaded|disabled|retir/i,
+    );
+  });
+
   it("refreshes display metadata while retained execution hooks stay with their owner", async () => {
     const first = registerBackend("first-provider");
     setActivePluginRegistry(first.builder.registry);

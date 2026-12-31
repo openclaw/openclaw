@@ -2,6 +2,7 @@ export type BundledCliBackendAuthPolicy = {
   strictSelectedProfile: boolean;
   oauthRefreshOwner: "core" | "cli";
   nativeAuthProfileIds?: readonly string[];
+  configuredKeyOwner?: { pluginId: string; provider: string };
 };
 
 const BUNDLED_CLI_BACKEND_AUTH_POLICIES = {
@@ -13,6 +14,11 @@ const BUNDLED_CLI_BACKEND_AUTH_POLICIES = {
   "google-gemini-cli": {
     strictSelectedProfile: false,
     oauthRefreshOwner: "cli",
+  },
+  "zai-claude-agent-sdk": {
+    strictSelectedProfile: true,
+    oauthRefreshOwner: "core",
+    configuredKeyOwner: { pluginId: "zai", provider: "zai" },
   },
 } satisfies Record<string, BundledCliBackendAuthPolicy>;
 

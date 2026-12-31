@@ -144,13 +144,15 @@ export async function executePreparedCliRun(
   const { backend } = context.preparedBackend;
   const cwd = context.cwd ?? context.workspaceDir;
   const isClaudeCli = isClaudeCliBackendId(backendResolved.id);
-  const localProcess = executionTarget.kind === "process";
+  const localProcess =
+    executionTarget.kind === "process" ||
+    (executionTarget.kind === "plugin" && params.controlOperation === "compact");
   const localProcessEnv = installationTargetEnv(getInstallationTarget());
   const nodePlacement = executionTarget.kind === "node" ? executionTarget.placement : null;
   if (localProcessEnv && nodePlacement) {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const usePluginOwnedExecution = executionTarget.kind === "plugin";
+  const usePluginOwnedExecution = executionTarget.kind === "plugin" && !localProcess;
   const { sessionId: resolvedSessionId, isNew } = resolveSessionIdToSend({
     backend,
     cliSessionId: cliSessionIdToUse,

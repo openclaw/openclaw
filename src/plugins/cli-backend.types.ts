@@ -89,6 +89,11 @@ export type CliBackendPreparedExecution = {
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
   executeV2?: CliBackendExecuteV2;
+  /** Optional one-shot native compactor; never receives a reusable live session.
+   * Yield native records, join child cleanup, and throw on nonzero exit. The host
+   * requires manualCompaction.validateOutput acknowledgement, not a result record.
+   */
+  executeCompact?: CliBackendExecuteV2;
 };
 
 export type CliBackendThinkingLevel = ModelThinkingLevel | "adaptive";
@@ -386,6 +391,7 @@ type CliBackendManualCompaction = Readonly<{
 }>;
 
 type CliBackendPluginBase = {
+  loadRuntime?: () => CliBackendPlugin;
   id: string;
   modelProvider?: string;
   config: CliBackendConfig;

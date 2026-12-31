@@ -234,6 +234,17 @@ export function isCliRuntimeModelBackendForProvider(params: {
   return resolveCliRuntimeModelBackendBinding(params) !== undefined;
 }
 
+function loadSelectedBackend(entry: CliBackendPlugin): CliBackendPlugin {
+  if (!entry.loadRuntime) {
+    return entry;
+  }
+  const backend = entry.loadRuntime();
+  if (backend.id !== entry.id || backend.modelProvider !== entry.modelProvider) {
+    throw new Error("CLI backend runtime does not match its registration");
+  }
+  return { ...backend, prepareExecution: entry.prepareExecution };
+}
+
 export function resolveCliBackendLiveTest(provider: string): ResolvedCliBackendLiveTest | null {
   const normalized = normalizeProviderId(provider);
   const entry =
@@ -242,7 +253,7 @@ export function resolveCliBackendLiveTest(provider: string): ResolvedCliBackendL
   if (!entry) {
     return null;
   }
-  const backend = "backend" in entry ? entry.backend : entry;
+  const backend = loadSelectedBackend("backend" in entry ? entry.backend : entry);
   return {
     defaultModelRef: backend.liveTest?.defaultModelRef,
     defaultImageProbe: backend.liveTest?.defaultImageProbe === true,
@@ -271,10 +282,11 @@ export function resolveCliBackendConfig(
   const registered = resolveRuntimeCliBackends().find(
     (entry) => normalizeProviderId(entry.id) === normalized,
   );
-  const backend = registered ?? resolvePluginSetupCliBackend({ backend: normalized })?.backend;
-  if (!backend) {
+  const entry = registered ?? resolvePluginSetupCliBackend({ backend: normalized })?.backend;
+  if (!entry) {
     return null;
   }
+  const backend = loadSelectedBackend(entry);
   const baseConfig = registered ? { ...backend.config } : backend.config;
   const config = backend.normalizeConfig
     ? backend.normalizeConfig(baseConfig, normalizeContext)

@@ -133,6 +133,15 @@ Malformed frames, failed initialization, write failures, and unexpected exit als
 
 If `stop()` had to force the process to exit, `cleanupResult` describes it: `reason: "forced-relay-exit"`, `signalRequested`, `exit`, `durationMs`, `escalationAfterMs`, and `signalError`.
 
+<a id="official-claude-agent-sdk-runtimes" />
+
+### Claude Code CLI backends
+
+[Z.AI](/providers/zai#claude-code-cli-runtime) loads Claude Code on selection.
+Optional `executeCompact` runs once without session reuse. Wait for child
+cleanup and reject nonzero exits. OpenClaw still requires
+`manualCompaction.validateOutput` acknowledgement.
+
 ## Workspace access
 
 Use `openclaw/plugin-sdk/agent-workspace-runtime` to serve a workspace that lives on another host. See [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host) and [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).

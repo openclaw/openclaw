@@ -928,6 +928,12 @@ export async function executeCliProcess(params: {
     );
   }
   if (runParams.controlOperation === "compact") {
+    if (parsedStructuredOutput && (!hasJsonlOutput || streamingParser?.hasTerminalResult())) {
+      const parsedError = createOutputFailoverError(parsedStructuredOutput);
+      if (parsedError) {
+        throw parsedError;
+      }
+    }
     if (!manualCompaction) {
       throw new Error(
         `CLI backend ${context.backendResolved.id} does not support manual compaction`,

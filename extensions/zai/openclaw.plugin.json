@@ -5,13 +5,15 @@
   "privacyPolicyUrl": "https://docs.z.ai/legal-agreement/privacy-policy",
   "termsOfServiceUrl": "https://docs.z.ai/legal-agreement/terms-of-use",
   "activation": {
-    "onStartup": false
+    "onStartup": false,
+    "onAgentHarnesses": ["zai-claude-agent-sdk"]
   },
   "enabledByDefault": true,
   "providers": ["zai"],
   "providerNames": {
     "zai": "Z.AI"
   },
+  "cliBackends": ["zai-claude-agent-sdk"],
   "providerEndpoints": [
     {
       "endpointClass": "zai-native",

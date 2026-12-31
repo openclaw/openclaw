@@ -23,6 +23,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { decodeClaudeCliNodeRunParams } from "../../node-host/invoke-agent-cli-claude-params.js";
 import type {
+  CliBackendExecuteV2,
   CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
@@ -62,12 +63,16 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 const nativeSessionId = "8f0e7a52-5b8e-4f4e-9d47-3c1f0b9a2d61";
 const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
+const closeLiveSession = vi.fn(async () => {});
+let compactExecutor: CliBackendExecuteV2 | undefined;
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const onExecute = vi.fn<() => Promise<void>>();
 const afterAssistant = vi.fn<() => void>();
 const forkSessionId = vi.fn(() => "fork-successor");
 
 beforeEach(() => {
+  compactExecutor = undefined;
+  closeLiveSession.mockClear();
   sent.length = 0;
   onExecute.mockReset();
   afterAssistant.mockReset();
@@ -93,6 +98,7 @@ beforeEach(() => {
         validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
+          ...(compactExecutor ? { executeCompact: compactExecutor } : {}),
           async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push(input);
             await onExecute();
@@ -167,6 +173,9 @@ async function run(
     cliSessionBinding: { sessionId: nativeSessionId },
     ...overrides,
   });
+  if (overrides?.controlOperation === "compact") {
+    context.preparedBackend.closeLiveSession = closeLiveSession;
+  }
   try {
     await executePreparedCliRun(context, overrides?.cliSessionId ?? nativeSessionId, {
       onPromptPrepared,
@@ -453,24 +462,34 @@ async function runCompaction(
   config: OpenClawConfig,
   sessionId = nativeSessionId,
   onPromptPrepared?: () => void,
+  pluginCompactor = false,
 ) {
   let compaction: { argv: string[]; systemPrompt: string } | undefined;
-  supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
-    if (spawn.mode !== "child") {
-      throw new Error("compaction must run as a child process");
-    }
-    const { argv } = spawn;
+  const capture = (argv: string[]) => {
+    expect(closeLiveSession).toHaveBeenCalledWith("restart");
     const file = argv.indexOf("--system-prompt-file") + 1;
     compaction = { argv, systemPrompt: file ? fs.readFileSync(argv[file] ?? "", "utf8") : "" };
-    const stdout = [
-      { type: "system", subtype: "compact_boundary", session_id: sessionId },
-      { type: "result", result: "", session_id: sessionId },
-    ];
-    return createManagedRun({
-      ...createSuccessfulProcessExit(),
-      stdout: stdout.map((record) => JSON.stringify(record)).join("\n"),
+  };
+  const boundary = { type: "system", subtype: "compact_boundary", session_id: sessionId };
+  if (pluginCompactor) {
+    compactExecutor = async function* (input) {
+      expect(input.liveSession).toBeUndefined();
+      capture([...input.args]);
+      yield boundary;
+    };
+  } else {
+    supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
+      if (spawn.mode !== "child") {
+        throw new Error("compaction must run as a child process");
+      }
+      capture([...spawn.argv]);
+      const stdout = [boundary, { type: "result", result: "", session_id: sessionId }];
+      return createManagedRun({
+        ...createSuccessfulProcessExit(),
+        stdout: stdout.map((record) => JSON.stringify(record)).join("\n"),
+      });
     });
-  });
+  }
   await run(
     config,
     {
@@ -564,11 +583,13 @@ it("keeps a fork's prefix separate from the resumed parent", async () => {
 });
 
 it.each([
-  ["default tools", false],
-  ["workspace-only tools with a managed native tool", true],
-])(
+  ["default tools, generic process", false, false],
+  ["restricted tools, generic process", true, false],
+  ["default tools, plugin compactor", false, true],
+  ["restricted tools, plugin compactor", true, true],
+] as const)(
   "manual compaction resends the turn's cached prefix without tool authority (%s)",
-  async (_name, workspaceOnly) => {
+  async (_name, workspaceOnly, pluginCompactor) => {
     const { dir, sessionTarget } = fixture.session;
     const managedNativeTools = { default: ["Agent"] };
     const config: OpenClawConfig = {
@@ -581,7 +602,7 @@ it.each([
     };
     setRuntimeConfigSnapshot(config);
     await run(config, { prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
-    const compaction = await runCompaction(config);
+    const compaction = await runCompaction(config, nativeSessionId, undefined, pluginCompactor);
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
@@ -595,5 +616,57 @@ it.each([
     expect(turn?.args).toContain("--disable-slash-commands");
     expect(compaction?.argv).not.toContain("--disable-slash-commands");
     expect(grantContexts.map((context) => context.toolExecutionAllow)).toEqual([undefined, []]);
+  },
+);
+
+it.each([0, 7, "missing acknowledgement"] as const)(
+  "rejects an unconfirmed or failed compact (%s)",
+  async (exitCode) => {
+    const { dir, sessionTarget } = fixture.session;
+    vi.stubEnv("HOME", dir);
+    const config: OpenClawConfig = {
+      agents: { defaults: { workspace: dir } },
+      session: { store: sessionTarget.storePath },
+      plugins: { enabled: false },
+    };
+    setRuntimeConfigSnapshot(config);
+    compactExecutor = async function* () {
+      if (exitCode === "missing acknowledgement") {
+        yield { type: "system", subtype: "status", status: "compacting" };
+        return;
+      }
+      yield { type: "system", subtype: "compact_boundary", session_id: nativeSessionId };
+      yield {
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        errors: ["synthetic compact failure"],
+        session_id: nativeSessionId,
+      };
+      if (exitCode) {
+        throw new Error(`compact exited with code ${exitCode}`);
+      }
+    };
+    const context = await fixture.prepare({
+      config,
+      sessionKey: sessionTarget.sessionKey,
+      provider: "claude-cli",
+      model: "opus",
+      cliSessionId: nativeSessionId,
+      cliSessionBinding: { sessionId: nativeSessionId },
+      prompt: "/compact",
+      controlOperation: "compact",
+    });
+    try {
+      await expect(executePreparedCliRun(context, nativeSessionId)).rejects.toThrow(
+        exitCode === "missing acknowledgement"
+          ? "did not confirm that native compaction ran"
+          : exitCode === 7
+            ? "compact exited with code 7"
+            : "synthetic compact failure",
+      );
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
   },
 );
