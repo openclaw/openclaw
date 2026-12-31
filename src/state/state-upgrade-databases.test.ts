@@ -348,7 +348,7 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
     const { store, discover, expectUnchanged } = createCustomPreviewStore();
     const base = fs.realpathSync(dirs.make("state-preview-parent-"));
     const parent = path.join(base, "volume", "tmp");
-    fs.mkdirSync(parent, { recursive: true });
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
     fs.chmodSync(parent, 0o770);
     const alias = path.join(base, "alias");
     fs.symlinkSync(parent, alias, "dir");
