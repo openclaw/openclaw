@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -269,6 +270,13 @@ internal fun ChatModelSheetContent(
         }
         BoxWithConstraints(Modifier.weight(1f, fill = shown == ChatModelPage.All)) {
           val footerLimit = (maxHeight - 132.dp).coerceAtLeast(160.dp)
+          val controlsScroll = state.lockedModel == null && maxHeight < 320.dp
+          val controls: (@Composable () -> Unit)? =
+            if (state.levels.isNotEmpty() || state.fastSupported) {
+              { ChatModelControls(state, onSelectLevel, onFastChange, if (controlsScroll) null else footerLimit) }
+            } else {
+              null
+            }
           Column {
             if (state.lockedModel != null) {
               ChatModelLocked(state.lockedModel)
@@ -306,12 +314,11 @@ internal fun ChatModelSheetContent(
                 },
                 onOpenProviders = onOpenProviders,
                 onToggleFavorite = onToggleFavorite,
+                footer = controls.takeIf { controlsScroll },
                 modifier = Modifier.weight(1f, fill = shown == ChatModelPage.All),
               )
             }
-            if (state.levels.isNotEmpty() || state.fastSupported) {
-              ChatModelControls(state, onSelectLevel, onFastChange, Modifier.heightIn(max = footerLimit))
-            }
+            if (!controlsScroll) controls?.invoke()
           }
         }
       }
@@ -434,11 +441,11 @@ private fun ChatModelControls(
   state: ChatModelSheetState,
   onSelectLevel: (String) -> Unit,
   onFastChange: (Boolean) -> Unit,
-  modifier: Modifier,
+  maxHeight: Dp?,
 ) {
-  Column(modifier.fillMaxWidth()) {
+  Column(Modifier.fillMaxWidth().then(if (maxHeight == null) Modifier else Modifier.heightIn(max = maxHeight))) {
     HorizontalDivider(thickness = 1.dp, color = ClawTheme.colors.border)
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp)) {
+    Column((if (maxHeight == null) Modifier else Modifier.verticalScroll(rememberScrollState())).padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp)) {
       if (state.levels.isNotEmpty()) {
         Text(
           nativeString("Effort"),
