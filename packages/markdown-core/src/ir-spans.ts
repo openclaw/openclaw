@@ -148,31 +148,66 @@ export function mergeAnnotationSpans(spans: MarkdownAnnotationSpan[]): MarkdownA
 }
 
 export function mergeStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
-  const sorted = spans.toSorted((a, b) => {
-    if (a.start !== b.start) {
-      return a.start - b.start;
-    }
-    if (a.end !== b.end) {
-      return a.end - b.end;
-    }
-    return a.style.localeCompare(b.style);
-  });
+  return mergeOwnedStyleSpans(spans.map((span) => ({ ...span })));
+}
 
-  const merged: MarkdownStyleSpan[] = [];
-  for (const span of sorted) {
-    const previous = merged.at(-1);
+function compareStyleSpans(a: MarkdownStyleSpan, b: MarkdownStyleSpan): number {
+  return a.start - b.start || a.end - b.end || a.style.localeCompare(b.style);
+}
+
+function mergeOwnedStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
+  if (spans.length < 2) {
+    return spans;
+  }
+  let prior: MarkdownStyleSpan | undefined;
+  for (const span of spans) {
+    if (prior && compareStyleSpans(prior, span) > 0) {
+      spans.sort(compareStyleSpans);
+      break;
+    }
+    prior = span;
+  }
+  let count = 0;
+  let extended = false;
+  const inline = new Map<string, MarkdownStyleSpan>();
+  let last: MarkdownStyleSpan | undefined;
+  for (const span of spans) {
+    const decoration =
+      span.style === "bold" ||
+      span.style === "italic" ||
+      span.style === "underline" ||
+      span.style === "strikethrough" ||
+      span.style === "spoiler";
+    const key = span.language === undefined ? span.style : `${span.style}\0${span.language}`;
+    const previous = decoration ? inline.get(key) : last;
     if (
       previous &&
       previous.style === span.style &&
       previous.language === span.language &&
-      (span.start < previous.end || (span.start === previous.end && span.style !== "blockquote"))
+      (span.start < previous.end ||
+        (previous === last &&
+          (!decoration || previous === spans[count - 1]) &&
+          span.start === previous.end &&
+          span.style !== "blockquote"))
     ) {
+      extended ||= span.end > previous.end;
       previous.end = Math.max(previous.end, span.end);
+      last = previous;
       continue;
     }
-    merged.push({ ...span });
+    last = span;
+    spans[count++] = span;
+    if (decoration) {
+      inline.set(key, last);
+    }
   }
-  return merged;
+  if (count < spans.length) {
+    spans.length = count;
+  }
+  if (extended) {
+    spans.sort(compareStyleSpans);
+  }
+  return spans;
 }
 
 export function sliceStyleSpans(
@@ -180,7 +215,7 @@ export function sliceStyleSpans(
   start: number,
   end: number,
 ): MarkdownStyleSpan[] {
-  return mergeStyleSpans(clipSpans(spans, start, end, createStyleSpan));
+  return mergeOwnedStyleSpans(clipSpans(spans, start, end, createStyleSpan));
 }
 
 export function sliceLinkSpans(
