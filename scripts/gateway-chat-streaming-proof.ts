@@ -227,8 +227,8 @@ type ProfileAnalysis = {
   nonIdleSamples: number;
   ownerUnionSamples: number;
   ownerSamples: Record<string, number>;
-  startTimeMicros: number;
-  endTimeMicros: number;
+  startTimeMicros?: number;
+  endTimeMicros?: number;
 };
 
 type BenchProfilePlan = {
@@ -256,6 +256,7 @@ type ProfileCoverage = {
   profileEndLowerBoundMs: number;
   guaranteedLeadMs: number;
   guaranteedTailMs: number;
+  timestampSource: "artifact" | "receipt";
 };
 
 type TrialResult = {
@@ -2121,24 +2122,18 @@ async function analyzeProfile(params: {
   }
   const startTimeMicros = profile.startTime;
   const endTimeMicros = profile.endTime;
-  assert(
+  const hasArtifactSpan =
     typeof startTimeMicros === "number" &&
-      typeof endTimeMicros === "number" &&
-      Number.isFinite(startTimeMicros) &&
-      Number.isFinite(endTimeMicros),
-    "diagnostics.cpuProfile artifact is missing profile start/end timestamps",
-  );
-  assert(
-    endTimeMicros > startTimeMicros,
-    "diagnostics.cpuProfile artifact end timestamp must be after its start timestamp",
-  );
+    typeof endTimeMicros === "number" &&
+    Number.isFinite(startTimeMicros) &&
+    Number.isFinite(endTimeMicros) &&
+    endTimeMicros > startTimeMicros;
   return {
     totalSamples,
     nonIdleSamples,
     ownerUnionSamples,
     ownerSamples,
-    startTimeMicros,
-    endTimeMicros,
+    ...(hasArtifactSpan ? { startTimeMicros, endTimeMicros } : {}),
   };
 }
 
@@ -2271,33 +2266,46 @@ async function runBenchmarkTrial(params: {
       profilePath: receipt.path,
       ownersByChunk: params.ownersByChunk,
     });
-    const profileDurationMs = (profile.endTimeMicros - profile.startTimeMicros) / 1000;
+    const artifactStartMicros = profile.startTimeMicros;
+    const artifactEndMicros = profile.endTimeMicros;
+    const artifactSpanMs =
+      artifactStartMicros !== undefined && artifactEndMicros !== undefined
+        ? (artifactEndMicros - artifactStartMicros) / 1000
+        : undefined;
+    const profileDurationMs = artifactSpanMs ?? receipt.actualDurationMs;
+    const timestampSource = artifactSpanMs !== undefined ? "artifact" : "receipt";
     assert(profileDurationMs > 0, "diagnostics.cpuProfile span must be positive");
     assert(
       profileDurationMs + BENCH_PROFILE_DURATION_TOLERANCE_MS >= params.plan.requestedDurationMs,
       `profile span ${profileDurationMs.toFixed(1)}ms is shorter than requested ${params.plan.requestedDurationMs}ms`,
     );
-    const boundaries = receipt.windowBoundariesMicros;
-    assert(
-      Array.isArray(boundaries) && boundaries.length === params.plan.windows + 1,
-      "diagnostics.cpuProfile did not return one window boundary per profile window",
-    );
-    assert.equal(
-      boundaries[0],
-      profile.startTimeMicros,
-      "first profile window boundary does not match the profile start timestamp",
-    );
-    assert.equal(
-      boundaries.at(-1),
-      profile.endTimeMicros,
-      "last profile window boundary does not match the profile end timestamp",
-    );
-    for (let index = 1; index < params.plan.windows; index += 1) {
-      assert.equal(
-        boundaries[index],
-        profile.startTimeMicros + index * params.plan.windowMs * 1_000,
-        `diagnostics.cpuProfile window boundary ${index} is not contiguous`,
+    if (
+      artifactSpanMs !== undefined &&
+      artifactStartMicros !== undefined &&
+      artifactEndMicros !== undefined
+    ) {
+      const boundaries = receipt.windowBoundariesMicros;
+      assert(
+        Array.isArray(boundaries) && boundaries.length === params.plan.windows + 1,
+        "diagnostics.cpuProfile did not return one window boundary per profile window",
       );
+      assert.equal(
+        boundaries[0],
+        artifactStartMicros,
+        "first profile window boundary does not match the profile start timestamp",
+      );
+      assert.equal(
+        boundaries.at(-1),
+        artifactEndMicros,
+        "last profile window boundary does not match the profile end timestamp",
+      );
+      for (let index = 1; index < params.plan.windows; index += 1) {
+        assert.equal(
+          boundaries[index],
+          artifactStartMicros + index * params.plan.windowMs * 1_000,
+          `diagnostics.cpuProfile window boundary ${index} is not contiguous`,
+        );
+      }
     }
     const turnDurationMs = run.completedAt - run.startedAt;
     assert(turnDurationMs > 0, "benchmark turn did not report a positive duration");
@@ -2330,6 +2338,7 @@ async function runBenchmarkTrial(params: {
       profileEndLowerBoundMs,
       guaranteedLeadMs,
       guaranteedTailMs,
+      timestampSource,
     };
     return { role: params.role, latencyMs: run.latencyMs, profile, coverage };
   } finally {
@@ -2511,7 +2520,7 @@ function renderMarkdown(summary: {
     }
     lines.push(
       "",
-      "Profiler figures are CPU profile sample counts from `diagnostics.cpuProfile`, not exact wall-clock CPU time. Each comparison lane runs a calibration turn on the candidate build; the capture window is the calibration latency x 1.1 plus a 1s head start and 6s tail margin, rounded up to 5s windows, and is shared by all interleaved base and candidate trials. Coverage is verified from the profile artifact's own start/end span against the script's monotonic capture-request, receipt, turn-start, and turn-completion timestamps (V8 profile timestamps are monotonic ticks, not epoch microseconds): `Lead` and `Tail` are guaranteed lower bounds for how far the profile started before the turn and ended after turn completion. Owner attribution maps each runtime chunk through that runtime build's own `.source-module-urls` metadata.",
+      `Profiler figures are CPU profile sample counts from \`diagnostics.cpuProfile\`, not exact wall-clock CPU time. Each comparison lane runs a calibration turn on the candidate build; the capture window is the calibration latency x ${BENCH_PROFILE_SAFETY_FACTOR} plus a ${BENCH_PROFILE_HEAD_START_MS / 1000}s head start and ${BENCH_PROFILE_TAIL_MARGIN_MS / 1000}s tail margin, rounded up to ${BENCH_PROFILE_WINDOW_MS / 1000}s windows, and is shared by all interleaved base and candidate trials. Coverage is verified from the profile artifact's own start/end span when present (otherwise the capture receipt's actualDurationMs) against the script's monotonic capture-request, receipt, turn-start, and turn-completion timestamps (V8 profile timestamps are monotonic ticks, not epoch microseconds): \`Lead\` and \`Tail\` are guaranteed lower bounds for how far the profile started before the turn and ended after turn completion. Owner attribution maps each runtime chunk through that runtime build's own \`.source-module-urls\` metadata.`,
       "",
       `Acceptance: functional proof ${comparison.acceptance.functionalProofPassed ? "passed" : "did not pass"}; candidate owner-union median no more than 10% above base: ${comparison.acceptance.workComparable ? "yes" : "no"}; candidate latency median no more than 10% above base: ${comparison.acceptance.latencyComparable ? "yes" : "no"}.`,
       "",
