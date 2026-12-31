@@ -290,7 +290,8 @@ async function forward(
   const { identity, config, grant } = binding;
   const closed = new AbortController();
   res.once("close", () => closed.abort());
-  const signals = [closed.signal, client, grant.retirementSignal];
+  const signal = AbortSignal.any([closed.signal, client, grant.retirementSignal]);
+  let admission = signal;
   let body: string | undefined;
   let initializing = false;
   if (req.method === "POST") {
@@ -311,13 +312,12 @@ async function forward(
     const method = "method" in parsed.data ? parsed.data.method : undefined;
     initializing = method === "initialize";
     if (method === "tools/call") {
-      signals.push(AbortSignal.timeout(config.requestTimeoutMs));
+      admission = AbortSignal.any([signal, AbortSignal.timeout(config.requestTimeoutMs)]);
     }
   } else if (req.method !== "GET" && req.method !== "DELETE") {
     res.writeHead(405).end();
     return;
   }
-  const signal = AbortSignal.any(signals);
   const headers = new Headers();
   for (const name of [
     "accept",
@@ -347,9 +347,9 @@ async function forward(
     config: config.oauth,
     expectedAuthorizationId: grant.authorizationId,
     fetchFn: authorizationFetch(config),
-    signal,
+    signal: admission,
   });
-  signal.throwIfAborted();
+  admission.throwIfAborted();
   headers.set("authorization", "Bearer " + token);
   const send = buildMcpOAuthHttpFetch({
     resourceUrl: config.url,
@@ -369,7 +369,10 @@ async function forward(
         }
       : undefined,
     preserveHostHeader: true,
-    beforeRequest: grant.assertCurrent,
+    beforeRequest: () => {
+      admission.throwIfAborted();
+      grant.assertCurrent();
+    },
   });
   const response = await send(initializing ? config.url : (binding.upstreamUrl ?? config.url), {
     method: req.method,
