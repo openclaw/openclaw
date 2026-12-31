@@ -31,6 +31,7 @@ import {
   isMemoryRecallTimeoutError,
   MemoryRecallEmbeddingError,
 } from "./embeddings.js";
+import { isStoredReplyRetry } from "./lancedb-schema.js";
 import { MemoryDB, type MemoryEntry } from "./lancedb-store.js";
 import { dropMediaNoteLines, sanitizeForMemoryCapture } from "./memory-capture-sanitization.js";
 import { registerMemoryCli } from "./memory-cli.js";
@@ -469,6 +470,13 @@ export default definePluginEntry({
               memoryId,
               "invalid_input",
               `it needs a plain text without message headers, and a category, if set, must be one of: ${MEMORY_CATEGORIES.join(", ")}.`,
+            );
+          }
+          if (isStoredReplyRetry(text)) {
+            return memoryReplaceFailureResult(
+              memoryId,
+              "invalid_input",
+              "recall hides OpenClaw's own reply instructions.",
             );
           }
           const rejected = rejectMemoryText(ctx.sessionKey, text, currentCfg.captureMaxChars);

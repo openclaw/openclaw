@@ -2140,6 +2140,9 @@ describe("memory plugin e2e", () => {
       for (const invalid of [
         { text: ctxHeader("Context:") },
         { text: " \n" },
+        {
+          text: '[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "I moved to Lisbon.". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.',
+        },
         { text: "I drink tea", category: "drinks" },
         {},
       ]) {
