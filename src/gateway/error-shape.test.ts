@@ -43,6 +43,28 @@ it("omits the sandbox classification from wrapped recovery text while retaining 
   expect(provisioning.code).toBe("sandbox_provisioning");
 });
 
+it("omits the sandbox classification from serialized recovery errors", () => {
+  const serialized = {
+    name: "SandboxProvisioningError",
+    message: "Engine unavailable",
+    code: "sandbox_provisioning",
+    cause: { code: "EACCES" },
+  };
+  const compact = Object.defineProperty({ status: 503, code: serialized.code }, "name", {
+    value: serialized.name,
+  });
+  for (const error of [serialized, new Error("Workspace setup failed", { cause: serialized })]) {
+    const { message } = errorShapeFromError(ErrorCodes.UNAVAILABLE, error);
+    expect(message).toContain("Engine unavailable");
+    expect(message).toContain("EACCES");
+    expect(message).not.toContain("sandbox_provisioning");
+  }
+  expect(errorShapeFromError(ErrorCodes.UNAVAILABLE, compact).message).toBe(
+    "status=503 code=unknown",
+  );
+  expect(serialized.code).toBe("sandbox_provisioning");
+});
+
 it("shows members the workspace recovery notice without the internal error name", () => {
   const error = new SandboxWorkspaceRecoveryError(new Error("PRIVATE_RUNTIME"));
   const packet = JSON.stringify(

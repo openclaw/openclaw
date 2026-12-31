@@ -74,7 +74,7 @@ function readErrorText(value: object, key: "message" | "name"): string | undefin
   return typeof field === "string" ? field : undefined;
 }
 
-function formatStatusAndCode(value: unknown): string | undefined {
+function formatStatusAndCode(value: unknown, omitCode?: string): string | undefined {
   if ((typeof value !== "object" || value === null) && typeof value !== "function") {
     return undefined;
   }
@@ -84,7 +84,8 @@ function formatStatusAndCode(value: unknown): string | undefined {
     }
   } catch {}
   const statusValue = readProperty(value, "status");
-  const codeValue = readProperty(value, "code");
+  const rawCode = readProperty(value, "code");
+  const codeValue = rawCode === omitCode ? undefined : rawCode;
   if (statusValue === undefined && codeValue === undefined) {
     return undefined;
   }
@@ -97,12 +98,17 @@ function formatStatusAndCode(value: unknown): string | undefined {
   return `status=${statusText} code=${codeText}`;
 }
 
-function stringifyUnknown(value: unknown): string {
+function stringifyUnknown(value: unknown, omitCode?: string): string {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return String(value);
   }
   try {
-    const json = JSON.stringify(value);
+    const json = JSON.stringify(
+      value,
+      omitCode === undefined
+        ? undefined
+        : (key, field: unknown) => (key === "code" && field === omitCode ? undefined : field),
+    );
     if (json !== undefined) {
       return json;
     }
@@ -174,11 +180,14 @@ export function formatErrorMessage(
       } else if (typeof cause === "string") {
         appendCauseMessage(cause);
       } else {
-        appendCauseMessage(formatStatusAndCode(cause) ?? stringifyUnknown(cause));
+        appendCauseMessage(
+          formatStatusAndCode(cause, options.omitCode) ?? stringifyUnknown(cause, options.omitCode),
+        );
       }
     }
   } else {
-    formatted = formatStatusAndCode(value) ?? stringifyUnknown(value);
+    formatted =
+      formatStatusAndCode(value, options.omitCode) ?? stringifyUnknown(value, options.omitCode);
   }
   return options.redact ? options.redact(formatted) : formatted;
 }
