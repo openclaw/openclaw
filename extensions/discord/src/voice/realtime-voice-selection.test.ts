@@ -88,6 +88,32 @@ defineDiscordVoiceTests(
       }));
     };
 
+    it("ignores inherited voicesByModel keys when selecting the speaker voice catalog", async () => {
+      resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => ({
+        provider: { id: "openai", voices: ["marin", "cedar"] },
+        capabilities: {
+          supportsActivationNameGating: false,
+          handlesAgentConsult: true,
+          voicesByModel: { "gpt-live-1": ["cove"] },
+        },
+        providerConfig: {
+          model: "constructor",
+          voice: "marin",
+          ...params?.providerConfigOverrides,
+        },
+      }));
+      const { entry, manager } = await createJoinedAgentProxyFixture();
+      try {
+        beginSpeakerTurn(entry).close();
+        expect(selectionOwner().read()).toMatchObject({
+          voices: ["marin", "cedar"],
+          canChange: true,
+        });
+      } finally {
+        await manager.destroy();
+      }
+    });
+
     it("rejects voice replacement when the provider has no voice catalog", async () => {
       useGoogleVoices([]);
       const { entry, manager } = await createJoinedAgentProxyFixture();

@@ -450,6 +450,62 @@ it.each(["none", "agent-consult"] as const)(
   },
 );
 
+it("ignores inherited voicesByModel keys for relay voice selection", async () => {
+  const provider = {
+    id: "test-voice",
+    voices: ["provider-voice"],
+    capabilities: {
+      supportsToolCalls: false,
+      voicesByModel: { "gpt-live-1": ["model-voice"] },
+    },
+  };
+  mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
+    provider,
+    providerConfig: { model: "constructor" },
+    capabilities: provider.capabilities,
+  });
+
+  const respond = await dispatch("talk.session.create", {
+    provider: provider.id,
+    mode: "realtime",
+    transport: "gateway-relay",
+    brain: "none",
+  });
+
+  expectCreated(respond, expect.objectContaining({ provider: provider.id }));
+  expect(mocks.createRelay).toHaveBeenCalledWith(
+    expect.objectContaining({ voiceSelectionVoices: ["provider-voice"] }),
+  );
+});
+
+it("prefers an own voicesByModel entry for relay voice selection", async () => {
+  const provider = {
+    id: "test-voice",
+    voices: ["provider-voice"],
+    capabilities: {
+      supportsToolCalls: false,
+      voicesByModel: { "gpt-live-1": ["model-voice"] },
+    },
+  };
+  mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
+    provider,
+    providerConfig: { model: "gpt-live-1" },
+    capabilities: provider.capabilities,
+  });
+
+  const respond = await dispatch("talk.session.create", {
+    provider: provider.id,
+    mode: "realtime",
+    transport: "gateway-relay",
+    brain: "none",
+  });
+
+  expectCreated(respond, expect.objectContaining({ provider: provider.id }));
+  expect(mocks.createRelay).toHaveBeenCalledWith(
+    expect.objectContaining({ voiceSelectionVoices: ["model-voice"] }),
+  );
+});
+
 it.each(["none", "agent-consult"])(
   "keeps a direct browser voice session agentless when the client requests %s",
   async (brain) => {

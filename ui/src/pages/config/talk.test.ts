@@ -189,6 +189,18 @@ it.each([
   },
 );
 
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited voicesByModel keys for model %s",
+  async (model) => {
+    const { page } = await readyTalk({
+      model,
+      provider: "openai",
+      providerOption: { voicesByModel: { "gpt-live-1": ["cove"] } },
+    });
+    expect(readVoiceOptions(page)).toEqual(["", "marin"]);
+  },
+);
+
 describe("Talk catalog boundaries", () => {
   it("keeps the trigger editor mounted through catalog failure and focus recovery", async () => {
     const initial = createDeferred<TalkCatalogResult>();

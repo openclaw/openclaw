@@ -36,6 +36,19 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   browserSessionProtocol?: string;
 };
 
+export function resolveRealtimeVoiceVoices(params: {
+  voices?: readonly string[];
+  voicesByModel?: Readonly<Record<string, readonly string[]>>;
+  model?: string | null;
+  providerVoices?: readonly string[];
+}): string[] {
+  const modelVoices =
+    params.model && params.voicesByModel && Object.hasOwn(params.voicesByModel, params.model)
+      ? params.voicesByModel[params.model]
+      : undefined;
+  return [...(params.voices ?? modelVoices ?? params.providerVoices ?? [])];
+}
+
 export function resolveRealtimeVoiceProviderBrain(
   capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
   surface: "browser-session" | "gateway-relay",

@@ -245,6 +245,43 @@ describe("voice creation authority", () => {
     }
   });
 
+  it("ignores inherited voicesByModel keys when selecting the browser voice catalog", async () => {
+    const createBrowserSession = vi.fn(async (request: BrowserRequest) => ({
+      ...browserSession,
+      model: request.model,
+      voice: request.voice ?? "cove",
+    }));
+    const fixture = configureDelegatedBrowserProvider(createBrowserSession);
+    Object.assign(fixture.provider, { voices: ["cove", "ember"] });
+    Object.assign(fixture.provider.capabilities, {
+      voicesByModel: { "gpt-live-1-codex": ["marin"] },
+    });
+    const respond = vi.fn();
+    await invokeCreate({
+      params: {
+        sessionKey,
+        capabilities: ["voice-selection"],
+        provider: "openai",
+        model: "constructor",
+      },
+      respond,
+      context: fixture.context,
+      client: fixture.client,
+    } as never);
+    expect(respond.mock.lastCall?.[0], respond.mock.lastCall?.[2]?.message).toBe(true);
+    ownedVoiceSessionId = respond.mock.lastCall?.[1].voiceSessionId;
+    createBrowserSession.mock.calls[0]?.[0].gatewayControl?.onReady?.();
+    const session = resolveTalkVoiceSession({
+      kind: "client",
+      connId: fixture.client.connId,
+      voiceSessionId: ownedVoiceSessionId,
+    });
+    expect(readTalkVoiceSelection(session)).toMatchObject({
+      voices: ["cove", "ember"],
+      canChange: true,
+    });
+  });
+
   it("replaces a voice on the same chat only after both the browser and provider are ready", async () => {
     const createBrowserSession = vi.fn(async (request: BrowserRequest) => ({
       ...browserSession,

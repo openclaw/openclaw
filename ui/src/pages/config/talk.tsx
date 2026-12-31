@@ -29,7 +29,11 @@ import { liveValue } from "../../lib/reactive/live-value.ts";
 import { projectTheme } from "../../lib/reactive/theme.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
-import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
+import {
+  readOwnVoiceMapEntry,
+  resolveTalkModelFamilySettings,
+  type TalkRealtimeSelection,
+} from "./talk-schema.ts";
 import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -395,7 +399,7 @@ function VoiceRow(props: TalkViewProps) {
     const provider = selectedTalkProviderOption(props.catalog, props.selection);
     const { model, speakerVoice: voice } = effectiveTalkValues(props.selection, provider);
     const publicModel = props.modelDefaultPending ? provider?.defaultModel : model;
-    const publicVoices = provider?.voicesByModel?.[publicModel ?? ""];
+    const publicVoices = readOwnVoiceMapEntry(provider?.voicesByModel, publicModel ?? "");
     const family = resolveTalkModelFamilySettings(provider, model);
     const usesActiveRoute =
       props.modelDefaultPending !== true &&

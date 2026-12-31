@@ -12,6 +12,7 @@ import {
   resolveRealtimeVoiceInterruptResponseOnInputAudio,
   resolveRealtimeVoiceMinBargeInAudioEndMs,
   resolveRealtimeVoiceSessionPolicy,
+  resolveRealtimeVoiceVoices,
   type RealtimeVoiceTranscriptEntry,
   type ResolvedRealtimeVoiceProvider,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -97,12 +98,12 @@ export function resolveDiscordRealtimeSpeakerConfig(params: {
   const capabilities = resolved.capabilities;
   const model =
     normalizeOptionalString(resolved.providerConfig.model) ?? resolved.provider.defaultModel;
-  const voices = [
-    ...(capabilities?.voices ??
-      (model ? capabilities?.voicesByModel?.[model] : undefined) ??
-      resolved.provider.voices ??
-      []),
-  ];
+  const voices = resolveRealtimeVoiceVoices({
+    voices: capabilities?.voices,
+    voicesByModel: capabilities?.voicesByModel,
+    model,
+    providerVoices: resolved.provider.voices,
+  });
   const publicConfig = projectInternalRealtimeVoicePublicConfig({
     provider: resolved.provider,
     providerConfig: resolved.providerConfig,

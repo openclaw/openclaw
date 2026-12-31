@@ -34,6 +34,7 @@ import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL } from "../../../talk/describe-view-t
 import {
   cancelInternalRealtimeVoiceBrowserSession,
   projectInternalRealtimeVoicePublicConfig,
+  resolveRealtimeVoiceVoices,
   type InternalRealtimeVoiceBrowserSessionCreateRequest,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
@@ -644,12 +645,12 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
             providerConfig: resolution.providerConfig,
             config: { ...session, model, voice },
           });
-          const voices = [
-            ...(providerCapabilities?.voices ??
-              (model ? providerCapabilities?.voicesByModel?.[model] : undefined) ??
-              resolution.provider.voices ??
-              []),
-          ];
+          const voices = resolveRealtimeVoiceVoices({
+            voices: providerCapabilities?.voices,
+            voicesByModel: providerCapabilities?.voicesByModel,
+            model,
+            providerVoices: resolution.provider.voices,
+          });
           unregisterVoiceSession = registerTalkVoiceSession({
             voiceSessionId,
             connId: ownerConnId,

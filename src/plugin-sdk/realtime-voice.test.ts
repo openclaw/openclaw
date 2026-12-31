@@ -4,6 +4,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import {
   createRealtimeVoiceAudioQueue,
   RealtimeVoiceSessionLifecycle,
+  resolveRealtimeVoiceVoices,
   type RealtimeVoiceBrowserSessionCreateRequest,
   type RealtimeVoiceGatewayControl,
   type RealtimeVoiceSessionConnection,
@@ -260,5 +261,39 @@ describe("createRealtimeVoiceAudioQueue", () => {
     queue.clear();
     expect(queue.enqueue(Buffer.from([0x05]))).toBe(true);
     expect(queue.drain()).toEqual([Buffer.from([0x05])]);
+  });
+});
+
+describe("resolveRealtimeVoiceVoices", () => {
+  it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+    "ignores inherited voicesByModel keys for %s",
+    (model) => {
+      expect(
+        resolveRealtimeVoiceVoices({
+          voicesByModel: { "gpt-live-1": ["cove", "ember"] },
+          model,
+          providerVoices: ["marin"],
+        }),
+      ).toEqual(["marin"]);
+      expect(resolveRealtimeVoiceVoices({ voicesByModel: { own: ["cove"] }, model })).toEqual([]);
+    },
+  );
+
+  it("prefers explicit voices, then an own model entry, then provider voices", () => {
+    const voicesByModel = { "gpt-live-1": ["cove", "ember"] };
+    expect(
+      resolveRealtimeVoiceVoices({
+        voices: ["alloy"],
+        voicesByModel,
+        model: "gpt-live-1",
+        providerVoices: ["marin"],
+      }),
+    ).toEqual(["alloy"]);
+    expect(
+      resolveRealtimeVoiceVoices({ voicesByModel, model: "gpt-live-1", providerVoices: ["marin"] }),
+    ).toEqual(["cove", "ember"]);
+    expect(
+      resolveRealtimeVoiceVoices({ voicesByModel, model: null, providerVoices: ["marin"] }),
+    ).toEqual(["marin"]);
   });
 });

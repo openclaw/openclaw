@@ -25,6 +25,7 @@ import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-s
 import {
   projectInternalRealtimeVoicePublicConfig,
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
+  resolveRealtimeVoiceVoices,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
 import { admitOperatorTurnModel } from "../../operator-admission.js";
@@ -392,12 +393,12 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         assertEnsuredTargetCurrent();
         const model =
           normalizeOptionalString(providerConfig.model) ?? resolution.provider.defaultModel;
-        const voices = [
-          ...(capabilities?.voices ??
-            (model ? capabilities?.voicesByModel?.[model] : undefined) ??
-            resolution.provider.voices ??
-            []),
-        ];
+        const voices = resolveRealtimeVoiceVoices({
+          voices: capabilities?.voices,
+          voicesByModel: capabilities?.voicesByModel,
+          model,
+          providerVoices: resolution.provider.voices,
+        });
         const session = await retainTalkClientRunAuthority({
           client,
           context,

@@ -8,7 +8,10 @@ export {
   type RealtimeVoiceSelectionRequest,
 } from "../talk/voice-selection-control.js";
 export type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
-export { projectInternalRealtimeVoicePublicConfig } from "../talk/provider-internal.js";
+export {
+  projectInternalRealtimeVoicePublicConfig,
+  resolveRealtimeVoiceVoices,
+} from "../talk/provider-internal.js";
 export type {
   RealtimeVoiceBrowserSessionCreateRequest,
   RealtimeVoiceBridgeCreateRequest,

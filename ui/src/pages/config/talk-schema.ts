@@ -35,6 +35,13 @@ export function resolveTalkRealtimeSelection(configObject: Record<string, unknow
   };
 }
 
+export function readOwnVoiceMapEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  model: string,
+): T | undefined {
+  return record && Object.hasOwn(record, model) ? record[model] : undefined;
+}
+
 export function resolveTalkModelFamilySettings(
   provider: TalkCatalogResult["realtime"]["providers"][number] | undefined,
   model: string | null,
