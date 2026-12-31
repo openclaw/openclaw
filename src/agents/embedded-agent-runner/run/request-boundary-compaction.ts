@@ -66,6 +66,7 @@ import {
   estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
+import { countImageBytes } from "../../sessions/image-omission.js";
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
@@ -89,6 +90,7 @@ import {
   shouldPreemptivelyCompactBeforePrompt,
   type LlmBoundaryTokenPressure,
 } from "./preemptive-compaction.js";
+import { readAttachedImageBytes } from "./prompt-image-decisions.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -161,6 +163,7 @@ export function createRequestBoundaryCompaction(params: {
   resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   runId?: string;
   isToolBoundarySafe?: () => boolean;
+  imageSessionKey?: string;
   /**
    * The request history is a switch view of the branch: the warm request lacks history the
    * cut would replace, so only the full-source cold summary may commit.
@@ -330,12 +333,22 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     };
+    const { imageSessionKey } = params;
     const imageOmissions =
-      historyGuard.shouldCompact &&
       conservativeInputTokens < softTriggerTokens &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true
-        ? params.session.sessionManager.planHistoryGuardImageOmissions(historyLimits)
+        ? ((historyGuard.shouldCompact
+            ? params.session.sessionManager.planHistoryGuardImageOmissions(historyLimits)
+            : undefined) ??
+          (imageSessionKey
+            ? params.session.sessionManager.planRequestImageOmissions(
+                historyLimits,
+                context.messages.reduce((bytes, message) => bytes + countImageBytes(message), 0),
+                (message) =>
+                  message.role === "user" ? readAttachedImageBytes(imageSessionKey, message) : 0,
+              )
+            : undefined))
         : undefined;
     if (imageOmissions) {
       await params.withTranscriptWrite(() =>

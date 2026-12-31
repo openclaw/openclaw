@@ -13834,7 +13834,6 @@
 ["updates.history.errorOutput","Error output","Keluaran kesalahan","2026-12-04T22:54:06.303Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Kembali ke versi sebelumnya","2026-12-07T10:20:06.198Z"]
 ["updates.history.facts.installedAs","Installed as","Terinstal sebagai","2026-12-07T10:20:06.198Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} di {branch}","2026-12-07T10:20:06.198Z"]
 ["updates.history.facts.typical","Typical update","Durasi pembaruan biasanya","2026-12-07T10:20:06.198Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Gateway offline sekitar {downtime}","2026-12-07T14:39:09.261Z"]
 ["updates.history.facts.typicalValue","About {total}","Sekitar {total}","2026-12-07T10:20:06.198Z"]
