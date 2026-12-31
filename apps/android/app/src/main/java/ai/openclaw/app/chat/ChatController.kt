@@ -10302,6 +10302,7 @@ internal fun parseChatCommands(root: JsonObject?): List<ChatCommandEntry> {
       category = obj.nonBlankString("category"),
       textAliases = aliases,
       acceptsArgs = obj["acceptsArgs"].asBooleanOrNull() ?: false,
+      isSkill = obj["source"].asStringOrNull() == "skill",
     )
   }
 }

@@ -300,7 +300,7 @@ internal fun ChatComposer(
     )
 
   val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
-  val auxiliaryContent: @Composable (Dp) -> Unit = { availableHeight ->
+  val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()
     if (shareImportNotice != null) {
       ComposerWarning(shareImportNotice) {
@@ -318,16 +318,18 @@ internal fun ChatComposer(
     }
     // Short panes keep their height for the text being written; files stay reachable in Details.
     if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
-    if (shouldShowSlashCommandMenu(value)) {
-      SlashCommandPanel(
-        commands = slashCommands,
-        onSelect = { command ->
-          onValueChange(slashCommandCompletion(command))
-          onFocusEnd()
+    ChatComposerSuggestions(
+      suggestions =
+        slashCommands.map { command ->
+          ChatComposerSuggestion(slashCommandText(command), R.drawable.ic_symbol_code, slashCommandText(command), command.description.ifBlank { command.category.orEmpty() })
         },
-        modifier = Modifier.heightIn(max = minOf(240.dp, availableHeight)),
-      )
-    }
+      paneWidth = paneWidth,
+      availableHeight = availableHeight,
+      onSelect = { suggestion ->
+        slashCommands.firstOrNull { slashCommandText(it) == suggestion.key }?.let { onValueChange(slashCommandCompletion(it)) }
+        onFocusEnd()
+      },
+    )
 
     VoiceNoteRecorderError(voiceNoteState)
     ChatDictationError(dictationState)
@@ -670,7 +672,7 @@ internal fun ChatComposer(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            auxiliaryContent(auxiliaryHeight)
+            auxiliaryContent(paneWidth, auxiliaryHeight)
           }
         }
       }
@@ -720,7 +722,7 @@ internal fun ChatComposer(
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               conversationHeader { onDetailsExpandedChange(false) }
-              auxiliaryContent(auxiliaryHeight)
+              auxiliaryContent(paneWidth, auxiliaryHeight)
             }
           }
         }
@@ -1312,69 +1314,6 @@ private fun ChatModelPickerRow(
           imageVector = if (pinned) Icons.Default.Star else Icons.Default.StarBorder,
           contentDescription = if (pinned) nativeString("Unpin model") else nativeString("Pin model"),
           tint = if (pinned) ClawTheme.colors.primary else ClawTheme.colors.textMuted,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun SlashCommandPanel(
-  commands: List<ChatCommandEntry>,
-  onSelect: (ChatCommandEntry) -> Unit,
-  modifier: Modifier,
-) {
-  ClawPanel(modifier = modifier, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-      if (commands.isEmpty()) {
-        Text(
-          text = nativeString("No commands found"),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-          modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-        )
-      } else {
-        commands.forEachIndexed { index, command ->
-          SlashCommandRow(command = command, onClick = { onSelect(command) })
-          if (index != commands.lastIndex) {
-            HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun SlashCommandRow(
-  command: ChatCommandEntry,
-  onClick: () -> Unit,
-) {
-  Surface(onClick = onClick, color = Color.Transparent, contentColor = ClawTheme.colors.text) {
-    Row(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .heightIn(min = 48.dp)
-          .padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Text(
-        text = slashCommandText(command),
-        style = ClawTheme.type.label,
-        color = ClawTheme.colors.text,
-        modifier = Modifier.width(82.dp),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(
-          text = command.description.ifBlank { command.category ?: nativeString("Command") },
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
         )
       }
     }

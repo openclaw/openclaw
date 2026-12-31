@@ -511,6 +511,7 @@ internal fun ChatScreen(
       canChangeModel() || canChangeThinking()
     }
   val accessPicker = rememberChatPicker(viewModel) { canChangeModel() }
+  val skillPicker = rememberChatPicker(viewModel) { true }
   val connectorPicker =
     rememberChatPicker(viewModel) {
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
@@ -565,7 +566,7 @@ internal fun ChatScreen(
     }
   }
 
-  val pickers = listOf(modelPicker, accessPicker, connectorPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
+  val pickers = listOf(modelPicker, accessPicker, skillPicker, connectorPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
   rememberWindowDisplayFeatureState { publication -> pickers.forEach { it.publishFeatures(publication) } }
   SideEffect {
     pickers.forEach { it.refreshTarget() }
@@ -1241,6 +1242,10 @@ internal fun ChatScreen(
             attachmentPicker.retire(opening)
           }
         },
+        onOpenSkills = {
+          attachmentPicker.retire(opening)
+          skillPicker.open(composerOwner, sessionKey)
+        },
         connectorsAllowed = (connectorCatalog as? ChatConnectorCatalog.Ready)?.connectors?.count { activeSession?.toolOverrides.connectorAllowed(it) },
         onOpenConnectors =
           if (gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes) && connectorCatalog != ChatConnectorCatalog.NoAccess) {
@@ -1395,6 +1400,30 @@ internal fun ChatScreen(
           },
         )
       }
+    }
+  }
+
+  skillPicker.visible?.let { opening ->
+    key(opening) {
+      ChatSkillSheet(
+        commands = chatCommands,
+        onSelect = { skill ->
+          if (skillPicker.admit(opening)) {
+            val owner = opening.composerOwner
+            inputDrafts[owner] = draftWithSkill(inputDrafts[owner], skill)
+            skillPicker.retire(opening)
+            focusComposer(ComposerFocus.End)
+          }
+        },
+        onBack = {
+          if (skillPicker.admit(opening)) {
+            skillPicker.retire(opening)
+            attachmentPicker.open(composerOwner, sessionKey)
+          }
+        },
+        onDismiss = { skillPicker.retire(opening) },
+        modifier = Modifier.foldAwareSheet(opening.geometry),
+      )
     }
   }
 

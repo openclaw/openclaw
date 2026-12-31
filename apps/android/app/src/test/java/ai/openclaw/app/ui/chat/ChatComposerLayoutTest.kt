@@ -1457,7 +1457,8 @@ class ChatComposerLayoutTest {
 
     assertComposerControlsVisible(primaryAction = "Send message")
     val sidebar = composeRule.onNodeWithContentDescription(nativeString("Show Sidebar")).assertIsDisplayed()
-    val lastSuggestion = composeRule.onNodeWithText("/loop").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("chat-suggestions").performScrollToNode(hasText("/loop"))
+    val lastSuggestion = composeRule.onNodeWithText("/loop").assertIsDisplayed()
     sidebar.assertIsDisplayed()
     assertComposerControlsVisible(primaryAction = "Send message")
     lastSuggestion.performClick()
@@ -1485,7 +1486,7 @@ class ChatComposerLayoutTest {
     composeRule.waitForIdle()
     editor.assertTextEquals(draft)
     suggestion.assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("No commands found")).assertDoesNotExist()
+    composeRule.onNodeWithTag("chat-suggestions").assertDoesNotExist()
     assertComposerControlsVisible(primaryAction = "Send message")
     composeRule.runOnIdle {
       assertEquals(draft, model.chatComposerState.textDrafts[owner])
@@ -1517,7 +1518,8 @@ class ChatComposerLayoutTest {
       applyChatImeInsets()
       composeRule.runOnIdle { height.value = 360.dp }
       composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed().performClick()
-      val suggestion = composeRule.onNodeWithText("/loop").performScrollTo()
+      composeRule.onNodeWithTag("chat-suggestions").performScrollToNode(hasText("/loop"))
+      val suggestion = composeRule.onNodeWithText("/loop")
       composeRule
         .onNode(
           SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
