@@ -647,9 +647,15 @@ export async function prepareNodeSystemRun(params: {
     },
     { signal: params.request.signal },
   );
-  const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload, params.target.argv);
+  const prepared = parsePreparedSystemRunPayload(
+    prepareRaw?.payload,
+    params.target.argv,
+    params.request.workdir,
+  );
   if (!prepared) {
-    throw new Error("invalid system.run.prepare response");
+    throw new Error(
+      "invalid system.run.prepare response: verify the command and working directory on the node, then prepare again.",
+    );
   }
   return {
     execHost: prepared.execHost,
@@ -1023,6 +1029,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   const launcherSatisfied = params.prepared.execPolicy?.launcherSatisfied;
   const macPayload = params.prepared.execHost === "app" && preparedShellPayload;
   const macBuiltin =
+    launcherSatisfied === undefined &&
     macPayload &&
     autoReviewBindingEval.segments.some((segment) =>
       isSystemRunShellBuiltin(

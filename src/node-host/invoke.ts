@@ -680,10 +680,8 @@ export async function handleInvoke(
 
     if (command === "system.run.prepare") {
       try {
-        const params = resolveNodeSkillCwdParam(
-          decodeParams<SystemRunPrepareParams>(frame.paramsJSON),
-          frame.nodeId,
-        );
+        const input = decodeParams<SystemRunPrepareParams>(frame.paramsJSON);
+        const params = resolveNodeSkillCwdParam(input, frame.nodeId);
         if (
           params.executionContext !== undefined &&
           (preferMacAppExecHost || !validateSystemRunExecutionContext(params.executionContext))
@@ -760,6 +758,9 @@ export async function handleInvoke(
             : undefined;
         await response.json({
           plan,
+          ...(typeof input.cwd === "string" && input.cwd !== plan.cwd
+            ? { cwdResolution: { requested: input.cwd, resolved: plan.cwd } }
+            : {}),
           ...(preferMacAppExecHost
             ? {
                 execHost: "app",

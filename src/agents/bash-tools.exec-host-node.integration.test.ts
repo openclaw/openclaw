@@ -81,7 +81,7 @@ let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: (payload: {
-  plan: { argv: string[]; commandText: string };
+  plan: { argv: string[]; commandText: string; cwd: string };
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
@@ -2130,12 +2130,14 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
   ]);
 });
 
-it.each(["shell", "flags", "payload", "prefix"] as const)(
+it.each(["shell", "flags", "payload", "prefix", "directory"] as const)(
   "rejects changes to the %s in a prepared shell command before dispatch",
   async (change) => {
     saveRules([{ pattern: printfRealPath }], { security: "allowlist", ask: "off" });
     afterPrepare = async ({ plan }) => {
-      if (change === "shell") {
+      if (change === "directory") {
+        plan.cwd = await fs.mkdtemp(path.join(request.workdir, "other-"));
+      } else if (change === "shell") {
         plan.argv[0] = "/bin/bash";
       } else if (change === "flags") {
         plan.argv[1] = "-ec";

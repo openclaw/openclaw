@@ -15,7 +15,10 @@ import {
 } from "../infra/exec-approvals.js";
 import type { ExecAuthorizationPlan } from "../infra/exec-authorization-plan.js";
 import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
-import { isCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import {
+  isCwdBoundHashedArgPattern,
+  isPosixScriptShell,
+} from "../infra/exec-command-resolution.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
@@ -44,7 +47,15 @@ export function selectSystemRunShell(argv: string[]) {
   if (index < 0 || !shell.every((token, offset) => argv[index + offset] === token)) {
     return null;
   }
-  return { shell, index, startup: hasPosixShellStartupBeforeInlineCommand(shell) };
+  return {
+    shell,
+    index,
+    startup: hasPosixShellStartupBeforeInlineCommand(shell),
+    ordinary:
+      shell.length === 3 &&
+      (shell[1] === "-c" ||
+        (shell[1] === "-lc" && normalizeExecutableToken(shell[0] ?? "") === "sh")),
+  };
 }
 
 export async function evaluateSystemRunAllowlist(params: {
@@ -144,11 +155,12 @@ export async function resolvePlannedAllowlistArgv(params: {
   const execution = segment.resolution?.execution;
   if (
     execution?.resolvedPath &&
-    plannedAllowlistArgv.length === segment.argv.length &&
+    process.platform !== "win32" &&
     path.basename(execution.resolvedPath) !== path.basename(plannedAllowlistArgv[0] ?? "") &&
-    selectSystemRunShell(segment.argv)?.startup
+    (isPosixScriptShell(execution.rawExecutable) ||
+      isPosixScriptShell(plannedAllowlistArgv[0] ?? ""))
   ) {
-    if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution))) {
+    if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution, true))) {
       return null;
     }
     plannedAllowlistArgv[0] = execution.resolvedPath;

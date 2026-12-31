@@ -938,12 +938,71 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         await invoke(linked, both),
         await invoke(command, [child]),
         await invoke(command, [receiver]),
+        await invoke(command, [child, { pattern: shell }]),
         await invoke([shell, "-ec", "/usr/bin/printf ok"], both),
         await invoke(command, both, sharedOpenClawHome),
         await invoke(["/usr/bin/env", ...command], [child]),
       ]) {
         expect(result.runCommand.mock.calls).toHaveLength(0);
         expectError(result.sendInvokeResult, "allowlist miss");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "requires the granted flags and positional arguments of an installed shell",
+    async () => {
+      const cwd = fixtureDir("shell-options-");
+      const text = "/usr/bin/printf OK";
+      const child = { pattern: fs.realpathSync("/usr/bin/printf") };
+      for (const [program, ...args] of [
+        ["/bin/bash", "-xc", text],
+        ["/bin/sh", "-c", text, "name", "extra"],
+      ] as const) {
+        const command = [program, ...args];
+        const invoke = (argv: string[], rules: ExecAllowlistEntry[]) => {
+          approvalsStore.saveExecApprovals(
+            policy("allowlist", "off", "deny", { main: { allowlist: [child, ...rules] } }),
+          );
+          return runLocal({ command: argv, security: "allowlist", cwd });
+        };
+        expect((await invoke(command, [])).runCommand).not.toHaveBeenCalled();
+        const grant = {
+          pattern: fs.realpathSync(program),
+          argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+        };
+        expect(runArgv((await invoke(command, [grant])).runCommand)).toEqual(command);
+        expect((await invoke([...command, "more"], [grant])).runCommand).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "checks the original directory after review even when all program bytes are unchanged",
+    async () => {
+      const root = fixtureDir("directory-review-");
+      const cwd = path.join(root, "work");
+      const original = path.join(root, "original");
+      fs.mkdirSync(cwd);
+      const script = path.join(root, "job.sh");
+      fs.writeFileSync(script, "/bin/cat note.txt\n");
+      for (const command of [
+        ["/bin/sh", "-c", "/bin/cat note.txt"],
+        [executable(root, "bash"), "-c", "/bin/cat note.txt"],
+        ["/bin/sh", script],
+      ]) {
+        const prepared = await prepareCwd(command, cwd);
+        requireApprovalPlan(prepared);
+        const invoke = () =>
+          runLocal({ preparedPlan: prepared.plan, approvalDecision: "allow-once" });
+        fs.renameSync(cwd, original);
+        fs.mkdirSync(cwd);
+        const stopped = await invoke();
+        expect(stopped.runCommand).not.toHaveBeenCalled();
+        expectError(stopped.sendInvokeResult, "Prepare the command again");
+        fs.rmdirSync(cwd);
+        fs.renameSync(original, cwd);
+        expect((await invoke()).runCommand).toHaveBeenCalledOnce();
       }
     },
   );
@@ -995,7 +1054,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const prepared = await prepareCwdSession(command, cwd, "agent:main:main");
       requireApprovalPlan(prepared);
       const child = { pattern: fs.realpathSync("/usr/bin/printf") };
-      const receiver = { pattern: shell };
+      const receiver = {
+        pattern: shell,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
       const security = fallback ? "full" : "allowlist";
       const ask = fallback ? "always" : "off";
       const request = {
@@ -1009,7 +1071,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         [receiver, child],
       ] as const) {
         const file = policy(security, ask, "allowlist", {
-          "*": { allowlist: [{ ...remove, source: "allow-always" }] },
+          "*": { allowlist: [{ pattern: remove.pattern, source: "allow-always" }] },
           main: { allowlist: [child, receiver] },
         });
         approvalsStore.saveExecApprovals(file);
@@ -1505,6 +1567,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         );
         return runLocal({ command, cwd, security: "allowlist" });
       };
+      const runner = path.join(cwd, "runner");
+      fs.symlinkSync("/bin/bash", runner);
+      for (const command of [
+        [runner, "--login", script],
+        ["/bin/bash", "-i", script],
+      ]) {
+        expect((await invoke(command)).runCommand).not.toHaveBeenCalled();
+      }
       const login = ["/bin/bash", "--login", script];
       const direct = await invoke(login);
       expect(direct.runCommand).not.toHaveBeenCalled();
@@ -1541,10 +1611,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
       );
-      const invoke = (shell: string) =>
-        runLocal({ command: [shell, "-lc", "/usr/bin/printf OK"], cwd, security: "allowlist" });
-      expect((await invoke(alias)).runCommand).not.toHaveBeenCalled();
-      expect((await invoke("/bin/bash")).runCommand).toHaveBeenCalledOnce();
+      for (const prefix of [[], ["/usr/bin/env"]]) {
+        const invoke = (shell: string) =>
+          runLocal({
+            command: [...prefix, shell, "-lc", "/usr/bin/printf OK"],
+            cwd,
+            security: "allowlist",
+          });
+        expect((await invoke(alias)).runCommand).not.toHaveBeenCalled();
+        expect((await invoke("/bin/bash")).runCommand).toHaveBeenCalledOnce();
+      }
     },
   );
 
@@ -1563,6 +1639,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           approved: true,
           runViaResponse: macSuccess(),
         });
+      executable(bin, "sh");
+      const outer = (shell: string) =>
+        runMac({
+          command: ["/usr/bin/xcrun", shell, "-c", "/usr/bin/printf OK"],
+          approved: true,
+          cwd,
+          runViaResponse: macSuccess(),
+        });
+      const named = await outer("sh");
+      expect(named.requestExecHost).not.toHaveBeenCalled();
+      expectError(named.sendInvokeResult, "xcrun --find");
+      expect(readMacCall((await outer("/bin/sh")).requestExecHost).request.command[1]).toBe(
+        "/bin/sh",
+      );
       const ambiguous = await invoke("xcrun clang --version");
       expect(ambiguous.requestExecHost).not.toHaveBeenCalled();
       expectError(ambiguous.sendInvokeResult, "xcrun --find");
@@ -1849,7 +1939,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "keeps Bash builtins in the selected shell without changing external dispatch",
+    "keeps builtins in the selected shell without changing external dispatch",
     async () => {
       const cwd = fixtureDir("builtin-path-");
       const help = executable(fixtureDir("app-help-"), "help");
@@ -1864,12 +1954,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         });
         return readMacCall(run.requestExecHost).request.command[2];
       };
+      for (const [name, program, args] of [
+        ["fish", "string", "length hello"],
+        ["mksh", "print", "OK"],
+      ] as const) {
+        const shell = executable(cwd, name);
+        executable(path.dirname(help), program);
+        const payload = program + " " + args;
+        expect(await invoke(shell, payload)).toBe(payload);
+      }
       expect(await invoke("/bin/bash", "help cd")).toBe("help cd");
       expect(await invoke("/bin/bash", "exec help cd")).toBe(`exec ${help} cd`);
       expect(await invoke("/bin/sh", "/bin/bash -c 'help cd'")).toBe("/bin/bash -c 'help cd'");
       expect(await invoke("/bin/bash", "/usr/bin/env help cd")).toBe(`/usr/bin/env ${help} cd`);
       if (process.platform === "darwin") {
         expect(await invoke("/bin/bash", "/bin/zsh -c 'help cd'")).toBe(`/bin/zsh -c '${help} cd'`);
+        const print = path.join(path.dirname(help), "print");
+        expect(await invoke("/bin/ksh", "print OK")).toBe("print OK");
+        expect(await invoke("/bin/bash", "print OK")).toBe(`${print} OK`);
         const bash = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash"].find(fs.existsSync);
         for (const name of ["mapfile", "readarray", "compopt"]) {
           const external = executable(path.dirname(help), name);
@@ -3369,7 +3471,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(
       invoke.sendInvokeResult,
-      "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+      process.platform === "win32"
+        ? "SYSTEM_RUN_DENIED: approval script operand changed before execution"
+        : "SYSTEM_RUN_DENIED: the shell, working directory or script operand changed before execution or the plan lacks its identity. Prepare the command again with the intended absolute executable path and working directory.",
       true,
     );
   });

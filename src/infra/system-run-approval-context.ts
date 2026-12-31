@@ -32,16 +32,40 @@ const ZSH_BUILTINS = new Set(
   ),
 );
 
+const KSH_BUILTINS = new Set(
+  "alarm disown enum hist let login newgrp print sleep typeset vmap vpath whence".split(" "),
+);
+const MKSH_BUILTINS = new Set(
+  "bind global integer let local print realpath rename source suspend typeset whence".split(" "),
+);
+const FISH_BUILTINS = new Set(
+  "abbr and argparse begin bind block breakpoint builtin case cd command commandline complete contains continue count disown echo else emit end eval exec exit false fg for function functions history if jobs math not or path printf pwd random read realpath return set set_color source status string switch test time true type ulimit wait while".split(
+    " ",
+  ),
+);
+
 export function isSystemRunShellBuiltin(
   token: string,
   shell: string,
   mac: boolean,
   resolvedShell?: string,
 ): boolean | null {
+  const name = normalizeExecutableToken(shell);
+  if (name === "fish") {
+    return FISH_BUILTINS.has(token);
+  }
   if (SHELL_BUILTINS.has(token)) {
     return true;
   }
-  const name = normalizeExecutableToken(shell);
+  if (name === "mksh") {
+    return MKSH_BUILTINS.has(token);
+  }
+  if (name === "ksh") {
+    if (KSH_BUILTINS.has(token) && !MKSH_BUILTINS.has(token) && resolvedShell !== "/bin/ksh") {
+      return null;
+    }
+    return KSH_BUILTINS.has(token);
+  }
   if (mac && name === "bash" && ["mapfile", "readarray", "compopt"].includes(token)) {
     if (resolvedShell === "/bin/bash") {
       return false;
@@ -217,6 +241,7 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
 export function parsePreparedSystemRunPayload(
   raw: unknown,
   requestedArgv?: readonly string[],
+  requestedCwd?: string,
 ): PreparedRunPayload | null {
   if (!isRecord(raw)) {
     return null;
@@ -227,6 +252,12 @@ export function parsePreparedSystemRunPayload(
   if (
     !plan ||
     allowAlwaysCoverage === null ||
+    (requestedCwd &&
+      requestedCwd !== plan.cwd &&
+      (!plan.cwd ||
+        !isRecord(raw.cwdResolution) ||
+        raw.cwdResolution.requested !== requestedCwd ||
+        raw.cwdResolution.resolved !== plan.cwd)) ||
     (requestedArgv &&
       (requestedArgv.length !== plan.argv.length ||
         requestedArgv.some((arg, index) => arg !== plan.argv[index]) ||

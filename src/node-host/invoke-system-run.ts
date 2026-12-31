@@ -662,7 +662,10 @@ async function evaluateSystemRunPolicyPhase(
   }
   let executionCwd = hardenedPaths.cwd;
   let approvedCwdSnapshot = approvalContextBound ? hardenedPaths.approvedCwdSnapshot : undefined;
-  if (security === "allowlist" && !approvedCwdSnapshot) {
+  if (
+    !approvedCwdSnapshot &&
+    (security === "allowlist" || parsed.approvalPlan?.mutableFileOperand)
+  ) {
     const capturedCwd = await captureApprovedCwdSnapshot(executionCwd ?? process.cwd());
     if (!capturedCwd.ok) {
       return parsed.deny(capturedCwd.message);
@@ -756,6 +759,7 @@ async function revalidateSystemRunApprovedPathBindings(
     shellCommand: phase.shellPayload,
     env: phase.env,
     bindOperand,
+    approvedCwdSnapshot: phase.approvedCwdSnapshot,
     reviewed: phase.policy.approvedByAsk,
     cwdBoundSegments: phase.policy.approvedByAsk ? undefined : phase.cwdBoundSegments,
     authorizationPlan: phase.authorizationPlan,
@@ -771,7 +775,7 @@ async function revalidateSystemRunApprovedPathBindings(
   ) {
     if (files.shellBound) {
       return phase.deny(
-        "SYSTEM_RUN_DENIED: the shell or script changed before execution or the plan lacks its identity. Prepare the command again with the intended absolute executable path and working directory.",
+        "SYSTEM_RUN_DENIED: the shell, working directory or script operand changed before execution or the plan lacks its identity. Prepare the command again with the intended absolute executable path and working directory.",
       );
     }
     return phase.deny(
@@ -789,7 +793,7 @@ type PreparedLaunchers = {
 };
 
 async function resolveLauncherAccess(
-  command: NodeCommand,
+  command: NodeCommand & Partial<Pick<SystemRunPolicyPhase, "cwdBoundSegments">>,
   prepared: PreparedLaunchers,
   execArgv: string[],
   allowlist: NodeExecPolicy["approvals"]["allowlist"],
@@ -798,15 +802,15 @@ async function resolveLauncherAccess(
   const check = (argv: string[], pin: boolean) =>
     resolveSystemRunFiles({
       argv,
-      shellCommand: extractShellWrapperInlineCommand(argv),
+      shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
+      cwdBoundSegments: command.cwdBoundSegments,
       cwd: command.cwd,
       env: command.env,
       bindOperand: false,
       delegated: pin,
     });
   let files = prepared;
-  const match = Boolean(files.receivers?.length) && command.shellPayload !== null;
-  if (execArgv !== command.argv && (match || delegated)) {
+  if (execArgv !== command.argv) {
     const rendered = await check(execArgv, delegated);
     if (!rendered.ok) {
       return rendered;
@@ -814,7 +818,7 @@ async function resolveLauncherAccess(
     files = rendered;
   }
   const argv = files.delegatedArgv ?? execArgv;
-  if (match && argv !== execArgv) {
+  if (files.receivers?.length && argv !== execArgv) {
     const pinned = await check(argv, false);
     if (!pinned.ok) {
       return pinned;
@@ -824,9 +828,10 @@ async function resolveLauncherAccess(
   return {
     ok: true as const,
     argv,
-    launcher: match
-      ? matchSystemRunLaunchers(files.receivers ?? [], allowlist, command.cwd)
-      : undefined,
+    launcher:
+      files.receivers?.length && command.shellPayload
+        ? matchSystemRunLaunchers(files.receivers ?? [], allowlist, command.cwd)
+        : undefined,
   };
 }
 

@@ -291,15 +291,14 @@ A stricter approvals document on the host still wins, except in a full-permissio
 ## Allowlist (per agent)
 
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- Bare names: `rg` matches via `PATH`, never `./rg` or `/tmp/rg`. Node and Mac app must select the same program.
+- Bare names: `rg` matches via `PATH`, never `./rg` or `/tmp/rg`. Node and Mac app must agree.
 
 Gateways can't see node `PATH`. Use absolute paths or **Always allow here**.
-On Mac, use absolute paths from `xcrun --find`.
 
-Use `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
+Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
 [migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
-Automatic matches require analysis. [Exceptions](/tools/exec#commands-exec-rejects).
+Commands OpenClaw cannot analyze never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
@@ -316,11 +315,11 @@ Automatic matches require analysis. [Exceptions](/tools/exec#commands-exec-rejec
 }
 ```
 
-Replace unrestricted `python3` rules.
+Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
 Update together or nodes first. Enforce node allowlists until Gateways and senders update.
-Older Mac apps can pause unattended name-based jobs. Update the app and retry without changing rules.
-Use **Allow once** if available. If launcher identity is missing, prepare again.
+Older Mac apps can pause unattended jobs. Update the app and retry existing rules.
+Use **Allow once** when offered.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -378,7 +377,8 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
-Upgrades preserve rules but can pause jobs. Approve unverified interpreters by path, arguments and directory.
+Approve private shells separately. Include flags, arguments and directory.
+Prepare again after launcher or directory changes.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
 directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
@@ -388,10 +388,10 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Use absolute paths for nested lookups. Skip login for directory-dependent scripts.
+Use absolute paths for nested commands and Mac tools (`xcrun --find`).
+Skip login and interactive startup for directory-dependent scripts.
 
-Verify both paths. Send
-`command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.
+Send `command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.
 Pass the approved plan to `system.run`. Absolute paths can change `$0`.
 
 `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.

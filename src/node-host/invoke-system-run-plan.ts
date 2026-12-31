@@ -252,7 +252,25 @@ export async function hardenApprovedExecutionPaths(params: {
 }
 
 const LOGIN_CWD_DENIED =
-  "SYSTEM_RUN_DENIED: login can change the approved directory. Run directly in the approved directory.";
+  "SYSTEM_RUN_DENIED: interactive startup or login can change the approved directory. Run the script directly without startup options.";
+
+function hasScriptStartup(argv: string[]) {
+  return (
+    hasPosixLoginStartupBeforeScript(argv) ||
+    hasPosixShellCodeLoadingOption(argv, normalizeExecutableToken(argv[0] ?? ""))
+  );
+}
+
+const TOOLCHAIN_LOOKUP_DENIED =
+  "SYSTEM_RUN_DENIED: The Mac app can select a different tool through xcrun. Run xcrun --find with the tool name on the Mac, then use the absolute path it returns.";
+
+function needsToolchainLookup(dispatch: ReturnType<typeof unwrapKnownDispatchWrapperInvocation>) {
+  return (
+    dispatch.kind === "unwrapped" &&
+    dispatch.wrapper === "xcrun" &&
+    !path.isAbsolute(dispatch.argv[0] ?? "")
+  );
+}
 
 export type SystemRunReceiver = {
   execution: Awaited<ReturnType<typeof resolveExternalLauncher>>;
@@ -260,6 +278,7 @@ export type SystemRunReceiver = {
   changedDirectory?: boolean;
   loginPath?: "carried" | "unbound";
   dynamicArguments?: boolean;
+  inlineShell?: "installed" | "private";
 };
 
 function shellSteps(plan: ExecAuthorizationPlan) {
@@ -299,7 +318,7 @@ type ShellScope = {
   scoped: boolean;
 };
 
-function selectShellDispatch(argv: string[], shell: string, mac: boolean, target?: string) {
+function selectShellDispatch(argv: string[], shell: string, mac: boolean) {
   const name = normalizeExecutableToken(shell);
   const zsh = name === "zsh";
   const plan = resolveExecWrapperTrustPlan(argv);
@@ -325,14 +344,13 @@ function selectShellDispatch(argv: string[], shell: string, mac: boolean, target
   const remaining = plan.wrapperInvocations.slice(consumed);
   const selected = remaining[0]?.sourceArgv ?? plan.argv;
   const token = selected[0] ?? "";
-  const builtin = !external && isSystemRunShellBuiltin(token, shell, mac, target);
   return {
     argv: selected,
     plan: { ...plan, wrapperInvocations: remaining },
     exec,
-    builtin,
+    external,
+    explicit,
     unbound:
-      (explicit && !builtin) ||
       (external && ["exec", "builtin", "command"].includes(token)) ||
       (token === "builtin" && remaining.length > 0),
   };
@@ -365,18 +383,16 @@ async function resolvePayloadInvocation(
   owner: ShellScope,
   delegated: boolean,
 ) {
-  const selected = selectShellDispatch(
-    argv,
-    owner.shell,
-    delegated || process.platform === "darwin",
-    owner.target,
-  );
-  const { builtin, exec } = selected;
-  if (selected.unbound || (delegated && builtin === null)) {
+  const mac = delegated || process.platform === "darwin";
+  const selected = selectShellDispatch(argv, owner.shell, mac);
+  const { exec, external, explicit } = selected;
+  const program = selected.argv[0] ?? "";
+  const builtin = !external && isSystemRunShellBuiltin(program, owner.shell, mac, owner.target);
+  if (selected.unbound || (explicit && !builtin) || (delegated && builtin === null)) {
     return { launchers: [], unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   if (builtin) {
-    return { launchers: [], builtin, program: selected.argv[0] };
+    return { launchers: [], builtin, program };
   }
   let plan = selected.plan;
   const { launchers } = await resolveExternalLaunchers({
@@ -417,20 +433,11 @@ async function resolvePayloadInvocation(
   }
   if (
     delegated &&
-    launchers.some((launcher) => {
-      const dispatch = unwrapKnownDispatchWrapperInvocation(launcher.argv);
-      return (
-        dispatch.kind === "unwrapped" &&
-        dispatch.wrapper === "xcrun" &&
-        !path.isAbsolute(dispatch.argv[0] ?? "")
-      );
-    })
+    launchers.some((launcher) =>
+      needsToolchainLookup(unwrapKnownDispatchWrapperInvocation(launcher.argv)),
+    )
   ) {
-    return {
-      launchers,
-      unbound:
-        "SYSTEM_RUN_DENIED: The Mac app can select a different tool through xcrun. Run xcrun --find with the tool name on the Mac, then use the absolute path it returns.",
-    };
+    return { launchers, unbound: TOOLCHAIN_LOOKUP_DENIED };
   }
   if (plan.blockedWrapper && launchers.at(-1)?.argv.length !== plan.argv.length) {
     launchers.push(await resolveExternalLauncher(plan.argv, lookup));
@@ -441,7 +448,7 @@ async function resolvePayloadInvocation(
     }
     const shell = selectSystemRunShell(plan.argv);
     const startup =
-      (shell ? shell.startup : hasPosixLoginStartupBeforeScript(plan.argv)) ||
+      (shell ? shell.startup : hasScriptStartup(plan.argv)) ||
       (exec?.argv.length === plan.argv.length && (exec.login || exec.argv0?.startsWith("-")));
     if (!shell) {
       return { launchers, primary, startup };
@@ -458,6 +465,7 @@ export async function resolveSystemRunFiles(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   bindOperand: boolean;
+  approvedCwdSnapshot?: ApprovedCwdSnapshot;
   reviewed?: boolean;
   cwdBoundSegments?: ReadonlySet<ExecCommandSegment>;
   delegated?: boolean;
@@ -495,7 +503,7 @@ export async function resolveSystemRunFiles(params: {
     }
     if (
       (params.bindOperand || params.reviewed || params.cwdBoundSegments?.size) &&
-      hasPosixLoginStartupBeforeScript(shell)
+      hasScriptStartup(shell)
     ) {
       return { ok: false, message: LOGIN_CWD_DENIED };
     }
@@ -528,6 +536,9 @@ export async function resolveSystemRunFiles(params: {
   for (let index = 0; index < argvIndex;) {
     const argv = params.argv.slice(index);
     const prefix = unwrapKnownDispatchWrapperInvocation(argv);
+    if (params.delegated && needsToolchainLookup(prefix)) {
+      return { ok: false, message: TOOLCHAIN_LOOKUP_DENIED };
+    }
     if (prefix.kind !== "unwrapped" || prefix.argv.length >= argv.length) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
@@ -551,7 +562,9 @@ export async function resolveSystemRunFiles(params: {
   let unguardedLogin = outer.loginPath === "unbound";
   let guardLogin = Boolean(outer.loginPath && params.cwdBoundSegments?.size);
   let delegatedBuiltin = false;
+  let directoryInput = false;
   const pins: Parameters<typeof renderBoundShellLaunchers>[1] = [];
+  const scopes = new Map<string, ShellScope & { step: ExecAuthorizationCandidate["sourceStep"] }>();
   let plan = params.authorizationPlan;
   if (params.shellCommand && isPosixScriptShell(name)) {
     plan ??= await planShellAuthorization({
@@ -562,7 +575,6 @@ export async function resolveSystemRunFiles(params: {
     });
     const payload = { ...lookup, shellCommand: true };
     const candidates = plan.groups.flatMap((group) => group.candidates);
-    const scopes = new Map<string, ShellScope>();
     for (const { step, segment } of shellSteps(plan)) {
       const owner = (step?.parentCommandId && scopes.get(step.parentCommandId)) || outer;
       const { changedDirectory, loginPath } = owner;
@@ -595,6 +607,7 @@ export async function resolveSystemRunFiles(params: {
       unguardedLogin ||= Boolean(startup);
       if (step?.id) {
         scopes.set(step.id, {
+          step,
           shell: inner?.rawExecutable ?? owner.shell,
           target: inner ? inner.resolvedRealPath : owner.target,
           changedLookup: changedLookup ?? owner.changedLookup,
@@ -607,7 +620,7 @@ export async function resolveSystemRunFiles(params: {
       if (startup && (scoped || (!inner && (params.bindOperand || params.reviewed)))) {
         return { ok: false, message: LOGIN_CWD_DENIED };
       }
-      if (loginPath) {
+      if (loginPath || params.bindOperand) {
         const args = primary?.argv.slice(1) ?? [];
         const independent =
           !context.dynamicArguments &&
@@ -626,7 +639,15 @@ export async function resolveSystemRunFiles(params: {
                   args.every((arg) => path.isAbsolute(arg)))) &&
               primary.resolvedRealPath &&
               (await isSystemLauncherTarget(primary.resolvedPath, primary.resolvedRealPath))));
-        const localSearch = primary && !path.isAbsolute(primary.rawExecutable) && !params.delegated;
+        directoryInput ||=
+          !independent &&
+          (context.dynamicArguments ||
+            builtinName === "pwd" ||
+            (primary && normalizeExecutableToken(primary.rawExecutable) === "pwd") ||
+            (builtin && builtinName !== "command" && segment.argv.length > 1) ||
+            args.some((arg) => !path.isAbsolute(arg)));
+        const localSearch =
+          loginPath && primary && !path.isAbsolute(primary.rawExecutable) && !params.delegated;
         if (localSearch && (loginPath === "unbound" || !primary.resolvedPath)) {
           return {
             ok: false,
@@ -635,9 +656,10 @@ export async function resolveSystemRunFiles(params: {
           };
         }
         if (
-          scoped ||
-          (params.reviewed && !independent) ||
-          (localSearch && !hasStableExecutableLookup(primary.rawExecutable, primary, params.env))
+          loginPath &&
+          (scoped ||
+            (params.reviewed && !independent) ||
+            (localSearch && !hasStableExecutableLookup(primary.rawExecutable, primary, params.env)))
         ) {
           if (loginPath === "unbound") {
             return { ok: false, message: LOGIN_CWD_DENIED };
@@ -702,13 +724,17 @@ export async function resolveSystemRunFiles(params: {
       (resolvedPath !== resolvedRealPath &&
         (await isTrustedSystemExecutable(rawExecutable, execution, true)));
     const invocation = index === argvIndex ? shell : execution.argv;
+    const mode =
+      isPosixScriptShell(invocation[0] ?? "") &&
+      (index === argvIndex ? selection : selectSystemRunShell(invocation));
     if (
       !trusted ||
+      (mode && !mode.ordinary) ||
       hasPosixShellCodeLoadingOption(invocation, normalizeExecutableToken(invocation[0] ?? ""))
     ) {
-      receivers.push(launch);
+      receivers.push(mode ? { ...launch, inlineShell: trusted ? "installed" : "private" } : launch);
     }
-    if (installed && path.isAbsolute(rawExecutable)) {
+    if (installed && path.isAbsolute(rawExecutable) && !(index === argvIndex && directoryInput)) {
       continue;
     }
     if (params.delegated && !path.isAbsolute(rawExecutable)) {
@@ -723,8 +749,8 @@ export async function resolveSystemRunFiles(params: {
     }
     files.push({ argvIndex: index ?? argvIndex, resolvedPath });
   }
-  if (pins.length && params.shellCommand && plan) {
-    const rendered = renderBoundShellLaunchers(params.shellCommand, pins, plan);
+  if (pins.length && params.shellCommand) {
+    const rendered = renderBoundShellLaunchers(params.shellCommand, pins, scopes);
     const argv = delegatedArgv ?? params.argv;
     const pinned =
       rendered.ok &&
@@ -749,6 +775,13 @@ export async function resolveSystemRunFiles(params: {
       sha256: sha256Hex(
         JSON.stringify([params.argv, params.cwd, resolvedPath, file.snapshot, snapshot]),
       ),
+    };
+  }
+  const stat = params.approvedCwdSnapshot?.stat;
+  if (snapshot && stat && isPosixScriptShell(name)) {
+    snapshot = {
+      ...snapshot,
+      sha256: sha256Hex(JSON.stringify([snapshot, params.cwd, String(stat.dev), String(stat.ino)])),
     };
   }
   return {
@@ -790,14 +823,28 @@ export function matchSystemRunLaunchers(
   const matches = [];
   let guardLogin = false;
   const patterns: { pattern: string; argPattern: string }[] = [];
-  for (const { execution, changedDirectory, loginPath, dynamicArguments } of receivers) {
+  for (const {
+    execution,
+    changedDirectory,
+    loginPath,
+    dynamicArguments,
+    inlineShell,
+  } of receivers) {
     const pattern = execution.resolvedRealPath;
-    if (!pattern || path.basename(pattern) !== path.basename(execution.rawExecutable)) {
+    if (
+      !pattern ||
+      (inlineShell !== "installed" &&
+        path.basename(pattern) !== path.basename(execution.rawExecutable))
+    ) {
       continue;
     }
     const argv = dynamicArguments ? undefined : execution.argv;
     const directory = changedDirectory || loginPath === "unbound" ? undefined : cwd;
-    const rules = allowlist.filter((entry) => entry.pattern === pattern);
+    const rules = allowlist.filter(
+      (entry) =>
+        (entry.pattern === pattern && (!inlineShell || Boolean(entry.argPattern))) ||
+        (entry.pattern === "*" && !entry.argPattern && entry.source !== "allow-always"),
+    );
     const match =
       (loginPath === "carried" && directory
         ? matchAllowlist(rules, execution, argv, process.platform)
@@ -913,6 +960,7 @@ export async function buildSystemRunApprovalPlan(
   const mutableFileOperand = bindApproval
     ? await resolveSystemRunFiles({
         bindOperand: true,
+        approvedCwdSnapshot: hardening.approvedCwdSnapshot,
         delegated: preferMacAppExecHost,
         argv: hardening.argv,
         env: preparedEnv.env,

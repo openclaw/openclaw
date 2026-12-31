@@ -232,7 +232,7 @@ export function renderBoundShellLaunchers(
     argv: string[];
     resolvedPath: string;
   }[],
-  plan: ExecAuthorizationPlan,
+  scopes: ReadonlyMap<string, { step: ExecAuthorizationCandidate["sourceStep"] }>,
 ): AuthorizedShellRenderResult {
   const replacements: SourceReplacement[] = [];
   for (const { step, argv, resolvedPath } of launchers) {
@@ -253,21 +253,9 @@ export function renderBoundShellLaunchers(
       return { ok: false, reason: "unbound shell launcher" };
     }
     if (step.context !== "top-level" && text !== resolvedPath) {
-      const parents = plan.groups.flatMap(({ candidates }) =>
-        candidates.flatMap((candidate) =>
-          candidate.transport.kind === "shell-wrapper" && candidate.transport.wrapperStep
-            ? [candidate.transport.wrapperStep, candidate.sourceStep]
-            : [candidate.sourceStep],
-        ),
-      );
-      if (plan.ok && plan.nestedSteps) {
-        parents.push(...plan.nestedSteps.map((entry) => entry.step));
-      } else if (!plan.ok && plan.inspectionSteps) {
-        parents.push(...plan.inspectionSteps);
-      }
       let inner = step;
       while (inner.context !== "top-level") {
-        const parent = parents.find((entry) => entry.id && entry.id === inner.parentCommandId);
+        const parent = inner.parentCommandId ? scopes.get(inner.parentCommandId)?.step : undefined;
         const word =
           parent?.argvSpans?.findIndex(
             (arg) => arg.startIndex < inner.span.startIndex && arg.endIndex > inner.span.endIndex,
