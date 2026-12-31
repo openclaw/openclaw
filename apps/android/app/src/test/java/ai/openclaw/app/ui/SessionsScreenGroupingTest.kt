@@ -252,6 +252,10 @@ class SessionsScreenGroupingTest {
     assertEquals(listOf("child", "working"), keys(SessionFilter.Activity))
     assertEquals(listOf("working", "unread"), keys(SessionFilter.Unread))
     assertEquals(SessionSignal.Working, rows[3].signal())
+    assertEquals(
+      SessionBoardColumns(needsYou = listOf(asking), working = listOf(rows[3]), recent = listOf(rows[0], rows[2], rows[4])),
+      sessionBoardColumns(rows) { it == asking },
+    )
     val sections = buildSessionTreeSections(rows, decisionKeys = setOf("child"))
     assertEquals(listOf("parent", "child"), sections.first().entries.map { it.session.key })
     assertEquals(1, sections.sumOf { section -> section.entries.count { it.session.key == "parent" } })

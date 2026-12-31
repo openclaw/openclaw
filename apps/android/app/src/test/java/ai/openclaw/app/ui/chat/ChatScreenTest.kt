@@ -8,7 +8,6 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.SessionBranch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -67,13 +66,9 @@ class ChatScreenTest {
   }
 
   @Test
-  fun branchMessageCountUsesCountNeutralCopy() {
-    assertEquals("Messages: 1", branchMessageCountText(1))
-    assertEquals("Messages: 2", branchMessageCountText(2))
-    assertEquals(
-      "Messages: 2",
-      branchMetadataText(SessionBranch("leaf", "", 2, updatedAt = null, active = false)),
-    )
+  fun branchMessageCountReadsAsASentence() {
+    assertEquals("1 message", branchMessageCountText(1))
+    assertEquals("2 messages", branchMessageCountText(2))
   }
 
   @Test

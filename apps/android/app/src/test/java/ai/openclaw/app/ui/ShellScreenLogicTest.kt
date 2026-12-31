@@ -178,6 +178,24 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun backFromAChildSessionReturnsToItsParentThenToTheList() {
+    val parent = ChatSessionEntry(key = "agent:main:dashboard:parent", updatedAtMs = 1L)
+    val child = ChatSessionEntry(key = "agent:main:subagent:child", updatedAtMs = 2L, parentSessionKey = parent.key)
+    val sessions = listOf(parent, child)
+    val opened = ShellNavigation()
+    opened.openDetailTab(Tab.Sessions)
+    opened.openSession(child, sessions, "gateway-a")
+    val saveAnything = SaverScope { true }
+    val nav = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { saveAnything.save(opened) }!!)!!
+
+    assertNull("A child from another Gateway has no parent here", opened.returnToParent(child.key, sessions, "gateway-b"))
+    assertEquals(parent, nav.returnToParent(child.key, sessions, "gateway-a"))
+    assertNull(nav.returnToParent(parent.key, sessions, "gateway-a"))
+    nav.back()
+    assertEquals(Tab.Sessions, nav.activeTab)
+  }
+
+  @Test
   fun shellNavigationSaverRoundTripsCrossTabState() {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
