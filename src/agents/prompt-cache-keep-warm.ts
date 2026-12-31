@@ -1815,6 +1815,11 @@ export async function startEarlySummary(
   if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return undefined;
   }
+  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
+  if (unclaimed?.notesUnclaimed) {
+    delete unclaimed.notesUnclaimed;
+    await racePromiseWithAbortSignal(unclaimed.done, signal);
+  }
   for (const [paused, until] of state.earlyPausedUntil) {
     if (until <= Date.now()) {
       state.earlyPausedUntil.delete(paused);
@@ -1860,11 +1865,6 @@ export async function startEarlySummary(
     return undefined;
   }
   const running = state.summaries.get(key);
-  if (running?.notesUnclaimed && !turn && !compacting) {
-    delete running.notesUnclaimed;
-    await racePromiseWithAbortSignal(running.done, signal);
-    return state.held.get(key, session.target)?.notesDue ? compactionCount : undefined;
-  }
   if (
     running?.early ||
     [...state.summaries.values()].filter(({ early }) => early).length >= MAX_EARLY_SUMMARIES ||
