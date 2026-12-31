@@ -424,8 +424,6 @@ async function flushPendingUsageCostRefresh(
         if (lost.size || archiveCoverage.size || archives.has(file)) {
           clearLoss(file, "published", sessionId);
         }
-        // A second publisher can queue the same session after the reader joins.
-        // Only the original queue folds late SQLite aliases into its active attempt.
         if (archives.has(file) || usageCostRefreshes.size > 1) {
           join(new Set([file]), source);
         }
