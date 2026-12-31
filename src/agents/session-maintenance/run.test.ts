@@ -117,37 +117,41 @@ it.each([false, true])(
 );
 
 it.each([
-  { outcome: "completed", kept: false },
-  { outcome: "failed", kept: true },
-])("runs the notes an applied idle summary owes ($outcome)", ({ outcome, kept }) =>
-  withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
-    const { scope, schedule } = await setup(env, "maintenance-owed-notes");
-    const source = {
-      ...scope,
-      generation: "1",
-      entryId: "reply",
-      rawSeq: 2,
-      effectiveParentId: null,
-      activeMessagePosition: 1,
-    };
-    await persistAppliedIdleSummary({
-      source,
-      route: { provider: "test-provider", model: "test-model" },
-      expiresAt: 1,
-      endedAt: 1,
-      notesDue: "return",
-      row: scope,
-      result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
-    });
-    memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
-    schedule();
-    await waitForSessionMaintenance(scope.sessionKey);
-    expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
-      compactionPending: true,
-      sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },
-    });
-    expect(await owesIdleSummaryNotes(scope)).toBe(kept);
-  }),
+  { outcome: "completed", idle: true, kept: false },
+  { outcome: "failed", idle: true, kept: true },
+  { outcome: "failed", idle: false, kept: true },
+])(
+  "runs the notes an applied idle summary owes ($outcome, idle $idle)",
+  ({ outcome, idle, kept }) =>
+    withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
+      const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
+      request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
+      const source = {
+        ...scope,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 2,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      };
+      await persistAppliedIdleSummary({
+        source,
+        route: { provider: "test-provider", model: "test-model" },
+        expiresAt: 1,
+        endedAt: 1,
+        notesDue: "return",
+        row: scope,
+        result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+      });
+      memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
+      schedule();
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
+        compactionPending: true,
+        sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },
+      });
+      expect(await owesIdleSummaryNotes(scope)).toBe(kept);
+    }),
 );
 
 it("admits maintenance on its Gateway successor after the foreground plugin scope closes", async () => {

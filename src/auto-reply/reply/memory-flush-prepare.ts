@@ -5,6 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
 import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
@@ -218,6 +219,7 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: params.compactionCount,
+            summarizedThrough: readOwedNotesSource(sessionEntry)?.entryId,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
             [memorySession.sessionManager, ...(summarized ? [summarized] : [])].flatMap((manager) =>

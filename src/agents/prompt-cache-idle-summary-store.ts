@@ -136,7 +136,7 @@ export function restoreHeldIdleSummary(params: {
     if (current) {
       held.discard(key, current);
     }
-    if (!current?.row && isStoredIdleSummary(stored)) {
+    if (!current?.row && isStoredIdleSummary(stored) && !stored.applied) {
       void write(row, { idleSummary: undefined });
     }
     return undefined;

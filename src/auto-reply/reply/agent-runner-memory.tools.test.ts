@@ -286,6 +286,14 @@ describe("provider-owned memory flush", () => {
     const result = await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
 
     expect(result.outcome).toBe("completed");
+
+    entry.idleSummary = undefined;
+    await writeTestSessionStore(overrides.storePath, overrides.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(persist);
+    await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
+    expect(requireEmbeddedAgentCall(1).memoryFlushTools?.flushId).not.toBe(
+      requireEmbeddedAgentCall(0).memoryFlushTools?.flushId,
+    );
   });
 
   it("does not flush empty history for a large pending input with fresh usage", async () => {
