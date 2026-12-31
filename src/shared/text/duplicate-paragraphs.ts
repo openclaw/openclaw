@@ -1,10 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { markdownToIRWithMeta } from "../../../packages/markdown-core/src/ir.js";
 import {
   canReuseMarkdownOwnership,
   canReuseMarkdownOwnershipForAppend,
   findCodeOwnership,
   findCodeRegions,
-  listMarkerEnd,
 } from "./code-regions.js";
 import type { TextProjector } from "./text-projection-types.js";
 
@@ -48,16 +48,57 @@ export function collapseDuplicateParagraphs(
   );
 }
 
-function listIndent(text: string): string {
-  const start = text.length - text.trimStart().length;
-  return start > 0 && listMarkerEnd(text, start, text.length) > start ? text.slice(0, start) : "";
+const listMarker = /^([ \t]*(?:[-+*]|\d{1,9}[.)]))(?:[ \t\r\n]+|$)/u;
+
+function mayContinueItem(line: string, first: string, last: string) {
+  const indent = /^[ \t]+/u.exec(line)?.[0];
+  return (
+    indent &&
+    (indent.includes("\t") ||
+      [first, last].some((item) => indent.length > (listMarker.exec(item)?.[1]?.length ?? 0)))
+  );
+}
+
+function createListOwnerMatcher() {
+  let start = 0;
+  let context = "";
+  return (source: string, previous: number, current: number, paragraph: string) => {
+    const previousLine = source.lastIndexOf("\n", previous - 1) + 1;
+    const currentLine = source.lastIndexOf("\n", current - 1) + 1;
+    if (source.slice(previousLine, previous) === source.slice(currentLine, current)) {
+      return true;
+    }
+    const offset = start - context.length;
+    const probe = context + source.slice(start, current) + paragraph.trimStart();
+    const items = markdownToIRWithMeta(probe).ir.listItems ?? [];
+    const left = items.find((item) => item.sourceMarker?.start === previous - offset);
+    const right = items.find((item) => item.sourceMarker?.start === current - offset);
+    if (left && previousLine > start) {
+      start = previousLine;
+      context = "";
+      let before = previousLine - offset;
+      for (const { sourceMarker: marker, sourceContent: content, markerOnly } of items) {
+        if (!marker || !content || marker.start >= before || content.end <= previous - offset) {
+          continue;
+        }
+        before = probe.lastIndexOf("\n", marker.start - 1) + 1;
+        const prefix = probe.slice(before, markerOnly ? marker.end : content.start);
+        context = prefix + (markerOnly ? " x" : "x") + "\n\n" + context;
+      }
+    }
+    return left?.listId === right?.listId;
+  };
 }
 
 function normalizeDuplicateParagraph(paragraph: string, protectCode = true): string {
-  const text = paragraph.trimStart();
+  const content = paragraph.trimStart();
+  if (!protectCode || !content.includes("`")) {
+    return content.replace(/\s+/g, " ");
+  }
+  const text = content.replace(listMarker, "$1 ");
   let normalized = "";
   let cursor = 0;
-  for (const region of protectCode && text.includes("`") ? findCodeRegions(text) : []) {
+  for (const region of findCodeRegions(text)) {
     normalized += text.slice(cursor, region.start).replace(/\s+/g, " ");
     normalized += text.slice(region.start, region.end);
     cursor = region.end;
@@ -72,7 +113,11 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
   let text = "";
   let completed = "";
   let lastNormalized: string | null = null;
-  let lastListIndent = "";
+  let lastStart = 0;
+  let lastOutputStart = 0;
+  let listContinuation: string | undefined;
+  let paragraphStart = 0;
+  const sameList = createListOwnerMatcher();
   let pendingEmpty = 0;
   let paragraph = "";
   let pending = "";
@@ -106,23 +151,34 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
     }
     let completedParagraph = false;
     let added = "";
+    const sameListOwner = () =>
+      !lastNormalized ||
+      !listMarker.test(lastNormalized) ||
+      sameList(input.text, lastStart, paragraphStart, paragraph);
     for (const part of appended.matchAll(/\n+|[^\n]+/g)) {
       if (part[0].startsWith("\n")) {
         if (newlines < 2 && newlines + part[0].length >= 2) {
           completedParagraph = true;
           const normalized = normalizeDuplicateParagraph(paragraph, protectCode);
-          const indent = listIndent(paragraph);
           if (!paragraph) {
             if (lastNormalized !== null) {
               pendingEmpty++;
             }
-          } else if (normalized === lastNormalized && indent === lastListIndent) {
+          } else if (normalized === lastNormalized && sameListOwner()) {
             hasDuplicate = true;
+            if (listMarker.test(normalized)) {
+              listContinuation = paragraph;
+            }
           } else {
-            completed += (completed ? separator : "") + paragraph;
+            if (completed) {
+              completed += separator;
+            }
+            lastOutputStart = completed.length;
+            completed +=
+              completed || listMarker.test(normalized) ? paragraph : paragraph.trimStart();
             lastNormalized = normalized;
-            lastListIndent = indent;
           }
+          lastStart = paragraphStart;
           paragraph = "";
           pending = "";
           normalizedLength = 0;
@@ -138,7 +194,7 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       if (part[0] !== "\r") {
         newlines = 0;
       }
-      const raw = paragraph || completed ? part[0] : part[0].trimStart();
+      const raw = part[0];
       const content = raw.trimEnd();
       if (!content) {
         pending += raw;
@@ -147,6 +203,15 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       const piece = pending + content;
       pending = raw.slice(content.length);
       if (!paragraph) {
+        paragraphStart = input.text.length - appended.length + part.index + part[0].search(/\S/u);
+        if (
+          listContinuation &&
+          mayContinueItem(piece, completed.slice(lastOutputStart), listContinuation)
+        ) {
+          completed = completed.slice(0, lastOutputStart) + listContinuation;
+          completedParagraph = true;
+        }
+        listContinuation = undefined;
         const empty = separator.repeat(pendingEmpty);
         if (pendingEmpty) {
           completed += empty;
@@ -196,10 +261,7 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       codeProbeTail = probe.slice(-3);
     }
     const duplicate =
-      Boolean(paragraph) &&
-      equal &&
-      normalizedLength === lastNormalized?.length &&
-      listIndent(paragraph) === lastListIndent;
+      Boolean(paragraph) && equal && normalizedLength === lastNormalized?.length && sameListOwner();
     const collapsed = hasDuplicate || duplicate;
     let delta = input.delta;
     if (refreshOwnership || (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)) {

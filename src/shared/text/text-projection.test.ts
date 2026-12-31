@@ -149,6 +149,20 @@ it.each([
   ["Start\n\n  Done.\n\n Done.\n\nNext", "Start\n\n  Done.\n\nNext"],
   ["1. Build\n\n   1) Test\n\n1) Test", "1. Build\n\n   1) Test\n\n1) Test"],
   ["- Build\n\n  - Test\n\n- Test", "- Build\n\n  - Test\n\n- Test"],
+  ["- Build\n\n  - Test\n\n   - Test", "- Build\n\n  - Test"],
+  ["  - Build\n\n  - Test\n\n  - Test", "  - Build\n\n  - Test"],
+  ["- Build\n\n   - Test\n\n  - Test\n\n    - Child", "- Build\n\n  - Test\n\n    - Child"],
+  ["- Build\n\n  - Test\n\n   - Test\n\n  - Check", "- Build\n\n  - Test\n\n  - Check"],
+  ["- Build\n\n  -\n    Test\n\n-\n  Test", "- Build\n\n  -\n    Test\n\n-\n  Test"],
+  [
+    "- Build\n\n    -\n      Read `a  b`\n\n  -\n    Read `a  b`",
+    "- Build\n\n    -\n      Read `a  b`",
+  ],
+  ["- Build\n\n   - Test\n\n  - Test\n\nDone.", "- Build\n\n   - Test\n\nDone."],
+  [
+    "1. Build\r\n\r\n   2)\r\n      Test\r\n\r\n2)\r\n   Test\r\n\r\nDone.",
+    "1. Build\r\n\r\n   2)\r\n      Test\r\n\r\n2)\r\n   Test\r\n\r\nDone.",
+  ],
   ["- App\n\n  - Test\n\n    - Test\n\n    - Test", "- App\n\n  - Test\n\n    - Test"],
   [
     "Steps:\r\n\r\nSteps:\r\n\r\n1. Build\r\n\r\n\r\n   - Install\r\n   - Configure",

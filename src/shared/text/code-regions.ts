@@ -386,7 +386,7 @@ function findReferenceDefinitionLabelStart(text: string, lineStart: number, line
   return text[cursor] === "[" ? cursor : -1;
 }
 
-export function listMarkerEnd(text: string, start: number, lineEnd: number) {
+function listMarkerEnd(text: string, start: number, lineEnd: number) {
   const first = text[start] ?? "";
   let markerEnd = start;
   if (first === "-" || first === "+" || first === "*") {
