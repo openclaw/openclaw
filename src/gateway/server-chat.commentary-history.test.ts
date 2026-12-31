@@ -106,6 +106,28 @@ it.each(["Checking.", ""])("filters saved progress before a lookup (visible=%s)"
   expect(pending).toEqual(saved);
 });
 
+it("filters tool markup split within one saved progress item", () => {
+  const lead = {
+    role: "assistant",
+    stopReason: "toolUse",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "text", text: "Checking.\n<tool_" },
+      { type: "text", text: 'call>{"query":"internal output"}</tool_call>' },
+      { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {} },
+    ],
+    __openclaw: { id: "pending" },
+  };
+  const rows = projectChatDisplayMessages([lead], { includeCommentaryFallbacks: true });
+  expect(rows).toMatchObject([
+    {
+      content: [{ type: "text", text: "Checking." }],
+      openclawStreamFallback: { replacementText: "Checking." },
+    },
+    { content: [{ type: "toolCall", id: "lookup-1" }] },
+  ]);
+});
+
 it.each(["before", "after", "both", "between"] as const)(
   "keeps progress %s the lookup in saved order",
   (position) => {

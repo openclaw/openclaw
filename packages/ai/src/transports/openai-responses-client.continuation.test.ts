@@ -1823,7 +1823,17 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   it.each(
-    ["original", "replace", "prepend", "append", "remove", "hook", "lost state"].flatMap((change) =>
+    [
+      "original",
+      "replace",
+      "prepend",
+      "append",
+      "remove",
+      "hook",
+      "lost state",
+      "lost with guidance",
+      "new input",
+    ].flatMap((change) =>
       [
         { pathway: "direct", asyncLookup: false },
         { pathway: "agent", asyncLookup: false },
@@ -1939,10 +1949,20 @@ describe("native OpenAI Responses SSE continuation", () => {
       ];
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
-      if (change === "lost state") {
+      const messages: Context["messages"] = [userMessage("checkpoint"), ...round];
+      if (change === "lost state" || change === "lost with guidance" || change === "new input") {
         delete state.persistentReasoning;
+        if (change !== "lost state") {
+          messages.push({
+            ...userMessage("Use the existing result."),
+            runtimeContext: {},
+            operatorMessage: { turnScoped: true },
+          });
+        }
+        if (change === "new input") {
+          messages.push(userMessage("Next question"));
+        }
       }
-      const messages = [userMessage("checkpoint"), ...round];
       const standardFields = (row: Context["messages"][number]): Context["messages"][number] => {
         if (row.role !== "assistant") {
           return row;
@@ -1987,6 +2007,12 @@ describe("native OpenAI Responses SSE continuation", () => {
       };
       const answer = await resume();
       expect(round).toEqual(snapshot);
+      if (change === "new input") {
+        expect(answer.stopReason, answer.errorMessage).toBe("stop");
+        expect(sseState.requests).toHaveLength(2);
+        expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+        return;
+      }
       if (change !== "original") {
         expect(answer.errorMessage).toContain("Persistent lost the response chain");
         expect(sseState.requests).toHaveLength(1);

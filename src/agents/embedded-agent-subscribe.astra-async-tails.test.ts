@@ -1807,6 +1807,12 @@ it.each<{
   { text: "───", enforce: false, recover: true, delivered: [answer] },
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
+  {
+    text: '[Tool Call: lookup]\nArguments: {"query":"internal output',
+    enforce: false,
+    recover: true,
+    delivered: [answer],
+  },
   ...[true, false].map((recover) => ({
     text:
       'Tool result: <tool_call>{\n  "query": "internal output"\n}</tool_call>' +

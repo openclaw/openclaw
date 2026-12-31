@@ -323,7 +323,7 @@ export function scanDowngradedToolCalls(
       } else {
         onClosedPayload?.(start, payloadEnd);
       }
-      index = payloadEnd ?? args;
+      index = payloadEnd ?? input.length;
     }
     if (!result || result.endsWith("\n") || result.endsWith("\r")) {
       index = consumeLineBreak(input, index) ?? index;

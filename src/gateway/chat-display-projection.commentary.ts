@@ -6,6 +6,7 @@ import {
 import {
   assembleReplyBlocks,
   assembleReplyFences,
+  joinSelectedReplyBlocks,
   startsReplyItem,
 } from "../../packages/markdown-core/src/reply-blocks.js";
 import {
@@ -112,7 +113,7 @@ export function projectAssistantCommentaryFallbacks(
     itemId: string;
     providerKeyed: boolean;
     content: Record<string, unknown>[];
-    text: string[];
+    text: { type: "text"; text: string }[];
     sourceBlocks: unknown[];
     startLine: number;
     endLine: number;
@@ -175,8 +176,9 @@ export function projectAssistantCommentaryFallbacks(
     }
     if (hasText) {
       group.endLine = nextLine;
-      group.content.push({ type: "text", text });
-      group.text.push(text);
+      const part = { type: "text" as const, text };
+      group.content.push(part);
+      group.text.push(part);
     }
   }
   const toolsBefore: number[] = [];
@@ -193,8 +195,15 @@ export function projectAssistantCommentaryFallbacks(
         commentaryContent.add(block);
         projectedUnphasedText ||= isAssistantTextContentType(readRecord(block)?.type);
       }
-      const source = text.join("\n");
-      const visible = sanitizeAssistantVisibleText(source);
+      const source = text.map((part) => part.text).join("\n");
+      const visible = sanitizeAssistantVisibleText(
+        joinSelectedReplyBlocks(
+          content,
+          text,
+          (part) => part.text,
+          () => itemId,
+        ),
+      );
       if (!visible && !hasMedia) {
         return [];
       }
