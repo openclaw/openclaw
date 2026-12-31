@@ -546,19 +546,34 @@ describe("project issue creation through the guest tool and registered Gateway m
     mocks.runCommand
       .mockRejectedValueOnce(new Error("connection closed"))
       .mockResolvedValueOnce(
-        commandResult(JSON.stringify([{ ...item, authorId: 7 }, { ...item, body: "Other" }, item])),
+        commandResult(
+          JSON.stringify([
+            { ...item, authorId: 7 },
+            { ...item, body: "Other" },
+            { ...item, createdAt: createdAt(1) },
+            item,
+          ]),
+        ),
       );
     await expect(invoke(args)).resolves.toMatchObject({ details: { status, url: item.url } });
     expect(mocks.runCommand.mock.calls.map(([argv]) => argv[argv.indexOf("--method") + 1])).toEqual(
       ["POST", "GET"],
     );
+    const lookup = mocks.runCommand.mock.calls[1]?.[0].find((arg) => arg.includes("since="));
+    const [endpoint, query] = lookup?.split("?") ?? [];
+    expect(endpoint).toBe(
+      item === postedComment
+        ? "repos/example/handbook/issues/7/comments"
+        : "repos/example/handbook/issues",
+    );
+    expect(new URLSearchParams(query).get("since")).toBe(createdAt(0));
   });
   it.each([
     { name: "nothing matches", items: [{ ...postedComment, authorId: 7 }] },
     { name: "two comments match", items: [postedComment, otherComment] },
     {
-      name: "an identical comment follows a second later",
-      items: [postedComment, { ...otherComment, createdAt: createdAt(1) }],
+      name: "the only match was created after the attempt ended",
+      items: [{ ...otherComment, createdAt: createdAt(1) }],
     },
     {
       name: "the match is older",

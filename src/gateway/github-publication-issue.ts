@@ -232,8 +232,10 @@ export async function postSessionGitHubProjectItem(
         assertPublisherCurrent();
       });
     });
+  const currentSecond = () => new Date().toISOString().replace(/\.\d+Z$/u, "Z");
   let dispatchedAt: string | undefined;
   const findPosted = async () => {
+    const endedAt = currentSecond();
     try {
       const query = new URLSearchParams({
         since: dispatchedAt ?? "",
@@ -263,6 +265,7 @@ export async function postSessionGitHubProjectItem(
           isRecord(item) &&
           typeof item.createdAt === "string" &&
           item.createdAt >= (dispatchedAt ?? "\uffff") &&
+          item.createdAt <= endedAt &&
           item.authorId === identity.account.accountId &&
           (item.body ?? "") === (params.body ?? "") &&
           (isComment || item.title === params.title),
@@ -290,7 +293,7 @@ export async function postSessionGitHubProjectItem(
         ),
         beforeRun: () => {
           assertCurrent();
-          dispatchedAt = new Date().toISOString().replace(/\.\d+Z$/u, "Z");
+          dispatchedAt = currentSecond();
         },
       },
     );
