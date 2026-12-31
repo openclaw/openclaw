@@ -759,6 +759,18 @@ class GatewaySwitchFixture(GatewayFixture):
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A user launcher blocked package removal")
             generated.unlink()
+        # The package itself can be a symlink to a system launcher.
+        local_package.rename(launcher)
+        local_package.symlink_to(launcher)
+        original = local_package.lstat()
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{remaining.name};\n")
+        app = restart_for_registration()
+        if not os.path.samestat(original, local_package.lstat()) or launcher.read_bytes() != link_package:
+            raise RuntimeError("Package removal changed the alias or its destination")
+        if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+            raise RuntimeError("Generic XDG still opened the withdrawn package alias")
+        local_package.unlink()
+        launcher.rename(local_package)
         remaining.unlink()
         system_row = system_index.read_bytes()
         system_index.unlink()
@@ -1564,16 +1576,23 @@ class GatewaySwitchFixture(GatewayFixture):
                 if cache.read_text() != f"[MIME Cache]\n{mime}={router.name};{generated.name};\n":
                     raise RuntimeError("The package withdrawal lost a fallback")
             router.rename(system_router)
-            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
-            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
-            outer = outer.rename(outer.with_name("Third Copy.AppImage"))
-            os.environ["APPIMAGE"] = str(outer)
-            app = restart_for_registration(inner)
-            expect_current_handler(outer)
-            if mime in cache.read_text() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
-                raise RuntimeError("A quoted user slot masked the system router")
+            for prefix in ("", "xfce-"):
+                os.environ["XDG_MENU_PREFIX"] = prefix
+                index = system_cache.with_name(prefix + system_cache.name)
+                index.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+                cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+                outer = outer.rename(outer.with_name(f"{prefix}Third Copy.AppImage"))
+                os.environ["APPIMAGE"] = str(outer)
+                app = restart_for_registration(inner)
+                expect_current_handler(outer)
+                if mime in cache.read_text() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("A quoted user slot masked the system router")
+                index.unlink()
+            if saved_prefix is None:
+                del os.environ["XDG_MENU_PREFIX"]
+            else:
+                os.environ["XDG_MENU_PREFIX"] = saved_prefix
             system_router.rename(router)
-            system_cache.unlink()
             # No explicit selection. Repair the recorded command but
             # keep a working generic route when the package slot goes.
             preferences.write_bytes(package_removal)

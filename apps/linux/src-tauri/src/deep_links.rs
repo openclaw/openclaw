@@ -850,6 +850,16 @@ fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn indexed_route(dir: &Path, prefix: &str, mime: &str) -> Option<(String, bool)> {
+    // The menu pair and then the plain pair in this directory both
+    // precede any lower directory. Only plain entries are shared.
+    let menu = (!prefix.is_empty() && !prefix.contains('/')).then_some(prefix);
+    menu.into_iter()
+        .chain([""])
+        .find_map(|prefix| menu_leader(dir, prefix, mime).map(|id| (id, prefix.is_empty())))
+}
+
+#[cfg(target_os = "linux")]
 fn menu_conflict(
     roots: impl Iterator<Item = PathBuf>,
     mime: &str,
@@ -1114,11 +1124,10 @@ fn named_backup(
     }
     // XDG resolves the desktop ID and its launcher in separate searches.
     // Either can be in a higher root. Never inherit a shadowed command.
-    let leader = roots.iter().find_map(|dir| {
-        std::iter::once(prefix)
-            .chain((!prefix.is_empty()).then_some(""))
-            .find_map(|menu| menu_leader(dir, menu, mime))
-    });
+    let leader = roots
+        .iter()
+        .find_map(|dir| indexed_route(dir, prefix, mime))
+        .map(|(id, _)| id);
     if leader.as_deref().map_or(indexed, |first| first != id)
         || (prefix.is_empty()
             && leader.is_none()
@@ -1296,16 +1305,16 @@ fn saved_registration(
     let mut higher_default = false;
     let mut check_association = true;
     let user_package = local_declaration.is_some();
-    // A removal outlives an uninstall. An absent package can leave a
-    // stale slot, but a different launcher with that ID owns its entry.
-    let cached_package = (user_package || matches!(launcher, PackageLauncher::Missing))
-        && user_cache.iter().any(|id| id == package);
+    // Explicit removals name the ID in the index, even if the file
+    // disappeared or is a user-owned alias. Only a stock local
+    // declaration can imply a withdrawal without a saved removal.
+    let cached_package = user_cache.iter().any(|id| id == package);
     let mut index_package = local_declaration == Some(true)
         && matches!(launcher, PackageLauncher::ForwardsUrl(_))
         && user_cache.is_empty()
         && gio.is_empty()
         && (xdg == package || query_failed);
-    let mut check_package = !matches!(launcher, PackageLauncher::Other);
+    let mut check_package = cached_package || !matches!(launcher, PackageLauncher::Other);
     let mut package_removed = false;
     let mut local_lists = Vec::new();
     let mut collect_local = !user_cache.is_empty();
@@ -2233,12 +2242,16 @@ fn register_handler(
         match prior_order.get(first) {
             Some(id) => usable(id),
             None => {
-                system_route = application_directories()
+                let prefix = std::env::var("XDG_MENU_PREFIX").unwrap_or_default();
+                application_directories()
                     .skip(1)
-                    .find_map(|dir| menu_leader(&dir, "", &mime));
-                system_route
-                    .as_deref()
-                    .is_some_and(|id| usable(id) && !local_opt_out(id))
+                    .find_map(|dir| indexed_route(&dir, &prefix, &mime))
+                    .is_some_and(|(id, shared)| {
+                        let available = usable(&id) && !local_opt_out(&id);
+                        // A menu-specific ID must never enter the plain index.
+                        system_route = shared.then_some(id);
+                        available
+                    })
             }
         }
         .then_some(first)
