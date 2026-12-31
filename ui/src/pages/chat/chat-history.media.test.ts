@@ -31,14 +31,20 @@ it("renders safe media-only history and filters empty or metadata-only user rows
     {
       role: "user",
       __openclaw: {
-        media: [{ url: safeRef, contentType: "image/png", fileName: "chart.png" }],
-        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        media: [
+          { url: safeRef, contentType: "image/png" },
+          { url: "media://inbound/chart.png", contentType: "image/png", fileName: "chart.png" },
+        ],
+        mediaImageLayout: {
+          slots: [{ kind: "inline", factIndex: 1 }],
+          suppressedFactIndexes: [0],
+        },
       },
     },
     [{ type: "image", inlineSlot: true, sources: [{ artifactId: "photo" }] }],
   );
-  expect(images).toMatchObject([{ artifactId: "photo" }]);
-  expect(transcriptImageName(images[0]!)).toBe("chart.png");
+  expect(images).toMatchObject([{ url: safeRef }, { artifactId: "photo" }]);
+  expect(transcriptImageName(images[1]!)).toBe("chart.png");
 });
 
 it("carries paste origin and the persisted filename into the attachment card", () => {

@@ -108,18 +108,18 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
   };
   const layout = asNonArrayRecord(asNonArrayRecord(record["__openclaw"]).mediaImageLayout);
   const slots = Array.isArray(layout.slots) ? layout.slots.map(asNonArrayRecord) : [];
-  const factIndexes = slots.length > 0 ? new Set(slots.map((slot) => slot.factIndex)) : undefined;
+  const described: unknown[] = Array.isArray(layout.suppressedFactIndexes)
+    ? layout.suppressedFactIndexes
+    : [];
+  const indexes = [...slots.map((slot) => slot.factIndex), ...described];
+  const factIndexes = new Set(indexes);
   const validLayout =
-    factIndexes !== undefined &&
-    !(Array.isArray(layout.suppressedFactIndexes) && layout.suppressedFactIndexes.length > 0) &&
-    slots.every(
-      (slot) =>
-        (slot.kind === "inline" || slot.kind === "offloaded") &&
-        typeof slot.factIndex === "number" &&
-        Number.isSafeInteger(slot.factIndex) &&
-        slot.factIndex >= 0,
+    slots.length > 0 &&
+    slots.every((slot) => slot.kind === "inline" || slot.kind === "offloaded") &&
+    indexes.every(
+      (index) => typeof index === "number" && Number.isSafeInteger(index) && index >= 0,
     ) &&
-    factIndexes.size === slots.length;
+    factIndexes.size === indexes.length;
   const inlineSlots = validLayout ? slots.filter((slot) => slot.kind === "inline") : [];
   let inlineIndex = 0;
 
@@ -281,6 +281,14 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
         supplementalAttachments.push(projected);
       }
     }
+  }
+  if (
+    validLayout &&
+    described.length > 0 &&
+    record.role === "user" &&
+    images.every((image) => image.factIndex !== undefined)
+  ) {
+    images.sort((a, b) => (a.factIndex ?? 0) - (b.factIndex ?? 0));
   }
   return {
     images,
