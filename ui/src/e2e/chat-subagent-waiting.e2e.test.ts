@@ -921,7 +921,6 @@ suite.define(() => {
         await compaction(2, { phase: "end", completed: true });
         await pane.getByText("Compacting", { exact: true }).waitFor({ state: "detached" });
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
-        // Activity labels hold briefly, so the clock must run for the file read to replace the compaction.
         await page.clock.setSystemTime(now + 2_500);
         await gateway.emitGatewayEvent("session.tool", {
           sessionKey: parent.key,
