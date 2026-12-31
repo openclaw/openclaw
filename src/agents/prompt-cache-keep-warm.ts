@@ -1824,7 +1824,8 @@ export async function startEarlySummary(
   if (!session) {
     return undefined;
   }
-  let nearHistoryGuard = !compacting && state.nearHistoryGuard.delete(key);
+  let nearHistoryGuard =
+    !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
   if (!compacting?.previous) {
     const promptTokens = turn?.promptTokens ?? resolveFreshSessionTotalTokens(session.entry);
     const contextWindow = turn?.contextWindow ?? session.entry.contextTokens;

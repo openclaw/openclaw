@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
@@ -159,6 +161,10 @@ describe("shared gateway", () => {
     );
     expect(answers).toHaveLength(21);
     expect(count("summary")).toBe(1);
+    const attempts = vi
+      .mocked(promptCacheKeepWarm.startEarlySummary)
+      .mock.calls.filter((call) => call[3]);
+    expect(attempts.length).toBeLessThan(4);
   }, 180_000);
 
   it("compacts at the trigger after the summary failed during the turn", async () => {
@@ -372,6 +378,33 @@ describe("shared memory gateway", () => {
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
   }, 180_000);
+
+  it.each(["before", "after"] as const)(
+    "saves notes once when a summary for the size limit is ready %s the long turn ends",
+    async (moment) => {
+      await start("memory");
+      const key = `agent:main:long-turn-size-${moment}`;
+      vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
+      await runLongTurn(
+        key,
+        [
+          { size: 70_000 },
+          { size: 71_000, before: moment === "before" ? finishSummary : summaryAsked },
+        ],
+        72_000,
+      );
+      if (moment === "after") {
+        await until(() => expect(stored(key)?.status).toBe("done"));
+        await waitForSessionMaintenance(key);
+        held.shift()?.();
+      }
+      await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+      await waitForSessionMaintenance(key);
+      expect(count("summary")).toBe(1);
+      expect(count("notes")).toBe(1);
+    },
+    180_000,
+  );
 
   it("saves notes once when the long turn ends while its summary is being written", async () => {
     await start("memory");
