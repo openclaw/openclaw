@@ -348,17 +348,12 @@ async function promptPluginFields(params: {
     const errors = findErrors([]);
     const settings = getExistingPluginConfig(applyAnswers(answers), plugin.id);
     const questions = [...skipped];
-    const curable = errors.every(({ valuePath = [] }) =>
-      questions.some(([, { pathSegments }]) =>
-        valuePath.every((part, index) => part === String(pathSegments[index])),
-      ),
-    );
     const named = questions.find(
       ([, { pathSegments }]) =>
         isListGap(settings, pathSegments) ||
         errors.some(({ valuePath }) => isDeepStrictEqual(valuePath, pathSegments.map(String))),
     );
-    if ((named && curable) || !errors.length) {
+    if (named || !errors.length) {
       return named?.[0];
     }
     return questions.find((_, index) => !findErrors(questions.slice(0, index + 1)).length)?.[0];
@@ -369,10 +364,7 @@ async function promptPluginFields(params: {
     await prompter.note(t("wizard.plugins.needed"), terminalText`${plugin.name}`);
     await ask(key, true);
   }
-  if (!answers.size) {
-    return config;
-  }
-  return applyAnswers(findErrors([]).length ? new Map([...skipped, ...answers]) : answers);
+  return answers.size ? applyAnswers(answers) : config;
 }
 
 export async function setupPluginConfig(params: {

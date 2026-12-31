@@ -313,6 +313,10 @@ describe("setupPluginConfig", () => {
   });
 
   it("asks for the setting that the plugin names and keeps the other answers", async () => {
+    const choices = [
+      { flag: true, size: 1 },
+      { flag: false, size: 1 },
+    ];
     manifest(
       { host: {}, extra: {}, group: {}, "group.flag": {} },
       {
@@ -320,10 +324,7 @@ describe("setupPluginConfig", () => {
           host: { type: "string" },
           extra: { type: "boolean" },
           group: {
-            enum: [
-              { flag: true, size: 1 },
-              { flag: false, size: 1 },
-            ],
+            enum: choices,
             properties: { flag: { type: "boolean" } },
           },
         }),
@@ -342,6 +343,7 @@ describe("setupPluginConfig", () => {
       host: "configured",
       group: { flag: false, size: 1 },
     });
+    expect(choices[0]).toEqual({ flag: true, size: 1 });
   });
 
   it("keeps skipped settings unset beside an environment reference", async () => {
@@ -359,22 +361,25 @@ describe("setupPluginConfig", () => {
     expect(result.plugins?.entries?.fixture?.config).toEqual({ url: "${FIXTURE_URL}" });
   });
 
-  it("does not ask again beside an answer that the plugin refuses", async () => {
+  it("returns only the answers when the plugin refuses them", async () => {
     manifest(
-      { url: {}, level: {} },
+      { host: {}, extra: {}, flag: {} },
       {
         ...objectSchema({
-          url: { type: "string", pattern: "^https://" },
-          level: { enum: ["low"] },
+          host: { type: "string" },
+          extra: { type: "string" },
+          flag: { type: "boolean", default: true },
         }),
-        required: ["level"],
+        not: { required: ["host", "extra"] },
       },
     );
     const prompts = prompter();
     vi.mocked(prompts.select).mockImplementation(async ({ initialValue }) => initialValue!);
-    const result = await configure(pluginConfig(), prompts);
-    expect(prompts.select).toHaveBeenCalledOnce();
-    expect(result.plugins?.entries?.fixture?.config).toEqual({ url: "configured", level: "low" });
+    const result = await configure(pluginConfig({ extra: "saved" }), prompts);
+    expect(result.plugins?.entries?.fixture?.config).toEqual({
+      extra: "saved",
+      host: "configured",
+    });
   });
 
   it("asks again for an earlier array item when only a later one is answered", async () => {
