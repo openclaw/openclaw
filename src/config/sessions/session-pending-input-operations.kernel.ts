@@ -49,6 +49,7 @@ import {
   parseSessionPendingInputMessage,
   projectSessionPendingInputCustody,
   restagePendingInputMessageJson,
+  withoutPolicy,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 
@@ -121,7 +122,8 @@ export function mutatePendingInput(
         const actor = readSessionActorTransactionState(current, input);
         const needsBody =
           input.kind === "stage" ||
-          (input.kind === "finish" && input.legacyOwedOutput !== undefined);
+          (input.kind === "finish" &&
+            (input.disposition === "cancelled" || input.legacyOwedOutput !== undefined));
         let row: SessionPendingInputRow | SessionPendingInputCustodyRow | undefined;
         let bodyRow: SessionPendingInputRow | undefined;
         if (needsBody) {
@@ -305,6 +307,7 @@ export function mutatePendingInput(
             state: input.disposition,
             end_cause: input.endCause,
             origin_source_json: null,
+            ...(bodyRow && { message_json: withoutPolicy(bodyRow.message_json) }),
           };
           const result = executeSqliteQuerySync(
             current.db,
