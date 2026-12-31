@@ -144,8 +144,8 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
         return { status: "existing" };
       }
       const [state, timeoutMs] = await Promise.all([readState(), readNativeBootstrapTimeoutMs()]);
-      if (disabledNow) {
-        return { status: "disabled" };
+      if (!isCurrent()) {
+        return { status: disabledNow ? "disabled" : "superseded" };
       }
       if (state.state === "manual_required") {
         return { status: "manual_required", code: state.failureCode };

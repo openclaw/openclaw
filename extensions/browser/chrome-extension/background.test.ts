@@ -211,6 +211,47 @@ describe("native extension bootstrap", () => {
     await status;
     expect(h.sendNativeMessage).toHaveBeenCalledOnce();
   });
+  it.each(["initial pairing", "refresh", "opt-out"])(
+    "skips retired native work during %s while the timeout preference is pending",
+    async (scenario) => {
+      const h = await loadBackground({
+        deferRetiredStatePreparation: true,
+        storedConfig: scenario === "refresh" ? relayConfig("selected") : {},
+      });
+      const get = h.storageGet.getMockImplementation()!;
+      const reading = createDeferred<void>();
+      const release = createDeferred<void>();
+      h.storageGet.mockImplementation(async (keys) => {
+        if (keys.includes("nativeBootstrapTimeoutMs")) {
+          reading.resolve();
+          await release.promise;
+        }
+        return get(keys);
+      });
+      h.releaseRetiredStatePreparation();
+      await reading.promise;
+      const status = runtime(h, "getStatus");
+      try {
+        const change =
+          scenario === "opt-out"
+            ? await runtime(h, "setNativeBootstrapEnabled", { enabled: false })
+            : await pair(h, "selected");
+        expect(change).toMatchObject({ ok: true });
+      } finally {
+        release.resolve();
+      }
+      await expect(status).resolves.toMatchObject(
+        scenario === "opt-out"
+          ? { paired: false, nativeBootstrap: { disabled: true } }
+          : { paired: true, relayUrl: "ws://127.0.0.1:18798/extension", accessMode: "selected" },
+      );
+      expectUnused(h.connectNative, h.sendNativeMessage);
+      if (scenario !== "opt-out") {
+        expect(h.storageValues.token).toBe(REPLACEMENT_TEST_RELAY_KEY);
+        expect(h.relaySockets).toHaveLength(1);
+      }
+    },
+  );
   it("does not overwrite a manual pairing that wins a native response race", async () => {
     const { h, respond } = await deferredNative();
     expect(await pair(h, "selected")).toEqual({ ok: true });
