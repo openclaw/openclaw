@@ -47,16 +47,18 @@ export async function withExtractedArchiveRoot<
 >(params: {
   archivePath: string;
   tempDirPrefix: string;
+  extractDirName?: string;
   timeoutMs: number;
   workTimeoutMs?: number | null;
   logger?: ArchiveLogger & InstallActivityObserver;
   limits?: ArchiveExtractLimits;
   verification?: ExtractedArchiveVerification<TFailure>;
   rootMarkers?: readonly string[];
+  resolveRootDir?: (extractDir: string) => Promise<string>;
   onExtracted: (rootDir: string) => Promise<TResult>;
 }): Promise<TResult | TFailure | { ok: false; error: string }> {
   return await withInstallWorkspace(params.tempDirPrefix, async (tmpDir) => {
-    const extractDir = path.join(tmpDir, "extract");
+    const extractDir = path.join(tmpDir, params.extractDirName ?? "extract");
     await fs.mkdir(extractDir, { recursive: true });
 
     params.logger?.info?.(terminalText`Extracting ${params.archivePath}…`);
@@ -87,9 +89,11 @@ export async function withExtractedArchiveRoot<
 
     let rootDir;
     try {
-      rootDir = await resolvePackedRootDir(extractDir, {
-        rootMarkers: params.rootMarkers ? [...params.rootMarkers] : undefined,
-      });
+      rootDir = params.resolveRootDir
+        ? await params.resolveRootDir(extractDir)
+        : await resolvePackedRootDir(extractDir, {
+            rootMarkers: params.rootMarkers ? [...params.rootMarkers] : undefined,
+          });
     } catch (err) {
       return { ok: false, error: String(err) };
     }

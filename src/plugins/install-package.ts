@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import {
   inspectBundlePluginArtifact,
@@ -18,6 +19,7 @@ import {
   resolvePreparedDirectoryInstallTarget,
   runInstallSourceScan,
   sourceFamilyForInstallPolicyKind,
+  type PluginInstallRuntime,
   type PreparedInstallTarget,
 } from "./install-shared.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
@@ -40,6 +42,48 @@ const PLUGIN_ARCHIVE_ROOT_MARKERS = [
   ".cursor-plugin/plugin.json",
   "plugin.json",
 ];
+
+const PLUGIN_ARCHIVE_SUFFIX =
+  /\.(?:zip|tgz|tar\.gz|tar|tbz2|tbz|tar\.bz2|tzst|tar\.zst|tar\.zstd)$/iu;
+
+function pluginArchiveExtractDirName(archivePath: string): string {
+  const stem = path.basename(archivePath).replace(PLUGIN_ARCHIVE_SUFFIX, "");
+  return stem && stem !== "." && stem !== ".." ? stem : "extract";
+}
+
+async function resolvePluginArchiveRootDir(
+  runtime: PluginInstallRuntime,
+  extractDir: string,
+): Promise<string> {
+  let packedRootDir: string | undefined;
+  let layoutError: unknown;
+  try {
+    packedRootDir = await runtime.resolvePackedRootDir(extractDir, {
+      rootMarkers: PLUGIN_ARCHIVE_ROOT_MARKERS,
+    });
+  } catch (err) {
+    layoutError = err;
+  }
+  if (packedRootDir && (await isPluginArchiveRoot(runtime, packedRootDir))) {
+    return packedRootDir;
+  }
+  if (runtime.detectBundleManifestFormat(extractDir) === "claude") {
+    return extractDir;
+  }
+  if (packedRootDir) {
+    return packedRootDir;
+  }
+  throw layoutError;
+}
+
+async function isPluginArchiveRoot(runtime: PluginInstallRuntime, dir: string): Promise<boolean> {
+  for (const marker of PLUGIN_ARCHIVE_ROOT_MARKERS) {
+    if (await runtime.fileExists(path.join(dir, marker))) {
+      return true;
+    }
+  }
+  return runtime.detectBundleManifestFormat(dir) !== null;
+}
 
 function installPolicyRequestForPath(
   params: PackageInstallCommonParams & { path: string },
@@ -373,11 +417,12 @@ async function processPluginArchive<
   const result = await runtime.withExtractedArchiveRoot({
     archivePath,
     tempDirPrefix: "openclaw-plugin-",
+    extractDirName: pluginArchiveExtractDirName(archivePath),
     timeoutMs,
     workTimeoutMs,
     logger,
     verification: params.verification,
-    rootMarkers: PLUGIN_ARCHIVE_ROOT_MARKERS,
+    resolveRootDir: async (extractDir) => await resolvePluginArchiveRootDir(runtime, extractDir),
     onExtracted: async (sourceDir) =>
       await installPluginFromSourceDir<TFailure>(
         copyPluginInstallTransactionRequest(params, {

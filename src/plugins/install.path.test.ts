@@ -190,3 +190,47 @@ it("installs agent bundles from an archive path", async () => {
   expect(result.pluginId).toBe("portable-sample");
   expect(exists(result.targetDir, "plugin.json")).toBe(true);
 });
+
+it.each([
+  { layout: "flat", components: ["commands/triage.md", "skills/summarize/SKILL.md"] },
+  { layout: "flat skills-only", components: ["skills/summarize/SKILL.md"] },
+  { layout: "wrapped", components: ["commands/triage.md", "skills/summarize/SKILL.md"] },
+])(
+  "installs a manifestless Claude bundle from a $layout archive",
+  async ({ layout, components }) => {
+    const caseDir = suiteTempRootTracker.makeTempDir();
+    const pluginDir = path.join(caseDir, "review-kit");
+    writeArtifacts(
+      pluginDir,
+      Object.fromEntries(components.map((file) => [file, "---\ndescription: Demo\n---\n"])),
+    );
+    const archivePath = await packToArchive({
+      pkgDir: pluginDir,
+      outDir: caseDir,
+      outName: "review-kit.tgz",
+      flatRoot: layout !== "wrapped",
+    });
+    const extensionsDir = path.join(caseDir, "state", "extensions");
+
+    const result = await installPluginFromPath({ path: archivePath, extensionsDir });
+
+    assert(result.ok, JSON.stringify(result));
+    expect(result.pluginId).toBe("review-kit");
+    expect(result.artifactInspection).toMatchObject({ format: "claude" });
+    for (const file of components) {
+      expect(exists(result.targetDir, file)).toBe(true);
+    }
+  },
+);
+
+it("installs a native plugin wrapped in a folder named like a Claude component", async () => {
+  const { caseDir, pluginDir: sourceDir, extensionsDir } = setupNativePluginInstallFixture();
+  const pluginDir = path.join(caseDir, "agents");
+  fs.renameSync(sourceDir, pluginDir);
+
+  const result = await installPluginFromPath({ path: await archive(pluginDir), extensionsDir });
+
+  assert(result.ok, JSON.stringify(result));
+  expect(result.pluginId).toBe("symlink-plugin");
+  expect(exists(result.targetDir, "dist", "index.js")).toBe(true);
+});

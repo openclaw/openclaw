@@ -368,6 +368,10 @@ OpenClaw checks for native plugin format first:
 A client-specific format wins over a root `plugin.json`, and a native manifest wins over
 bundle markers.
 
+A manifestless Claude bundle takes its plugin id from its folder name. When you pack
+`skills/` and `commands/` at the root of an archive, the id comes from the archive name:
+`review-kit.tgz` installs as `review-kit`.
+
 A package that has a client-specific bundle marker and an `openclaw.plugin.json` without
 `openclaw.extensions` loads as a bundle. The plugin id comes from the bundle manifest.
 When the `id` in `openclaw.plugin.json` matches it, OpenClaw shows that file's `name`.
