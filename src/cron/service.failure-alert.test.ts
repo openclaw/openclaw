@@ -1396,6 +1396,17 @@ describe("CronService failure alerts", () => {
     );
   });
 
+  it("alerts a shared webhook when a local-provider skip sends no report", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const webhook = { mode: "webhook", to: "https://example.test/report" } as const;
+      const job = await addJob("local report", {
+        delivery: webhook,
+        failureAlert: { ...webhook, after: 1, includeSkipped: true },
+      });
+      await runJob(job, 1, skipped("Local provider unavailable at http://127.0.0.1:11434"));
+      expectAlertFields(sendCronFailureAlert, webhook);
+    }));
+
   it("threads failure alert mode/accountId and skips best-effort jobs", () =>
     withAlerts(
       async ({ sendCronFailureAlert, addJob, runJob }) => {

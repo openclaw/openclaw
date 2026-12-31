@@ -24,6 +24,7 @@ export type CompleteAcpRuntime = Omit<
     ensureSession(
       input: Parameters<AcpRuntime["ensureSession"]>[0] & {
         onPreflightRelease?: (release: () => Promise<void>) => void;
+        refreshLaunchId?: string;
         sessionOptions?: { systemPrompt?: { append: string } };
       },
     ): ReturnType<AcpRuntime["ensureSession"]>;

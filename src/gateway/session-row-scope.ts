@@ -1,6 +1,10 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import {
+  listAgentIds,
+  resolveConfiguredAgentIdSelector,
+  withAgentRosterFactsBatch,
+} from "../agents/agent-scope-config.js";
 import { applyGatewaySessionStoreAdmission } from "../config/sessions/combined-store-gateway.js";
 import type { CombinedSessionStoreScopeTargets } from "../config/sessions/combined-store.types.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
@@ -368,9 +372,14 @@ export function prepareSessionRowScopes(
     }),
   );
   const select = (options: { agentId?: string; configuredAgentsOnly?: boolean }) => {
-    const requestedAgentId = options.agentId?.trim()
-      ? normalizeAgentId(options.agentId)
-      : undefined;
+    let requestedAgentId: string | undefined;
+    if (options.agentId?.trim()) {
+      const resolved = resolveConfiguredAgentIdSelector(cfg, options.agentId);
+      if (resolved === undefined) {
+        throw new Error(`Unknown agent id "${options.agentId}"`);
+      }
+      requestedAgentId = resolved;
+    }
     const scope = requestedAgentId
       ? (agents.get(requestedAgentId) ?? {
           targets: [],

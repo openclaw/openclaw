@@ -318,6 +318,22 @@ export const getSessionEntryWriteQueries = createTranscriptQueryCache(
               .returning("session_key"),
         ),
       },
+      metadata: prepareSqliteQuerySync<SessionNodeWriteRow>(database, (parameter) =>
+        db
+          .updateTable("session_nodes")
+          .set({
+            entry_json: parameter((row) => row.entry_json),
+            updated_at: parameter((row) => row.updated_at),
+            last_read_at: parameter((row) => row.last_read_at),
+            pinned_at: parameter((row) => row.pinned_at),
+            icon: parameter((row) => row.icon),
+          })
+          .where(
+            "session_key",
+            "=",
+            parameter((row) => row.session_key),
+          ),
+      ),
       node: prepareSqliteQuerySync<SessionNodeWriteRow>(database, (parameter) =>
         node(parameter, false),
       ),
