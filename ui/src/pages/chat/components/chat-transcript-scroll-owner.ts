@@ -92,6 +92,7 @@ export class TranscriptScrollOwner {
   #element: HTMLDivElement | null = null;
   #box: HTMLElement | null = null;
   #top = 0;
+  #eventTop = 0;
   #shift = 0;
   #origin: Mark[] = [];
   #marks: Mark[] = [];
@@ -172,6 +173,7 @@ export class TranscriptScrollOwner {
       },
     });
     this.#top = this.#read(element);
+    this.#eventTop = this.#top;
     ownTranscriptScrolls.set(
       element,
       () => !this.gliding && this.#written !== null && this.#read(element) === this.#written,
@@ -190,6 +192,7 @@ export class TranscriptScrollOwner {
       ownTranscriptScrolls.delete(this.#element);
     }
     this.#element = null;
+    this.#hidden = false;
     this.#written = null;
     this.#setMarks([]);
     this.#control = null;
@@ -218,15 +221,18 @@ export class TranscriptScrollOwner {
     this.schedule();
   }
 
-  scrolled(): { delta: number; programmatic: boolean; leavesEnd: boolean } {
+  scrolled(): { delta: number; programmatic: boolean; leavesEnd: boolean } | null {
     const element = this.#element;
     if (!element?.clientHeight) {
-      return { delta: 0, programmatic: true, leavesEnd: false };
+      this.#hide();
+      return null;
     }
     this.#takeBackGrowth(element);
     const top = this.#read(element);
-    const delta = top - this.#top;
-    const programmatic = this.gliding || top === this.#written || this.#clamped(element, top);
+    const delta = top - this.#eventTop;
+    const programmatic =
+      this.gliding || (top === this.#written && delta === 0) || this.#clamped(element, top);
+    this.#eventTop = top;
     this.#written = null;
     this.#seen = top;
     const released = !programmatic && delta !== 0 && this.#control !== null;
@@ -348,6 +354,11 @@ export class TranscriptScrollOwner {
     }
   }
 
+  #hide(): void {
+    this.#hidden = true;
+    this.#written = null;
+  }
+
   #hold(): boolean {
     const element = this.#element;
     const content = this.host.contentElement;
@@ -355,12 +366,13 @@ export class TranscriptScrollOwner {
       return false;
     }
     if (!element.clientHeight) {
-      this.#hidden = true;
+      this.#hide();
       return false;
     }
     if (this.#hidden) {
       this.#hidden = false;
       this.#write(this.#top);
+      this.#eventTop = this.#top;
     }
     this.#takeBackGrowth(element);
     if (this.gliding) {
@@ -371,6 +383,7 @@ export class TranscriptScrollOwner {
     const resized = element.clientHeight !== this.#viewHeight;
     if (this.#clamped(element, this.#read(element))) {
       this.#written = this.#read(element);
+      this.#eventTop = this.#written;
     }
     this.#viewHeight = element.clientHeight;
     const row = content.lastElementChild;
@@ -577,7 +590,9 @@ export class TranscriptScrollOwner {
 
   finishFrame(): void {
     const interacting = this.#releaseControl();
-    this.#hold();
+    if (!this.#hold()) {
+      return;
+    }
     const moving = this.#movingFrame || this.moving;
     if (this.#resizeBox() || interacting || (moving && !this.touching)) {
       this.schedule();
@@ -615,6 +630,7 @@ export class TranscriptScrollOwner {
     this.#top = this.#read(element);
     if (this.#top !== before) {
       this.#written = this.#top;
+      this.#eventTop += this.#top - before;
     }
   }
 

@@ -120,6 +120,18 @@ async function frames(count: number) {
   }
 }
 
+function observeOffsets(thread: HTMLElement) {
+  const offsets: Extract<TranscriptScrollObservation, { type: "offset" }>[] = [];
+  onTestFinished(
+    subscribeTranscriptScroll(thread, (event) => {
+      if (event.type === "offset") {
+        offsets.push(event);
+      }
+    }),
+  );
+  return offsets;
+}
+
 let fixture: ScrollFixture | undefined;
 afterEach(() => {
   fixture?.remove();
@@ -215,16 +227,25 @@ it.each([
   expect(await largestMove(reading, () => {})).toBeLessThan(1);
 });
 
+it("reports reader movement even if layout settles before native scroll delivery", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  const moved = wheel(-200);
+  host.resize(380);
+  host.transcript.syncViewportGeometry();
+  expect(distance()).toBe(200);
+  expect(offsets).toHaveLength(0);
+  await moved;
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toEqual([
+    expect.objectContaining({ delta: -200, programmatic: false, scrolling: true }),
+    expect.objectContaining({ delta: 0, programmatic: false, scrolling: false }),
+  ]);
+});
+
 it("signals rest after moving the transcript to hold a reader in place", async () => {
   const { host, thread, visible, wheel, top } = await mount();
-  const offsets: Extract<TranscriptScrollObservation, { type: "offset" }>[] = [];
-  onTestFinished(
-    subscribeTranscriptScroll(thread, (event) => {
-      if (event.type === "offset") {
-        offsets.push(event);
-      }
-    }),
-  );
+  const offsets = observeOffsets(thread);
   await wheel(-100, 4);
   await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
   const reading = visible();
@@ -373,12 +394,15 @@ it.each([
     expect(added).toBeGreaterThan(1000);
     const reading = visible();
     const position = top(reading);
+    const offsets = observeOffsets(thread);
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true, cancelable: true }));
     thread.scrollBy(0, -60 - added);
     await painted();
     expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
     await frames(30);
     expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
+    const movement = offsets.filter((event) => event.scrolling && !event.programmatic);
+    expect(movement.map((event) => event.delta)).toEqual([-60]);
   },
 );
 
@@ -646,6 +670,24 @@ it("holds the message under a resting finger until it lifts and after", async ()
     }),
   ).toBeLessThan(1);
   expect(await largestMove(reading, () => send("touchend", []))).toBeLessThan(1);
+});
+
+it("finishes a jump whose final scroll lands while the chat is hidden", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  await wheel(-80);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(true);
+  scheduleCommittedChatScroll(host.policy, true, false, { source: "manual" });
+  await frame();
+  expect(distance()).toBe(0);
+  host.style.display = "none";
+  await frames(5);
+  host.resize(380);
+  host.style.display = "block";
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  await frames(2);
+  expect(distance()).toBe(0);
+  expect(offsets.filter((event) => !event.scrolling)).toHaveLength(1);
 });
 
 it("returns to the same place after the chat was hidden", async () => {
