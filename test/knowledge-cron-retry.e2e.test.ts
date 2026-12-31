@@ -135,7 +135,7 @@ it(
             displayName: "Knowledge retry control",
             surface: "plugin-dock",
           });
-          const job = await client.request<{ id: string }>("cron.add", {
+          const { job } = await client.request<{ job: { id: string } }>("cron.add", {
             agentId: "main",
             name: "Knowledge retry control",
             enabled: true,
@@ -144,7 +144,7 @@ it(
             sessionKey: target.key,
             wakeMode: "now",
             declarationKey: "knowledge:scribe:conversations",
-            payload: { kind: "agentTurn", message, model: model.modelRef },
+            payload: { kind: "agentTurn", message, model: model.modelRef, timeoutSeconds: 90 },
             delivery: { mode: "none" },
           });
           const result = await client.request<{ run: { status: string } }>(
