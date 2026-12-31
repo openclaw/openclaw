@@ -9,7 +9,6 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { recordWorkerMessage } from "../../infra/worker-message-metrics.js";
-import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -195,22 +194,6 @@ function preferredSessions(params: PreparedReconcileParams): Set<string> {
   return new Set(params.preferredSessionId ? [params.preferredSessionId] : []);
 }
 
-async function preferredSessionNeedsReconcile(
-  params: PreparedReconcileParams,
-  sessionId: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  try {
-    return await readSessionTranscriptProjectionStatus(params, sessionId, signal);
-  } catch (error) {
-    signal.throwIfAborted();
-    if (error instanceof WorkerTaskError) {
-      return false;
-    }
-    throw error;
-  }
-}
-
 async function reconcilePreparedTranscriptIndexes(
   params: PreparedReconcileParams,
   operation: SessionTranscriptReconcileOperation,
@@ -235,22 +218,20 @@ async function reconcilePreparedTranscriptIndexes(
       }
       served.add(sessionId);
       preferred.delete(sessionId);
-      if (await preferredSessionNeedsReconcile(params, sessionId, operation.signal)) {
-        try {
-          const result = await reconcilePreparedTranscriptIndexesPass(
-            params,
-            operation,
-            { sessionId },
-            execution,
-          );
-          reconciledSessions += result.reconciledSessions;
-        } catch (error) {
-          operation.signal.throwIfAborted();
-          failed.add(sessionId);
-          log.warn(
-            `opened session transcript rebuild failed agent=${params.agentId} session=${sessionId} error=${toStringifiedError(error).message}`,
-          );
-        }
+      try {
+        const result = await reconcilePreparedTranscriptIndexesPass(
+          params,
+          operation,
+          { sessionId },
+          execution,
+        );
+        reconciledSessions += result.reconciledSessions;
+      } catch (error) {
+        operation.signal.throwIfAborted();
+        failed.add(sessionId);
+        log.warn(
+          `opened session transcript rebuild failed agent=${params.agentId} session=${sessionId} error=${toStringifiedError(error).message}`,
+        );
       }
     }
     operation.signal.throwIfAborted();
@@ -359,6 +340,7 @@ async function reconcilePreparedTranscriptIndexesPass(
     const input: SessionTranscriptReconcileWorkerInput = {
       mode: "disk",
       sessionIds,
+      skipCurrent: work.sessionId !== undefined,
       leaseId: `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`,
       agentId: params.agentId,
       path: databasePath,

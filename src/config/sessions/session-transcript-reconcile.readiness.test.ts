@@ -106,6 +106,46 @@ it("repairs a late session while every session reader is busy", async () => {
   }
 });
 
+it("rebuilds an opened chat before scanning while every session reader is busy", async () => {
+  const { options, scope, close } = readinessScope("busy-opened", "zz-opened");
+  const clean = { ...scope, sessionId: "clean", sessionKey: "agent:main:clean" };
+  try {
+    for (const target of [scope, clean]) {
+      await fixtures.seedTranscript(target, "seed", "Busy opened", null);
+    }
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { db } = openOpenClawAgentDatabase(options);
+    const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+    using read = vi.spyOn(sessionStoreLane.pool, "runDatabaseRead").mockRejectedValue(
+      new WorkerTaskError("worker task capacity reached", "overloaded", {
+        capacityAvailable: createDeferred().promise,
+      }),
+    );
+    const pendingAtScan: unknown[] = [];
+    using _ = fixtures.interceptWorkerExecution((execute) => async (command, commandOptions) => {
+      if (
+        isRecord(command.input) &&
+        isRecord(command.input.command) &&
+        command.input.command.type === "listPendingSessions"
+      ) {
+        pendingAtScan.push(fixtures.rebuildState(db, scope.sessionId));
+      }
+      return await execute(command, commandOptions);
+    });
+    fixtures.markRebuild(db, scope.sessionId);
+    await fixtures.expectReconciled(
+      reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: scope.sessionId }),
+    );
+    expect(read).not.toHaveBeenCalled();
+    expect(pendingAtScan[0]).toEqual({ needs_rebuild: 0 });
+    await expect(
+      reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: clean.sessionId }),
+    ).resolves.toEqual({ reconciledSessions: 0 });
+  } finally {
+    await close();
+  }
+});
+
 it.each([
   ["worker", "blocked", "stored"],
   ["worker", "failed", "shared"],

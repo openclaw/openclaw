@@ -11,6 +11,7 @@ import {
   runWithSqliteMutationWorkerCoordination,
   type SqliteMutationWorkerCoordination,
 } from "./session-accessor.sqlite-worker-coordination.js";
+import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import type { TranscriptIndexEntry } from "./session-transcript-projection-append.js";
 import {
   prepareSessionTranscriptProjection,
@@ -31,6 +32,7 @@ type ReconcileWorkerPlanInput = ReconcileWorkerOwner & {
   agentId: string;
   path: string;
   sessionIds: string[];
+  skipCurrent?: boolean;
 };
 
 export type SessionTranscriptReconcileWorkerInput =
@@ -248,6 +250,12 @@ async function run(
     const sessionIds = reconcileInput.sessionIds;
     let yielded = false;
     for (const [index, sessionId] of sessionIds.entries()) {
+      if (
+        reconcileInput.skipCurrent &&
+        !sessionTranscriptIndexNeedsReconcile(database.db, sessionId)
+      ) {
+        continue;
+      }
       const plan = prepareSessionTranscriptProjection(database.db, sessionId);
       if (plan) {
         if (await streamPreparedProjection(plan, port)) {

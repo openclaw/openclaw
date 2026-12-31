@@ -457,8 +457,11 @@ describe("session transcript reconcile worker lifecycle", () => {
       const baselineLeaseCount = countAgentDatabaseLeases(database.path, env);
 
       markDirty(database.db, scope.sessionId);
-      observer.onTask = ({ worker, observeMessage }) => {
+      observer.onTask = ({ input, worker, observeMessage }) => {
         workers.add(worker);
+        if (input.mode !== "disk" || !input.sessionIds.includes(scope.sessionId)) {
+          return;
+        }
         tasks += 1;
         observeMessage((message: SessionTranscriptReconcileWorkerMessage) => {
           if (message.type !== "done" || !injectPending || injectedPending >= 6) {
