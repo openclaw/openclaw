@@ -8,9 +8,13 @@ import { isBillingErrorMessage } from "../src/agents/failover/classify.js";
 import { collectProviderApiKeys } from "../src/agents/live-auth-keys.js";
 import { isLiveProfileKeyModeEnabled, isLiveTestEnabled } from "../src/agents/live-test-helpers.js";
 import { resolveApiKeyForProviderCore } from "../src/agents/model-auth.js";
+import { applyAgentDefaultModelConfig } from "../src/agents/tools/model-config.helpers.js";
 import { loadConfig, type OpenClawConfig } from "../src/config/config.js";
 import { DEFAULT_LIVE_IMAGE_MODELS } from "../src/image-generation/live-test-helpers.js";
-import { resolveImageGenerationModelCapabilities } from "../src/image-generation/runtime.js";
+import {
+  generateImage,
+  resolveImageGenerationModelCapabilities,
+} from "../src/image-generation/runtime.js";
 import { isTruthyEnvValue } from "../src/infra/env.js";
 import { getShellEnvAppliedKeys } from "../src/infra/shell-env.js";
 import {
@@ -179,7 +183,10 @@ async function resolveLiveImageProvider(
   if (!providerModel) {
     throw new Error(`${entry.providerId}: no registered image model`);
   }
-  return { provider, providerModel };
+  return {
+    provider,
+    providerModel: provider.resolveModelAlias?.(providerModel, cfg) ?? providerModel,
+  };
 }
 
 function formatProviderFilter(filter: Set<string> | null): string {
@@ -307,9 +314,7 @@ describeLive("image generation live (provider sweep)", () => {
             `[live:image-generation] starting ${testCase.id} model=${providerModel} auth=${authLabel}`,
           );
           try {
-            const result = await provider.generateImage({
-              provider: providerCase.providerId,
-              model: providerModel,
+            const request = {
               prompt: testCase.prompt,
               cfg,
               agentDir,
@@ -318,7 +323,29 @@ describeLive("image generation live (provider sweep)", () => {
               resolution: testCase.resolution,
               inputImages: testCase.inputImages,
               timeoutMs: LIVE_IMAGE_GENERATION_TIMEOUT_MS,
-            });
+            };
+            const result = providerCase.useRegisteredDefault
+              ? await generateImage(
+                  {
+                    ...request,
+                    cfg:
+                      applyAgentDefaultModelConfig(cfg, "image", {
+                        primary: `${provider.id}/${providerModel}`,
+                        fallbacks: [],
+                      }) ?? cfg,
+                    implicitModel: !modelRef,
+                    autoProviderFallback: false,
+                  },
+                  {
+                    listProviders: () => [provider],
+                    getProvider: (id) => (id === provider.id ? provider : undefined),
+                  },
+                )
+              : await provider.generateImage({
+                  ...request,
+                  provider: providerCase.providerId,
+                  model: providerModel,
+                });
 
             expect(result.images.length).toBeGreaterThan(0);
             expect(result.images[0]?.mimeType.startsWith("image/")).toBe(true);
@@ -368,6 +395,9 @@ describe("image generation live provider filter coverage", () => {
     expect((await resolveLiveImageProvider(entry, {})).providerModel).toBe(stable);
     expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(stable);
     const preview = `${stable}-preview`;
+    expect((await resolveLiveImageProvider(entry, {}, `openrouter/${preview}`)).providerModel).toBe(
+      stable,
+    );
     expect(
       (await resolveLiveImageProvider(entry, cfg, `openrouter/${preview}`)).providerModel,
     ).toBe(preview);

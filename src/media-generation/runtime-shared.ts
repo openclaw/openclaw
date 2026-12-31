@@ -144,12 +144,14 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     authStore?: AuthProfileStore;
     modelOverride?: string;
     autoProviderFallback?: boolean;
+    implicitModel?: boolean;
   };
   capability: "image" | "music" | "video";
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   getProvider: (providerId: string) => TProvider | undefined;
-  resolveModelAlias?: (candidate: ParsedProviderModelRef) => string;
+  resolveModelAlias?: CapabilityModelCandidatesParams["resolveModelAlias"];
+  resolveLegacyDefault?: (provider: TProvider, model: string) => string | undefined;
   prepareCandidate: (
     candidate: ParsedProviderModelRef,
     provider: TProvider,
@@ -159,9 +161,11 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   onFailure?: (attempt: FallbackAttempt) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
+  const modelConfig = params.request.cfg.agents?.defaults?.mediaModels?.[params.capability];
   let candidates = await resolveCapabilityModelCandidatesAsync({
     ...params.request,
-    modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
+    modelConfig,
+    resolveModelAlias: params.resolveModelAlias,
     parseModelRef: parseGenerationModelRef,
     capability: params.capability,
     listProviders: params.listProviders,
@@ -178,10 +182,11 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       }),
     );
   }
-  const resolveAlias = params.resolveModelAlias;
-  if (resolveAlias) {
-    candidates = candidates.map((candidate) => ({ ...candidate, model: resolveAlias(candidate) }));
-  }
+  const implicitModel =
+    !normalizeOptionalString(params.request.modelOverride) &&
+    (params.request.implicitModel ??
+      (!resolveAgentModelPrimaryValue(modelConfig) &&
+        !resolveAgentModelFallbackValues(modelConfig).length));
   const policy = params.operatorAuthority?.modelPolicy;
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
@@ -195,7 +200,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   }
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
-  for (const candidate of candidates) {
+  for (const [index, candidate] of candidates.entries()) {
     const provider = params.getProvider(candidate.provider);
     const preparation = provider
       ? params.prepareCandidate(candidate, provider)
@@ -231,6 +236,25 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
       params.onFailure?.(attempt);
+      if (
+        implicitModel &&
+        provider &&
+        error instanceof ProviderHttpError &&
+        (error.status === 400 || error.status === 404) &&
+        error.code === "model_not_found"
+      ) {
+        const model = params.resolveLegacyDefault?.(provider, candidate.model);
+        if (
+          model &&
+          !candidates.some(
+            (entry) => entry.provider === candidate.provider && entry.model === model,
+          ) &&
+          (!policy ||
+            policy.allows({ provider: candidate.provider, model, configuredDefault: true }))
+        ) {
+          candidates.splice(index + 1, 0, { provider: candidate.provider, model });
+        }
+      }
     }
   }
   return throwCapabilityGenerationFailure({
@@ -302,6 +326,7 @@ function buildAutoCapabilityFallbackRefs(
 type CapabilityModelCandidatesParams = {
   cfg: OpenClawConfig;
   modelConfig: AgentModelConfig | undefined;
+  resolveModelAlias?: (candidate: ParsedProviderModelRef) => string;
   modelOverride?: string;
   parseModelRef: (raw: string | undefined) => ParsedProviderModelRef | null;
   agentDir?: string;
@@ -327,15 +352,17 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     if (!trimmed) {
       return null;
     }
-    if (!useProviderMetadata) {
-      return params.parseModelRef(raw);
-    }
-    return resolveCapabilityModelRefForProviders({
-      raw: trimmed,
-      requireUniqueProvider: params.capability === "video",
-      providers: getProviders(),
-      parseModelRef: params.parseModelRef,
-    });
+    const candidate = !useProviderMetadata
+      ? params.parseModelRef(raw)
+      : resolveCapabilityModelRefForProviders({
+          raw: trimmed,
+          requireUniqueProvider: params.capability === "video",
+          providers: getProviders(),
+          parseModelRef: params.parseModelRef,
+        });
+    return candidate && params.resolveModelAlias
+      ? { ...candidate, model: params.resolveModelAlias(candidate) }
+      : candidate;
   };
   const add = (raw: string | undefined, useProviderMetadata: boolean) => {
     const candidate = resolveCandidate(raw, useProviderMetadata);

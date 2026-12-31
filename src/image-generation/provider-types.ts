@@ -46,6 +46,7 @@ export type ImageGenerationProvider = {
   defaultModel?: string;
   defaultTimeoutMs?: number;
   models?: string[];
+  resolveLegacyDefault?: (cfg: OpenClawConfig) => string | undefined;
   resolveModelAlias?: (model: string, cfg: OpenClawConfig) => string;
   capabilities: ImageGenerationProviderCapabilities;
   capabilitiesByModel?: Readonly<Record<string, ImageGenerationProviderCapabilities>>;

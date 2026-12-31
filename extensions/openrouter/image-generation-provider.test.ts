@@ -2,7 +2,10 @@ import {
   generateImage as runImage,
   type GenerateImageParams,
 } from "openclaw/plugin-sdk/image-generation-runtime";
-import { resolveProviderHttpRequestConfigWithOriginTrust } from "openclaw/plugin-sdk/provider-http";
+import {
+  ProviderHttpError,
+  resolveProviderHttpRequestConfigWithOriginTrust,
+} from "openclaw/plugin-sdk/provider-http";
 import {
   getProviderHttpMocks,
   installProviderHttpMockCleanup,
@@ -143,6 +146,51 @@ describe("openrouter image generation provider", () => {
     const result = await imageRuntime()(params);
     expect(result).toMatchObject({ provider: "openrouter", model: expected });
     expect(postRequest()).toMatchObject({ body: { model: expected } });
+  });
+
+  it("attempts a hosted alias and its stable fallback only once", async () => {
+    const model = "openrouter/google/gemini-3.1-flash-image";
+    postJsonRequestMock.mockRejectedValue(new Error("temporary failure"));
+    await expect(imageRuntime()(savedImage(`${model}-preview`, [model]))).rejects.toThrow(
+      "temporary failure",
+    );
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "recovers a preview-only custom default on model rejection (edit=%s)",
+    async (edit) => {
+      postJsonRequestMock.mockRejectedValueOnce(
+        new ProviderHttpError("model unavailable", { status: 404, code: "model_not_found" }),
+      );
+      respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+      const result = await imageRuntime()({
+        cfg: customConfig(),
+        inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
+      });
+      const stable = "google/gemini-3.1-flash-image";
+      expect(result.model).toBe(`${stable}-preview`);
+      expect(postJsonRequestMock.mock.calls).toMatchObject([
+        [{ body: { model: stable } }],
+        [{ body: { model: `${stable}-preview` } }],
+      ]);
+    },
+  );
+
+  it.each([
+    { name: "generic 404", code: undefined, cfg: customConfig() },
+    { name: "hosted", code: "model_not_found", cfg: {} },
+    {
+      name: "saved pin",
+      code: "model_not_found",
+      cfg: { ...customConfig(), ...savedImage("openrouter/google/gemini-3.1-flash-image").cfg },
+    },
+  ])("does not retry a $name with preview", async ({ cfg, code }) => {
+    postJsonRequestMock.mockRejectedValue(
+      new ProviderHttpError("model unavailable", { status: 404, code }),
+    );
+    await expect(imageRuntime()({ cfg })).rejects.toThrow("model unavailable");
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
   });
 
   it("leaves an explicit Google selection with the registered Google provider", async () => {

@@ -12,6 +12,7 @@ export type GenerateImageParams = Omit<ImageGenerationRequest, "provider" | "mod
   modelOverride?: string;
   inferredResolution?: ImageGenerationResolution;
   autoProviderFallback?: boolean;
+  implicitModel?: boolean;
 };
 
 export type GenerateImageRuntimeResult = Omit<ImageGenerationResult, "model"> & {

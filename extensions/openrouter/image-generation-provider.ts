@@ -196,6 +196,10 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
     label: "OpenRouter",
     defaultModel: STABLE_GEMINI[0],
     models: [...STABLE_GEMINI, ...PREVIEW_GEMINI, "openai/gpt-5.4-image-2"],
+    resolveLegacyDefault: (cfg) =>
+      hostedImageBaseUrl(cfg.models?.providers?.openrouter?.baseUrl)
+        ? undefined
+        : PREVIEW_GEMINI[0],
     resolveModelAlias(model, cfg) {
       if (!hostedImageBaseUrl(cfg.models?.providers?.openrouter?.baseUrl)) {
         return model;
