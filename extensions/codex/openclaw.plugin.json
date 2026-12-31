@@ -487,6 +487,12 @@
             "type": "boolean",
             "default": false
           },
+          "inferenceRequestMaxMiB": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "default": 32
+          },
           "requestTimeoutMs": {
             "type": "number",
             "minimum": 1,
@@ -815,6 +821,11 @@
     "appServer.codeModeOnly": {
       "label": "Code Mode Only",
       "help": "Expose Codex's code-mode-only tool surface. OpenClaw dynamic tools remain available through Codex nested tool calls.",
+      "advanced": true
+    },
+    "appServer.inferenceRequestMaxMiB": {
+      "label": "Inference Request Limit (MiB)",
+      "help": "Maximum size of a request through the local Codex inference relay, including compaction (1–128 MiB, default 32). Larger values use more memory and do not change provider limits.",
       "advanced": true
     },
     "appServer.requestTimeoutMs": {

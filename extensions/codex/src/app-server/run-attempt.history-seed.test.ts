@@ -235,12 +235,13 @@ it.each([false, true])("prepares only fresh native history (engine: %s)", async 
 });
 
 it.each([
-  { engine: false, boundedSeed: true },
-  { engine: true, boundedSeed: true },
-  { engine: false, boundedSeed: false },
+  { engine: false, boundedSeed: true, bytes: 33554432 },
+  { engine: true, boundedSeed: true, bytes: 33554432 },
+  { engine: false, boundedSeed: false, bytes: 33554432 },
+  { engine: false, boundedSeed: true, bytes: 134217728 },
 ])(
-  "recovers a resumed relay size rejection without replaying work (engine: $engine, bounded seed: $boundedSeed)",
-  async ({ engine, boundedSeed }) => {
+  "recovers a resumed relay size rejection without replaying work (engine: $engine, bounded seed: $boundedSeed, limit: $bytes)",
+  async ({ engine, boundedSeed, bytes }) => {
     const { params } = seedParams();
     delete params.authoredContextTokenCap;
     if (!engine) {
@@ -288,8 +289,7 @@ it.each([
     const offset = harness.requests.length;
     const run = runCodexAppServerAttempt({ ...params, runId: "relay-size-rejection" });
     await run.waitForTurnAccepted();
-    const failure =
-      '{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"request_too_large","message":"Request exceeds the maximum size accepted by the Codex inference relay (33554432 bytes)."}}';
+    const failure = `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"request_too_large","message":"Request exceeds the maximum size accepted by the Codex inference relay (${bytes} bytes)."}}`;
     await harness.notify({
       method: "turn/completed",
       params: {

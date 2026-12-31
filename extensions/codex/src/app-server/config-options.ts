@@ -19,6 +19,7 @@ import type {
   ProviderAuthAliasConfig,
   ResolvedCodexComputerUseConfig,
 } from "./config-contracts.js";
+import { DEFAULT_CODEX_INFERENCE_REQUEST_MAX_MIB } from "./config-contracts.shared.js";
 import {
   assertCodexAppServerAllowedForOpenClawExecMode,
   resolveApprovalPolicy,
@@ -302,6 +303,11 @@ export function createCodexAppServerConfig({
         }),
         headers,
         ...(transport === "stdio" && clearEnv.length > 0 ? { clearEnv } : {}),
+        ...(transport === "stdio" &&
+          config.inferenceRequestMaxMiB !== undefined &&
+          config.inferenceRequestMaxMiB !== DEFAULT_CODEX_INFERENCE_REQUEST_MAX_MIB && {
+            inferenceRequestMaxBytes: config.inferenceRequestMaxMiB * 1024 * 1024,
+          }),
       },
       connectionClass,
       ...(remoteWorkspaceRoot ? { remoteWorkspaceRoot } : {}),
@@ -471,6 +477,7 @@ export function codexAppServerStartOptionsKey(
 ): string {
   return JSON.stringify({
     transport: options.transport,
+    inferenceRequestMaxBytes: options.inferenceRequestMaxBytes,
     command: options.command,
     commandSource: options.commandSource ?? null,
     managedCommandOrder: options.managedCommandOrder ?? "package-first",

@@ -419,6 +419,21 @@ describe("Codex app-server config", () => {
     });
   });
 
+  it("isolates clients with different inference request limits", () => {
+    const original = resolveAppServer({}).start;
+    const explicit = resolveAppServer({ inferenceRequestMaxMiB: 32 }).start;
+    const raised = resolveAppServer({ inferenceRequestMaxMiB: 128 }).start;
+    expect(startKey(explicit)).toBe(startKey(original));
+    expect(startKey(raised)).not.toBe(startKey(original));
+  });
+
+  it.each([0, 1.5, 129, "64"])(
+    "rejects an invalid inference limit: %s",
+    (inferenceRequestMaxMiB) => {
+      expect(() => resolveAppServer({ inferenceRequestMaxMiB })).toThrow("inferenceRequestMaxMiB");
+    },
+  );
+
   it("falls back for non-positive app-server timer config", () => {
     expect(resolveAppServer({ requestTimeoutMs: 0 }).requestTimeoutMs).toBe(60_000);
   });

@@ -41,6 +41,7 @@ type ThreadRoutes = {
 };
 
 type Owner = {
+  maxRequestBytes?: number;
   assertCurrent: () => void;
   isMemoryConfigured: () => boolean;
   closed: boolean;
@@ -63,7 +64,10 @@ const MAX_THREADS = 256;
 
 export function ownCodexInferenceClient(
   client: CodexAppServerClient,
-  startOptions: Pick<CodexAppServerStartOptions, "env" | "clearEnv"> = {},
+  startOptions: Pick<
+    CodexAppServerStartOptions,
+    "env" | "clearEnv" | "inferenceRequestMaxBytes"
+  > = {},
   oauth?: CodexResponsesOAuth,
 ): void {
   if (owners.has(client)) {
@@ -78,6 +82,7 @@ export function ownCodexInferenceClient(
     return;
   }
   const owner: Owner = {
+    maxRequestBytes: startOptions.inferenceRequestMaxBytes,
     assertCurrent: () => {
       if (owner.closed || owners.get(client) !== owner) {
         throw new Error("Codex inference route ownership changed; reconnect before retrying");
@@ -347,6 +352,7 @@ async function prepareCodexInferenceRoute(params: {
         ]) => {
           assertClient();
           return createCodexInferenceProxy({
+            maxRequestBytes: owner.maxRequestBytes,
             upstream: target,
             configurationIdentity: key,
             assertCurrent: assertClient,

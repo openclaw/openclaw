@@ -69,6 +69,7 @@ type ResidentTicket = {
 
 export async function createCodexInferenceProxy(
   params: CodexInferenceUpstreamOptions & {
+    maxRequestBytes?: number;
     configurationIdentity?: string;
     assertCurrent: () => void;
     bindModelExecution?: (
@@ -88,7 +89,8 @@ export async function createCodexInferenceProxy(
     params.assertCurrent();
   };
   const context = createCodexInferenceContext(assertCurrent);
-  const acquireUpload = createUploadAdmission();
+  const maxRequestBytes = params.maxRequestBytes ?? MAX_BODY_BYTES;
+  const acquireUpload = createUploadAdmission(maxRequestBytes);
   const connections = new Set<() => void>();
   const idleConnections = new Set<() => void>();
   const residents = createPermitPool(MAX_RESIDENTS);
@@ -160,7 +162,7 @@ export async function createCodexInferenceProxy(
   };
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: MAX_BODY_BYTES,
+    maxPayload: maxRequestBytes,
     perMessageDeflate: false,
   });
   const handshakeHeaders = new WeakMap<IncomingMessage, Record<string, string>>();
@@ -204,6 +206,7 @@ export async function createCodexInferenceProxy(
     };
   };
   const { prepare, prepareHttp } = createCodexInferenceDispatch({
+    maxRequestBytes,
     context,
     assertCurrent,
     bindModelExecution: params.bindModelExecution,
@@ -559,7 +562,7 @@ export async function createCodexInferenceProxy(
                   if (
                     !remote ||
                     remote.readyState !== WebSocket.OPEN ||
-                    remote.bufferedAmount + prepared.bytes.length > MAX_BODY_BYTES
+                    remote.bufferedAmount + prepared.bytes.length > maxRequestBytes
                   ) {
                     throw new Error(FAILURE);
                   }

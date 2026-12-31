@@ -158,12 +158,14 @@ async function fixture(
   contextText = "synthetic persona",
   oauth?: Parameters<typeof createCodexInferenceProxy>[0]["oauth"],
   bindModelExecution?: Parameters<typeof createCodexInferenceProxy>[0]["bindModelExecution"],
+  maxRequestBytes?: number,
 ) {
   const proxy = await createCodexInferenceProxy({
     upstream: new URL("https://api.openai.com/v1"),
     assertCurrent: () => {},
     oauth,
     bindModelExecution,
+    maxRequestBytes,
   });
   proxies.push(proxy);
   const controller = new AbortController();
@@ -187,6 +189,23 @@ async function fixture(
   };
   return { proxy, controller, registration, body };
 }
+
+it("forwards an intact WebSocket turn above the default limit when configured", async () => {
+  const final = '{"type":"response.completed","response":{"id":"synthetic-response"}}';
+  const received = await upstreamFixture(final);
+  const { proxy, body } = await fixture(false, "", undefined, undefined, 64 * 1024 * 1024);
+  const socket = connect(proxy);
+  await once(socket, "open");
+  const response = Promise.race([once(socket, "message"), once(socket, "close")]);
+  const turn = {
+    ...body,
+    type: "response.create",
+    input: "x".repeat(32 * 1024 * 1024),
+  };
+  socket.send(JSON.stringify(turn));
+  expect((await response)[0].toString()).toBe(final);
+  expect(received).toEqual([turn]);
+});
 
 const providerDnsCases = [
   { address: "198.18.0.42", family: 4, allowed: true },

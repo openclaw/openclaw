@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { zstdCompressSync } from "node:zlib";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveRuntimeForTest } from "./config.test-support.js";
 import {
   CodexInferenceAuthorizationError,
   createCodexInferenceModelBinding,
@@ -158,6 +160,24 @@ async function prepare(
   }
   return prepared.route;
 }
+
+it("applies the configured limit to compressed summaries on the managed route", async () => {
+  const { client } = accountHarness("chatgpt");
+  const { start } = resolveRuntimeForTest({
+    pluginConfig: { appServer: { inferenceRequestMaxMiB: 1 } },
+  });
+  ownClient(client, start);
+  const { route } = required(await prepareThread(client, snapshot()));
+  const response = await fetch(route.baseUrl + "/responses/compact", {
+    method: "POST",
+    headers: { "content-encoding": "zstd" },
+    body: zstdCompressSync(Buffer.alloc(1048577, 32)),
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({
+    error: { code: "request_too_large", message: expect.stringContaining("(1048576 bytes)") },
+  });
+});
 
 it("releases the preparing attempt while its inference route stays open", async () => {
   const { client } = owned(accountHarness());
