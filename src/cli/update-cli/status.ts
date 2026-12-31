@@ -635,7 +635,7 @@ async function inspectUpdateStatus(
       defaultRuntime.log("");
     }
     for (const step of owedSteps ?? []) {
-      printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step)}`));
+      printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step, process.env)}`));
     }
   }
 

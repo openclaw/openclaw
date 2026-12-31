@@ -522,7 +522,7 @@ async function updateFinalizeCommandInternal(
           { root, completionFailure, plugins: pluginUpdate, timeoutMs: completionBudget },
         );
     for (const step of owedSteps) {
-      defaultRuntime.error(`Warning: ${formatUpdateOwedStep(step)}`);
+      defaultRuntime.error(`Warning: ${formatUpdateOwedStep(step, process.env)}`);
     }
 
     const restoresGateway = interruptedGateway && pluginUpdate.status !== "error" && !retained;

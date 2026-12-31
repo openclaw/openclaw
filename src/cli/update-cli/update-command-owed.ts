@@ -83,7 +83,7 @@ export function warnOwedUpdateStep(
     cwd: result.root ?? "",
     durationMs: 0,
     exitCode: 0,
-    advisory: { kind: "recoverable-maintenance", message: formatUpdateOwedStep(step) },
+    advisory: { kind: "recoverable-maintenance", message: formatUpdateOwedStep(step, process.env) },
     ...(recorded ? { warnings: [] } : {}),
   });
 }

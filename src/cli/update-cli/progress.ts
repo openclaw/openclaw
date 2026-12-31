@@ -360,7 +360,7 @@ export async function prepareResult(
       }
     }
     for (const owed of reportedRun ? listUpdateOwedSteps(reportedRun) : []) {
-      defaultRuntime.log(`Warning: ${formatUpdateOwedStep(owed)}`);
+      defaultRuntime.log(`Warning: ${formatUpdateOwedStep(owed, process.env)}`);
     }
     for (const step of additionalSteps) {
       if (step.name === AUTOMATIC_RECOVERY_CLEANUP_STEP && step.diagnostics?.[0]) {

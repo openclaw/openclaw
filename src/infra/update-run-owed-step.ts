@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 
 const OWED_STEP_PREFIX = "finalize:owed:";
@@ -119,9 +120,15 @@ export function owesAutomaticPluginRetry(
   return false;
 }
 
-export function formatUpdateOwedStep(step: Pick<UpdateOwedStep, "id" | "reason">): string {
+export function formatUpdateOwedStep(
+  step: Pick<UpdateOwedStep, "id" | "reason">,
+  env: Record<string, string | undefined> = {},
+): string {
   const { label, retry } = isUpdateOwedStepId(step.id)
     ? UPDATE_OWED_STEPS[step.id]
     : { label: `Update step ${step.id}`, retry: "Update OpenClaw to a version that retries it." };
-  return `${label} is owed: ${step.reason.replace(/[.\s]+$/u, "")}. ${retry}`;
+  const guidance = retry.replace(/openclaw update(?: repair)?/gu, (command) =>
+    formatRecoveryCommand(command, env),
+  );
+  return `${label} is owed: ${step.reason.replace(/[.\s]+$/u, "")}. ${guidance}`;
 }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as state from "../state/openclaw-state-db.js";
 import * as ledger from "./update-run-ledger.js";
+import { formatUpdateOwedStep } from "./update-run-owed-step.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -131,6 +132,17 @@ describe("update run owed steps", () => {
         status: "skipped",
         detail: reason,
       }),
+    );
+  });
+
+  it.each([
+    { profile: undefined, cli: "openclaw" },
+    { profile: "work", cli: "openclaw --profile work" },
+    { profile: "default", cli: "openclaw --profile default" },
+  ])("names profile $profile in both retry commands", ({ profile, cli }) => {
+    const step = { id: "shell-completion", reason: "EACCES: permission denied." };
+    expect(formatUpdateOwedStep(step, { OPENCLAW_PROFILE: profile })).toBe(
+      `Shell completion refresh is owed: EACCES: permission denied. Retried by the next \`${cli} update\`; run \`${cli} update repair\` to retry it now.`,
     );
   });
 });

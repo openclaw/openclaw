@@ -196,7 +196,9 @@ describe("update-cli", () => {
       recordUpdateRunOwedStep(earlier, "post-plugin-doctor", "state database is locked");
       finishUpdateRun(earlier, { status: "succeeded" });
 
-      await runCli(["repair", "--json", "--yes"]);
+      await withEnvAsync({ OPENCLAW_PROFILE: "default" }, () =>
+        runCli(["repair", "--json", "--yes"]),
+      );
 
       const repair = update.listUpdateRuns({ limit: 1 })[0];
       expect(repair, getErrorOutput()).toMatchObject({ status: "succeeded" });
@@ -214,7 +216,7 @@ describe("update-cli", () => {
       expect(output.owedSteps).toEqual(code ? owed : undefined);
       if (code) {
         expect(getErrorOutput()).toContain(
-          "Warning: Gateway service definition refresh is owed: install failed. Settled once the service starts the updated install; the next update to a new version rechecks it, and `openclaw update repair` rechecks it when it runs finalization.",
+          "Warning: Gateway service definition refresh is owed: install failed. Settled once the service starts the updated install; the next update to a new version rechecks it, and `openclaw --profile default update repair` rechecks it when it runs finalization.",
         );
       }
       expect(update.defaultRuntime.exit).not.toHaveBeenCalledWith(1);
