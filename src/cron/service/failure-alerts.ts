@@ -243,12 +243,35 @@ export function decideFailureAlertTargets(
 }
 
 export function resolveFailureAlert(
+  state: Parameters<typeof resolveFailureAlertRoute>[0] & {
+    preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
+  },
+  job: Parameters<typeof resolveFailureAlertRoute>[1],
+  resolvedPrimary?: CronDeliveryTrace["resolved"],
+  primaryWebhookReportsRun = true,
+): ResolvedFailureAlert | null {
+  const prepared = state.preparedFailureAlert;
+  if (prepared) {
+    if (prepared.jobId !== job.id) {
+      throw new Error("cron: prepared failure-alert policy does not match the job");
+    }
+    return prepared.value;
+  }
+  if (
+    job.failureAlert === false ||
+    (!job.failureAlert && state.deps.cronConfig?.failureAlert?.enabled === false)
+  ) {
+    return null;
+  }
+  return resolveFailureAlertRoute(state, job, resolvedPrimary, primaryWebhookReportsRun);
+}
+
+export function resolveFailureAlertRoute(
   state: {
     deps: Pick<
       CronJobPolicyContext["deps"],
       "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId"
     >;
-    preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
     failureAlertTargetMatches?: FailureAlertTargetMatches;
     loadedChannelsOnly?: boolean;
   },
@@ -263,13 +286,6 @@ export function resolveFailureAlert(
   resolvedPrimary?: CronDeliveryTrace["resolved"],
   primaryWebhookReportsRun = true,
 ): ResolvedFailureAlert | null {
-  const prepared = state.preparedFailureAlert;
-  if (prepared) {
-    if (prepared.jobId !== job.id) {
-      throw new Error("cron: prepared failure-alert policy does not match the job");
-    }
-    return prepared.value;
-  }
   const defaults = resolveCronDeliveryDefaultsScope(
     state.deps.cronConfig,
     job,
@@ -293,12 +309,6 @@ export function resolveFailureAlert(
       ? { ...job, delivery: { ...job.delivery, failureDestination } }
       : job;
 
-  if (job.failureAlert === false) {
-    return null;
-  }
-  if (!jobConfig && globalConfig?.enabled === false) {
-    return null;
-  }
   const hasJobRoute = Boolean(
     jobConfig &&
     (jobConfig.channel !== undefined ||

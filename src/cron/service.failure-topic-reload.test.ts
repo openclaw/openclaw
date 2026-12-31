@@ -51,7 +51,7 @@ type TopicCase = {
   patch: CronJobPatch;
   followUp?: { mode: "none" | "announce" | "webhook"; threadId?: number; patch: CronJobPatch };
   config?: CronConfig;
-  expected: { to: string; threadId?: number; accountId?: string } | "repair";
+  expected: { to: string; threadId?: number; accountId?: string } | "repair" | "disabled";
   destination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
   marker?: boolean;
 };
@@ -253,6 +253,24 @@ const cases: TopicCase[] = [
     config: { failureAlert: { mode: "webhook" } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: primary,
+  },
+  {
+    name: "edit the nested topic while failure alerts are disabled for the job",
+    initial: {
+      delivery: { ...primary, failureDestination: { mode: "announce", threadId: 41 } },
+      failureAlert: false,
+    },
+    patch: { delivery: { failureDestination: { threadId: 88 } } },
+    expected: "disabled",
+    destination: { mode: "announce", threadId: 88 },
+  },
+  {
+    name: "edit the nested topic while failure alerts are disabled globally",
+    initial: { delivery: { ...primary, failureDestination: { mode: "announce", threadId: 41 } } },
+    config: { failureAlert: { enabled: false } },
+    patch: { delivery: { failureDestination: { threadId: 88 } } },
+    expected: "disabled",
+    destination: { mode: "announce", threadId: 88 },
   },
   {
     name: "pin a still-valid inherited webhook after its default changes to announce",
@@ -566,7 +584,10 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
       }
     }
     await resumed.run(job.id, "force");
-    if (scenario.expected === "repair") {
+    if (scenario.expected === "disabled") {
+      expect(repair).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } else if (scenario.expected === "repair") {
       expect(repair).toHaveBeenCalledTimes(1);
       expect(send).not.toHaveBeenCalled();
     } else {

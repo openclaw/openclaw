@@ -2275,6 +2275,39 @@ describe("cron method validation", () => {
     { ...telegramSlackConfig(), cron: { failureAlert: { enabled: false } } },
   );
 
+  it.each([
+    ["add", "job"],
+    ["add", "global"],
+    ["update", "job"],
+    ["update", "global"],
+  ] as const)(
+    "validates the failure topic on %s while alerts are paused by %s",
+    async (method, pausedBy) => {
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        ...(pausedBy === "global" ? { cron: { failureAlert: { enabled: false } } } : {}),
+      });
+      const definition = {
+        delivery: {
+          mode: "announce" as const,
+          channel: "telegram",
+          to: "123",
+          failureDestination: { mode: "announce" as const, threadId: 41 },
+        },
+        ...(pausedBy === "job" ? { failureAlert: false as const } : {}),
+      };
+      const { context, respond } =
+        method === "add"
+          ? await invokeCronAdd(agentTurnCronParams(definition))
+          : await invokeCronUpdate(
+              { id: "cron-1", patch: { delivery: { failureDestination: { threadId: 42 } } } },
+              createCronJob(definition),
+            );
+      expect(context.cron[method]).toHaveBeenCalled();
+      expectCronSuccess(respond);
+    },
+  );
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

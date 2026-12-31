@@ -11,7 +11,7 @@ import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "./delivery-defaults.js";
-import { resolveFailureAlert } from "./service/failure-alerts.js";
+import { resolveFailureAlert, resolveFailureAlertRoute } from "./service/failure-alerts.js";
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
@@ -125,25 +125,22 @@ type CronDeliveryValidation = {
   defaultAgentId?: string;
 };
 
-function resolveValidationAlert(
-  params: CronDeliveryValidation,
-  failureAlert?: CronFailureAlert | false,
-) {
-  return resolveFailureAlert(
-    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
-    {
-      agentId: params.owner?.agentId,
-      sessionKey: params.owner?.sessionKey,
-      sessionTarget: params.owner?.sessionTarget,
-      createdActor: params.owner?.createdActor,
-      delivery: params.delivery,
-      failureAlert,
-    },
-  );
+function failureAlertValidationJob(params: CronDeliveryValidation) {
+  return {
+    agentId: params.owner?.agentId,
+    sessionKey: params.owner?.sessionKey,
+    sessionTarget: params.owner?.sessionTarget,
+    createdActor: params.owner?.createdActor,
+    delivery: params.delivery,
+    failureAlert: params.failureAlert,
+  };
 }
 
 function inheritedFailureRoute(params: CronDeliveryValidation) {
-  const route = resolveValidationAlert(params, params.failureAlert);
+  const route = resolveFailureAlertRoute(
+    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
+    failureAlertValidationJob(params),
+  );
   if (route?.mode !== "announce" || route.channel !== "last") {
     return route;
   }
@@ -231,7 +228,10 @@ export async function assertValidCronFailureAlert(
     previousWebhookTo?: string;
   },
 ) {
-  const failureAlert = resolveValidationAlert(params, params.failureAlert);
+  const failureAlert = resolveFailureAlert(
+    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
+    failureAlertValidationJob(params),
+  );
   if (!failureAlert) {
     return;
   }
