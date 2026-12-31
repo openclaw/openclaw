@@ -572,9 +572,13 @@ export function createUsageCostCollectionAccess(params: {
     return result;
   };
 
-  const readFreshness = async (markers: readonly SqliteSessionFileMarker[]) => {
-    const result: Array<{ mtimeMs: number; generation: string | null; cold: boolean } | undefined> =
-      Array(markers.length);
+  const readFreshness = async (
+    markers: readonly SqliteSessionFileMarker[],
+    includeLastSeq = false,
+  ) => {
+    const result: Array<
+      { mtimeMs: number; generation: string | null; cold: boolean; lastSeq?: number } | undefined
+    > = Array(markers.length);
     for (const group of groupByStore(markers)) {
       const { marker } = group[0]!;
       const database = target(marker.agentId, marker.storePath);
@@ -599,8 +603,21 @@ export function createUsageCostCollectionAccess(params: {
                 "window.transcript_updated_at",
                 "rewrite.generation",
                 "cold.session_id as coldSessionId",
-              ]);
+              ])
+              .$if(includeLastSeq, (header) =>
+                header.select((eb) => [
+                  "cold.last_seq as coldLastSeq",
+                  eb
+                    .selectFrom("transcript_events as event")
+                    .select("event.seq")
+                    .whereRef("event.session_id", "=", "window.session_id")
+                    .orderBy("event.seq", "desc")
+                    .limit(1)
+                    .as("lastSeq"),
+                ]),
+              );
             const scanAll =
+              !includeLastSeq &&
               ids.length > 1 &&
               ids.length * 4 >=
                 (executeSqliteQuerySync(
@@ -629,6 +646,7 @@ export function createUsageCostCollectionAccess(params: {
             mtimeMs: row.transcript_updated_at ?? 0,
             generation: row.generation ?? null,
             cold: row.coldSessionId !== null,
+            lastSeq: row.coldLastSeq ?? row.lastSeq ?? undefined,
           };
           result[index] = facts;
           transcriptFacts.set(transcriptKey(item), facts);

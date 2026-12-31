@@ -296,6 +296,7 @@ export async function projectSessionCostSummaries(
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
     sqliteMutationTimes?: ReadonlyMap<string, number>;
+    appendFreshness?: ReadonlyMap<UsageCostRollupEntry, boolean>;
     pricingFingerprint: string;
     startMs?: number;
     endMs?: number;
@@ -356,7 +357,7 @@ export async function projectSessionCostSummaries(
     }
     for (const { index, session, file } of usableRequests) {
       cachedFiles += 1;
-      const fresh = isFresh(entry.checkpoint, file);
+      const fresh = params.appendFreshness?.get(entry) ?? isFresh(entry.checkpoint, file);
       summaries[index] = {
         ...buildSessionCostSummaryFromRollup({
           modelMode: params.verifyCreatorModel ? "exact" : params.modelMode,

@@ -946,7 +946,7 @@ it("keeps the recorded provider on a selected day beside older retained history"
   });
 });
 
-it.each([false, true, "append", "limit", "family"] as const)(
+it.each([false, true, "append", "limit", "family", "matching-family"] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
     await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
@@ -997,13 +997,22 @@ it.each([false, true, "append", "limit", "family"] as const)(
           ]);
         }
       }
-      if (archive === "family") {
+      if (archive === "family" || archive === "matching-family") {
+        const matching = archive === "matching-family";
         const current = { ...target, sessionId: "ordinary" };
         await upsertSessionEntryCore(current, {
           sessionId: current.sessionId,
           updatedAt: now + 20,
         });
-        await writeUsage(current, state.workspaceDir, 7, now + 20);
+        const first = usageMessage(7, now + 20);
+        if (matching) {
+          first.model = "unknown";
+        }
+        await persistSessionTranscriptTurn(current, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: first, now: now + 20 }],
+        });
         await refreshUsage({ agentId: "main", config, waitForRefresh: true });
         await writeUsage(current, state.workspaceDir, 3, now + 30);
         db.exec(
@@ -1025,7 +1034,7 @@ it.each([false, true, "append", "limit", "family"] as const)(
         expect(report.sessions).toMatchObject([{ usage: { totalTokens: 110 } }]);
         expect(report.partial).toBeUndefined();
         expect(report.overview?.creatorModelUsage?.rows).toEqual([
-          { key: '["unknown"]', tokens: 80 },
+          { key: '["unknown"]', tokens: matching ? 87 : 80 },
         ]);
         return;
       }
