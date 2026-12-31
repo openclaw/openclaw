@@ -547,7 +547,7 @@ describe("Android app i18n resources", () => {
     const declaration = "data class SettingsToggleRow(val title: String, val subtitle: String)";
     const call = 'SettingsToggleRow(nativeString("Camera"), "Unlocalized hint")';
     expect(
-      findUnlocalizedAndroidUiLiterals(call, "apps/android/app/src/main/Test.kt", [
+      findUnlocalizedAndroidUiLiterals(call, "apps/android/app/src/main/ui/Test.kt", [
         declaration,
       ]).map((finding) => finding.source),
     ).toEqual(["Unlocalized hint"]);
