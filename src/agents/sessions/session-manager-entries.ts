@@ -424,9 +424,6 @@ export class SessionManagerEntries extends SessionManagerAppend {
   }
 
   async appendLabelChangeAsync(targetId: string, label: string | undefined): Promise<string> {
-    if (!this.byId.has(targetId)) {
-      await withSessionManagerWrite(this, () => this.restoreReplacedMessagesAsync());
-    }
     const entry: LabelEntry = this.createEntry({
       type: "label",
       targetId,

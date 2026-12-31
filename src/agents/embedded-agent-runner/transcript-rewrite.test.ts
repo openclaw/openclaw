@@ -31,6 +31,7 @@ import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
+import { withSelectedTranscriptReader } from "../sessions/session-manager-reader.test-support.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
 import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
@@ -1101,6 +1102,37 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
         { content: "kept" },
       ]);
       expect(reopened.getLabel(replaced)).toBe(kind === "label" ? "noted" : undefined);
+    },
+  );
+
+  it.each(["outside a turn", "in a turn"])(
+    "saves a label on a replaced message before a later message: %s",
+    async (where) => {
+      const { directory, target } = await persistedTarget("label-order");
+      const full = await SessionManager.openAsync(target, directory);
+      const ids: string[] = [];
+      for (const text of ["beyond", "replaced", "kept"]) {
+        ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+      }
+      const summary = await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+      await waitForSessionTranscriptProjection(target);
+      const limits = { maxBytes: 65_536, maxEvents: 3, omitReplacedMessages: true as const };
+      const save = async () => {
+        const bounded = await SessionManager.openAsync(target, directory, limits);
+        expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+        return await Promise.all([
+          bounded.appendLabelChangeAsync(ids[1]!, "noted"),
+          bounded.appendMessageAsync(makeUserMessage("later", 2)),
+        ]);
+      };
+      const [label, later] =
+        where === "in a turn"
+          ? await withSelectedTranscriptReader(target, save, true)
+          : await save();
+      const reopened = await SessionManager.openAsync(target, directory);
+      expect(reopened.getEntry(label)?.parentId).toBe(summary);
+      expect(reopened.getEntry(later!)?.parentId).toBe(label);
+      expect(reopened.getLabel(ids[1]!)).toBe("noted");
     },
   );
 
