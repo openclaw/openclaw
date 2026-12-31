@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -43,7 +44,7 @@ def empty_references(path):
                     raise
                 candidate = {"id": "fixture", "path": str(path), "identity": identity(path),
                              "targets": [str(path)], "settledInstallation": True, "checkOnly": True}
-                result = OWNER.batch({"candidates": [candidate], "limit": 1})["results"][0]
+                result = OWNER.batch({"candidates": [candidate], "limit": 1, "timeoutMs": 55_000})["results"][0]
                 expected = {"id": "fixture", "state": "blocked", "reason": "process-census-unavailable",
                             "census": {"phase": "before", "category": "pid-namespace-mismatch"}}
                 if result != expected or not os.path.isdir(path):
@@ -205,6 +206,114 @@ class DarwinCensusTests(unittest.TestCase):
             os.close(read_fd)
             if write_fd is not None:
                 os.close(write_fd)
+
+    def test_selected_capture_budget_reaps_its_child_and_preserves_inherited_mutex(self):
+        launch = subprocess.Popen
+        children = []
+        def start(*args, **kwargs):
+            child = launch(*args, **kwargs)
+            children.append(child)
+            return child
+        with tempfile.TemporaryDirectory(prefix="pr-budget-") as root:
+            path = Path(root) / "lifetime"
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            try:
+                OWNER.shared(fd)
+                budget = OWNER.RetirementBudget(800)
+                budget.fds = (fd,)
+                code = "import os,sys,time; os.fstat(int(sys.argv[1])); time.sleep(60)"
+                try:
+                    with mock.patch.object(OWNER.subprocess, "Popen", side_effect=start), \
+                            self.assertRaisesRegex(OWNER.CensusFailure, "files/capture-timeout"):
+                        OWNER.capture_census([sys.executable, "-IB", "-c", code, str(fd)],
+                                             os.environ, (), "files", budget)
+                    self.assertEqual(len(children), 1)
+                    self.assertIsNotNone(children[0].poll())
+                finally:
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait(timeout=2)
+            finally:
+                os.close(fd)
+            with path.open("r+") as probe:
+                OWNER.fcntl.flock(probe.fileno(), OWNER.fcntl.LOCK_EX | OWNER.fcntl.LOCK_NB)
+
+    def test_selected_budget_is_required_validated_and_not_reset_between_captures(self):
+        candidate = {"settledInstallation": True}
+        for value in (None, 0, -1, True, 1.5, 60001):
+            with self.subTest(value=value), mock.patch.object(OWNER, "process_scan") as scan, \
+                    self.assertRaisesRegex(ValueError, "invalid-selected-timeout"):
+                OWNER.batch({"candidates": [candidate], "timeoutMs": value})
+            scan.assert_not_called()
+        clock = [0.0]
+        with mock.patch.object(OWNER.time, "monotonic", side_effect=lambda: clock[0]):
+            budget = OWNER.RetirementBudget(1000)
+            self.assertEqual(budget.remaining(), 1)
+            clock[0] = 0.75
+            self.assertEqual(budget.remaining(), 0.25)
+            clock[0] = 1.0
+            with mock.patch.object(OWNER.subprocess, "Popen") as launch, \
+                    self.assertRaisesRegex(ValueError, "operation-timeout"):
+                OWNER.capture_census(["unlaunched"], {}, (), "files", budget)
+            launch.assert_not_called()
+
+    def test_selected_capture_can_exceed_legacy_fifteen_seconds_without_reset(self):
+        for selected in (False, True):
+            with self.subTest(selected=selected):
+                clock = [0.0]
+                child = mock.MagicMock()
+                child.returncode = 0
+                child.poll.return_value = 0
+                child.stdout.fileno.return_value = 101
+                child.stderr.fileno.return_value = 102
+                pending = {}
+                selector = mock.MagicMock()
+                selector.__enter__.return_value = selector
+                selector.register.side_effect = lambda stream, events: pending.setdefault(stream, events)
+                selector.unregister.side_effect = lambda stream: pending.pop(stream)
+                selector.get_map.side_effect = lambda: pending
+                calls = [0]
+                def ready(timeout):
+                    self.assertGreater(timeout, 0)
+                    calls[0] += 1
+                    clock[0] = 20.0 if calls[0] == 1 else 25.0
+                    streams = [child.stdout] if calls[0] == 1 else [child.stdout, child.stderr]
+                    return [(SimpleNamespace(fileobj=stream, fd=stream.fileno()), 1) for stream in streams]
+                selector.select.side_effect = ready
+                with mock.patch.object(OWNER.time, "monotonic", side_effect=lambda: clock[0]), \
+                        mock.patch.object(OWNER.subprocess, "Popen", return_value=child), \
+                        mock.patch.object(OWNER.selectors, "DefaultSelector", return_value=selector), \
+                        mock.patch.object(OWNER.os, "set_blocking"), \
+                        mock.patch.object(OWNER.os, "read", side_effect=[b"fixture", b"", b""]):
+                    budget = OWNER.RetirementBudget(60000) if selected else None
+                    if selected:
+                        self.assertEqual(OWNER.capture_census(["fixture"], {}, (), "files", budget)[0], "fixture")
+                        self.assertEqual(budget.remaining(), 35.0)
+                        self.assertEqual(child.wait.call_args.kwargs["timeout"], 35.0)
+                    else:
+                        with self.assertRaisesRegex(OWNER.CensusFailure, "files/capture-timeout"):
+                            OWNER.capture_census(["fixture"], {}, (), "files")
+                child.stdout.close.assert_called_once()
+                child.stderr.close.assert_called_once()
+
+    def test_reap_failure_survives_expired_selected_budget(self):
+        clock = [0.0]
+        candidate = {"id": "fixture", "path": "/fixture/unopened",
+                     "targets": ["/fixture/unopened"], "settledInstallation": True}
+        def unfinished(*args, **kwargs):
+            clock[0] = 2.0
+            raise OWNER.CensusFailure("files", "capture-reap-timeout")
+        with mock.patch.object(OWNER.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(OWNER, "process_scan", side_effect=unfinished), \
+                mock.patch.object(OWNER.os, "lstat") as inspect:
+            result = OWNER.batch({"candidates": [candidate], "timeoutMs": 1000})
+        inspect.assert_not_called()
+        self.assertTrue(result["incompleteChild"])
+        self.assertEqual(result["results"], [{
+            "id": "fixture", "state": "blocked", "reason": "operation-timeout",
+            "census": {"phase": "files", "category": "capture-reap-timeout"},
+        }])
 
     def test_ordinary_timeout_does_not_drain_pipes_again_after_kill(self):
         child = mock.MagicMock()
@@ -414,7 +523,7 @@ class LinuxTaskCensusTests(unittest.TestCase):
             self.write_identity(path, tid, uid=uid, group=pid)
         return root
 
-    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False, objects=None, fdinfo=None):
+    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False, objects=None, fdinfo=None, operation=None):
         native = {name: getattr(os, name) for name in ("stat", "fstat", "open", "close", "scandir", "listdir", "readlink")}
         actual_open = open
         active_descriptors = set()
@@ -480,7 +589,7 @@ class LinuxTaskCensusTests(unittest.TestCase):
                     side_effect=lambda path, *a, _name=name, **kw: call(_name, path, *a, **kw)))
             stack.enter_context(mock.patch("builtins.open", side_effect=source))
             stack.enter_context(mock.patch.object(OWNER.os, "sysconf", return_value=100))
-            return OWNER.linux_scan({str(self.target)}, strict=strict)
+            return OWNER.linux_scan({str(self.target)}, strict=strict, operation=operation)
 
     def test_nonleader_cwd_fd_and_maps_are_required_beyond_leader_negative_control(self):
         thread = self.tasks / str(self.tid)
@@ -509,6 +618,22 @@ class LinuxTaskCensusTests(unittest.TestCase):
                         path.unlink()
                         if original is not None:
                             path.symlink_to(original)
+
+    def test_selected_scan_can_exceed_legacy_forty_five_seconds(self):
+        for selected in (False, True):
+            with self.subTest(selected=selected):
+                clock = [0.0]
+                def advance(name, path):
+                    if str(path).endswith("/cwd"):
+                        clock[0] = 46.0
+                with mock.patch.object(OWNER.time, "monotonic", side_effect=lambda: clock[0]):
+                    budget = OWNER.RetirementBudget(60000) if selected else None
+                    if selected:
+                        self.assertEqual(self.scan(hook=advance, operation=budget)[1], set())
+                        self.assertEqual(budget.remaining(), 14.0)
+                    else:
+                        with self.assertRaisesRegex(OWNER.CensusFailure, "files/budget"):
+                            self.scan(hook=advance)
 
     def test_descriptor_iterator_remains_open_until_its_own_reference_is_observed(self):
         self.assertEqual(self.scan(descriptor_guard=True)[1], set())
@@ -1146,12 +1271,109 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual((outside / "keep").read_text(), "untouched")
         self.assertEqual(self.retire()["state"], "retired")
 
+    def test_selected_stage_rechecks_key_and_exact_name_after_native_census(self):
+        for fault in ("none", "ordinary-key", "late-key", "case-alias", "cache-identity", "unsafe-key"):
+            with self.subTest(fault=fault):
+                cache = self.root / fault
+                cache.mkdir(mode=0o700)
+                original = cache / "source"
+                original.mkdir(mode=0o700)
+                (original / "keep").write_text("retained on refusal")
+                plan = {"version": 1, "kind": "dependency-cache-retirement", "cache": str(cache),
+                        "cacheIdentity": identity(cache), "ledgerIdentity": identity(self.lease),
+                        "key": "a" * 64, "installation": identity(original), "lastUsed": 1}
+                canonical = dict(plan)
+                for field in ("cacheIdentity", "ledgerIdentity", "installation"):
+                    canonical[field] = {**plan[field], "dev": "0"}
+                digest = OWNER.hashlib.sha256(OWNER.json.dumps(
+                    canonical, ensure_ascii=False, separators=(",", ":")).encode("utf8")).digest()
+                name = "operator-retired-" + OWNER.base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+                stage = cache / name
+                original.rename(stage)
+                if fault == "ordinary-key":
+                    (cache / plan["key"]).mkdir(mode=0o700)
+                    self.assertNotEqual(identity(cache / plan["key"])["ino"], plan["installation"]["ino"])
+                references = empty_references(stage)
+                candidate = {"id": plan["key"], "path": str(stage), "identity": plan["installation"],
+                             "targets": [str(cache / plan["key"]), str(stage)],
+                             "settledInstallation": True, "retirement": plan}
+                verify = OWNER.verify_installation_volume
+                alias = cache / name.swapcase()
+                def after_census(*args, **kwargs):
+                    depth = verify(*args, **kwargs)
+                    if fault == "late-key":
+                        (cache / plan["key"]).mkdir(mode=0o700)
+                    if fault == "case-alias":
+                        stage.rename(alias)
+                        self.assertEqual(identity(alias), plan["installation"])
+                    if fault == "cache-identity":
+                        plan["cacheIdentity"] = {**plan["cacheIdentity"], "ino": "0"}
+                    if fault == "unsafe-key":
+                        plan["key"] = "../unopened"
+                    return depth
+                unlink = os.unlink
+                with mock.patch.object(OWNER, "verify_installation_volume", side_effect=after_census), \
+                        mock.patch.object(OWNER.os, "unlink", wraps=unlink) as removals:
+                    result = OWNER.retire(candidate, ({}, references), time.time(), OWNER.RetirementBudget(55000))
+                if fault == "none":
+                    self.assertEqual(result["state"], "retired")
+                    self.assertFalse(stage.exists())
+                    self.assertEqual(removals.call_count, 1)
+                else:
+                    self.assertEqual(result["state"], "blocked")
+                    if fault != "case-alias":
+                        self.assertEqual(result["reason"], "preimage-changed")
+                    removals.assert_not_called()
+                    retained = alias if fault == "case-alias" else stage
+                    self.assertEqual((retained / "keep").read_text(), "retained on refusal")
+                    if fault in ("ordinary-key", "late-key"):
+                        self.assertTrue((cache / plan["key"]).is_dir())
+
+    def test_selected_walk_and_removal_consume_the_same_budget(self):
+        self.candidate.pop("lease")
+        self.candidate.update(settledInstallation=True, checkOnly=True)
+        for name in ("first", "second"):
+            (self.anchor / name).write_text("preserved until removal")
+        references = empty_references(self.anchor)
+        clock = [0.0]
+        scandir = os.scandir
+        @contextmanager
+        def expired_entries(path):
+            with scandir(path) as entries:
+                def iterate():
+                    for entry in entries:
+                        clock[0] = 2.0
+                        yield entry
+                yield iterate()
+        with mock.patch.object(OWNER.time, "monotonic", side_effect=lambda: clock[0]):
+            budget = OWNER.RetirementBudget(1000)
+            with mock.patch.object(OWNER.os, "scandir", side_effect=expired_entries) as entries, \
+                    mock.patch.object(OWNER.os, "supports_fd", os.supports_fd | {entries}), \
+                    mock.patch.object(OWNER.os, "unlink") as unlink:
+                result = OWNER.retire(self.candidate, ({}, references), time.time(), budget)
+            self.assertEqual(result["reason"], "operation-timeout")
+            unlink.assert_not_called()
+            self.assertEqual(len(list(self.anchor.iterdir())), 2)
+            clock[0] = 0.0
+            budget = OWNER.RetirementBudget(1000)
+            unlink_file = os.unlink
+            def remove_one(*args, **kwargs):
+                unlink_file(*args, **kwargs)
+                clock[0] = 2.0
+            with mock.patch.object(OWNER.os, "unlink", side_effect=remove_one) as unlink, \
+                    self.assertRaisesRegex(ValueError, "operation-timeout"):
+                OWNER.remove_settled_installation(str(self.anchor), self.candidate["identity"],
+                                                  references, 1, budget)
+            self.assertEqual(unlink.call_count, 1)
+            self.assertTrue(self.anchor.is_dir())
+            self.assertEqual(len(list(self.anchor.iterdir())), 1)
+
     def test_selected_operation_requires_strict_complete_census(self):
         self.candidate.pop("lease")
         self.candidate["settledInstallation"] = True
         with mock.patch.object(OWNER, "process_scan", side_effect=OWNER.CensusFailure("before", "identity-denied")) as scan:
-            result = OWNER.batch({"candidates": [self.candidate], "limit": 1})
-        scan.assert_called_once_with({str(self.anchor)}, strict=True)
+            result = OWNER.batch({"candidates": [self.candidate], "limit": 1, "timeoutMs": 55_000})
+        scan.assert_called_once_with({str(self.anchor)}, strict=True, operation=mock.ANY)
         self.assertEqual(result["results"][0]["reason"], "process-census-unavailable")
         self.assertEqual(result["results"][0]["census"], {"phase": "before", "category": "identity-denied"})
         self.assertTrue(self.anchor.exists())
@@ -1285,12 +1507,12 @@ class RetirementTests(unittest.TestCase):
         self.candidate["settledInstallation"] = True
         references = empty_references(self.anchor)
         native_remove = OWNER.remove_settled_installation
-        def changed(path, identity, refs, maximum_depth):
+        def changed(path, identity, refs, maximum_depth, operation=None, retirement=None):
             self.assertEqual(maximum_depth, 1)
             nested = self.anchor / "nested"
             nested.mkdir()
             (nested / "keep").write_text("untouched")
-            return native_remove(path, identity, refs, maximum_depth)
+            return native_remove(path, identity, refs, maximum_depth, operation, retirement)
         with mock.patch.object(OWNER, "remove_settled_installation", side_effect=changed), \
                 mock.patch.object(OWNER.os, "unlink") as unlink:
             self.assertEqual(self.retire(({}, references))["reason"], "installation-depth-limit")

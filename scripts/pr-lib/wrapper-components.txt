@@ -307,6 +307,7 @@ scripts/lib/windows-taskkill.mjs
 scripts/lib/windows-test-targets.mts
 scripts/pnpm-runner.mts
 scripts/pr-crabbox-gate-publisher.mjs
+scripts/pr-lib/dependency-cache-retire.mjs
 scripts/pr-lib/dependency-hold-release.mjs
 scripts/prepare-protocol-validators.mjs
 scripts/run-vitest.mts

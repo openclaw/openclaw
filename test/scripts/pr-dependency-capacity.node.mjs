@@ -380,7 +380,7 @@ syncBuiltinESMExports();
 process.on('exit', () => console.error('capacity-probes=' + calls));
 }
 `);
-  const runFrozen = (anchor, fd, readings, helper, publisher) =>
+  const runFrozen = (anchor, fd, readings, helper, publisher, cacheOwner = lifetime) =>
     run(
       process.execPath,
       [
@@ -395,6 +395,7 @@ process.on('exit', () => console.error('capacity-probes=' + calls));
         revision,
         helper,
         bootstrapRevision,
+        cacheOwner,
         "bash",
         "-p",
         exporter,
@@ -1769,6 +1770,7 @@ test(
       "entities",
       "execa",
       "hosted-git-info",
+      "iconv-lite",
       "import-meta-resolve",
       "ipaddr.js",
       "jiti",
@@ -2181,6 +2183,7 @@ node "$3/scripts/pr-lib/cache-lifetime.mjs" collect
               "-c",
               `${functions}
 pr_verify_bootstrap() { return 0; }
+pr_prepare_cache_owner() { pr_cache_owner_root="$pr_bootstrap_root"; }
 requested_subcommand=review-checkout
 canonical_repo_root="$1"
 pr_bootstrap_root="$2"
@@ -2463,6 +2466,274 @@ assert.throws(() => ${create}, error => error === failure);`
 }
 
 test(
+  "cache owner freezes one main-qualified closure independently of the retained bootstrap",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const repo = join(f.root, "qualified-owner");
+    mkdirSync(join(repo, "scripts/pr-lib"), { recursive: true });
+    const git = (...args) => {
+      const result = f.run("/usr/bin/git", ["--no-lazy-fetch", "-C", repo, ...args], {
+        env: {
+          ...f.env,
+          GIT_AUTHOR_NAME: "Fixture",
+          GIT_COMMITTER_NAME: "Fixture",
+          GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+          GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+        },
+      });
+      succeeded(result);
+      return result.stdout.trim();
+    };
+    git("init", "-b", "main");
+    git("config", "commit.gpgsign", "false");
+    git("config", "core.hooksPath", "/dev/null");
+    git("remote", "add", "origin", "https://github.com/fixture/repo.git");
+    for (const name of ["cache-lifetime.mjs", "cache-lifetime-process.py"]) {
+      writeFileSync(
+        join(repo, "scripts/pr-lib", name),
+        readFileSync(resolve("scripts/pr-lib", name)),
+      );
+    }
+    git("add", ".");
+    git("commit", "-m", "fixture: retained source");
+    const old = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "README.md"), "qualified owner\n");
+    git("add", ".");
+    git("commit", "-m", "fixture: qualified owner");
+    const selected = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", selected);
+    writeFileSync(join(repo, "README.md"), "later owner\n");
+    git("add", ".");
+    git("commit", "-m", "fixture: later source");
+    const later = git("rev-parse", "HEAD");
+    const batch = wrapper.slice(
+      wrapper.indexOf("pr_batch_wrapper_git() {"),
+      wrapper.indexOf('\nPR_WORKFLOW_PR=""'),
+    );
+    const prepare = wrapper.slice(
+      wrapper.indexOf('pr_cache_owner_root=""'),
+      wrapper.indexOf("\npr_retire_created_anchor()"),
+    );
+    assert.ok(batch.startsWith("pr_batch_wrapper_git() {"));
+    assert.ok(prepare.includes("pr_prepare_cache_owner() {"));
+    const result = f.run("/bin/bash", [
+      "-euc",
+      `
+${batch}
+${prepare}
+GIT_EXEC=/usr/bin/git
+canonical_repo_root="$1"
+pr_bootstrap_anchor="$HOME/openclaw-pr-anchor-v3.$$.qualification"
+mkdir -m 700 "$pr_bootstrap_anchor"
+exec 9< "$pr_bootstrap_anchor"
+pr_bootstrap_root="$2"
+pr_exporter_path=scripts/pr-lib/export-tree.sh
+pr_exporter_command=(/bin/bash -p)
+pr_bootstrap_revision="$3"
+pr_prepare_cache_owner
+first=$(cat "$pr_cache_owner_root/source.json")
+test "$pr_cache_owner_revision" = "$4"
+test "$pr_bootstrap_revision" = "$3"
+"$GIT_EXEC" --no-lazy-fetch -C "$1" update-ref refs/remotes/origin/main "$5"
+pr_prepare_cache_owner
+test "$pr_cache_owner_revision" = "$4"
+test "$(cat "$pr_cache_owner_root/source.json")" = "$first"
+printf '\n# altered\n' >> "$pr_cache_owner_root/scripts/pr-lib/cache-lifetime-process.py"
+if pr_prepare_cache_owner; then echo 'accepted altered helper' >&2; exit 99; fi
+`,
+      "fixture",
+      repo,
+      resolve("."),
+      old,
+      selected,
+      later,
+    ]);
+    succeeded(result);
+    assert.match(result.stderr, /Anchor bytes differ/);
+  },
+);
+
+test(
+  "retained frozen reader receives an atomic current-owner hold before projection",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const older = join(f.root, "frozen/scripts/pr-lib");
+    mkdirSync(older, { recursive: true });
+    for (const name of [
+      "cache-lifetime-process.py",
+      "git-invocation.mjs",
+      "materialize-dependencies.mjs",
+    ]) {
+      symlinkSync(resolve("scripts/pr-lib", name), join(older, name));
+    }
+    const frozen = join(older, "cache-lifetime.mjs");
+    const current = readFileSync(lifetime, "utf8");
+    const start = current.indexOf("export function holdDependencyCache(lock, entry, anchor) {");
+    const end = current.indexOf("\nexport function stageDependencyCache", start);
+    assert.ok(start > 0 && end > start);
+    // This is the shipped f21b3e01 hold boundary: it cannot reconcile a detached
+    // precommit directory. The parent must hold it before this reader runs.
+    const historicalHold = `export function holdDependencyCache(lock, entry, anchor) {
+  const context = ledger(lock);
+  if (dirname(entry) !== context.cache || !/^[a-f0-9]{64}$/.test(basename(entry))) {
+    throw new Error("PR dependency installation is outside the lifetime namespace");
+  }
+  const present = lstatSync(entry, { throwIfNoEntry: false });
+  const row = context.db.prepare("SELECT * FROM installations WHERE key = ?").get(basename(entry));
+  if (!present && !row) {
+    return false;
+  }
+  if (!present || !row) {
+    throw new Error("PR dependency installation ledger differs; retain installation");
+  }
+  acquire(context, entry, anchor);
+  return true;
+}
+`;
+    writeFileSync(
+      frozen,
+      (current.slice(0, start) + historicalHold + current.slice(end)).replace(
+        "export function holdDependencyCacheForHandoff(",
+        "function holdDependencyCacheForHandoff(",
+      ),
+    );
+    const frozenBytes = readFileSync(frozen);
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const run = (name, body, source = lifetime) => {
+      const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${name}`);
+      mkdirSync(anchor, { mode: 0o700 });
+      writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
+      const fd = openSync(anchor, "r");
+      try {
+        return body(anchor, fd, (code) =>
+          f.run(
+            process.execPath,
+            [
+              "--input-type=module",
+              "-e",
+              `
+import fs from "node:fs";
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import * as api from ${JSON.stringify(pathToFileURL(source).href)};
+const cache = ${JSON.stringify(cache)};
+const anchor = api.claimCreatedAnchor(${JSON.stringify(anchor)}, ${process.pid});
+${code}`,
+            ],
+            { stdio: ["ignore", "pipe", "pipe", ...Array(6).fill("ignore"), fd] },
+          ),
+        );
+      } finally {
+        closeSync(fd);
+      }
+    };
+    run("seed", (anchor, fd, child) => {
+      succeeded(f.runFrozen(anchor, fd, [floor, floor], frozen));
+      succeeded(
+        child(
+          "api.retireAnchorDependencies(anchor, () => fs.rmSync(anchor.path, {recursive:true}));",
+        ),
+      );
+    });
+    const keys = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
+    assert.equal(keys.length, 1);
+    const entry = join(cache, keys[0]);
+    const before = identity(entry);
+    const planResult = f.run(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `
+import {planDependencyCacheRetirement} from ${JSON.stringify(pathToFileURL(lifetime).href)};
+console.log(JSON.stringify(planDependencyCacheRetirement(${JSON.stringify(keys[0])}, 55000)));`,
+    ]);
+    succeeded(planResult);
+    const plan = JSON.parse(planResult.stdout);
+    const planPath = join(f.root, "plan.json");
+    writeFileSync(planPath, planResult.stdout);
+    const digest = createHash("sha256").update(planResult.stdout).digest("hex");
+    run("interrupt", (_anchor, _fd, child) =>
+      succeeded(
+        child(`
+const spawn = cp.spawnSync;
+cp.spawnSync = (command, args, options) => {
+  if (options?.input && JSON.parse(options.input).candidates?.[0]?.settledInstallation) {
+    return {status:0, stdout:JSON.stringify({results:[{id:${JSON.stringify(keys[0])}, state:"verified"}]}), stderr:""};
+  }
+  return spawn(command, args, options);
+};
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => { rename(from, to); if (from === ${JSON.stringify(entry)}) throw new Error("fixture interruption"); };
+syncBuiltinESMExports();
+try { api.retireDependencyCache(${JSON.stringify(planPath)}, ${JSON.stringify(digest)}, 55000); throw new Error("not interrupted"); }
+catch (error) { if (error.message !== "fixture interruption") throw error; }
+`),
+      ),
+    );
+    assert.equal(existsSync(entry), false);
+    run(
+      "old-reader",
+      (_anchor, _fd, child) => {
+        const red = child(
+          `api.withDependencyCacheLock(cache, lock => api.holdDependencyCache(lock, ${JSON.stringify(entry)}, anchor));`,
+        );
+        assert.equal(red.status, 1);
+        assert.match(red.stderr, /installation ledger differs; retain installation/);
+      },
+      frozen,
+    );
+    const beforeRefusal = readdirSync(cache).sort();
+    run("incapable", (anchor, fd) => {
+      const refused = f.runFrozen(anchor, fd, [], frozen, undefined, frozen);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /cache owner cannot restore and hold/);
+    });
+    assert.deepEqual(readdirSync(cache).sort(), beforeRefusal);
+    for (const name of ["restored", "healthy"]) {
+      run(
+        name,
+        (anchor, fd, child) => {
+          const projected = f.runFrozen(anchor, fd, [], frozen);
+          succeeded(projected, name);
+          assert.match(projected.stderr, /Using frozen scripts\/pr dependency installation/);
+          assert.deepEqual(identity(entry), before);
+          // Execute the frozen hold itself after handoff, not just a current-reader assertion.
+          succeeded(
+            child(`
+if (!api.withDependencyCacheLock(cache, lock => api.holdDependencyCache(lock, ${JSON.stringify(entry)}, anchor))) throw new Error("missing hold");
+api.retireAnchorDependencies(anchor, () => fs.rmSync(anchor.path, {recursive:true}));
+`),
+          );
+        },
+        frozen,
+      );
+    }
+    assert.deepEqual(readFileSync(frozen), frozenBytes);
+    assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+    const db = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+    try {
+      assert.ok(
+        db.prepare("SELECT last_used FROM installations WHERE key = ?").get(keys[0]).last_used >
+          plan.lastUsed,
+      );
+    } finally {
+      db.close();
+    }
+    const stale = f.run(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `
+import {retireDependencyCache} from ${JSON.stringify(pathToFileURL(lifetime).href)};
+retireDependencyCache(${JSON.stringify(planPath)}, ${JSON.stringify(digest)}, 55000);`,
+    ]);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /retirement preimage changed/);
+    assert.deepEqual(identity(entry), before);
+  },
+);
+
+test(
   "retained handoff replays a settled publication before deferring child collection",
   { skip: process.platform === "win32" },
   async (t) => {
@@ -2492,6 +2763,7 @@ pr_exporter_path=scripts/pr-lib/export-tree.sh
 pr_bootstrap_revision="${bootstrapRevision}"
 bootstrap_helper="$5"
 pr_verify_bootstrap() { test "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" = "$bootstrap_helper"; }
+pr_prepare_cache_owner() { pr_cache_owner_root="$pr_bootstrap_root"; }
 anchor="$HOME/openclaw-pr-anchor-v3.$$.wrapper"
 mkdir -m 700 "$anchor"
 cp "$1/package.json" "$anchor/package.json"

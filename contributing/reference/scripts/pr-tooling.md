@@ -910,11 +910,51 @@ The SHA-256 seals exact UTF-8 JSON bytes. The version-1 plan contains:
   absent resource. Plans for old ledgers or empty additive tables omit these
   extra arrays and resources.
 
+If interrupted selected retirements remain, add `operatorStages` to the sealed
+recovery packet, ordered by physical stage path. Each entry contains the original
+reviewed `plan`, exact `path`, current four-field `identity`, transaction
+`side` (`precommit` or `committed`), and the keyed `counterpart` identity
+or `null` when absent. For a missing registered precommit key,
+`physical.installations` records its sealed stage identity. The matching row must
+still be settled with identical last use and no hold or transition. A committed
+stage may coexist with a proven newer, distinct registered installation of the
+same key and its holds. The newer registered generation may itself occupy an
+independently verified precommit stage, with the keyed name absent. Classification
+does not depend on the inventory order. An independent ordinary retire transition
+may also remain after its paths are gone. Its sealed identities and both path
+states must be disjoint from the operator stages. Between its durable commit and
+rename, the keyed counterpart may match exactly one such retire transition.
+Its transition path must be absent, with that relation rechecked before adoption
+and replay. Only that matched transition can use the keyed identity. Other absent
+retire rows retain their device values, including across another renumber, until
+native replay clears them. A present object still needs the reviewed device-pair
+and physical identity proof. A same-key transition blocks precommit restoration.
+Other same-key transition kinds refuse adoption. Every stage, keyed counterpart and namespace entry must be
+accounted for. Duplicate generations, aliases and ambiguous state refuse.
+
+Adoption changes device cells only. It does not rename or remove a stage, restore
+a committed generation, release a hold or collect anything. Success may include
+`retirementPlans` rebound to the current device with an explicit `stage` path.
+Review and seal those plans separately. Applying one requires the normal
+confirmation and both fresh process checks. It refuses a missing stage without
+falling back to the key, and refuses any replacement, hold or transition.
+Adoption does not clear an ordinary transition. Normal replay must clear that row
+before selected stage removal can proceed. Old
+device-bound retirement plans remain invalid. A precommit stage may instead be
+restored and held by the current authenticated parent under its native mutex,
+including when ordinary collection is explicitly deferred. Before a retained
+reader runs, the parent freezes and verifies a repair-capable cache owner and its
+Python helper from one qualified main revision. It acquires the exact requested
+key with the same anchor and lifetime. The frozen bootstrap's source record, key
+and materializer stay unchanged. Missing capability refuses before cache access.
+A wholly old entrypoint that never reaches this parent is not repaired; start a
+fresh current wrapper invocation. Committed operator stages are never restored.
+
 Preserve the sealed plan until reconciliation finishes. Exclude manual ledger
 writers and cache-directory replacement throughout inspection and recovery; the
 metadata mutex serializes native owners only. The cache must contain exactly the
-ledger, registered installations, and sealed lifetime/transition resources, with
-no unresolved journal or unknown entries. Recorded cache, database, and installation device numbers must identify
+ledger, registered installations or their qualified precommit stages, and sealed
+operator/lifetime/transition resources, with no unresolved journal or unknown entries. Recorded cache, database, and installation device numbers must identify
 one old device, and their current identities must identify one new device. Inodes,
 owners, modes, schema, and integrity must match.
 
@@ -1018,6 +1058,18 @@ opt-in. This command does not fall back to an older wrapper. Matching linked cod
 still passes independent Git verification before ledger access, without packages
 or a PR workflow binding.
 
+The selected command has one 55-second default budget, including lock acquisition,
+both process checks, removal and child teardown. Set a positive integer millisecond
+override with `OPENCLAW_TIMEOUTS='{"pr.dependency-cache-retire":45000}'`. Invalid
+values use the default. The existing 60-second owner-contention ceiling also caps
+this total, so an override cannot extend it. Selected captures and scans use only
+that remaining deadline, with child teardown inside it. Helper calls without a
+selected budget retain their existing limits.
+Expiry refuses further work and reports what to inspect next. Cleanup failures
+report known commit and removal progress separately from worker completion and
+own-lock release. A removed stage is not reported as retained. Keep the same
+sealed plan and any remaining files for native reconciliation.
+
 Retirement accepts the exact base v3 ledger with its four-column hold key, or
 that schema with the complete additive lifetime tables. Partial, unknown and
 obsolete schemas refuse without adding tables. Existing holds always block
@@ -1051,11 +1103,19 @@ not a reservation against later descriptor use or directory changes.
 
 The private `operator-retired-<base64url-SHA256>` stage is derived from the canonical
 plan fields, independently of the reviewed JSON's whitespace and property order.
+Only the locator normalizes the cache, ledger and installation device fields to
+zero, so an approved device adoption does not change that path. Full device and
+physical identities remain mandatory in the reviewed plan and every operation.
 Its 60-byte ASCII name preserves the full digest and stays shorter than the
 64-byte installation key, so staging does not lengthen verified descendant paths.
 The reviewed-file and CLI plan seal stays hexadecimal. Stages from another naming
 scheme are not adopted. Retain their plan and stage for reconciliation with the
-creating revision.
+creating revision. After each census, detach rechecks an absent destination and
+the exact source spelling. Removal binds the cache directory FD, independently
+derives the canonical stage name and checks the admitted keyed basename remains
+absent. Restoration also rechecks both names. These checks refuse case-only aliases
+and late replacements under the native lock. They do not promise atomicity against
+uncooperative filesystem writers.
 
 If detach is interrupted before the SQLite deletion commits, an ordinary hold or
 collection restores only the identical settled installation with no holds or
@@ -1069,10 +1129,10 @@ nor drains the operator stage. Keep the plan and seal. The same sealed plan can
 resume only while the exact stage remains and no replacement path, registration,
 hold or transition currently exists for the original key. A changed identity or
 ambiguous state retains both paths for reconciliation. A failed fresh removal
-census also retains the committed stage and plan. The command refuses a hot ledger journal
-so normal owner recovery can resolve it first. Device-number adoption still
-requires its complete namespace preimage. An unresolved operator stage blocks
-that recovery and needs separate reviewed reconciliation.
+census preserves any remaining files and the plan. The command refuses a hot
+ledger journal so normal owner recovery can resolve it first. Device-number
+adoption requires the complete namespace and operator-stage inventory described
+above. An unqualified or ambiguous stage still blocks recovery.
 
 On macOS, this selected operation requires a complete observable census of the
 private cache owner's UID. It checks PID and microsecond birth identity using the
@@ -1084,7 +1144,8 @@ external hardlink names cannot hide open descriptors or closed-descriptor mappin
 Diagnostics, missing or unresolved records, denied access, unknown record
 types, timeouts, census limits and process churn refuse the operation. Disappearance
 alone is not treated as verified exit. The checks run before detach and again
-before removal. Each capture has a 15-second deadline and a 16 MiB stdout limit.
+before removal. Each capture shares the remaining selected deadline, including
+teardown, and has a 16 MiB stdout limit.
 Any stderr diagnostic refuses immediately. Refusals report a fixed census phase
 and category without subprocess output or process identifiers.
 

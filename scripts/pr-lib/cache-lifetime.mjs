@@ -143,7 +143,36 @@ const lifetimeProcessSource = readFileSync(
 
 const lifetimeTimeoutMs = 60_000;
 
-function processLifetime(command, payload, mutexFd) {
+function retirementOperation(timeoutMs) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+    throw Object.assign(new Error("Expected a positive selected retirement timeout"), {
+      retirement: { reason: "invalid-timeout" },
+    });
+  }
+  // Ordinary readers wait at most one lifetime inspection for a live owner.
+  const total = Math.min(timeoutMs, lifetimeTimeoutMs);
+  return {
+    deadline: performance.now() + total,
+    teardownMs: Math.min(1_000, Math.max(1, Math.floor(total / 10))),
+    workerUncertain: false,
+    committed: false,
+    stage: "not-detached",
+    ownerRelease: "not-attempted",
+    mutexClosed: false,
+  };
+}
+
+function retirementRemaining(operation) {
+  const remaining = Math.floor(operation.deadline - performance.now() - operation.teardownMs);
+  if (remaining < 1) {
+    throw Object.assign(new Error("PR dependency retirement deadline expired"), {
+      retirement: { reason: "operation-timeout", committed: operation.committed },
+    });
+  }
+  return remaining;
+}
+
+function processLifetime(command, payload, mutexFd, selected) {
   const stdio = ["pipe", "pipe", "pipe"];
   if (mutexFd !== undefined) {
     while (stdio.length < 6) {
@@ -151,24 +180,64 @@ function processLifetime(command, payload, mutexFd) {
     }
     stdio.push(mutexFd);
   }
+  const remaining = selected ? retirementRemaining(selected) : undefined;
   const result = spawnSync(
     "python3",
     ["-I", "-B", "-c", lifetimeProcessSource, ...(Array.isArray(command) ? command : [command])],
     {
       // Shared-lock acquisition reads only its inherited FD. Writing "null"
       // can race that short-lived helper's exit and turn success into EPIPE.
-      input: payload === null ? undefined : JSON.stringify(payload),
+      input:
+        payload === null
+          ? undefined
+          : JSON.stringify(
+              selected
+                ? {
+                    ...payload,
+                    timeoutMs: remaining,
+                    ...(mutexFd === undefined ? {} : { mutexFd: 6 }),
+                  }
+                : payload,
+            ),
       encoding: "utf8",
       stdio,
-      timeout: lifetimeTimeoutMs,
+      timeout: selected ? remaining + selected.teardownMs : lifetimeTimeoutMs,
+      ...(selected ? { killSignal: "SIGKILL" } : {}),
     },
   );
-  if (result.error || result.status !== 0) {
+  if (result.error || result.signal || result.status !== 0) {
+    if (selected) {
+      selected.workerUncertain = true;
+      throw Object.assign(new Error("PR dependency retirement worker unavailable"), {
+        retirement: {
+          workerUncertain: true,
+          reason: "process-census-unavailable",
+          census: { phase: "capture", category: "worker-unavailable" },
+        },
+      });
+    }
     throw new Error(
       `PR dependency lifetime inspection failed: ${result.stderr || result.error || result.status}`,
     );
   }
-  return JSON.parse(result.stdout || "null");
+  try {
+    const response = JSON.parse(result.stdout || "null");
+    if (selected && response?.incompleteChild === true) {
+      selected.workerUncertain = true;
+    }
+    return response;
+  } catch (error) {
+    if (selected) {
+      selected.workerUncertain = true;
+      throw Object.assign(
+        new Error("PR dependency retirement worker reply is invalid", { cause: error }),
+        {
+          retirement: { reason: "process-census-unavailable", workerUncertain: true },
+        },
+      );
+    }
+    throw error;
+  }
 }
 
 function recordLifetime(context, anchor) {
@@ -301,19 +370,23 @@ function assertLedgerFiles(cache, identity, path, file, fd) {
   }
 }
 
-function transaction(context, operation, initialize = false) {
+function transaction(context, operation, initialize = false, selected) {
   const { db } = context;
   db.exec("BEGIN IMMEDIATE");
+  const committed = selected?.committed;
   try {
     if (!initialize) {
       assertLedgerOwner(context);
     }
     const result = operation();
+    if (selected && selected.committed !== true) selected.committed = "unknown";
     db.exec("COMMIT");
+    if (selected) selected.committed = true;
     return result;
   } catch (error) {
     try {
       db.exec("ROLLBACK");
+      if (selected) selected.committed = committed;
     } catch (rollback) {
       // oxlint-disable-next-line preserve-caught-error -- Aggregate cause preserves both the operation and rollback failures.
       throw new Error("PR dependency ledger rollback failed; retain installations", {
@@ -632,6 +705,169 @@ export function recoverDependencyCache(planPath, planSha256) {
     cache,
     (lock) => {
       const context = ledger(lock);
+      const beforeOwner = plan.before.owner[0];
+      const oldDevice = beforeOwner.cache_dev;
+      const newDevice = String(context.cacheIdentity.dev);
+      // Operator plans retain stage custody outside SQL. Device adoption must
+      // neither restore nor drain them, including after a lost reply.
+      const stages = Object.hasOwn(plan, "operatorStages") ? plan.operatorStages : [];
+      if (
+        !Array.isArray(stages) ||
+        !isDeepStrictEqual(
+          stages.map((stage) => stage.path),
+          [...new Set(stages.map((stage) => stage.path))].toSorted((left, right) =>
+            left.localeCompare(right),
+          ),
+        )
+      ) {
+        throw new Error("Invalid PR recovery operator-stage inventory");
+      }
+      const previous = {
+        cache,
+        cacheIdentity: Object.fromEntries(
+          identityKeys.map((key) => [key, beforeOwner[`cache_${key}`]]),
+        ),
+        file: Object.fromEntries(identityKeys.map((key) => [key, beforeOwner[`db_${key}`]])),
+      };
+      const displaced = new Map();
+      const generations = new Set();
+      const stageInodes = new Set();
+      for (const stage of stages) {
+        const reviewed = stage.plan;
+        if (
+          !reviewed ||
+          !/^[a-f0-9]{64}$/.test(reviewed.key) ||
+          !Number.isSafeInteger(reviewed.lastUsed) ||
+          reviewed.lastUsed < 1 ||
+          !Number.isSafeInteger(beforeOwner.sequence) ||
+          reviewed.lastUsed > beforeOwner.sequence
+        ) {
+          throw new Error("Invalid PR recovery retirement plan");
+        }
+        const canonical = retirementPlan(
+          previous,
+          reviewed.key,
+          reviewed.installation,
+          reviewed.lastUsed,
+        );
+        const path = retirementStage(context, canonical);
+        if (Object.hasOwn(reviewed, "stage")) canonical.stage = path;
+        const generation = reviewed.key + ":" + reviewed.lastUsed;
+        if (
+          !isDeepStrictEqual(canonical, reviewed) ||
+          path !== stage.path ||
+          reviewed.installation.dev !== oldDevice ||
+          generations.has(generation) ||
+          stageInodes.has(reviewed.installation.ino)
+        ) {
+          throw new Error("PR recovery operator-stage plan or identity differs");
+        }
+        generations.add(generation);
+        stageInodes.add(reviewed.installation.ino);
+        const row = plan.before.installations.find(({ key }) => key === reviewed.key);
+        const precommit =
+          row && rowMatches(row, "", reviewed.installation) && row.last_used === reviewed.lastUsed;
+        if (precommit) {
+          if (
+            row.settled !== 1 ||
+            stage.counterpart !== null ||
+            displaced.has(row.key) ||
+            stage.side !== "precommit" ||
+            plan.before.holds.some(({ entry_key }) => entry_key === row.key) ||
+            plan.before.dependency_transitions?.some(({ entry_key }) => entry_key === row.key)
+          ) {
+            throw new Error(
+              "PR recovery precommit retirement is not the identical unused installation",
+            );
+          }
+          displaced.set(row.key, path);
+        } else if (stage.side !== "committed") {
+          throw new Error("PR recovery committed retirement has an ambiguous counterpart");
+        }
+      }
+      const stageKeys = new Set(stages.map(({ plan: reviewed }) => reviewed.key));
+      const transitionInodes = new Set();
+      for (const row of plan.before.dependency_transitions ?? []) {
+        if (!stageKeys.has(row.entry_key)) continue;
+        assertTransitionPath(cache, row);
+        // A completed ordinary retirement may retain only its durable row.
+        // Adoption seals that separate generation without replaying its removal.
+        if (
+          row.kind !== "retire" ||
+          row.anchor_path !== null ||
+          row.anchor_dev !== null ||
+          row.anchor_ino !== null ||
+          identityKeys.some((key) => typeof row[key] !== "string" || !/^[0-9]+$/.test(row[key])) ||
+          row.uid !== beforeOwner.cache_uid ||
+          row.mode !== beforeOwner.cache_mode ||
+          stageInodes.has(row.ino) ||
+          transitionInodes.has(row.ino) ||
+          plan.before.installations.some(({ ino }) => ino === row.ino)
+        ) {
+          throw new Error("PR recovery operator stage conflicts with an ordinary transition");
+        }
+        transitionInodes.add(row.ino);
+      }
+      // Resolve both registered displacements and ordinary pre-rename retirements
+      // before older operator stages. Neither inventory order nor a lost reply
+      // may discard the separately sealed keyed incarnation.
+      const ordinaryCounterparts = new Map();
+      for (const stage of stages.filter(({ side }) => side === "committed")) {
+        const row = plan.before.installations.find(({ key }) => key === stage.plan.key);
+        let counterpart =
+          row && !displaced.has(row.key) ? { ...identityRecord(row), dev: newDevice } : null;
+        if (!row && stage.counterpart !== null) {
+          const matches = (plan.before.dependency_transitions ?? []).filter(
+            (transition) =>
+              transition.entry_key === stage.plan.key &&
+              transition.dev === oldDevice &&
+              isDeepStrictEqual(stage.counterpart, {
+                ...identityRecord(transition),
+                dev: newDevice,
+              }),
+          );
+          const [transition] = matches;
+          if (matches.length !== 1 || !transition) {
+            throw new Error("PR recovery keyed retirement counterpart is ambiguous");
+          }
+          assertRetirementPath(cache, transition.path);
+          ordinaryCounterparts.set(stage.path, transition);
+          counterpart = { ...identityRecord(transition), dev: newDevice };
+        }
+        if (
+          !isDeepStrictEqual(stage.counterpart, counterpart) ||
+          (row
+            ? row.last_used <= stage.plan.lastUsed || row.ino === stage.plan.installation.ino
+            : plan.before.holds.some(({ entry_key }) => entry_key === stage.plan.key))
+        ) {
+          throw new Error("PR recovery committed retirement has an ambiguous counterpart");
+        }
+      }
+      const installationPath = (key) => displaced.get(key) ?? join(cache, key);
+      const inspectStages = () =>
+        stages.map((stage) => {
+          const entry = join(cache, stage.plan.key);
+          const ordinary = ordinaryCounterparts.get(stage.path);
+          if (ordinary) assertRetirementPath(cache, ordinary.path);
+          assertRetirementPath(cache, stage.path, stage.identity);
+          assertRetirementPath(cache, entry, stage.counterpart);
+          const observed = {
+            plan: stage.plan,
+            path: stage.path,
+            identity: identityRecord(directory(stage.path)),
+            side: stage.side,
+            counterpart: lstatSync(entry, { throwIfNoEntry: false })
+              ? identityRecord(entryIdentity(cache, entry))
+              : null,
+          };
+          if (
+            !isDeepStrictEqual(observed, stage) ||
+            !isDeepStrictEqual(observed.identity, { ...stage.plan.installation, dev: newDevice })
+          ) {
+            throw new Error("PR recovery operator-stage physical identities differ");
+          }
+          return observed;
+        });
       const additional = Object.keys(lifetimeRecoveryTables).some((table) => plan.before[table]);
       const resourceKinds = new Map();
       if (additional) {
@@ -681,15 +917,21 @@ export function recoverDependencyCache(planPath, planSha256) {
               : null,
           }));
       const physical = () => {
+        inspectStages();
         const installations = plan.before.installations.map(({ key }) => ({
           key,
-          ...identityRecord(entryIdentity(cache, join(cache, key))),
+          ...identityRecord(
+            displaced.has(key)
+              ? directory(installationPath(key))
+              : entryIdentity(cache, installationPath(key)),
+          ),
         }));
         const observedResources = resources();
         const names = [
           ledgerName,
           ".metadata-lock",
-          ...installations.map(({ key }) => key),
+          ...installations.filter(({ key }) => !displaced.has(key)).map(({ key }) => key),
+          ...stages.map(({ path }) => basename(path)),
           ...observedResources
             .filter(({ path, identity }) => identity && dirname(path) === cache)
             .map(({ path }) => basename(path)),
@@ -713,9 +955,6 @@ export function recoverDependencyCache(planPath, planSha256) {
       if (!isDeepStrictEqual(observed, plan.physical)) {
         throw new Error("PR dependency recovery physical identities differ");
       }
-      const beforeOwner = plan.before.owner[0];
-      const oldDevice = beforeOwner.cache_dev;
-      const newDevice = observed.cache.dev;
       const postimage = {
         owner: [{ ...beforeOwner, cache_dev: newDevice, db_dev: newDevice }],
         installations: plan.before.installations.map((row) => ({ ...row, dev: newDevice })),
@@ -747,7 +986,24 @@ export function recoverDependencyCache(planPath, planSha256) {
               migrated = adopt(migrated, "", row.lease_path);
             }
             if (table === "dependency_transitions" && row.dev !== null) {
-              const path = identities.get(row.path) ? row.path : join(cache, row.entry_key);
+              const matched = [...ordinaryCounterparts.values()].some(
+                ({ path }) => path === row.path,
+              );
+              if (
+                stageKeys.has(row.entry_key) &&
+                (identities.get(row.path) || matched) &&
+                row.dev !== oldDevice
+              ) {
+                throw new Error("PR recovery operator transition device differs");
+              }
+              // Only the matched pre-rename generation owns the keyed path.
+              // Preserve drained rows, including older device values, for native
+              // replay. Absence grants no authority to rebind another generation.
+              const path =
+                identities.get(row.path) ||
+                (stageKeys.has(row.entry_key) && row.kind === "retire" && !matched)
+                  ? row.path
+                  : join(cache, row.entry_key);
               migrated = adopt(migrated, "", path);
             }
             if (table === "dependency_transitions" && row.anchor_path) {
@@ -788,6 +1044,9 @@ export function recoverDependencyCache(planPath, planSha256) {
         () => {
           assertRecoverySchema(context.db);
           const current = recoverySnapshot(context.db);
+          if (!isDeepStrictEqual(physical(), observed)) {
+            throw new Error("PR dependency recovery identities changed before adoption or replay");
+          }
           if (isDeepStrictEqual(current, postimage)) {
             assertLedgerOwner(context);
             return "already-recovered";
@@ -798,9 +1057,6 @@ export function recoverDependencyCache(planPath, planSha256) {
           // The metadata mutex excludes native owners; BEGIN IMMEDIATE makes the
           // complete row comparison and these updates one SQLite writer section.
           ledger(lock);
-          if (!isDeepStrictEqual(physical(), observed)) {
-            throw new Error("PR dependency recovery identities changed before adoption");
-          }
           const ownerUpdate = context.db
             .prepare(
               "UPDATE owner SET cache_dev = ?, db_dev = ? WHERE id = 1 AND cache_dev = ? AND db_dev = ?",
@@ -854,8 +1110,16 @@ export function recoverDependencyCache(planPath, planSha256) {
           if (
             !same(directory(cache), context.cacheIdentity) ||
             (additional && !isDeepStrictEqual(resources(), observed.resources)) ||
+            !isDeepStrictEqual(inspectStages(), stages) ||
             observed.installations.some(
-              (entry) => !rowMatches(entry, "", entryIdentity(cache, join(cache, entry.key))),
+              (entry) =>
+                !rowMatches(
+                  entry,
+                  "",
+                  displaced.has(entry.key)
+                    ? directory(installationPath(entry.key))
+                    : entryIdentity(cache, installationPath(entry.key)),
+                ),
             )
           ) {
             throw new Error("PR dependency recovery physical identities changed");
@@ -864,7 +1128,19 @@ export function recoverDependencyCache(planPath, planSha256) {
         },
         true,
       );
-      return { state: result, installations: plan.before.installations.length, planSha256 };
+      return {
+        state: result,
+        installations: plan.before.installations.length,
+        planSha256,
+        ...(stages.length
+          ? {
+              retirementPlans: stages.map((stage) => ({
+                ...retirementPlan(context, stage.plan.key, stage.identity, stage.plan.lastUsed),
+                stage: stage.path,
+              })),
+            }
+          : {}),
+      };
     },
     false,
     false,
@@ -879,7 +1155,9 @@ function withCacheOwner(
   readOnly = false,
   recovery = false,
   existingOnly = false,
+  selected,
 ) {
+  if (selected) retirementRemaining(selected);
   let created = false;
   if (initialize) {
     mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
@@ -895,7 +1173,8 @@ function withCacheOwner(
   const cacheIdentity = directory(cache);
   const path = join(cache, ".metadata-lock");
   const started = performance.now();
-  let deadline = started + 1_000;
+  const workDeadline = selected ? selected.deadline - selected.teardownMs : Infinity;
+  let deadline = Math.min(started + 1_000, workDeadline);
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const assertCache = () => {
     try {
@@ -912,6 +1191,7 @@ function withCacheOwner(
   // Only the atomic namespace creator may initialize. Peers wait for its DB
   // while it holds the mutex; a crashed empty namespace is never adopted.
   for (;;) {
+    if (selected) retirementRemaining(selected);
     assertCache();
     const admissible = created || lstatSync(join(cache, ledgerName), { throwIfNoEntry: false });
     if (admissible) {
@@ -930,7 +1210,10 @@ function withCacheOwner(
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
         ? `metadata is busy after ${Math.round(performance.now() - started)} ms`
         : "ledger is missing";
-      throw new Error(`PR dependency cache ${reason}; retain ${path}`);
+      throw Object.assign(
+        new Error(`PR dependency cache ${reason}; retain ${path}`),
+        selected ? { retirement: { reason: "cache-owner-unavailable" } } : {},
+      );
     }
     deadline = Math.min(deadline, performance.now() + 1_000);
     if (admissible) {
@@ -949,7 +1232,7 @@ function withCacheOwner(
         let gone = false;
         try {
           process.kill(pid, 0);
-          deadline = started + lifetimeTimeoutMs;
+          deadline = Math.min(started + lifetimeTimeoutMs, workDeadline);
         } catch (failure) {
           gone = failure.code === "ESRCH";
         }
@@ -979,18 +1262,23 @@ function withCacheOwner(
             assertCache();
             continue;
           }
-          const checked = processLifetime("retire", {
-            candidates: [
-              {
-                id: path,
-                path,
-                identity: lockIdentity,
-                lease: { path: leasePath, ...leaseIdentity },
-                targets: [],
-              },
-            ],
-            limit: 1,
-          });
+          const checked = processLifetime(
+            "retire",
+            {
+              candidates: [
+                {
+                  id: path,
+                  path,
+                  identity: lockIdentity,
+                  lease: { path: leasePath, ...leaseIdentity },
+                  targets: [],
+                },
+              ],
+              limit: 1,
+            },
+            undefined,
+            selected,
+          );
           if (checked.results[0].state === "retired") {
             continue;
           }
@@ -1014,8 +1302,19 @@ function withCacheOwner(
   );
   const lock = { cache, path, identity, owner };
   let context;
+  let completed = false;
+  let failure;
+  const cleanupFailures = [];
+  const cleanup = (reason, action) => {
+    try {
+      action();
+    } catch (error) {
+      if (!selected) throw error;
+      cleanupFailures.push({ reason, error });
+    }
+  };
   try {
-    processLifetime(["shared", "6"], null, mutexFd);
+    processLifetime(["shared", "6"], null, mutexFd, selected);
     if (created && readdirSync(cache).some((name) => name !== ".metadata-lock")) {
       throw new Error("New PR dependency namespace changed before initialization");
     }
@@ -1028,26 +1327,90 @@ function withCacheOwner(
       mutexFd,
     });
     ledgers.set(lock, context);
-    return operation(lock);
+    if (selected) retirementRemaining(selected);
+    const result = operation(lock);
+    completed = true;
+    return result;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     ledgers.delete(lock);
     try {
       if (context) {
-        closeLedger(context);
+        cleanup("ledger-close-failed", () => closeLedger(context));
       }
     } finally {
       // A changed-owner release failure wins even when the operation failed:
       // uncertain ownership must stay visible and retain the lock.
       try {
-        releaseDependencyCacheLock(path, identity, owner, ownerIdentity, mutexPath, mutexFd);
+        // A killed worker may leave a census child holding the inherited lease.
+        // Keep the namespace evidence until the native owner can prove it idle.
+        if (!selected?.workerUncertain) {
+          cleanup("owner-release-failed", () =>
+            releaseDependencyCacheLock(
+              path,
+              identity,
+              owner,
+              ownerIdentity,
+              mutexPath,
+              mutexFd,
+              selected,
+            ),
+          );
+        }
       } finally {
-        closeSync(mutexFd);
+        cleanup("owner-close-failed", () => {
+          closeSync(mutexFd);
+          if (selected) selected.mutexClosed = true;
+        });
+      }
+      if (selected) {
+        const state = {
+          committed: selected.committed,
+          stage: selected.stage,
+          workerUncertain: selected.workerUncertain,
+          ownerRelease: selected.ownerRelease,
+          mutexClosed: selected.mutexClosed,
+        };
+        // Cleanup owns the last failure, even after commit or deadline expiry.
+        // Preserve worker uncertainty separately from our own release progress.
+        const cleanupFailure = cleanupFailures.at(-1);
+        if (cleanupFailure) {
+          throw Object.assign(
+            new Error("PR dependency retirement cleanup failed", {
+              cause: new AggregateError([
+                ...(failure ? [failure] : []),
+                ...cleanupFailures.map(({ error }) => error),
+              ]),
+            }),
+            { retirement: { ...failure?.retirement, ...state, reason: cleanupFailure.reason } },
+          );
+        }
+        if (failure) failure.retirement = { ...failure.retirement, ...state };
+        if (completed && !selected.workerUncertain && performance.now() >= selected.deadline) {
+          throw Object.assign(
+            new Error("PR dependency retirement teardown exceeded its deadline"),
+            {
+              retirement: { reason: "operation-timeout", ...state },
+            },
+          );
+        }
       }
     }
   }
 }
 
-function releaseDependencyCacheLock(path, identity, owner, ownerIdentity, mutexPath, mutexFd) {
+function releaseDependencyCacheLock(
+  path,
+  identity,
+  owner,
+  ownerIdentity,
+  mutexPath,
+  mutexFd,
+  selected,
+) {
+  if (selected) selected.ownerRelease = "unknown";
   if (!same(directory(path), identity) || !same(directory(owner), ownerIdentity)) {
     throw new Error("PR cache metadata lock changed; retain it");
   }
@@ -1055,8 +1418,10 @@ function releaseDependencyCacheLock(path, identity, owner, ownerIdentity, mutexP
     throw new Error("PR metadata lifetime changed");
   }
   rmSync(mutexPath);
+  if (selected) selected.ownerRelease = "partial";
   rmdirSync(owner);
   rmdirSync(path);
+  if (selected) selected.ownerRelease = "complete";
 }
 
 function entryIdentity(cache, entry) {
@@ -1877,9 +2242,30 @@ function retirementPlan(context, key, identity, lastUsed) {
 
 function retirementStage(context, plan) {
   const canonical = retirementPlan(context, plan.key, plan.installation, plan.lastUsed);
-  // Keep staged paths shorter than the 64-byte installation key.
+  // Device numbers change across mounts. Normalize only the locator, never
+  // the reviewed plan or physical checks. Keep its name shorter than the key.
+  for (const identity of [
+    canonical.cacheIdentity,
+    canonical.ledgerIdentity,
+    canonical.installation,
+  ]) {
+    identity.dev = "0";
+  }
   const seal = createHash("sha256").update(JSON.stringify(canonical)).digest("base64url");
   return join(context.cache, `operator-retired-${seal}`);
+}
+
+function assertRetirementPath(cache, path, identity) {
+  const present = lstatSync(path, { throwIfNoEntry: false });
+  const named = readdirSync(cache).includes(basename(path));
+  if (
+    dirname(path) !== cache ||
+    (identity ? !named || !present || !rowMatches(identity, "", directory(path)) : named || present)
+  ) {
+    throw Object.assign(new Error("PR dependency retirement path changed"), {
+      retirement: { reason: "preimage-changed" },
+    });
+  }
 }
 
 function restoreDependencyRetirement(context, row) {
@@ -1909,27 +2295,45 @@ function restoreDependencyRetirement(context, row) {
   }
   assertLedgerOwner(context);
   assertLedgerFiles(context.cache, context.cacheIdentity, context.path, context.file, context.fd);
-  if (lstatSync(entry, { throwIfNoEntry: false })) {
-    throw new Error("PR dependency retirement destination changed; retain both paths");
-  }
+  assertRetirementPath(context.cache, detached, row);
+  assertRetirementPath(context.cache, entry);
   renameSync(detached, entry);
-  if (!rowMatches(row, "", entryIdentity(context.cache, entry))) {
-    throw new Error("Restored PR dependency retirement identity changed; retain it");
-  }
+  assertRetirementPath(context.cache, entry, row);
+  assertRetirementPath(context.cache, detached);
   return true;
 }
 
 function dependencyRetirement(lock, key, staged, reviewed, additional) {
   const context = ledger(lock);
   if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) {
-    throw new Error("Expected one exact PR dependency installation key");
+    throw Object.assign(new Error("Expected one exact PR dependency installation key"), {
+      retirement: { reason: "invalid-arguments" },
+    });
   }
   const entry = join(context.cache, key);
   const row = context.db.prepare("SELECT * FROM installations WHERE key = ?").get(key);
-  const identity = staged ? directory(staged) : entryIdentity(context.cache, entry);
+  let identity;
+  try {
+    identity = staged ? directory(staged) : entryIdentity(context.cache, entry);
+  } catch (error) {
+    throw Object.assign(
+      new Error("PR dependency retirement preimage is unavailable", { cause: error }),
+      {
+        retirement: {
+          reason: ["EACCES", "EPERM"].includes(error.code)
+            ? "filesystem-access-denied"
+            : "preimage-changed",
+        },
+      },
+    );
+  }
+  assertRetirementPath(context.cache, staged ?? entry, identityRecord(identity));
   if ((!staged && !row) || (row && !rowMatches(row, "", identity))) {
-    throw new Error(
-      "PR dependency retirement preimage changed; retain paths and plan for reconciliation",
+    throw Object.assign(
+      new Error(
+        "PR dependency retirement preimage changed; retain paths and plan for reconciliation",
+      ),
+      { retirement: { reason: "preimage-changed" } },
     );
   }
   const held = context.db.prepare("SELECT 1 FROM holds WHERE entry_key = ?").get(key);
@@ -1937,128 +2341,204 @@ function dependencyRetirement(lock, key, staged, reviewed, additional) {
     additional &&
     context.db.prepare("SELECT 1 FROM dependency_transitions WHERE entry_key = ?").get(key);
   if ((row && row.settled !== 1) || held || transitioning) {
-    throw new Error(
-      "PR dependency installation is held, unsettled or in transition; retain paths and plan for reconciliation",
+    throw Object.assign(
+      new Error(
+        "PR dependency installation is held, unsettled or in transition; retain paths and plan for reconciliation",
+      ),
+      { retirement: { reason: "state-changed" } },
     );
   }
   return {
     entry,
     row,
-    plan: retirementPlan(context, key, identity, row ? row.last_used : reviewed.lastUsed),
+    plan: {
+      ...retirementPlan(context, key, identity, row ? row.last_used : reviewed.lastUsed),
+      ...(Object.hasOwn(reviewed ?? {}, "stage") ? { stage: staged } : {}),
+    },
   };
 }
 
-function withRetirementOwner(operation, readOnly) {
+function withRetirementOwner(operation, readOnly, selected) {
   // Keep normal owner admission while requiring a current journal-free ledger.
   return withCacheOwner(
     dependencyCacheRoot(),
-    (lock) => operation(lock, assertRecoverySchema(ledger(lock).db, "retirement")),
+    (lock) => {
+      const additional = assertRecoverySchema(ledger(lock).db, "retirement");
+      retirementRemaining(selected);
+      return operation(lock, additional);
+    },
     false,
     readOnly,
     false,
     true,
+    selected,
   );
 }
 
-export function planDependencyCacheRetirement(key) {
+export function planDependencyCacheRetirement(key, timeoutMs) {
+  const selected = retirementOperation(timeoutMs);
   return withRetirementOwner(
-    (lock, additional) => dependencyRetirement(lock, key, undefined, undefined, additional).plan,
+    (lock, additional) => {
+      const plan = dependencyRetirement(lock, key, undefined, undefined, additional).plan;
+      retirementRemaining(selected);
+      return plan;
+    },
     true,
+    selected,
   );
 }
 
-export function retireDependencyCache(planPath, planSha256) {
+export function retireDependencyCache(planPath, planSha256, timeoutMs) {
+  const selected = retirementOperation(timeoutMs);
+  retirementRemaining(selected);
   const bytes = readFileSync(planPath);
   if (
     !/^[a-f0-9]{64}$/.test(planSha256) ||
     createHash("sha256").update(bytes).digest("hex") !== planSha256
   ) {
-    throw new Error("PR dependency retirement plan seal differs");
+    throw Object.assign(new Error("PR dependency retirement plan seal differs"), {
+      retirement: { reason: "plan-seal-differs" },
+    });
   }
   const reviewed = JSON.parse(bytes);
-  return withRetirementOwner((lock, additional) => {
-    const context = ledger(lock);
-    const detached = retirementStage(context, reviewed);
-    const resumed = lstatSync(detached, { throwIfNoEntry: false }) !== undefined;
-    const { entry, row, plan } = dependencyRetirement(
-      lock,
-      reviewed?.key,
-      resumed ? detached : undefined,
-      reviewed,
-      additional,
-    );
-    if (
-      !isDeepStrictEqual(plan, reviewed) ||
-      (resumed && lstatSync(entry, { throwIfNoEntry: false }))
-    ) {
-      throw new Error(
-        "PR dependency retirement preimage changed; retain both paths and the plan for reconciliation",
-      );
-    }
-    let censusFailure = "";
-    const inspect = (path, checkOnly) => {
-      let result;
-      try {
-        result = processLifetime(
-          "retire",
-          {
-            candidates: [
-              {
-                id: plan.key,
-                path,
-                identity: plan.installation,
-                targets: [entry, path],
-                settledInstallation: true,
-                checkOnly,
-              },
-            ],
-            limit: 1,
-          },
-          context.mutexFd,
-        ).results[0];
-      } catch {
-        censusFailure = "capture/worker-unavailable";
-        throw new Error(`PR dependency retirement refused: ${censusFailure}`);
+  retirementRemaining(selected);
+  return withRetirementOwner(
+    (lock, additional) => {
+      const context = ledger(lock);
+      const detached = retirementStage(context, reviewed);
+      const resumed = lstatSync(detached, { throwIfNoEntry: false }) !== undefined;
+      if (Object.hasOwn(reviewed, "stage") && (reviewed.stage !== detached || !resumed)) {
+        throw Object.assign(new Error("PR dependency retirement stage-only preimage changed"), {
+          retirement: { reason: "preimage-changed" },
+        });
       }
-      if (result.state !== (checkOnly ? "verified" : "retired")) {
-        censusFailure = result.census ? `${result.census.phase}/${result.census.category}` : "";
-        throw new Error(
-          `PR dependency retirement refused: ${result.reason}${censusFailure ? ` (${censusFailure})` : ""}`,
+      const { entry, row, plan } = dependencyRetirement(
+        lock,
+        reviewed?.key,
+        resumed ? detached : undefined,
+        reviewed,
+        additional,
+      );
+      if (
+        !isDeepStrictEqual(plan, reviewed) ||
+        (resumed && lstatSync(entry, { throwIfNoEntry: false }))
+      ) {
+        throw Object.assign(
+          new Error(
+            "PR dependency retirement preimage changed; retain both paths and the plan for reconciliation",
+          ),
+          { retirement: { reason: "preimage-changed" } },
         );
       }
-    };
-    inspect(resumed ? detached : entry, true);
-    transaction(ledger(lock), () => {
-      if (!resumed) {
-        if (!rowMatches(plan.installation, "", entryIdentity(context.cache, entry))) {
-          throw new Error(
-            "PR dependency retirement preimage changed; retain paths and plan for reconciliation",
+      selected.committed = !row;
+      selected.stage = resumed ? "staged" : "not-detached";
+      let refusal;
+      const inspect = (path, checkOnly) => {
+        let result;
+        try {
+          result = processLifetime(
+            "retire",
+            {
+              candidates: [
+                {
+                  id: plan.key,
+                  path,
+                  identity: plan.installation,
+                  targets: [entry, path],
+                  settledInstallation: true,
+                  checkOnly,
+                  ...(!checkOnly
+                    ? {
+                        retirement: retirementPlan(
+                          context,
+                          plan.key,
+                          plan.installation,
+                          plan.lastUsed,
+                        ),
+                      }
+                    : {}),
+                },
+              ],
+              limit: 1,
+            },
+            context.mutexFd,
+            selected,
+          ).results[0];
+        } catch (error) {
+          refusal = error.retirement ?? {
+            reason: "process-census-unavailable",
+            census: { phase: "capture", category: "worker-unavailable" },
+          };
+          throw Object.assign(new Error("PR dependency retirement inspection unavailable"), {
+            retirement: { ...refusal, committed: selected.committed },
+          });
+        }
+        if (result.state !== (checkOnly ? "verified" : "retired")) {
+          refusal = {
+            reason: result.reason,
+            census: result.census,
+            workerUncertain: selected.workerUncertain,
+          };
+          const census = result.census ? ` (${result.census.phase}/${result.census.category})` : "";
+          throw Object.assign(
+            new Error(`PR dependency retirement refused: ${result.reason}${census}`),
+            {
+              retirement: { ...refusal, committed: selected.committed },
+            },
           );
         }
-        renameSync(entry, detached);
-      }
-      if (!rowMatches(plan.installation, "", directory(detached))) {
-        throw new Error("PR dependency retirement stage changed");
-      }
-      if (row) {
-        context.db.prepare("DELETE FROM installations WHERE key = ?").run(plan.key);
-      }
-    });
-    try {
-      inspect(detached, false);
-      if (lstatSync(detached, { throwIfNoEntry: false })) {
-        throw new Error("PR dependency retirement path is still present");
-      }
-    } catch (error) {
-      throw new Error(
-        `Exact PR dependency retirement needs reconciliation with the same sealed plan${censusFailure ? ` (${censusFailure})` : ""}`,
-        {
-          cause: error,
+        retirementRemaining(selected);
+      };
+      inspect(resumed ? detached : entry, true);
+      transaction(
+        ledger(lock),
+        () => {
+          retirementRemaining(selected);
+          // Recheck after census: rename must not replace even an empty late path
+          // or adopt a case-only alias of the sealed canonical stage.
+          assertRetirementPath(context.cache, resumed ? entry : detached);
+          assertRetirementPath(context.cache, resumed ? detached : entry, plan.installation);
+          if (!resumed) {
+            selected.stage = "unknown";
+            renameSync(entry, detached);
+          }
+          assertRetirementPath(context.cache, detached, plan.installation);
+          assertRetirementPath(context.cache, entry);
+          selected.stage = "staged";
+          if (row) {
+            context.db.prepare("DELETE FROM installations WHERE key = ?").run(plan.key);
+          }
         },
+        false,
+        selected,
       );
-    }
-    return { state: "retired", key: plan.key, planSha256 };
-  }, false);
+      try {
+        assertRetirementPath(context.cache, detached, plan.installation);
+        assertRetirementPath(context.cache, entry);
+        selected.stage = "unknown";
+        inspect(detached, false);
+        if (lstatSync(detached, { throwIfNoEntry: false })) {
+          throw new Error("PR dependency retirement path is still present");
+        }
+        selected.stage = "removed";
+      } catch (error) {
+        refusal = error.retirement ?? { reason: "retirement-incomplete" };
+        const census = refusal.census
+          ? ` (${refusal.census.phase}/${refusal.census.category})`
+          : "";
+        throw Object.assign(
+          new Error(
+            `Exact PR dependency retirement needs reconciliation with the same sealed plan: ${refusal.reason}${census}`,
+            { cause: error },
+          ),
+          { retirement: { ...refusal, committed: true } },
+        );
+      }
+      return { state: "retired", key: plan.key, planSha256 };
+    },
+    false,
+    selected,
+  );
 }
 
 export function readDependencyHolds() {
@@ -2289,6 +2769,19 @@ export function collectAndHoldDependencyCache(cache, entry, anchor) {
   return collectAndDrain(cache, entry, (lock) => holdDependencyCache(lock, entry, anchor));
 }
 
+// Restore and acquire the requested key in one mutex interval before a frozen
+// reader runs. A restore-only handoff leaves a collection/retirement race.
+export function holdDependencyCacheForHandoff(cache, entry, anchor, collect = false) {
+  const before = lstatSync(cache, { bigint: true, throwIfNoEntry: false });
+  const hold = (lock) => {
+    if (before && !same(before, directory(cache))) {
+      throw new Error("PR dependency cache namespace changed during lookup.");
+    }
+    return holdDependencyCache(lock, entry, anchor);
+  };
+  return collect ? collectAndDrain(cache, entry, hold) : withDependencyCacheLock(cache, hold);
+}
+
 export function sweepDependencyCaches() {
   if (deferCacheCollection === "1") {
     return;
@@ -2298,20 +2791,6 @@ export function sweepDependencyCaches() {
     return;
   }
   collectAndDrain(cache, "");
-}
-
-function runOperatorRetirement(args) {
-  if (args.length === 3 && args[0] === "--dry-run" && args[1] === "--key") {
-    return planDependencyCacheRetirement(args[2]);
-  }
-  if (
-    args.length === 4 &&
-    args[1] === "--plan-sha256" &&
-    args[3] === "--confirmed-no-running-tools"
-  ) {
-    return retireDependencyCache(args[0], args[2]);
-  }
-  throw new Error("Retirement requires one dry-run key or an exact sealed plan and confirmation");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -2332,15 +2811,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } catch (error) {
       warnCollection(error);
     }
-  } else if (process.argv[2] === "operator-retire") {
-    try {
-      process.stdout.write(`${JSON.stringify(runOperatorRetirement(process.argv.slice(3)))}\n`);
-    } catch (error) {
-      console.error(`[pr] ${error.message}`);
-      console.error("[pr] FAILED (exit 1)");
-      process.exitCode = 1;
-    }
   } else {
-    throw new Error("Expected create-lifetime, register-lifetime, collect or operator-retire");
+    throw new Error("Expected create-lifetime, register-lifetime or collect");
   }
 }

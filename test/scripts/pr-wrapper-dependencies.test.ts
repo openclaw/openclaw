@@ -196,6 +196,13 @@ describe("scripts/pr wrappers", () => {
       expect(existsSync(join(fixture[location], "node_modules"))).toBe(false);
     }
     expect(existsSync(entry)).toBe(true);
+    const resolver = join(fixture.canonical, "packages/normalization-core/src/number-coercion.ts");
+    writeFileSync(resolver, readFileSync(resolver, "utf8") + "\n// fixture closure drift\n");
+    const refused = runWrapper(fixture, retirement, "canonical");
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("complete authenticated official-main wrapper");
+    expect(readFileSync(database)).toEqual(before);
+    expect(existsSync(entry)).toBe(true);
   });
 
   itPosix.each(["canonical", "extracted"])(
@@ -876,7 +883,7 @@ const owner = join(anchor, "scripts/pr-lib/materialize-dependencies.mjs");
 const bootstrap = readFileSync(join(anchor, "scripts/pr"), "utf8").split("<<'EOF_TOOLING'\\n")[1].split("\\nEOF_TOOLING")[0];
 const installed = spawnSync(process.execPath, [
   "--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision,
-  join(anchor, "scripts/pr-lib/cache-lifetime.mjs"), revision, "bash", "-p", join(anchor, "scripts/pr-lib/export-tree.sh"),
+  join(anchor, "scripts/pr-lib/cache-lifetime.mjs"), revision, join(anchor, "scripts/pr-lib/cache-lifetime.mjs"), "bash", "-p", join(anchor, "scripts/pr-lib/export-tree.sh"),
 ], { input: bootstrap, encoding: "utf8", stdio });
 if (installed.status !== 0) throw new Error(installed.stderr);
 const receiptPrefix = "Using frozen scripts/pr dependency installation: ";
@@ -1231,6 +1238,7 @@ closeSync(fd);
             revision,
             join(anchor, "scripts/pr-lib/cache-lifetime.mjs"),
             revision,
+            join(anchor, "scripts/pr-lib/cache-lifetime.mjs"),
             "bash",
             "-p",
             join(anchor, "scripts/pr-lib/export-tree.sh"),
@@ -1349,6 +1357,79 @@ closeSync(fd);
       expect(jsonLines(fixture.calls)).toHaveLength(installCount);
     },
   );
+
+  itPosix("restores and holds a precommit stage through a fresh deferred wrapper", () => {
+    const fixture = makeFrozenDependencyFixture({
+      dispatchBody: `
+node --input-type=module - "$script_parent_dir/.." "$script_parent_dir/pr-lib/cache-lifetime.mjs" <<'EOF_RESTORED_HOLD'
+import { DatabaseSync } from "node:sqlite";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+const { dependencyCacheRoot, withDependencyCacheLock } = await import(pathToFileURL(process.argv[3]).href);
+const cache = dependencyCacheRoot();
+const held = withDependencyCacheLock(cache, () => {
+  const db = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+  try { return db.prepare("SELECT entry_key FROM holds WHERE anchor_path = ?").all(resolve(process.argv[2])); }
+  finally { db.close(); }
+});
+console.log("restored-hold=" + JSON.stringify(held));
+EOF_RESTORED_HOLD
+`,
+    });
+    const env = { ...fixture.env, OPENCLAW_PR_TOOLING_ROOT: fixture.tooling };
+    const first = runWrapper(fixture, ["ci-dispatch", "123"], "linked", { env });
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    collectFinishedDependencies(fixture);
+    const cache = join(realpathSync(fixture.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+    const keys = prCacheEntries(cache);
+    expect(keys).toHaveLength(1);
+    const [key] = keys;
+    if (!key) throw new Error("Fixture did not publish its installation");
+    const entry = join(cache, key);
+    const prepared = runCommand(
+      requireNodeTool("node"),
+      [
+        join(process.cwd(), "scripts/pr-lib/dependency-cache-retire.mjs"),
+        "--dry-run",
+        "--key",
+        key,
+      ],
+      fixture.env,
+    );
+    expect(prepared.status, prepared.stderr).toBe(0);
+    const plan = JSON.parse(prepared.stdout);
+    const locator = structuredClone(plan);
+    for (const identity of [locator.cacheIdentity, locator.ledgerIdentity, locator.installation]) {
+      identity.dev = "0";
+    }
+    const stage = join(
+      cache,
+      "operator-retired-" +
+        createHash("sha256").update(JSON.stringify(locator)).digest("base64url"),
+    );
+    renameSync(entry, stage);
+    const before = lstatSync(stage, { bigint: true });
+    const resumed = runWrapper(fixture, ["ci-dispatch", "123"], "linked", {
+      env: { ...env, OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" },
+    });
+    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(0);
+    const receipt = resumed.stdout.split("\n").find((line) => line.startsWith("restored-hold="));
+    if (!receipt) throw new Error("Fresh wrapper did not report its native hold");
+    expect(JSON.parse(receipt.slice("restored-hold=".length))).toEqual([{ entry_key: key }]);
+    expect(lstatSync(entry, { bigint: true }).ino).toBe(before.ino);
+    expect(existsSync(stage)).toBe(false);
+    expect(jsonLines(fixture.calls)).toHaveLength(1);
+    const db = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+    try {
+      expect(
+        Number(db.prepare("SELECT last_used FROM installations WHERE key = ?").get(key)?.last_used),
+      ).toBeGreaterThan(plan.lastUsed);
+    } finally {
+      db.close();
+    }
+    collectFinishedDependencies(fixture);
+    expect(readPrCacheState(entry)).toEqual({ registered: true, settled: true, anchors: [] });
+  });
 
   itPosix("guards an older selected helper before private-cache donor projection", () => {
     const fixture = makeFrozenDependencyFixture({ oldHelper: true });

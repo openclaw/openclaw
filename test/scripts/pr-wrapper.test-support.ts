@@ -85,6 +85,10 @@ export function copyPrWrapperSources(destination: string): string[] {
 export function copyPrRoutingWrapperSources(destination: string): string[] {
   const components = [
     "package.json",
+    "packages/normalization-core/src/timeout-defaults.ts",
+    "packages/normalization-core/src/number-coercion.ts",
+    "packages/normalization-core/src/string-coerce.ts",
+    "packages/normalization-core/src/record-coerce.ts",
     "scripts/lib/plain-gh.sh",
     "scripts/lib/plain-gh.mjs",
     "scripts/lib/direct-run.mjs",

@@ -810,7 +810,7 @@ try {
     const rows = git(repository, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", ...paths]).toString("utf8").split("\0");
     if (rows.some(row => {
       const name = row.slice(row.indexOf("\t") + 1);
-      return name === ".pr-bootstrap" || name.startsWith(".pr-bootstrap/");
+      return [".pr-bootstrap", ".pr-cache-owner"].some(root => name === root || name.startsWith(root + "/"));
     })) throw new Error("Selected source overlaps the reserved bootstrap directory");
   } else if (operation === "revisions") {
     // Resolve the inventory in one tree walk, rather than walking from the
@@ -1176,6 +1176,30 @@ pr_prepare_bootstrap() {
   }
 }
 
+# A retained bootstrap keeps its key and materializer policy. Cache restoration
+# and its durable hold belong to one separately frozen, main-qualified owner.
+pr_cache_owner_root="" pr_cache_owner_revision=""
+pr_prepare_cache_owner() {
+  local selection revision record source_record=""
+  local root="$pr_bootstrap_anchor/.pr-cache-owner"
+  local components=(scripts/pr-lib/cache-lifetime.mjs scripts/pr-lib/cache-lifetime-process.py)
+  if [ -e "$root" ] || [ -L "$root" ]; then source_record="$root/source.json"; fi
+  selection=$(pr_batch_wrapper_git bootstrap-source "$canonical_repo_root" "$source_record") || return 1
+  IFS=$'\t' read -r revision record <<< "$selection"
+  [ -z "$pr_cache_owner_revision" ] || [ "$revision" = "$pr_cache_owner_revision" ] || return 1
+  if [ -z "$source_record" ]; then
+    pr_batch_wrapper_git bootstrap-owner "$canonical_repo_root" "$pr_bootstrap_anchor" "$$" || return 1
+    mkdir -m 700 "$root" || return 1
+    "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" "$canonical_repo_root" "$revision" \
+      "$root" "${components[@]}" || return 1
+    printf '%s' "$record" > "$root/source.json" || return 1
+    chmod 400 "$root/source.json" || return 1
+  fi
+  pr_batch_wrapper_git bootstrap-verify "$canonical_repo_root" "$revision" "$root" "${components[@]}" || return 1
+  pr_cache_owner_root="$root"
+  pr_cache_owner_revision="$revision"
+}
+
 pr_retire_created_anchor() {
   # Ordinary retirement opens SQLite and can roll back a hot journal even when
   # recovery refused it. Retain this wrapper on every outcome without ledger access.
@@ -1297,6 +1321,7 @@ pr_materialize_dependencies() {
   # the complete official-main source closure before it can open the ledger.
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-cache-retire | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
+  pr_prepare_cache_owner || { echo "Refusing unauthenticated dependency cache owner." >&2; return 1; }
   pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" materializing || return $?
   pr_dependency_tooling "$1" "$2" "${3:-}" "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" || return $?
   if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" != 1 ]; then
@@ -1308,7 +1333,7 @@ pr_dependency_tooling() {
   local direct=""
   case "$1" in collect|handoff) direct=1 ;; esac
   ${direct:+exec} \
-  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" "${@:4}" <<'EOF_TOOLING'
+  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" "${pr_cache_owner_root:+$pr_cache_owner_root/scripts/pr-lib/cache-lifetime.mjs}" "${@:4}" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -1324,14 +1349,17 @@ function repository(url, root) {
   return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
 }
 
-const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
+const frozenLifetime = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const handoff = process.argv[2] === "handoff";
 const standalone = process.argv[2] === "collect";
 const control = handoff || standalone;
+const cacheOwner = control ? frozenLifetime : await import((await import("node:url")).pathToFileURL(process.argv[8]));
+const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, holdDependencyCacheForHandoff,
+  publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = cacheOwner;
 const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
 const bootstrapMaterializer = join(dirname(process.argv[6]), "materialize-dependencies.mjs");
 const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs, findPublishedTooling, publishedToolingOption } = control ? {} : await import((await import("node:url")).pathToFileURL(bootstrapMaterializer));
-const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
+const canCollectAndHold = typeof frozenLifetime.collectAndHoldDependencyCache === "function";
 const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
 const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
 let collectionPending = canCollectAndHold && !deferred && !alreadyCollected;
@@ -1505,18 +1533,10 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
       if (current.dev !== namespace.dev || current.ino !== namespace.ino) throw new Error("PR dependency cache namespace changed during lookup.");
     };
     anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-    let ready;
-    if (collectionPending) {
-      rebind();
-      collectionPending = false;
-      ready = collectAndHoldDependencyCache(cache, entry, anchor);
-      rebind();
-    } else {
-      ready = withDependencyCacheLock(cache, (lock) => {
-        rebind();
-        return holdDependencyCache(lock, entry, anchor);
-      });
-    }
+    rebind();
+    const ready = holdDependencyCacheForHandoff(cache, entry, anchor, collectionPending);
+    collectionPending = false;
+    rebind();
     if (ready) { collect(); useHeld(); return; }
   }
   if (!inherited && !privateDonor && !requested && !configured &&
@@ -1567,7 +1587,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   }
   anchor ??= claimCreatedAnchor(dirname(destination), process.ppid);
   const held = collectionPending &&
-    collectAndHoldDependencyCache(cache, entry, anchor);
+    holdDependencyCacheForHandoff(cache, entry, anchor, true);
   collectionPending = false;
   const holdOrCheckSpace = (lock, directory) => {
     if (holdDependencyCache(lock, entry, anchor)) return true;
@@ -1580,7 +1600,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   });
   if (stage) {
     try {
-      execFileSync(process.argv[8], [...process.argv.slice(9),
+      execFileSync(process.argv[9], [...process.argv.slice(10),
         gitBinary, canonical, revision, stage], { stdio: "inherit" });
       // Verify exported bytes, including symlinks, before any package lifecycle runs.
       const sourcePaths = new Set();
@@ -1642,6 +1662,9 @@ try {
     if (standalone) collect();
     process.stdout.write(canCollectAndHold ? "current" : "defer");
   } else {
+    if (typeof holdDependencyCacheForHandoff !== "function") {
+      throw new Error("Qualified cache owner cannot restore and hold a retained installation atomically. Refresh the owner's qualified main and start a fresh invocation.");
+    }
     materializeDependencies(...process.argv.slice(2));
   }
 } catch (error) {
@@ -1963,7 +1986,7 @@ if is_dependency_recovery_command; then
   }
   if [ "$requested_subcommand" = dependency-cache-retire ]; then
     shift
-    node "$script_parent_dir/pr-lib/cache-lifetime.mjs" operator-retire "$@"
+    node "$script_parent_dir/pr-lib/dependency-cache-retire.mjs" "$@"
     exit "$?"
   fi
   if [ "$requested_subcommand" = dependency-hold-release ]; then

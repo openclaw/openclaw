@@ -547,6 +547,8 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/worktree-recovery.mjs!",
   "scripts/pr-lib/process-group-runner.mjs!",
   "scripts/pr-lib/dependency-hold-release.mjs!",
+  // scripts/pr invokes selected dependency retirement as a standalone Node CLI.
+  "scripts/pr-lib/dependency-cache-retire.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.
   "scripts/pr-lib/worktree-provision.mts!",
   "scripts/pre-commit/filter-staged-files.mjs!",

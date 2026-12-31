@@ -21,7 +21,12 @@ export declare function withDependencyCacheLock<T>(
 export declare function recoverDependencyCache(
   planPath: string,
   planSha256: string,
-): { state: "recovered" | "already-recovered"; installations: number; planSha256: string };
+): {
+  state: "recovered" | "already-recovered";
+  installations: number;
+  planSha256: string;
+  retirementPlans?: Array<DependencyRetirementPlan & { stage: string }>;
+};
 type PhysicalIdentity = { dev: string; ino: string; uid: string; mode: string };
 export type DependencyRetirementPlan = {
   version: 1;
@@ -32,11 +37,23 @@ export type DependencyRetirementPlan = {
   key: string;
   installation: PhysicalIdentity;
   lastUsed: number;
+  stage?: string;
 };
-export declare function planDependencyCacheRetirement(key: string): DependencyRetirementPlan;
+export type DependencyRecoveryOperatorStage = {
+  plan: DependencyRetirementPlan;
+  path: string;
+  identity: PhysicalIdentity;
+  side: "precommit" | "committed";
+  counterpart: PhysicalIdentity | null;
+};
+export declare function planDependencyCacheRetirement(
+  key: string,
+  timeoutMs: number,
+): DependencyRetirementPlan;
 export declare function retireDependencyCache(
   planPath: string,
   planSha256: string,
+  timeoutMs: number,
 ): { state: "retired"; key: string; planSha256: string };
 export declare function holdDependencyCache(
   lock: CacheLock,
@@ -58,6 +75,12 @@ export declare function collectAndHoldDependencyCache(
   cache: string,
   entry: string,
   anchor: AnchorIdentity,
+): boolean;
+export declare function holdDependencyCacheForHandoff(
+  cache: string,
+  entry: string,
+  anchor: AnchorIdentity,
+  collect?: boolean,
 ): boolean;
 export declare function sweepDependencyCaches(): void;
 export declare function assertDependencyTarget(target: string, destination: string): void;

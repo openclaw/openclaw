@@ -1,9 +1,11 @@
 """Kernel leases and bounded retirement for the PR dependency lifetime owner."""
 
+import base64
 import ctypes
 import datetime
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -48,15 +50,16 @@ def reference(path, target):
     return path == target or path.startswith(target + "/")
 
 
-def linux_scan(targets, strict=False):
+def linux_scan(targets, strict=False, operation=None):
     if strict:
-        return linux_task_scan(targets)
+        return linux_task_scan(targets) if operation is None else linux_task_scan(targets, operation)
     with open("/proc/stat", encoding="ascii") as source:
         boot = next(int(line.split()[1]) for line in source if line.startswith("btime "))
     ticks = os.sysconf("SC_CLK_TCK")
     processes = {}
     references = set()
     for name in os.listdir("/proc"):
+        check_budget(operation)
         if not name.isdecimal():
             continue
         root = "/proc/" + name
@@ -107,6 +110,30 @@ class CensusFailure(ValueError):
         self.phase = phase
         self.category = category
         super().__init__(f"{phase}/{category}")
+
+
+class RetirementBudget:
+    def __init__(self, timeout_ms, mutex_fd=None):
+        if type(timeout_ms) is not int or not 0 < timeout_ms <= 60000:
+            raise ValueError("invalid-selected-timeout")
+        self.deadline = time.monotonic() + timeout_ms / 1000
+        self.fds = ()
+        if mutex_fd is not None:
+            if mutex_fd != 6:
+                raise ValueError("invalid-selected-mutex")
+            lease_file(os.fstat(mutex_fd))
+            self.fds = (mutex_fd,)
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("operation-timeout")
+        return remaining
+
+
+def check_budget(operation):
+    if operation is not None:
+        operation.remaining()
 
 
 def object_identity(value):
@@ -272,8 +299,8 @@ def linux_verification_proc(view):
         raise
 
 
-def linux_task_scan(targets):
-    deadline = time.monotonic() + CENSUS_SCAN_SECONDS
+def linux_task_scan(targets, operation=None):
+    deadline = operation.deadline if operation is not None else time.monotonic() + CENSUS_SCAN_SECONDS
     phase = "before"
     consumed = 0
     entries = 0
@@ -477,9 +504,12 @@ def linux_task_scan(targets):
             os.close(proc_fd)
 
 
-def capture_census(args, env, lifetime_fds, phase):
-    deadline = time.monotonic() + CENSUS_CHILD_SECONDS
-    reading_deadline = deadline - min(1, CENSUS_CHILD_SECONDS / 4)
+def capture_census(args, env, lifetime_fds, phase, operation=None):
+    check_budget(operation)
+    deadline = operation.deadline if operation is not None else time.monotonic() + CENSUS_CHILD_SECONDS
+    reading_deadline = deadline - min(1, max(0, deadline - time.monotonic()) / 4)
+    if operation is not None:
+        lifetime_fds = tuple(set(lifetime_fds + operation.fds))
     child = None
     output = bytearray()
     try:
@@ -570,15 +600,17 @@ def darwin_incarnation(pid, phase="before"):
     return (info.start_sec, info.start_usec)
 
 
-def darwin_scan(targets, strict=False):
+def darwin_scan(targets, strict=False, operation=None):
     env = {**os.environ, "LC_ALL": "C", "TZ": "UTC0"}
     lifetime_fds = ((7,) if env.get("OPENCLAW_PR_LIFETIME_FILE") else ()) + tuple(
         item["fd"] for item in json.loads(env.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]")))
 
     def run(args, phase):
+        check_budget(operation)
         if strict:
-            return capture_census(args, env, lifetime_fds, phase)
-        result = subprocess.run(args, capture_output=True, text=True, check=True, timeout=15,
+            return capture_census(args, env, lifetime_fds, phase) if operation is None else capture_census(args, env, lifetime_fds, phase, operation)
+        result = subprocess.run(args, capture_output=True, text=True, check=True,
+                                timeout=15 if operation is None else min(15, operation.remaining()),
                                 pass_fds=lifetime_fds, **({"env": env} if phase == "before" else {}))
         return result.stdout, None
 
@@ -587,6 +619,7 @@ def darwin_scan(targets, strict=False):
         result = {}
         identities = {}
         for line in output.splitlines():
+            check_budget(operation)
             try:
                 pid, uid, started = line.split(None, 2)
                 if not pid.isascii() or not pid.isdecimal() or not 0 < int(pid) <= 0x7FFFFFFF or not re.fullmatch(r"-?[0-9]+", uid):
@@ -619,7 +652,7 @@ def darwin_scan(targets, strict=False):
         return before[0], {target for line in output.splitlines() if line.startswith("n")
                         for target in targets if reference(line[1:], target)}
     output, census_pid = run(["lsof", "-nP", "+w", "-u", str(os.getuid()), "-F0pufntDi"], "files")
-    observed, references = darwin_files(output, targets)
+    observed, references = darwin_files(output, targets, operation)
     observed.discard(census_pid)
     after = processes("after")
     if before != after:
@@ -629,7 +662,7 @@ def darwin_scan(targets, strict=False):
     return before[0], references
 
 
-def darwin_files(output, targets):
+def darwin_files(output, targets, operation=None):
     if not output or not output.endswith("\0\n"):
         raise CensusFailure("files", "malformed")
     processes = set()
@@ -680,6 +713,7 @@ def darwin_files(output, targets):
             raise CensusFailure("files", "incomplete")
 
     for raw in output.split("\0"):
+        check_budget(operation)
         field = raw.removeprefix("\n")
         if not field:
             continue
@@ -710,11 +744,12 @@ def darwin_files(output, targets):
     return processes, references
 
 
-def process_scan(targets, strict=False):
+def process_scan(targets, strict=False, operation=None):
+    check_budget(operation)
     if sys.platform == "linux":
-        return linux_scan(targets, strict)
+        return linux_scan(targets, strict) if operation is None else linux_scan(targets, strict, operation)
     if sys.platform == "darwin":
-        return darwin_scan(targets, strict)
+        return darwin_scan(targets, strict) if operation is None else darwin_scan(targets, strict, operation)
     raise ValueError("unsupported-process-census")
 
 
@@ -731,7 +766,8 @@ def newest_mtime(path, initial):
     return newest
 
 
-def verify_installation_volume(path, device, references=None):
+def verify_installation_volume(path, device, references=None, operation=None):
+    check_budget(operation)
     def removal_access(directory):
         try:
             allowed = os.access(directory, os.W_OK | os.X_OK, effective_ids=True, follow_symlinks=False)
@@ -770,6 +806,7 @@ def verify_installation_volume(path, device, references=None):
     pending = [(path, 1)]
     maximum_depth = 1
     while pending:
+        check_budget(operation)
         directory, depth = pending.pop()
         if depth > INSTALLATION_DEPTH_LIMIT:
             raise ValueError("installation-depth-limit")
@@ -777,6 +814,7 @@ def verify_installation_volume(path, device, references=None):
         access_checked = False
         with os.scandir(directory) as entries:
             for entry in entries:
+                check_budget(operation)
                 if not access_checked:
                     removal_access(directory)
                     access_checked = True
@@ -802,6 +840,7 @@ def verify_installation_volume(path, device, references=None):
     try:
         probes.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
         for _ in range(2 * maximum_depth + 4):
+            check_budget(operation)
             probes.append(os.dup(probes[0]))
     except OSError as error:
         if error.errno in (errno.EMFILE, errno.ENFILE):
@@ -826,7 +865,8 @@ def descriptor_volume(fd, proc_fd=None, view=None):
     return (device, info["mnt_id"])
 
 
-def remove_installation_directory(parent, name, identity, volume, maximum_depth, proc_fd=None, view=None, depth=1):
+def remove_installation_directory(parent, name, identity, volume, maximum_depth, proc_fd=None, view=None, depth=1, operation=None):
+    check_budget(operation)
     if depth > min(maximum_depth, INSTALLATION_DEPTH_LIMIT):
         raise ValueError("installation-depth-limit")
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
@@ -839,27 +879,71 @@ def remove_installation_directory(parent, name, identity, volume, maximum_depth,
         # made after the initial census must not hand us another tree.
         with os.scandir(fd) as entries:
             for entry in entries:
+                check_budget(operation)
                 if entry.is_dir(follow_symlinks=False):
                     value = entry.stat(follow_symlinks=False)
                     child = {key: getattr(value, "st_" + key) for key in ("dev", "ino", "uid", "mode")}
-                    remove_installation_directory(fd, entry.name, child, volume, maximum_depth, proc_fd, view, depth + 1)
+                    remove_installation_directory(fd, entry.name, child, volume, maximum_depth, proc_fd, view, depth + 1, operation)
                 else:
                     os.unlink(entry.name, dir_fd=fd)
         if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False), identity):
             raise ValueError("changed-directory")
+        check_budget(operation)
         os.rmdir(name, dir_fd=parent)
     finally:
         os.close(fd)
 
 
-def remove_settled_installation(path, identity, references, maximum_depth):
+def verify_retirement_stage(parent, path, identity, plan, operation):
+    keys = ("dev", "ino", "uid", "mode")
+    fields = ("version", "kind", "cache", "cacheIdentity", "ledgerIdentity", "key", "installation", "lastUsed")
+    if (not isinstance(plan, dict) or set(plan) != set(fields)
+            or type(plan["version"]) is not int or plan["version"] != 1 or plan["kind"] != "dependency-cache-retirement"
+            or plan["cache"] != os.path.dirname(path)
+            or not isinstance(plan["key"], str) or not re.fullmatch(r"[a-f0-9]{64}", plan["key"])
+            or type(plan["lastUsed"]) is not int or not 1 <= plan["lastUsed"] <= 2**53 - 1):
+        raise ValueError("preimage-changed")
+    canonical = {field: plan[field] for field in fields}
+    for field in ("cacheIdentity", "ledgerIdentity", "installation"):
+        value = plan[field]
+        if (not isinstance(value, dict) or set(value) != set(keys)
+                or any(not isinstance(value[key], str) or not re.fullmatch(r"[0-9]+", value[key]) for key in keys)):
+            raise ValueError("preimage-changed")
+        canonical[field] = {key: "0" if key == "dev" else value[key] for key in keys}
+    seal = base64.urlsafe_b64encode(hashlib.sha256(json.dumps(
+        canonical, ensure_ascii=False, separators=(",", ":")).encode("utf8")).digest()).decode("ascii").rstrip("=")
+    name = "operator-retired-" + seal
+    if (os.path.basename(path) != name or plan["installation"] != identity
+            or not matches(os.fstat(parent), plan["cacheIdentity"])
+            or not matches(physical(plan["cache"]), plan["cacheIdentity"])):
+        raise ValueError("preimage-changed")
+    # The authenticated cache FD owns both names. Recheck after census without
+    # opening any caller-supplied outside path or following a keyed replacement.
+    with os.scandir(parent) as entries:
+        named = False
+        for entry in entries:
+            check_budget(operation)
+            named = named or entry.name == name
+    if not named or not matches(os.stat(name, dir_fd=parent, follow_symlinks=False), identity):
+        raise ValueError("preimage-changed")
+    try:
+        os.stat(plan["key"], dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise ValueError("preimage-changed")
+
+
+def remove_settled_installation(path, identity, references, maximum_depth, operation=None, retirement=None):
+    check_budget(operation)
     proc_fd = linux_verification_proc(references.view) if sys.platform == "linux" else None
     parent = None
     name = os.path.basename(path)
     try:
         parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if retirement is not None or name.startswith("operator-retired-"):
+            verify_retirement_stage(parent, path, identity, retirement, operation)
         remove_installation_directory(parent, name, identity,
-                                      descriptor_volume(parent, proc_fd, references.view), maximum_depth, proc_fd, references.view)
+                                      descriptor_volume(parent, proc_fd, references.view), maximum_depth, proc_fd, references.view, operation=operation)
     finally:
         if parent is not None:
             os.close(parent)
@@ -867,10 +951,11 @@ def remove_settled_installation(path, identity, references, maximum_depth):
             os.close(proc_fd)
 
 
-def retire(candidate, scan, now):
+def retire(candidate, scan, now, operation=None):
     path = candidate["path"]
     lease_fd = None
     try:
+        check_budget(operation)
         pending = candidate.get("pending")
         if pending is not None:
             # Before SH registration no operation has started. An absent creator
@@ -918,9 +1003,10 @@ def retire(candidate, scan, now):
                     raise ValueError("missing-settled-installation")
                 if not isinstance(references, FileReferences):
                     raise ValueError("process-census-unavailable")
-                maximum_depth = verify_installation_volume(path, value.st_dev, references)
+                maximum_depth = verify_installation_volume(path, value.st_dev, references, operation)
                 if not matches(physical(path), candidate["identity"]):
                     raise ValueError("changed-directory")
+                check_budget(operation)
                 if candidate.get("checkOnly"):
                     return {"id": candidate["id"], "state": "verified"}
                 modified = None
@@ -948,9 +1034,12 @@ def retire(candidate, scan, now):
                 raise ValueError("changed-directory")
             # rmtree unlinks child symlinks; it never traverses their targets.
             if candidate.get("settledInstallation"):
-                remove_settled_installation(path, candidate["identity"], references, maximum_depth)
+                remove_settled_installation(path, candidate["identity"], references, maximum_depth, operation,
+                                            candidate.get("retirement"))
             else:
+                check_budget(operation)
                 shutil.rmtree(path)
+        check_budget(operation)
         return {"id": candidate["id"], "state": "retired"}
     except BlockingIOError:
         return {"id": candidate["id"], "state": "blocked", "reason": "lease-held"}
@@ -967,12 +1056,14 @@ def retire(candidate, scan, now):
 
 def batch(request):
     candidates = request["candidates"]
+    selected = any(item.get("settledInstallation") for item in candidates)
+    operation = RetirementBudget(request.get("timeoutMs"), request.get("mutexFd")) if selected or "timeoutMs" in request else None
     targets = {target for item in candidates if item.get("lease") is None or item.get("pending") is not None for target in item["targets"]}
     scan = None
     failure = None
     if targets:
         try:
-            scan = process_scan(targets, strict=any(item.get("settledInstallation") for item in candidates))
+            scan = process_scan(targets, strict=selected, **({"operation": operation} if operation is not None else {}))
         except CensusFailure as error:
             failure = {"phase": error.phase, "category": error.category}
         except (OSError, ValueError, StopIteration, IndexError, subprocess.SubprocessError):
@@ -983,12 +1074,15 @@ def batch(request):
         if removed >= request.get("limit", 4):
             results.append({"id": item["id"], "state": "blocked", "reason": "batch-budget"})
             continue
-        result = retire(item, scan, time.time())
-        if item.get("settledInstallation") and result.get("reason") == "process-census-unavailable" and "census" not in result:
+        result = retire(item, scan, time.time(), operation)
+        if item.get("settledInstallation") and (failure or result.get("reason") == "process-census-unavailable"):
             result["census"] = failure or {"phase": "census", "category": "unavailable"}
         removed += result["state"] == "retired"
         results.append(result)
-    return {"results": results}
+    # Reaping failure outlives the work budget. Keep it separate from a later
+    # timeout refusal so the parent retains the inherited owner-lock evidence.
+    return {"results": results, **({"incompleteChild": True}
+            if failure and failure["category"] == "capture-reap-timeout" else {})}
 
 
 def main(args):
