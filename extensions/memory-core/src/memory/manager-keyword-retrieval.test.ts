@@ -626,7 +626,7 @@ describe("memory index", () => {
       ["AI", "memory/decisions.md"],
       ["da", "memory/daily/note.md"],
       ["memory/daily/note.md", "memory/daily/note.md"],
-    ]) {
+    ] as const) {
       const results = await manager.search(query, { maxResults: 1 });
       expect(results.map((entry) => entry.path)).toEqual([expected]);
     }
