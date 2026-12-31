@@ -10,7 +10,9 @@ import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/s
 import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import type { InternalSessionEntry } from "./types.js";
 
 export type SessionActor = SchemaContract<
   Pick<ProjectedSessionCreatedActor, "type" | "id" | "label">
@@ -196,6 +198,16 @@ export type SessionCreatorSource = {
   requesterSenderIsOwner: boolean;
   spawnDepth: number;
 };
+
+export function continuesAutomationStart(entry: InternalSessionEntry | undefined): boolean {
+  const owner = entry?.owner;
+  return (
+    isCronRunSessionKey(entry?.$creatorSession?.sessionKey) &&
+    owner?.assignedBy?.type === "agent" &&
+    (owner.assignedAt ?? Infinity) <= (entry?.createdAt ?? 0) &&
+    !entry?.operatorSources?.[owner.actor.id ?? ""]
+  );
+}
 
 export function resolveSessionLimitSource(
   entry: { $creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,

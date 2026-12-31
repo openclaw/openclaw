@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
@@ -9,6 +10,7 @@ import {
   projectSessionSharingEntry,
 } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../config/sessions/session-canonical-key-error.js";
+import { continuesAutomationStart } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { matchesSessionParticipationSource } from "../config/sessions/session-participation-source.js";
@@ -215,16 +217,20 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      const facts = {
-        kind: "person",
-        operation: params.operation,
-        snapshot: { profileId: params.profileId },
-        agentId: params.agentId,
-      } as const;
+      const { profileId, agentId, operation } = params;
+      const automation =
+        identity &&
+        continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
+      const start = { scopes: ["operator.write"], gatewayAccessGrant: null, assignedRole: null };
+      const facts = automation
+        ? ({ kind: "recorded", snapshot: { profileId, ...start }, agentId } as const)
+        : ({ kind: "person", operation, snapshot: { profileId }, agentId } as const);
       admitted = decideOperatorAdmission(
         facts,
         await prepareOperatorAdmission(facts, params.context),
       );
+      const { authority } = admitted;
+      admitted.authority = createAdmittedRunOperatorAuthority({ ...authority, roleOnly: true });
     }
     const { scopes, openclawIdPrincipal } = admitted.authority;
     const ceiling = params.participationCeiling;

@@ -14,6 +14,8 @@ import {
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { continuesAutomationStart } from "../config/sessions/session-entry-provenance.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
@@ -674,10 +676,11 @@ async function notifyOnExit(
               return false;
             },
           );
+          const withoutRequester =
+            stored && session.operatorSource && isMissingOwedExecRequester(session.operatorSource);
           if (
-            stored &&
-            session.operatorSource &&
-            isMissingOwedExecRequester(session.operatorSource)
+            withoutRequester &&
+            !continuesAutomationStart(await readSessionEntryReadOnlyInWorker(owed.to))
           ) {
             await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
             return;
@@ -687,7 +690,7 @@ async function notifyOnExit(
               `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
             );
           }
-          const { operatorSource: savedSource } = session;
+          const savedSource = withoutRequester ? undefined : session.operatorSource;
           const authority = readSessionEventTargetOperatorAuthority(target);
           const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
           const findGateway = () =>
