@@ -243,6 +243,7 @@ export async function sendOtelChannelReply(
     | "retry"
     | "observer-retry"
     | "retry-rejected"
+    | "terminal-error"
     | "observer-skip"
     | "exhausted"
     | "placeholder"
@@ -296,13 +297,17 @@ export async function sendOtelChannelReply(
             phase === "retry" ||
             phase === "observer-retry" ||
             phase === "retry-rejected" ||
+            phase === "terminal-error" ||
             phase === "exhausted"
           ) {
             let attempts = 0;
             return runWithSessionInitConflictRetry(
               async () => {
                 if (++attempts === 1 || phase === "exhausted") {
-                  const error = new ReplySessionInitConflictError(routeSessionKey);
+                  const error =
+                    phase === "terminal-error"
+                      ? new Error("synthetic terminal failure")
+                      : new ReplySessionInitConflictError(routeSessionKey);
                   return await sendOtelBufferedReply(
                     channel,
                     false,
@@ -469,7 +474,7 @@ export async function sendOtelBufferedReply(
           channel,
           sessionKey: ctx.SessionKey,
           outcome: "error",
-          reason: "conflict",
+          reason: failure.error instanceof ReplySessionInitConflictError ? "conflict" : "terminal",
           error: failure.error.message,
         });
         throw failure.error;

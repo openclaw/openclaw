@@ -627,6 +627,7 @@ export function createDiagnosticsOtelService(
         if (previousTraceRoute !== traceRoute) {
           for (const turn of retainedChannelTurns.values()) {
             delete turn.context;
+            delete turn.pendingError;
           }
           previousTraceRoute = traceRoute;
         }

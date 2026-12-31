@@ -306,6 +306,17 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         }
       };
       if (runtime.channelTurnSpans.has(span)) {
+        if (runtime.provisionalErrors.has(span)) {
+          if (evt.outcome === "error") {
+            const reason = attributes["openclaw.reason"];
+            runtime.provisionalErrors.set(span, {
+              message: error,
+              reason: typeof reason === "string" ? reason : undefined,
+            });
+          } else {
+            runtime.provisionalErrors.delete(span);
+          }
+        }
         runtime.channelTurnSpans.set(span, applyResult);
         return;
       }

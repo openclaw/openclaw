@@ -1312,6 +1312,40 @@ test.each(["record", "attempt", "settling"] as const)(
   },
 );
 
+test("preserves a reported terminal error when settlement reloads without a retry", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  await expect(
+    sendOtelChannelReply("discord", "terminal-error", {
+      when: "settling",
+      run: () => service.start(ctx),
+    }),
+  ).rejects.toThrow("synthetic terminal failure");
+  const failed = sdk.exporter
+    .getFinishedSpans()
+    .filter((s) => s.status.code === SpanStatusCode.ERROR);
+  expect(failed).toHaveLength(1);
+  expect(failed[0]?.attributes["openclaw.reason"]).toBe("terminal");
+  expect(failed[0]?.status.message).toBe("synthetic terminal failure");
+});
+
+test("preserves a standalone run parent for delivery after reload", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  const run = { ...runBase, trace: createDiagnosticTraceContext() };
+  emit({ type: "run.started", ...run });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const parent = sdk.exporter.getFinishedSpans().find((s) => s.name === "openclaw.run");
+  expect(parent).toBeDefined();
+  await service.start(ctx);
+  await runWithDiagnosticTraceContext(run.trace, () => deliverTestPayload("discord"));
+  await waitForDiagnosticEventsDrained();
+  const delivery = sdk.exporter
+    .getFinishedSpans()
+    .find((s) => s.name === "openclaw.message.delivery");
+  expect(delivery?.parentSpanContext?.spanId).toBe(parent?.spanContext().spanId);
+  expect(delivery?.spanContext().traceId).toBe(parent?.spanContext().traceId);
+});
+
 test("records the last rejection when the exporter reloads during attempt settlement", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   await expect(

@@ -39,10 +39,11 @@ const HTTP_METHODS = new Set([
   "TRACE",
 ]);
 
+type PendingTurnError = { reason?: string; message?: string };
 export type RetainedChannelTurn = {
   context?: SpanContext;
   reported: boolean;
-  pendingError?: boolean;
+  pendingError?: PendingTurnError;
 };
 
 export function createDiagnosticsTraceRuntime(
@@ -55,7 +56,7 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const provisionalErrors = new WeakSet<ReturnType<typeof tracer.startSpan>>();
+  const provisionalErrors = new WeakMap<ReturnType<typeof tracer.startSpan>, PendingTurnError>();
   const channelTurnSpans = new WeakMap<
     ReturnType<typeof tracer.startSpan>,
     (() => void) | undefined
@@ -90,7 +91,7 @@ export function createDiagnosticsTraceRuntime(
     retainedChannelTurns.set(key, {
       context: { traceId, spanId, traceFlags },
       reported,
-      pendingError: provisionalErrors.has(span),
+      pendingError: reported ? undefined : provisionalErrors.get(span),
     });
     pruneMapToMaxSize(retainedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
   };
@@ -184,8 +185,7 @@ export function createDiagnosticsTraceRuntime(
           )
         : undefined) ??
       retainedHttpContexts.get(key) ??
-      retainedTrustedSpanContexts.get(key) ??
-      retainedChannelTurns.get(key)?.context
+      retainedTrustedSpanContexts.get(key)
     );
   };
   const activeTrustedSpanAlias = (spanId: string, owner: string | undefined) => {
@@ -309,6 +309,7 @@ export function createDiagnosticsTraceRuntime(
     traceContext: DiagnosticTraceContext | undefined,
     owner?: string,
     parentless?: Context | null,
+    channelTurn = false,
   ) => {
     if (!traceContext) {
       return parentless;
@@ -316,9 +317,15 @@ export function createDiagnosticsTraceRuntime(
     if (traceContext.httpRequest) {
       return httpParentContext(traceContext);
     }
+    const retained = (id?: string) =>
+      channelTurn && id
+        ? retainedChannelTurns.get(retainedTrustedSpanContextKey(traceContext.traceId, id))?.context
+        : undefined;
     const span =
       exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
-      exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner);
+      retained(traceContext.spanId) ??
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner) ??
+      retained(traceContext.parentSpanId);
     if (!span) {
       return traceContext.parentSpanId ? null : parentless;
     }
@@ -334,10 +341,11 @@ export function createDiagnosticsTraceRuntime(
       scope,
       trustedSpanAliasOwner(evt),
       evt.type === "exec.process.completed" && scope?.spanId ? null : parentless,
+      evt.type === "message.delivery.completed" || evt.type === "message.delivery.error",
     );
   };
   const resolvedTraceParent = (scope: DiagnosticTraceContext | undefined, owner?: string) => {
-    const parent = exportedContext(scope, owner, ROOT_CONTEXT);
+    const parent = exportedContext(scope, owner, ROOT_CONTEXT, true);
     return parent === null ? (explicitParentContext(scope) ?? null) : parent;
   };
   const resolvedParentContext = (
@@ -399,21 +407,12 @@ export function createDiagnosticsTraceRuntime(
         evt.type === "message.dispatch.started"
       ) {
         owners.set(span, { kind: "turn", trace: context });
-        if (context.parentSpanId && evt.type !== "message.dispatch.started") {
-          const parent = activeTrustedSpans.get(context.parentSpanId);
-          const parentKey = retainedTrustedSpanContextKey(context.traceId, context.parentSpanId);
-          if (
-            (parent &&
-              channelTurnSpans.has(parent) &&
-              owners.get(parent)?.trace.traceId === context.traceId) ||
-            retainedChannelTurns.get(parentKey)?.context
-          ) {
-            retainChannelTurn(
-              retainedTrustedSpanContextKey(context.traceId, context.spanId),
-              span,
-              true,
-            );
-          }
+        if (evt.type !== "message.dispatch.started") {
+          retainChannelTurn(
+            retainedTrustedSpanContextKey(context.traceId, context.spanId),
+            span,
+            true,
+          );
         }
       }
     }
@@ -509,9 +508,18 @@ export function createDiagnosticsTraceRuntime(
     span.end(endTimeMs);
   };
 
-  const markChannelTurnFailed = (span: ReturnType<typeof tracer.startSpan>) => {
-    setSpanAttrs(span, { "openclaw.outcome": "error" });
-    span.setStatus({ code: SpanStatusCode.ERROR });
+  const markChannelTurnFailed = (
+    span: ReturnType<typeof tracer.startSpan>,
+    failure?: PendingTurnError,
+  ) => {
+    setSpanAttrs(span, {
+      "openclaw.outcome": "error",
+      ...(failure?.reason ? { "openclaw.reason": failure.reason } : {}),
+    });
+    span.setStatus({
+      code: SpanStatusCode.ERROR,
+      ...(failure?.message ? { message: failure.message } : {}),
+    });
   };
 
   const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
@@ -535,10 +543,11 @@ export function createDiagnosticsTraceRuntime(
             runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
         },
       );
-    channelTurnSpans.set(
-      span,
-      retained?.pendingError ? () => markChannelTurnFailed(span) : undefined,
-    );
+    const failure = retained?.pendingError;
+    if (failure) {
+      provisionalErrors.set(span, failure);
+    }
+    channelTurnSpans.set(span, failure ? () => markChannelTurnFailed(span, failure) : undefined);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });
     return (failed: boolean) => {
@@ -671,12 +680,12 @@ export function createDiagnosticsTraceRuntime(
           );
           if (retained) {
             retained.reported = false;
-            retained.pendingError = false;
+            delete retained.pendingError;
           }
         }
         if (span && channelTurnSpans.has(span)) {
           if (state === "provisional") {
-            provisionalErrors.add(span);
+            provisionalErrors.set(span, {});
             return;
           }
           provisionalErrors.delete(span);
@@ -688,6 +697,7 @@ export function createDiagnosticsTraceRuntime(
       },
     },
     channelTurnSpans,
+    provisionalErrors,
     startGatewayHttpSpan,
     trustedTraceContext,
     internalOrTrustedTraceContext,
