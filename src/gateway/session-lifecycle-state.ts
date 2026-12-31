@@ -1,7 +1,9 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { loadTranscriptEvents } from "../config/sessions/session-accessor.transcript.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
@@ -18,6 +20,10 @@ import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import {
@@ -40,7 +46,7 @@ type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
   agentId?: string;
   clientRunId?: string;
-  event: LifecycleEventLike & { preserveSessionActivity?: true };
+  event: LifecycleEventLike & { preserveSessionActivity?: true; controlUiVisible?: boolean };
   assertCommitAllowed?: () => void;
   recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
@@ -343,5 +349,148 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       trace,
     );
     params.onFailureNoticeRecorded?.();
+    if (
+      failedRun.suppressErrorNotice !== true &&
+      (await shouldAdvanceUnreadActivityAfterFailureNotice({
+        event: params.event,
+        sessionKey: sessionEntry.canonicalKey,
+        sessionId: persisted.sessionId,
+        agentId: sessionEntry.agentId,
+        storePath: sessionEntry.storePath,
+      }))
+    ) {
+      await advanceUnreadActivityAfterFailureNotice({
+        sessionEntry,
+        sessionId: persisted.sessionId,
+        assertCommitAllowed: params.assertCommitAllowed,
+        trace,
+      });
+    }
   }
+}
+
+function isHiddenGoalSourceTool(sourceTool: string | undefined): boolean {
+  return sourceTool === GOAL_CONTINUATION_SOURCE_TOOL || sourceTool === "session_goal_resume";
+}
+
+function readTranscriptUserMessage(event: unknown) {
+  const record = asOptionalRecord(event);
+  if (record?.type !== "message") {
+    return undefined;
+  }
+  return asOptionalRecord(record.message);
+}
+
+async function shouldAdvanceUnreadActivityAfterFailureNotice(params: {
+  event: GatewaySessionLifecycleEventParams["event"];
+  sessionKey: string;
+  sessionId: string;
+  agentId: string;
+  storePath: string;
+}): Promise<boolean> {
+  const runId = params.event.runId;
+  const runContext = runId ? getAgentRunContext(runId) : undefined;
+  if (
+    params.event.preserveSessionActivity ||
+    runContext?.preserveSessionActivity ||
+    params.event.controlUiVisible === false ||
+    runContext?.isControlUiVisible === false ||
+    runContext?.projectSessionMessages === false
+  ) {
+    return false;
+  }
+  try {
+    const events = await loadTranscriptEvents({
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+      storePath: params.storePath,
+    });
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const message = readTranscriptUserMessage(events[index]);
+      if (message?.role !== "user") {
+        continue;
+      }
+      if (message.display === false) {
+        return false;
+      }
+      const provenance = normalizeInputProvenance(message.provenance);
+      return !(
+        provenance?.kind === "internal_system" && isHiddenGoalSourceTool(provenance.sourceTool)
+      );
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function advanceUnreadActivityAfterFailureNotice(params: {
+  sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
+  sessionId: string;
+  assertCommitAllowed?: () => void;
+  trace: {
+    config: OpenClawConfig;
+    attributes: { runId: string | null; phase: LifecyclePhase };
+    omitErrorMessage: boolean;
+  };
+}): Promise<void> {
+  const current = (
+    await loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: params.trace.config,
+      key: params.sessionEntry.canonicalKey,
+      excludeInternalEffects: true,
+      agentId: params.sessionEntry.agentId,
+    })
+  ).entry;
+  if (!current) {
+    return;
+  }
+  const visibleActivityAt = await measureDiagnosticsTimelineSpan(
+    "gateway.session_lifecycle.activity_backfill",
+    () =>
+      readVisibleSessionActivityAt({
+        agentId: params.sessionEntry.agentId,
+        storePath: params.sessionEntry.storePath,
+        sessionKey: params.sessionEntry.canonicalKey,
+        sessionId: params.sessionId,
+        sessionEntry: current,
+      }),
+    params.trace,
+  );
+  if ((visibleActivityAt ?? 0) <= (current.lastActivityAt ?? 0)) {
+    return;
+  }
+  await applySessionEntryTargetOperation(
+    {
+      agentId: params.sessionEntry.agentId,
+      storePath: params.sessionEntry.storePath,
+      readSource: params.sessionEntry.capturedReadSource,
+      target: {
+        canonicalKey: params.sessionEntry.canonicalKey,
+        storeKeys: params.sessionEntry.storeKeys,
+      },
+    },
+    {
+      kind: "fields",
+      patch: { lastActivityAt: visibleActivityAt },
+    },
+    {
+      skipMaintenance: true,
+      takeCacheOwnership: true,
+      requireWriteSuccess: true,
+      workerGuard: {
+        source: composeSessionSourceAssertion([params.assertCommitAllowed]),
+      },
+      onCommitted: () => {
+        sessionChanges.emit({
+          sessionKey: params.sessionEntry.canonicalKey,
+          agentId: params.sessionEntry.agentId,
+          storePath: params.sessionEntry.storePath,
+          scope: "runtime",
+          facts: { kind: "unchanged" },
+        });
+      },
+    },
+  );
 }
