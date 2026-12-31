@@ -9,6 +9,63 @@ import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+type SnapshotInput = Parameters<typeof createConfigFileSnapshot>[0];
+
+function invalidSnapshot({
+  raw = "{}",
+  parsed = {},
+  legacyIssues = [],
+  ...failure
+}: Pick<SnapshotInput, "issues"> &
+  Partial<
+    Pick<
+      SnapshotInput,
+      | "raw"
+      | "parsed"
+      | "legacyIssues"
+      | "readError"
+      | "sourceConfigBeforeMigrations"
+      | "agentRosterIncludeOwned"
+    >
+  >) {
+  return createConfigFileSnapshot({
+    path: "/fixture/openclaw.json",
+    exists: true,
+    raw,
+    parsed,
+    sourceConfig: {},
+    runtimeConfig: {},
+    valid: false,
+    warnings: [],
+    legacyIssues,
+    ...failure,
+  });
+}
+
+function readSnapshot(home: string, configPath: string) {
+  return createConfigIO({
+    env: {
+      HOME: home,
+      OPENCLAW_STATE_DIR: nodePath.join(home, "state"),
+      OPENCLAW_CONFIG_PATH: configPath,
+    },
+    observe: false,
+    pluginValidation: "core-only",
+  }).readConfigFileSnapshot();
+}
+
+function withInspectedProfile(
+  snapshot: Parameters<typeof createUpdateConfigFailure>[0],
+  check: (failure: ReturnType<typeof createUpdateConfigFailure>) => void,
+) {
+  vi.stubEnv("OPENCLAW_PROFILE", "ops");
+  try {
+    check(createUpdateConfigFailure(snapshot, undefined, { OPENCLAW_PROFILE: "work" }));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+
 describe("update config failure guidance", () => {
   it.each([
     {
@@ -36,15 +93,7 @@ describe("update config failure guidance", () => {
     for (const [name, source] of Object.entries(fixture.files)) {
       fs.writeFileSync(nodePath.join(home, name), source);
     }
-    const snapshot = await createConfigIO({
-      env: {
-        HOME: home,
-        OPENCLAW_STATE_DIR: nodePath.join(home, "state"),
-        OPENCLAW_CONFIG_PATH: nodePath.join(home, "openclaw.json"),
-      },
-      observe: false,
-      pluginValidation: "core-only",
-    }).readConfigFileSnapshot();
+    const snapshot = await readSnapshot(home, nodePath.join(home, "openclaw.json"));
 
     const failure = createUpdateConfigFailure(snapshot);
 
@@ -73,17 +122,10 @@ describe("update config failure guidance", () => {
   ])(
     "preserves config access and live maintenance guidance ($expectedCode)",
     ({ code, contention, expectedCode, guidance }) => {
-      const snapshot = createConfigFileSnapshot({
-        path: "/fixture/openclaw.json",
-        exists: true,
+      const snapshot = invalidSnapshot({
         raw: null,
         parsed: null,
-        sourceConfig: {},
-        runtimeConfig: {},
-        valid: false,
         issues: [],
-        warnings: [],
-        legacyIssues: [],
         readError: { code },
       });
       const cause = contention
@@ -118,18 +160,11 @@ describe("update config failure guidance", () => {
         agents: {},
         ...(retired ? { heartbeat: { every: rejectedValue } } : {}),
       };
-      const snapshot = createConfigFileSnapshot({
-        path: "/fixture/openclaw.json",
-        exists: true,
+      const snapshot = invalidSnapshot({
         raw: rejectedValue,
-        parsed: {},
         sourceConfigBeforeMigrations: originalConfig,
-        sourceConfig: {},
-        runtimeConfig: {},
-        valid: false,
         agentRosterIncludeOwned: included,
         issues: [issue],
-        warnings: [],
         legacyIssues: [issue],
       });
 
@@ -190,17 +225,8 @@ describe("update config failure guidance", () => {
       { path: "gateway", message: 'Unrecognized keys: "controlUi", "tailscale"' },
       { path: "gateway.port", message: "Rejected synthetic-private-rejected-value" },
     ];
-    const snapshot = createConfigFileSnapshot({
-      path: "/fixture/openclaw.json",
-      exists: true,
-      raw: "{}",
-      parsed: {},
-      sourceConfig: {},
-      runtimeConfig: {},
-      valid: false,
+    const snapshot = invalidSnapshot({
       issues,
-      warnings: [],
-      legacyIssues: [],
     });
 
     const failure = createUpdateConfigFailure(snapshot);
@@ -219,17 +245,8 @@ describe("update config failure guidance", () => {
   });
 
   it("strips terminal control sequences from unrecognized key names", () => {
-    const snapshot = createConfigFileSnapshot({
-      path: "/fixture/openclaw.json",
-      exists: true,
-      raw: "{}",
-      parsed: {},
-      sourceConfig: {},
-      runtimeConfig: {},
-      valid: false,
+    const snapshot = invalidSnapshot({
       issues: [{ path: "tools", message: 'Unrecognized key: "bad\u001b[31mkey"' }],
-      warnings: [],
-      legacyIssues: [],
     });
 
     const failure = createUpdateConfigFailure(snapshot);
@@ -239,14 +256,8 @@ describe("update config failure guidance", () => {
   });
 
   it("strips terminal control sequences from the config file to fix", () => {
-    const snapshot = createConfigFileSnapshot({
-      path: "/fixture/openclaw.json",
-      exists: true,
+    const snapshot = invalidSnapshot({
       raw: "{",
-      parsed: {},
-      sourceConfig: {},
-      runtimeConfig: {},
-      valid: false,
       issues: [
         {
           path: "",
@@ -255,8 +266,6 @@ describe("update config failure guidance", () => {
           message: "JSON5 parse failed: SyntaxError: JSON5: invalid end of input at 2:1",
         },
       ],
-      warnings: [],
-      legacyIssues: [],
     });
 
     const failure = createUpdateConfigFailure(snapshot);
@@ -268,30 +277,14 @@ describe("update config failure guidance", () => {
   });
 
   it("formats recovery commands with the inspected environment instead of the process profile", () => {
-    const snapshot = createConfigFileSnapshot({
-      path: "/fixture/openclaw.json",
-      exists: true,
-      raw: "{}",
-      parsed: {},
-      sourceConfig: {},
-      runtimeConfig: {},
-      valid: false,
+    const snapshot = invalidSnapshot({
       issues: [{ path: "gateway.port", message: "Rejected synthetic-private-rejected-value" }],
-      warnings: [],
-      legacyIssues: [],
     });
 
-    vi.stubEnv("OPENCLAW_PROFILE", "ops");
-    try {
-      const failure = createUpdateConfigFailure(snapshot, undefined, {
-        OPENCLAW_PROFILE: "work",
-      });
-
+    withInspectedProfile(snapshot, (failure) => {
       expect(failure.nextAction).toContain("`openclaw --profile work doctor --fix`");
       expect(failure.nextAction).not.toContain("--profile ops");
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    });
   });
 
   it("formats included legacy recovery commands from a real config read with the inspected environment", async () => {
@@ -306,15 +299,7 @@ describe("update config failure guidance", () => {
       }),
     );
     fs.writeFileSync(includedPath, JSON.stringify({ port: "invalid" }));
-    const snapshot = await createConfigIO({
-      env: {
-        HOME: home,
-        OPENCLAW_STATE_DIR: nodePath.join(home, "state"),
-        OPENCLAW_CONFIG_PATH: configPath,
-      },
-      observe: false,
-      pluginValidation: "core-only",
-    }).readConfigFileSnapshot();
+    const snapshot = await readSnapshot(home, configPath);
 
     expect(snapshot.valid).toBe(false);
     expect(snapshot.includedPaths).toContain(includedPath);
@@ -322,33 +307,19 @@ describe("update config failure guidance", () => {
       expect.objectContaining({ path: "session.typingMode" }),
     );
 
-    vi.stubEnv("OPENCLAW_PROFILE", "ops");
-    try {
-      const failure = createUpdateConfigFailure(snapshot, undefined, {
-        OPENCLAW_PROFILE: "work",
-      });
-
+    withInspectedProfile(snapshot, (failure) => {
       expect(failure.nextAction).toContain("automatically only in a single-file config");
       expect(failure.nextAction).toContain("`openclaw --profile work config validate` passes");
       expect(failure.nextAction).not.toContain("--profile ops");
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    });
   });
 
   it("formats roster recovery commands with the inspected environment", () => {
     const issue = { path: "agents.list", message: "Rejected synthetic-private-rejected-value" };
     const rosterFailure = createUpdateConfigFailure(
-      createConfigFileSnapshot({
-        path: "/fixture/openclaw.json",
-        exists: true,
+      invalidSnapshot({
         raw: "synthetic-private-rejected-value",
-        parsed: {},
-        sourceConfig: {},
-        runtimeConfig: {},
-        valid: false,
         issues: [issue],
-        warnings: [],
         legacyIssues: [issue],
         agentRosterIncludeOwned: true,
       }),
@@ -361,32 +332,18 @@ describe("update config failure guidance", () => {
   });
 
   it("formats config-read recovery commands with the inspected environment", () => {
-    const snapshot = createConfigFileSnapshot({
-      path: "/fixture/openclaw.json",
-      exists: true,
+    const snapshot = invalidSnapshot({
       raw: null,
       parsed: null,
-      sourceConfig: {},
-      runtimeConfig: {},
-      valid: false,
       issues: [
         { path: "", errorCode: "CONFIG_READ_FAILED", message: "Configuration could not be read." },
       ],
-      warnings: [],
-      legacyIssues: [],
     });
 
-    vi.stubEnv("OPENCLAW_PROFILE", "ops");
-    try {
-      const failure = createUpdateConfigFailure(snapshot, undefined, {
-        OPENCLAW_PROFILE: "work",
-      });
-
+    withInspectedProfile(snapshot, (failure) => {
       expect(failure.reason).toBe("config-read-failed");
       expect(failure.nextAction).toContain("`openclaw --profile work doctor --json`");
       expect(failure.nextAction).not.toContain("--profile ops");
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    });
   });
 });

@@ -61,6 +61,34 @@ const PERPLEXITY_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "additionalProperties",
 ]);
 
+const UPSTREAM_SPEND_CODES = new Set([
+  "api_key_spend_limit_exceeded",
+  "credit_balance_exhausted",
+  "insufficient_quota",
+  "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded",
+]);
+
+function isUpstreamSpendDenial(code: string | undefined, message: string): boolean {
+  if (code && code !== "429" && code !== "rate_limit_error") {
+    return UPSTREAM_SPEND_CODES.has(code);
+  }
+  try {
+    const envelope = message
+      .replace(/^429(?:\s+|:\s*)/, "")
+      .replace(/; Retry-After: (?:\d+(?:\.\d+)?|Infinity) seconds$/, "");
+    const body = readRecord(JSON.parse(envelope));
+    const error = readRecord(body?.error);
+    if (typeof error?.code === "string") {
+      return UPSTREAM_SPEND_CODES.has(error.code);
+    }
+    const reason = readRecord(error?.details)?.error_code;
+    return reason === "credits_required" || reason === "enforced_spend_limit_reached";
+  } catch {
+    return false;
+  }
+}
+
 function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext) {
   if (!ctx.streamFn) {
     return undefined;
@@ -359,6 +387,13 @@ export default defineSingleProviderPluginEntry({
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
       classifyFailoverReason: ({ provider, status, code, errorMessage }) => {
+        if (
+          status === 429 &&
+          provider?.trim().toLowerCase() === PROVIDER_ID &&
+          isUpstreamSpendDenial(code, errorMessage)
+        ) {
+          return "route_unavailable";
+        }
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
         }
@@ -368,22 +403,25 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
           return "route_unavailable";
         }
-        if (provider?.trim().toLowerCase() === PROVIDER_ID && status === 403) {
-          if (code === "model_not_allowed") {
+        if (provider?.trim().toLowerCase() !== PROVIDER_ID) {
+          return undefined;
+        }
+        if (status === 402 || status === 403) {
+          const routeCode = status === 402 ? "provider_budget_exhausted" : "model_not_allowed";
+          if (code === routeCode) {
             return "route_unavailable";
           }
-          if (code === undefined || code === "403") {
+          if (code === undefined || code === String(status)) {
             try {
-              const body = readRecord(JSON.parse(errorMessage.replace(/^403:\s*/, "")));
-              if (readRecord(body?.error)?.code === "model_not_allowed") {
+              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403:\s*/;
+              const body = readRecord(JSON.parse(errorMessage.replace(prefix, "")));
+              if (readRecord(body?.error)?.code === routeCode) {
                 return "route_unavailable";
               }
             } catch {}
           }
         }
-        return provider?.trim().toLowerCase() === PROVIDER_ID &&
-          status === 400 &&
-          /\bcredit balance is too low\b/i.test(errorMessage)
+        return status === 400 && /\bcredit balance is too low\b/i.test(errorMessage)
           ? "route_unavailable"
           : undefined;
       },

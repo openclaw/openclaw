@@ -6609,6 +6609,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(snapshot.pendingApprovalCount == 0)
     }
 
+    @Test @MainActor func `watch chat refresh without a Gateway leaves synced messages in place`() async throws {
+        let (watchService, appModel) = makeWatchModel()
+
+        watchService.emitAppSnapshotRequest(
+            WatchAppSnapshotRequestEvent(
+                requestId: "app-snapshot-offline-chat",
+                sentAtMs: 123,
+                transport: "sendMessage"))
+        for _ in 0..<20 {
+            if watchService.lastSentAppSnapshot != nil {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let snapshot = try #require(watchService.lastSentAppSnapshot)
+        #expect(snapshot.chatItems == nil)
+        #expect(snapshot.chatStatus?.code == .chatConnectIPhone)
+    }
+
     @Test @MainActor func `watch gateway problem keeps localization semantics`() async throws {
         let (watchService, appModel) = makeWatchModel()
         appModel.applyOperatorGatewayConnectionProblem(
@@ -7858,6 +7878,42 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(held.displayText == "Written before Forget")
             #expect(try await restored.entries().contains(held))
         }
+    }
+
+    @Test @MainActor
+    func `Gateway settings import Watch messages only for live saved profiles`() async throws {
+        let defaults = UserDefaults.standard
+        let queue = "watch.chat.command.queue.v1"
+        let metadata = "watch.message.outbox.metadata.v1"
+        let keys = [queue, metadata, "talk.background.enabled"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        let (_, demo) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let owner = "gateway-settings-\(UUID().uuidString)"
+        let commandID = UUID().uuidString
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+            try? databases.removeGatewayData(gatewayID: owner)
+            try? databases.close()
+            model.disconnectGateway()
+        }
+        demo.enterAppleReviewDemoMode()
+        let data = try makeLegacyWatchQueue(commandID, gateway: owner, text: "Held")
+        defaults.set(data, forKey: queue)
+        defaults.removeObject(forKey: metadata)
+        await SettingsProTab.prepareGatewayWatchJournal(appModel: demo, hasSavedGateways: true)
+        #expect(defaults.data(forKey: queue) == data)
+        await SettingsProTab.prepareGatewayWatchJournal(appModel: model, hasSavedGateways: false)
+        #expect(defaults.data(forKey: queue) == data)
+        await SettingsProTab.prepareGatewayWatchJournal(appModel: model, hasSavedGateways: true)
+        try #require(defaults.data(forKey: queue) == nil)
+        let imported = try await model.watchMessageJournal().entries().filter { $0.commandId == commandID }
+        #expect(imported.count == 1)
+        #expect(imported.first?.displayText == "Held")
+        #expect(imported.first?.phase == .needsReview)
     }
 
     @Test @MainActor

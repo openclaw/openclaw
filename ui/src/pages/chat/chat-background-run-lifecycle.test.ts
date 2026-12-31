@@ -367,7 +367,7 @@ describe("self-woken continuation projection", () => {
       searchActive: false,
     });
     const props = { assistantName: "Assistant", currentAgentId: "main" };
-    const { rows } = projectTranscriptIndex(chain, new Map(), props, undefined, 300);
+    const { rows } = projectTranscriptIndex(chain, new Map(), props);
     const resumed = rows.flatMap((entry) => {
       if (entry.kind !== "item" || entry.item.kind !== "agent-run-frame" || !entry.item.fragment) {
         return [];

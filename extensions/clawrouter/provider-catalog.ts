@@ -271,6 +271,24 @@ function microsPerMillionToCost(value: number | undefined): number {
   return value === undefined ? 0 : value / 1_000_000;
 }
 
+function cacheWritePrice(pricing: Record<string, unknown>, openAIResponses: boolean) {
+  const durationRate =
+    asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
+    asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 });
+  if (durationRate !== undefined) {
+    return durationRate;
+  }
+  const rate = asFiniteNumberInRange(pricing.cacheWriteInputMicrosPerMillion, { min: 0 });
+  const input = asFiniteNumberInRange(pricing.inputMicrosPerMillion, { min: 0 });
+  const includesLongTtlPremium =
+    openAIResponses &&
+    pricing.settlementBasis === "published_upper_bound" &&
+    input !== undefined &&
+    rate !== undefined &&
+    rate === input * 2.5;
+  return includesLongTtlPremium ? rate / 2 : rate;
+}
+
 function buildRoutedModel(
   rootUrl: string,
   provider: CatalogProvider,
@@ -508,7 +526,7 @@ function buildRoutedModel(
       thinkingLevels.push("persistent");
     }
   }
-  const permittedTiers =
+  const responsesOffer =
     provider.id === "openai" && api === "openai-responses"
       ? provider.httpOffers.find(
           (offer) =>
@@ -517,8 +535,11 @@ function buildRoutedModel(
             offer.endpoint === endpoint &&
             offer.requestFormat === "openai.responses" &&
             offer.methods.includes("POST"),
-        )?.permittedServiceTiers
+        )
       : undefined;
+  const permittedTiers = responsesOffer?.permittedServiceTiers;
+  const platformOnly =
+    responsesOffer?.productIds?.length === 1 && responsesOffer.productIds[0] === "platform-api";
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
@@ -528,7 +549,16 @@ function buildRoutedModel(
     modelId: upstream,
   });
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
+  const supportsPromptCache =
+    provider.id === "openai" &&
+    api === "openai-responses" &&
+    id === `openai/${upstream}` &&
+    upstream.startsWith("gpt-") &&
+    rootUrl === normalizeClawRouterRootUrl(undefined);
   const compat = {
+    ...(supportsPromptCache
+      ? { supportsPromptCacheKey: true, supportsLongCacheRetention: platformOnly }
+      : {}),
     ...nativeFacts?.compat,
     ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
@@ -573,8 +603,7 @@ function buildRoutedModel(
             asFiniteNumberInRange(pricing.cachedInputMicrosPerMillion, { min: 0 }),
           ),
           cacheWrite: microsPerMillionToCost(
-            asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
-              asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 }),
+            cacheWritePrice(pricing, provider.id === "openai" && api === "openai-responses"),
           ),
         }
       : DEFAULT_COST,
@@ -590,6 +619,7 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
+      ...(supportsPromptCache ? { openaiPromptCacheModel: upstream } : {}),
       ...(thinkingLevels ? { persistentReasoning: { api, baseUrl, deadline: "24h" } } : {}),
       [ROUTE_METADATA_KEY]: {
         api,
