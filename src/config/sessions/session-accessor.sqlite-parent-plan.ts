@@ -5,7 +5,7 @@ import {
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { createSessionTranscriptActiveContextReader } from "./session-accessor.sqlite-active-context-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { iterateForkLabels } from "./session-accessor.sqlite-parent-fork-read.js";
@@ -129,7 +129,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
 }
 
 export function planSqliteParentForkSource(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   forkFrom?: "last-completed",
 ) {
@@ -152,12 +152,13 @@ export function planSqliteParentForkSource(
 }
 
 export function readSqliteParentForkContextSource(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   scope: ResolvedTranscriptReadScope,
   options: {
     forkFrom?: "last-completed";
-    carryCustomEntries?: boolean;
+    threadFork?: boolean;
     skipLabels?: boolean;
+    onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   } = {},
 ) {
   try {
@@ -165,12 +166,12 @@ export function readSqliteParentForkContextSource(
     const readContext = createSessionTranscriptActiveContextReader(
       {
         compaction: true,
-        carryCustomEntries: options.carryCustomEntries,
+        carryCustomEntries: true,
+        threadFork: options.threadFork,
+        onOlderOmitted: options.onOlderOmitted,
         forkFrom: options.forkFrom ?? "current",
         ignoreReadFence: true,
-        maxMaterializedBytes: options.carryCustomEntries
-          ? MAX_THREAD_FORK_BYTES
-          : MAX_CONTEXT_FORK_BYTES,
+        maxMaterializedBytes: options.threadFork ? MAX_THREAD_FORK_BYTES : MAX_CONTEXT_FORK_BYTES,
         onEntry: (event, { rawSeq }) => void positions.set(asOptionalRecord(event)?.id, rawSeq),
       },
       true,
@@ -178,7 +179,7 @@ export function readSqliteParentForkContextSource(
     const snapshot = readCurrentProjectionSnapshot(database, scope, (projection) =>
       resolveParentForkContextSource(
         readContext(projection),
-        options.carryCustomEntries && !options.skipLabels
+        options.threadFork && !options.skipLabels
           ? iterateForkLabels(projection, positions)
           : undefined,
       ),
@@ -193,7 +194,7 @@ export function readSqliteParentForkContextSource(
 }
 
 export function hydrateSqliteParentForkEvent(
-  database: OpenClawAgentDatabase,
+  database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
   planned: TranscriptEvent,
 ): TranscriptEvent {

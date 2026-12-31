@@ -240,15 +240,19 @@ function applyCharModifiers(char: string, mods: Modifiers): string {
   return value;
 }
 
+const ctrlCharAliases = new Map<string, string>([
+  [" ", "\x00"],
+  ["2", "\x00"],
+  ["/", "\x1f"],
+  ["-", "\x1f"],
+  ["?", "\x7f"],
+  ["8", "\x7f"],
+]);
+
 function toCtrlChar(char: string): string | null {
-  if (char === "/") {
-    return "\x1f";
-  }
-  if (char === "?") {
-    return "\x7f";
-  }
-  if (char === " ") {
-    return "\x00";
+  const alias = ctrlCharAliases.get(char);
+  if (alias) {
+    return alias;
   }
   const code = char.toUpperCase().charCodeAt(0);
   // tmux maps Ctrl+3 through Ctrl+7 to 0x1b through 0x1f.

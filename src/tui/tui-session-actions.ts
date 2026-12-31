@@ -1,4 +1,4 @@
-import type { TUI } from "@earendil-works/pi-tui";
+import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
@@ -12,9 +12,12 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
+import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
+import { MAX_MESSAGE_IMAGE_PREVIEWS } from "./components/message-images.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
   formatPrimitiveString,
@@ -230,6 +233,7 @@ export function createSessionActions(context: SessionActionContext) {
     defaults?: SessionInfoDefaults | null;
     force?: boolean;
     clearMissingUsage?: boolean;
+    snapshot?: boolean;
   }) => {
     const hasEntryUpdate = "entry" in params;
     const entry = params.entry ?? undefined;
@@ -272,6 +276,7 @@ export function createSessionActions(context: SessionActionContext) {
       "displayName",
       "updatedAt",
     ]);
+    const acpSession = isAcpSessionKey(entry?.key ?? state.currentSessionKey);
     if (entry?.thinkingLevels !== undefined || defaults?.thinkingLevels !== undefined) {
       next.thinkingLevels = entry?.thinkingLevels ?? defaults?.thinkingLevels;
     }
@@ -297,12 +302,24 @@ export function createSessionActions(context: SessionActionContext) {
     if (hasEntryUpdate) {
       next.goal = entry?.goal;
     }
-    if (entry?.contextTokens !== undefined || defaults?.contextTokens !== undefined) {
-      next.contextTokens =
-        entry?.contextTokens ?? defaults?.contextTokens ?? state.sessionInfo.contextTokens;
+    if (acpSession) {
+      if (entry && (params.snapshot === true || entry.contextTokens !== undefined)) {
+        next.contextTokens = entry.contextTokens;
+      }
+      if (
+        entry &&
+        (params.snapshot === true || entry.modelProvider !== undefined || entry.model !== undefined)
+      ) {
+        next.modelProvider = entry.modelProvider;
+        next.model = entry.model;
+      }
+    } else {
+      if (entry?.contextTokens !== undefined || defaults?.contextTokens !== undefined) {
+        next.contextTokens =
+          entry?.contextTokens ?? defaults?.contextTokens ?? state.sessionInfo.contextTokens;
+      }
+      copyDefinedSessionInfo(next, resolveModelSelection(entry), ["modelProvider", "model"]);
     }
-
-    copyDefinedSessionInfo(next, resolveModelSelection(entry), ["modelProvider", "model"]);
 
     const previous = state.sessionInfo;
     const uiChanged = !sessionInfoUiEquals(previous, next);
@@ -344,6 +361,7 @@ export function createSessionActions(context: SessionActionContext) {
       applySessionInfo({
         entry,
         defaults: result.defaults,
+        snapshot: true,
       });
     } catch (err) {
       if (!isCurrentRefresh()) {
@@ -361,7 +379,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
     adoptSessionKey(row.key);
-    applySessionInfo({ entry: row });
+    applySessionInfo({ entry: row, snapshot: true });
     return true;
   };
 
@@ -373,16 +391,22 @@ export function createSessionActions(context: SessionActionContext) {
     }
     adoptSessionKey(result.key);
     const resolved = result.resolved;
+    const pinned = "modelOverride" in result.entry && Boolean(result.entry.modelOverride);
+    const keepShownModel = isAcpSessionKey(state.currentSessionKey) && !pinned;
+    const patched = keepShownModel
+      ? { ...result.entry, modelProvider: undefined, model: undefined, contextTokens: undefined }
+      : result.entry;
     const entry = resolved
       ? {
-          ...result.entry,
+          ...patched,
           modelProvider: resolved.modelProvider ?? result.entry.modelProvider,
           model: resolved.model ?? result.entry.model,
+          ...(keepShownModel ? { modelProvider: undefined, model: undefined } : {}),
           ...(resolved.agentRuntime ? { agentRuntime: resolved.agentRuntime } : {}),
           ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
           ...(resolved.thinkingLevels ? { thinkingLevels: resolved.thinkingLevels } : {}),
         }
-      : result.entry;
+      : patched;
     applySessionInfo({ entry, force: true });
   };
 
@@ -492,6 +516,7 @@ export function createSessionActions(context: SessionActionContext) {
         },
         defaults: record.defaults,
         clearMissingUsage: Boolean(historySessionInfo),
+        snapshot: Boolean(historySessionInfo),
       });
       if (!sessionInfo) {
         await refreshSessionInfo();
@@ -533,6 +558,22 @@ export function createSessionActions(context: SessionActionContext) {
       );
       for (const entry of projection.entries) {
         const message = entry.message as Record<string, unknown>;
+        if (
+          message.role === "custom" &&
+          message.customType === "run-failed-before-reply" &&
+          message.display === true
+        ) {
+          const notice = readRunFailureNotice(message);
+          const text = notice?.summary ?? extractTextFromMessage(message);
+          if (text) {
+            const runId = notice?.runId ?? entry.identity?.runId ?? undefined;
+            chatLog.addFailure(`run error: ${text}`, runId);
+            if (runId) {
+              chatLog.showFailureHint(runId, state.liveTerminalErrors?.get(runId));
+            }
+          }
+          continue;
+        }
         if (isCommandMarkedMessage(message)) {
           const text = extractTextFromMessage(message);
           if (text) {
@@ -541,7 +582,11 @@ export function createSessionActions(context: SessionActionContext) {
           continue;
         }
         if (message.role === "user") {
-          const text = extractTextFromMessage(message);
+          const limit =
+            getCapabilities().images && client.loadImage ? MAX_MESSAGE_IMAGE_PREVIEWS : 0;
+          const text = extractTextFromMessage(message, {
+            imagePreviewLimit: entry.pending || entry.live ? undefined : limit,
+          });
           if (text) {
             const liveUserMessage = readTuiSessionUserMessage({ message });
             if (entry.pending && entry.pendingRunId) {

@@ -41,6 +41,7 @@ import {
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
 import {
+  adoptProgressDraft,
   deliverReply,
   deliverPreparedReply,
   handleReplyError,
@@ -56,7 +57,13 @@ import { resolveTelegramReactionLevel } from "./reaction-level.js";
 
 const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 
-export async function runTelegramDispatchTurn(turn: Turn) {
+export async function runTelegramDispatchTurn(
+  turn: Turn,
+  topic?: {
+    afterRecord: () => Promise<void>;
+    onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
+  },
+) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
   const isRoomEvent = context.ctxPayload.InboundEventKind === "room_event";
@@ -133,6 +140,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           },
           ctxPayload: context.ctxPayload,
           record: context.turn.record,
+          afterRecord: topic?.afterRecord,
           botLoopProtection: resolveTelegramBotLoopProtection({
             cfg: turn.cfg,
             accountId: context.route.accountId,
@@ -171,14 +179,17 @@ export async function runTelegramDispatchTurn(turn: Turn) {
                 : undefined,
             onSkip: (payload, info) => handleReplySkip(turn, payload, info),
           },
-          replyOptions: createTelegramDispatchReplyOptions(turn, {
-            hasRepliedRef,
-            isRoomEvent,
-            toolProgressEnabled,
-            beginDeliveryCorrelation,
-            onModelSelected,
-            endQueueWait,
-          }),
+          replyOptions: {
+            onSessionPrepared: topic?.onSessionPrepared,
+            ...createTelegramDispatchReplyOptions(turn, {
+              hasRepliedRef,
+              isRoomEvent,
+              toolProgressEnabled,
+              beginDeliveryCorrelation,
+              onModelSelected,
+              endQueueWait,
+            }),
+          },
         }),
       },
     });
@@ -335,7 +346,9 @@ function createTelegramDispatchReplyOptions(
             });
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
-              await answerStream?.waitForInFlight();
+              if (answerStream && answerStream.messageId() === undefined) {
+                await answerStream.waitForInFlight();
+              }
               const providerMessageId = answerStream?.messageId();
               return typeof providerMessageId === "number" && Number.isFinite(providerMessageId);
             });
@@ -406,6 +419,8 @@ function createTelegramDispatchReplyOptions(
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
     },
+    adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+      adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;

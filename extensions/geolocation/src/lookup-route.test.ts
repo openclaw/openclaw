@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../index.js";
 import type { GeolocationDatabase } from "./database-store.js";
 
-const { revalidate } = vi.hoisted(() => ({ revalidate: vi.fn<() => Promise<void>>() }));
+const { revalidate, scopeState } = vi.hoisted(() => ({
+  revalidate: vi.fn<() => Promise<void>>(),
+  scopeState: { scopes: [] as string[] },
+}));
 const { loadDatabase } = vi.hoisted(() => ({
   loadDatabase: vi.fn<() => Promise<GeolocationDatabase>>(),
 }));
@@ -15,11 +18,16 @@ vi.mock("./database-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./database-store.js")>()),
   createGeolocationDatabaseStore: () => ({ load: loadDatabase }),
 }));
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({ revalidate }),
+vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/plugin-runtime")>()),
+  getPluginRuntimeGatewayRequestScope: () => ({
+    revalidate,
+    client: { connect: { scopes: scopeState.scopes } },
+  }),
 }));
 
 beforeEach(() => {
+  scopeState.scopes = ["operator.read"];
   revalidate.mockReset();
   loadDatabase.mockReset();
   warn.mockClear();
@@ -49,6 +57,44 @@ async function lookup(ip = "8.8.8.8") {
 }
 
 describe("geolocation lookup route", () => {
+  it("opts into the trusted-operator scope surface so read-only identity scopes pass through", () => {
+    const registerHttpRoute = vi.fn<OpenClawPluginApi["registerHttpRoute"]>();
+    const api = createTestPluginApi({ registerHttpRoute });
+    plugin.register({ ...api, logger: { ...api.logger, warn } });
+
+    expect(registerHttpRoute.mock.calls[0]?.[0]).toMatchObject({
+      path: "/plugins/geolocation",
+      auth: "gateway",
+      gatewayRuntimeScopeSurface: "trusted-operator",
+    });
+  });
+
+  it.each([
+    { label: "no scopes", scopes: [] },
+    { label: "a narrow publication scope", scopes: ["operator.session-share.read"] },
+  ])("rejects a lookup from a caller with $label", async ({ scopes }) => {
+    scopeState.scopes = scopes;
+    const out = await lookup();
+
+    expect(out.status).toBe(403);
+    expect(out.body).toEqual({ error: "operator.read scope required" });
+    expect(loadDatabase).not.toHaveBeenCalled();
+    expect(revalidate).not.toHaveBeenCalled();
+  });
+
+  it.each(["operator.read", "operator.write", "operator.admin"])(
+    "accepts a caller holding %s",
+    async (scope) => {
+      scopeState.scopes = [scope];
+      loadDatabase.mockResolvedValue({ lookup: () => null });
+      const out = await lookup();
+
+      expect(out.status).toBe(200);
+      expect(out.body.found).toBe(false);
+      expect(loadDatabase).toHaveBeenCalledOnce();
+    },
+  );
+
   it("withholds results if HTTP authority expires during the database load", async () => {
     const expired = new Error("HTTP grant revoked");
     let current = true;

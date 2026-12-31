@@ -529,11 +529,13 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
       "--system-event": "hi",
       "--webhook": " https://example.invalid/openclaw ",
       "--keep-after-run": true,
+      "--lifetime": "lasting",
     },
     "Reminder",
   );
   expect(params).toMatchObject({
     name: "Reminder",
+    lifetime: "lasting",
     sessionTarget: "main",
     deleteAfterRun: false,
     schedule: { kind: "at", at: "2026-05-25T00:30:00.000Z" },
@@ -734,6 +736,7 @@ it("updates configured agent payload fields", async () => {
 });
 
 it.each([
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "sets agent routing",
     ["--agent", " Ops ", "--session", "SESSION:Project-Alpha"],
@@ -817,6 +820,20 @@ it("replaces a cron expression and stagger while retaining its timezone", async 
       "30s",
     ),
   ).toEqual({ schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 30_000 } });
+});
+
+it.each([
+  { args: [], cwd: "/srv/project" },
+  { args: ["--on-exit-cwd", "/srv/other"], cwd: "/srv/other" },
+])("replaces an on-exit command with cwd $cwd from $args", async ({ args, cwd }) => {
+  expect(
+    await editSchedule(
+      { kind: "on-exit", command: "./watch.sh", cwd: "/srv/project" },
+      "--on-exit",
+      "./watch-v2.sh",
+      ...args,
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch-v2.sh", cwd } });
 });
 
 it.each([

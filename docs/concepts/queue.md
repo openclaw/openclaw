@@ -28,6 +28,10 @@ When a turn ends, waiting messages from people run before background results, su
 subagent and command output. They keep the order they were sent in. After five messages
 from people in a row, the oldest waiting entry that can start gets the next turn.
 
+In the Control UI and native apps, the turn also counts as running while the agent waits
+for its subagents or for a command result it promised to report. With `followup` or
+`collect`, your message waits for that answer. With `steer` or `interrupt`, it does not.
+
 A `/followup` message keeps its place in the queue, so a normal message you send later
 can run before it.
 
@@ -129,7 +133,7 @@ is accepted. Use `/queue interrupt` to abort the current run on a new message.
 
 ## Cancel queued messages
 
-- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept.
+- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept. Messages queued before a restart are also kept while the interrupted turn waits for an access check; see [Restart recovery](/gateway/restart-recovery).
 - `chat.abort` with a `runId` cancels only that queued message or run.
 - Removing a queued message in the Control UI also hides it and its attachments. It does not come back after a reconnect.
 - You can cancel your own queued message from another device while you still have access to the conversation. Another person's message stays under their control.

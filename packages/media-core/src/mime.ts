@@ -71,6 +71,12 @@ const EXT_BY_MIME: Record<string, string> = {
   "text/xml": ".xml",
   "text/css": ".css",
   "application/xml": ".xml",
+  "model/gltf-binary": ".glb",
+  "model/stl": ".stl",
+  "model/obj": ".obj",
+  "model/step": ".step",
+  "application/x-kicad-pcb": ".kicad_pcb",
+  "application/x-kicad-schematic": ".kicad_sch",
 };
 
 function buildMimeByExtension(overrides: Record<string, string>): Record<string, string> {
@@ -102,6 +108,7 @@ const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".tsv": "text/tab-separated-values",
   ".xml": "text/xml",
   ".yml": "application/yaml",
+  ".stp": "model/step",
 });
 
 const AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME: Readonly<Record<string, string>> = {
