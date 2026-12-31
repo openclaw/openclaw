@@ -398,6 +398,7 @@ export async function wake(
     ...(originDeliveryContext ? { deliveryContext: originDeliveryContext } : {}),
     createIfMissing,
     assertAcceptanceCurrent: opts.commitGuard,
+    replyExpectation: "allow-silence" as const,
   };
   if (opts.mode === "now" || sessionKey) {
     if (!state.deps.enqueueSessionEvent) {

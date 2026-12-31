@@ -6,11 +6,14 @@ import {
   type JsonSchema,
 } from "../lib/config-form-utils.ts";
 
+type TierMemo = WeakMap<JsonSchema, Map<string, boolean>>;
+
 type TierParams = {
   schema: JsonSchema;
   path: string[];
   advanced: boolean;
   hints: ConfigUiHints;
+  commonMemo: TierMemo;
 };
 
 const hasFixedFields = (schema: JsonSchema) =>
@@ -40,15 +43,79 @@ function isCollection(schema: JsonSchema): boolean {
 const isUnion = (schema: JsonSchema) =>
   Boolean(schema.anyOf ?? schema.oneOf) && !hasFixedFields(schema);
 
+function memoKey(path: string[]): string {
+  return path.join("\0");
+}
+
+function computeHasCommonField(
+  schema: JsonSchema,
+  path: string[],
+  hints: ConfigUiHints,
+  commonMemo: TierMemo,
+): boolean {
+  const key = memoKey(path);
+  let byPath = commonMemo.get(schema);
+  const cached = byPath?.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let result = false;
+  if (Array.isArray(schema.items) || schema.additionalProperties === true) {
+    result = !(hintForPath(path, hints)?.advanced ?? true);
+  } else {
+    let hasSchemaChildren = false;
+    const childHasCommon = (child: JsonSchema, segment: string) =>
+      computeHasCommonField(child, [...path, segment], hints, commonMemo);
+    for (const [propKey, child] of Object.entries(schema.properties ?? {})) {
+      hasSchemaChildren = true;
+      if (childHasCommon(child, propKey)) {
+        result = true;
+        break;
+      }
+    }
+    if (!result && schema.additionalProperties && typeof schema.additionalProperties === "object") {
+      hasSchemaChildren = true;
+      result = childHasCommon(schema.additionalProperties, "*");
+    }
+    if (!result && schema.items && !Array.isArray(schema.items)) {
+      hasSchemaChildren = true;
+      result = childHasCommon(schema.items, "*");
+    }
+    for (const branches of [schema.anyOf, schema.oneOf, schema.allOf]) {
+      if (!branches) {
+        continue;
+      }
+      hasSchemaChildren = true;
+      if (!result) {
+        for (const branch of branches) {
+          if (computeHasCommonField(branch, path, hints, commonMemo)) {
+            result = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!hasSchemaChildren) {
+      result = !(hintForPath(path, hints)?.advanced ?? true);
+    }
+  }
+  if (!byPath) {
+    byPath = new Map();
+    commonMemo.set(schema, byPath);
+  }
+  byPath.set(key, result);
+  return result;
+}
+
+function hasCommonField(params: TierParams): boolean {
+  return computeHasCommonField(params.schema, params.path, params.hints, params.commonMemo);
+}
+
 function projectSchemaTier(params: TierParams): JsonSchema | null {
   if (isObjectCollection(params.schema) || isUnion(params.schema)) {
     return hasCommonField(params) === !params.advanced ? params.schema : null;
   }
   return projectSchemaFields(params);
-}
-
-function hasCommonField(params: TierParams): boolean {
-  return projectSchemaFields({ ...params, advanced: false }) !== null;
 }
 
 function projectFormLevel(params: TierParams): JsonSchema | null {
@@ -85,14 +152,14 @@ function projectSchemaFields(
   params: TierParams,
   projectProperty?: (key: string, child: JsonSchema) => JsonSchema | null,
 ): JsonSchema | null {
-  const { schema, path, advanced, hints } = params;
+  const { schema, path, advanced, hints, commonMemo } = params;
   if (Array.isArray(schema.items) || schema.additionalProperties === true) {
     return (hintForPath(path, hints)?.advanced ?? true) === advanced ? schema : null;
   }
   const properties: Record<string, JsonSchema> = {};
   let hasSchemaChildren = false;
   const projectChild = (childSchema: JsonSchema, key: string) =>
-    projectSchemaTier({ schema: childSchema, path: [...path, key], advanced, hints });
+    projectSchemaTier({ schema: childSchema, path: [...path, key], advanced, hints, commonMemo });
 
   for (const [key, child] of Object.entries(schema.properties ?? {})) {
     hasSchemaChildren = true;
@@ -120,7 +187,7 @@ function projectSchemaFields(
     }
     hasSchemaChildren = true;
     const projected = branches
-      .map((branch) => projectSchemaTier({ schema: branch, path, advanced, hints }))
+      .map((branch) => projectSchemaTier({ schema: branch, path, advanced, hints, commonMemo }))
       .filter((projection) => projection !== null);
     return projected.length > 0 ? projected : undefined;
   };
@@ -160,8 +227,9 @@ export function splitConfigSchemaByTier(params: {
   path: string[];
   hints: ConfigUiHints;
 }) {
+  const commonMemo: TierMemo = new WeakMap();
   return {
-    common: projectFormLevel({ ...params, advanced: false }),
-    advanced: projectFormLevel({ ...params, advanced: true }),
+    common: projectFormLevel({ ...params, advanced: false, commonMemo }),
+    advanced: projectFormLevel({ ...params, advanced: true, commonMemo }),
   };
 }

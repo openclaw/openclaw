@@ -343,6 +343,18 @@ describe("file references", () => {
   });
 
   it.each([
+    ["dir/a.py foo_b.py", "<code>dir/a.py</code> <code>foo_b.py</code>"],
+    ["foo-c.sh v1.a.md", "<code>foo-c.sh</code> <code>v1.a.md</code>"],
+    ["a.md-bak foo//a.py-x", "<code>a.md</code>-bak foo//<code>a.py</code>-x"],
+    [
+      "https://a.py https://x.com/a.py //x.com/a.py",
+      "https://a.py https://x.com/a.py //x.com/a.py",
+    ],
+  ])("avoids nested code tags and re-wrapping skipped URLs: %s", (input, expected) => {
+    expect(wrapFileReferencesInHtml(input)).toBe(expected);
+  });
+
+  it.each([
     [String.raw`Use \<hr/> here`, "Use &lt;hr/&gt; here"],
     [String.raw`Use \\<hr/> here`, String.raw`Use \ here`],
     [

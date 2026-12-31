@@ -16,9 +16,7 @@ import {
   getAsyncWorkSignal,
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { PreparedModelRuntimeLease } from "../prepared-model-runtime.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
-import type { ContextEngineMaintenanceResources } from "./context-engine-maintenance-work.js";
 import { resolveGlobalLane } from "./lanes.js";
 import { log } from "./logger.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
@@ -115,10 +113,9 @@ export async function withQueuedCompactionTurn(
 
 export async function runForegroundCompactionWork(
   run: (owner: {
-    adoptLease: (lease: PreparedModelRuntimeLease) => ContextEngineMaintenanceResources;
+    adoptLease: (lease: AsyncDisposable) => void;
     resolveEngine: (factory: () => Promise<ContextEngine>) => Promise<ContextEngine>;
     captureContext: () => void;
-    transferEngine: () => void;
   }) => Promise<EmbeddedAgentCompactResult>,
   abortSignal?: AbortSignal,
 ): Promise<EmbeddedAgentCompactResult> {
@@ -134,22 +131,11 @@ export async function runForegroundCompactionWork(
     const factoryWork = new AsyncWorkScope();
     let runInContext = work.run(() => AsyncLocalStorage.snapshot());
     let factoryContext = factoryWork.run(() => AsyncLocalStorage.snapshot());
-    let foregroundClosed: Promise<void> | undefined;
-    const closeForegroundWork = () =>
-      (foregroundClosed ??= AsyncWorkScope.runWhenAllIdle(
-        () => [work],
-        () => runInContext(() => work.drain()),
-      ));
-    let factoryClosed: Promise<void> | undefined;
-    const closeFactoryWork = () => (factoryClosed ??= factoryContext(() => factoryWork.drain()));
-    let lease: PreparedModelRuntimeLease | undefined;
+    let lease: AsyncDisposable | undefined;
     let engine: ContextEngine | undefined;
-    let engineTransferred = false;
     const closeFromParent = () => {
       runInContext(() => work.beginClose(cancellationSignal?.reason));
-      if (!engineTransferred) {
-        factoryContext(() => factoryWork.beginClose(cancellationSignal?.reason));
-      }
+      factoryContext(() => factoryWork.beginClose(cancellationSignal?.reason));
     };
     cancellationSignal?.addEventListener("abort", closeFromParent, { once: true });
     if (cancellationSignal?.aborted) {
@@ -161,13 +147,6 @@ export async function runForegroundCompactionWork(
           run({
             adoptLease: (acquired) => {
               lease = acquired;
-              return {
-                closeFactoryWork,
-                release: async () => {
-                  await closeForegroundWork();
-                  await acquired[Symbol.asyncDispose]();
-                },
-              };
             },
             resolveEngine: (factory) =>
               factoryWork.track(async () => {
@@ -178,10 +157,6 @@ export async function runForegroundCompactionWork(
             captureContext: () => {
               runInContext = AsyncLocalStorage.snapshot();
             },
-            transferEngine: () => {
-              engine = undefined;
-              engineTransferred = true;
-            },
           }),
         ),
       );
@@ -189,26 +164,25 @@ export async function runForegroundCompactionWork(
       result.reject(error);
     } finally {
       try {
-        await closeForegroundWork();
-        if (!engineTransferred) {
-          const disposal = factoryContext(() =>
-            factoryWork.track(async () => {
-              try {
-                await engine?.dispose?.();
-              } catch (error) {
-                log.warn("context engine dispose failed", {
-                  errorMessage: formatErrorMessage(error),
-                });
-              }
-            }),
-          );
-          await Promise.all([disposal, closeFactoryWork()]);
-        }
+        await AsyncWorkScope.runWhenAllIdle(
+          () => [work],
+          () => runInContext(() => work.drain()),
+        );
+        const disposal = factoryContext(() =>
+          factoryWork.track(async () => {
+            try {
+              await engine?.dispose?.();
+            } catch (error) {
+              log.warn("context engine dispose failed", {
+                errorMessage: formatErrorMessage(error),
+              });
+            }
+          }),
+        );
+        await Promise.all([disposal, factoryContext(() => factoryWork.drain())]);
       } finally {
         cancellationSignal?.removeEventListener("abort", closeFromParent);
-        if (!engineTransferred) {
-          await lease?.[Symbol.asyncDispose]();
-        }
+        await lease?.[Symbol.asyncDispose]();
       }
     }
   }).catch(result.reject);

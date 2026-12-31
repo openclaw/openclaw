@@ -297,6 +297,34 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
+    @Test(arguments: ["chat.send", "agents.list", "sessions.branches.list"])
+    func `a silent chat send reports socket loss without replaying the message`(method: String) async throws {
+        try await withPathRecoveryFixture { fixture in
+            await fixture.channel.setKeepaliveSleep(PathRecoverySleep())
+            try await fixture.channel.connect()
+            let socket = try #require(fixture.session.latestTask())
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            socket.holdPongs()
+            let sending = Task {
+                try await GatewayChannelActor.$preparingChatSend.withValue(method != "chat.send") {
+                    try await fixture.channel.request(
+                        method: method,
+                        params: nil,
+                        timeoutMs: 0,
+                        ifCurrentConnectionGeneration: generation,
+                        reportSocketLoss: true)
+                }
+            }
+            await socket.waitForPings(count: 1)
+            socket.finishPongs(error: URLError(.timedOut))
+            await #expect(throws: GatewayRequestSocketLost.self) { try await sending.value }
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            #expect(socket.sentRequestCount(method: method) == 1)
+            #expect(fixture.session.latestTask()?.sentRequestCount(method: method) == 0)
+        }
+    }
+
     @Test
     func `healthy pong preserves the connected socket`() async throws {
         try await withPathRecoveryFixture { fixture in
@@ -473,7 +501,7 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
-    private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, duringAdmission }
+    private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, app, duringAdmission }
 
     @Test(arguments: RecoveryWake.allCases)
     private func `a late challenge or readiness wake restores a shared keepalive reconnect`(
@@ -484,7 +512,7 @@ struct GatewayNetworkPathRecoveryTests {
         let disconnected = PathRecoveryEvents<UInt64>()
         let admission = PathRecoverySleep()
         let admissions = PathRecoveryEvents<UInt64>()
-        let helloDelay: UInt64 = wake == .afterLateNonce ? 1_000_000_000 : 0
+        let helloDelay: UInt64 = wake == .afterLateNonce || wake == .app ? 1_000_000_000 : 0
         try await withPathRecoveryFixture(helloDelayNanoseconds: helloDelay, onAdmission: { generation in
             admissions.record(generation)
             if wake == .duringAdmission, admissions.values.count == 2 { try? await admission.sleep(.seconds(30)) }
@@ -510,14 +538,15 @@ struct GatewayNetworkPathRecoveryTests {
                 if wake != .none {
                     if wake == .duringAdmission {
                         await admission.started.wait(forCount: 1)
-                    } else if wake == .afterLateNonce {
+                    } else if helloDelay > 0 {
                         let stalled = try #require(fixture.session.latestTask())
                         await stalled.waitForSentRequests(method: "connect", count: 1)
                     } else {
                         try await Task.sleep(for: .seconds(7))
                     }
                     fixture.session.delayChallenge(nanoseconds: 0)
-                    await fixture.channel.clearConnectFailureBackoff()
+                    if helloDelay > 0 { await fixture.channel.recoverAfterSuspension(replacing: nil) }
+                    if wake != .app { await fixture.channel.clearConnectFailureBackoff() }
                     if wake == .duringAdmission {
                         #expect(admission.cancelled.values.isEmpty)
                         admission.release()

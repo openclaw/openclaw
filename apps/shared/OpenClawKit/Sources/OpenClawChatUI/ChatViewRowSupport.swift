@@ -80,7 +80,9 @@ extension OpenClawChatView {
                 inputs: inputs,
                 desktopActionGroup: desktopActionGroup)
             #if os(iOS)
-            content.chatBehaviorProbe(.row(row))
+            content
+                .overlay { ChatReplyOriginalHighlight(rowID: row.id, scroll: self.scroll) }
+                .chatBehaviorProbe(.row(row))
             #else
             content.id(row.id).chatBehaviorProbe(.row(row))
             #endif
@@ -102,6 +104,18 @@ struct ChatRowPassInputs {
     var replyLines: [UUID: ChatReplyLine] = [:]
     /// Consecutive messages forwarded from one chat, by row.
     var forwarded: [UUID: ChatForwardedPlacement] = [:]
+    var actionSources: [OpenClawChatMessage]
+
+    var forHistoricalText: Self {
+        var inputs = self
+        inputs.actionSources = []
+        return inputs
+    }
+
+    func actionMessage(for message: OpenClawChatMessage) -> OpenClawChatMessage {
+        guard message.presentationBlockIndex != nil else { return message }
+        return self.actionSources.first { $0.id == message.id } ?? message
+    }
 
     @MainActor
     func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {

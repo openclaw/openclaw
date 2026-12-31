@@ -35,6 +35,7 @@ import { createEnteredGate } from "./entered-gate.test-support.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
+  persistAppliedIdleSummary,
   persistIdleSummary,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
@@ -1216,6 +1217,51 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  it.each(["near its limit", "after a model switch"])(
+    "summarizes an ultrafast chat %s from its cache",
+    async (reason) => {
+      await withWarmSession("keep-warm-ultrafast-summary", async (session) => {
+        const { seed, storePath, workspaceDir } = session;
+        const switched = reason === "after a model switch";
+        const name = switched ? "switched" : "limit";
+        const target = { agentId: "main", sessionKey: `agent:main:dashboard:${name}`, storePath };
+        await seed(name, {
+          promptTokens: 150_000,
+          ...(switched ? {} : { fastMode: "ultrafast" as const }),
+        });
+        await upsertSessionEntryCore(target, {
+          contextTokens: 200_000,
+          totalTokens: 150_002,
+          totalTokensFresh: true,
+          totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+        });
+        await mockWorker(workspaceDir, { keepRecentTokens: 100 });
+        mockForkPin();
+        const text = checkpointText({ Goal: "Answer the greeting." });
+        const fork = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ text })));
+
+        await startEarlySummary(
+          target,
+          new AbortController().signal,
+          switched
+            ? {
+                route: { provider: "openai", model: "gpt-5.6-luna" },
+                authProfileId: undefined,
+                onUsage: () => {},
+                previous: { provider: "openai", model: "gpt-5.6", fastMode: "ultrafast" },
+              }
+            : undefined,
+        );
+        expect(fork.mock.calls.map(([params]) => params)).toMatchObject([
+          { cachedReply: true, ...(switched ? { fastMode: "ultrafast" } : {}) },
+        ]);
+        expect(fork.mock.calls[0]?.[0]).not.toHaveProperty("cachePrewarm");
+      });
+    },
+  );
+
   // A route that ignores the output cap would bill every ping as a full answer.
   it.each([
     [0, 1],
@@ -2271,7 +2317,8 @@ describe("keep-warm eligibility", () => {
       slot: idle ? ("summary" as const) : ("ping" as const),
     })),
     { name: "compaction off", compactionOff: true, slot: "ping" },
-    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "ping" },
+    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "summary" },
+    { name: "a chat whose applied summary still owes notes", owesNotes: true, slot: "ping" },
     {
       name: "a group chat with a native memory provider",
       nativeMemory: true,
@@ -2475,6 +2522,23 @@ describe("keep-warm eligibility", () => {
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
         }
+        if ("owesNotes" in row) {
+          await persistAppliedIdleSummary({
+            source: {
+              ...target,
+              generation: "1",
+              entryId: "earlier",
+              rawSeq: 1,
+              effectiveParentId: null,
+              activeMessagePosition: 0,
+            },
+            route: { provider: "openai", model: "gpt-5.6" },
+            expiresAt: 1,
+            endedAt: 1,
+            row: target,
+            result: { summary: "Earlier", firstKeptEntryId: "earlier", tokensBefore: 1 },
+          });
+        }
         let foregroundPath: string | undefined;
         if ("receipt" in row) {
           const source = await readActiveTranscriptEntryAnchorAsync({
@@ -2500,6 +2564,7 @@ describe("keep-warm eligibility", () => {
               ? {
                   sent: {
                     throughEntryId: anchorEntryId,
+                    firstKeptEntryId: anchorEntryId,
                     tokensBefore: 0,
                     ended: Promise.resolve(),
                     end: () => {},
@@ -2978,7 +3043,10 @@ describe("keep-warm eligibility", () => {
               ? lateAt
               : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
           );
-          if ("append" in row) {
+          if ("nativeMemory" in row && !("group" in row)) {
+            expect(scheduled).not.toHaveBeenCalled();
+            expect(held?.notesDue).toBe("return");
+          } else if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
             expect(scheduled).toHaveBeenCalledTimes("persists" in row ? 0 : 1);

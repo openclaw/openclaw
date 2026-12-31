@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
   discardUnsavedGeneration,
   requestCloudWorkerStop,
@@ -7,10 +8,8 @@ import {
 } from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
-import {
-  confirmWithBoundAutomations,
-  withBoundAutomationNotice,
-} from "../../components/session-automation-confirm.tsx";
+import { confirmAutomationDelete } from "../../components/session-automation-delete.ts";
+import { notifyConfirmedRestore } from "../../components/session-automation-outcome.ts";
 import {
   formatBatchSessionDeleteErrors,
   withSessionWorkspaceRecovery,
@@ -175,7 +174,11 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
             title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
             message: sessionDeleteConfirmationMessage(rows),
           };
-    if (!(await confirmDelete(prompt, rows, scope)) || !isRequestScopeCurrent(scope)) {
+    const stillSelected = () => rows.every((row) => state.selectedSessions.get(row.key) === row);
+    if (
+      !(await confirmDelete(prompt, rows, scope, stillSelected)) ||
+      !isRequestScopeCurrent(scope)
+    ) {
       return;
     }
     return deleteSessions(rows.filter((row) => state.selectedSessions.get(row.key) === row));
@@ -192,27 +195,19 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     prompt: { title: string; message: string },
     rows: readonly SessionDeleteRow[],
     scope: SessionsPageRequestScope,
+    stillSelected?: () => boolean,
   ) {
-    const options = {
-      ...prompt,
-      confirmLabel: t("common.delete"),
-      danger: true,
-      signal: scope.signal,
-    };
-    return confirmWithBoundAutomations(
-      {
-        action: "delete",
-        sessions: rows.map((row) => ({
-          key: row.key,
-          agentId: sessionAgentId(row.key, scope.context),
-          label: resolveSessionRowTitle(row),
-          hasAutomation: currentAutomationFlag(row),
-        })),
-        gateway: scope.gateway,
-        signal: scope.signal,
-      },
-      (notice) => showConfirmDialog(notice ? withBoundAutomationNotice(options, notice) : options),
-      Boolean,
+    return confirmAutomationDelete(
+      scope,
+      rows.map((row) => ({
+        key: row.key,
+        sessionId: row.sessionId,
+        agentId: sessionAgentId(row.key, scope.context),
+        hasAutomation: currentAutomationFlag(row),
+      })),
+      prompt,
+      () => isRequestScopeCurrent(scope),
+      stillSelected,
     );
   }
 
@@ -333,11 +328,14 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return;
     }
     if (
-      !(await confirmMutation({
-        title: t("sessionsView.deleteAllArchivedTitle", { count: String(archivedRows.length) }),
-        message: sessionDeleteConfirmationMessage(archivedRows),
-        signal: scope.signal,
-      })) ||
+      !(await confirmDelete(
+        {
+          title: t("sessionsView.deleteAllArchivedTitle", { count: String(archivedRows.length) }),
+          message: sessionDeleteConfirmationMessage(archivedRows),
+        },
+        archivedRows,
+        scope,
+      )) ||
       !isRequestScopeCurrent(scope)
     ) {
       return;
@@ -470,11 +468,44 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         pendingRestores.set(key, preview);
         host.reconcile();
       }
+      let onConfirmed = options.onConfirmed;
+      if (patch.archived === false) {
+        const presentation = gatewayPresentationScope(scope.gateway);
+        const selection = application.agentSelection.state.selectedId;
+        const deferred =
+          snapshot.phase !== "connected" ||
+          snapshot.deferredIntentCount ||
+          snapshot.deferredIntentDraining;
+        onConfirmed = (receipt) => {
+          options.onConfirmed?.(receipt);
+          const active = deferred ? captureRequestScope() : scope;
+          if (
+            !active ||
+            active.client !== scope.client ||
+            active.sessions !== scope.sessions ||
+            gatewayPresentationScope(active.gateway) !== presentation ||
+            application.agentSelection.state.selectedId !== selection
+          ) {
+            return;
+          }
+          notifyConfirmedRestore(
+            active,
+            {
+              key,
+              agentId,
+              sessionId: expectedSessionId,
+              label: resolveSessionDisplayName(key, row),
+            },
+            receipt,
+            () => isRequestScopeCurrent(active),
+          );
+        };
+      }
       const request = () =>
         scope.sessions.patch(key, patch, {
           agentId,
           ...(expectedSessionId ? { expectedSessionId } : {}),
-          ...(options.onConfirmed ? { onConfirmed: options.onConfirmed } : {}),
+          ...(onConfirmed ? { onConfirmed } : {}),
         });
       const patched =
         patch.archived === true

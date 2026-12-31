@@ -154,6 +154,22 @@ describe("minimaxUnderstandImage apiKey normalization", () => {
     expect(cancel).toHaveBeenCalled();
   });
 
+  it.each([
+    { status_code: 1001, status_msg: 123, expectedCode: 1001 },
+    { status_code: undefined, status_msg: ["err"], expectedCode: -1 },
+  ])(
+    "keeps the API error and trace for status_msg $status_msg",
+    async ({ status_code, status_msg, expectedCode }) => {
+      mockResponse(JSON.stringify({ base_resp: { status_code, status_msg } }), {
+        status: 200,
+        headers: { "Trace-Id": "trace-123" },
+      });
+      expect(await requestError()).toBe(
+        `MiniMax VLM API error (${expectedCode}). Trace-Id: trace-123`,
+      );
+    },
+  );
+
   it.each(["error body", "reason phrase", "Trace-Id", "application status message"])(
     "redacts the sent credential when reflected through %s",
     async (channel) => {

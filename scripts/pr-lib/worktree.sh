@@ -281,7 +281,7 @@ recover_review_transition() {
   fi
   if ! pr_git diff --quiet "$source" "$target"; then
     pr_git diff --name-only --no-renames -z "$source" "$target" |
-      pr_git --literal-pathspecs restore --source="$target" --staged --worktree \
+      pr_runtime_phase git-restore pr_git --literal-pathspecs restore --source="$target" --staged --worktree \
         --pathspec-from-file=- --pathspec-file-nul || return 1
   fi
   if [ "$(pr_git write-tree)" != "$(pr_git rev-parse "$target^{tree}")" ] || ! pr_git diff --quiet; then
@@ -294,9 +294,9 @@ recover_review_transition() {
       pr_git update-ref --no-deref "refs/heads/$branch" "$target" "$source" || return 1
     fi
   elif [ "$mode" = "branch" ]; then
-    GIT_NO_LAZY_FETCH=1 pr_git checkout -B "$branch" "$target" || return 1
+    GIT_NO_LAZY_FETCH=1 pr_runtime_phase git-checkout pr_git checkout -B "$branch" "$target" || return 1
   else
-    GIT_NO_LAZY_FETCH=1 pr_git checkout --detach "$target" || return 1
+    GIT_NO_LAZY_FETCH=1 pr_runtime_phase git-checkout pr_git checkout --detach "$target" || return 1
   fi
 
   local actual_branch
@@ -401,7 +401,7 @@ fetch_source_with_canonical_promisor() {
     fi
   fi
   PR_CANONICAL_FETCH_PROMISOR="$promisor" PR_CANONICAL_FETCH_FILTER="$filter" \
-    pr_git -C "$root" --git-dir="$git_dir" "$@"
+    pr_runtime_phase git-fetch pr_git -C "$root" --git-dir="$git_dir" "$@"
 }
 
 fetch_canonical_main() {
