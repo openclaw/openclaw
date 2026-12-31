@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { expectDefined } from "@openclaw/normalization-core";
 import { RastermillUnavailableError } from "rastermill";
@@ -7,7 +8,8 @@ import {
   createSolidPngBuffer,
   createTinyJpegBuffer,
 } from "../../test/helpers/image-fixtures.js";
-import { getImageMetadata, resizeToJpeg } from "../media/image-ops.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { convertHeicToJpeg, getImageMetadata, resizeToJpeg } from "../media/image-ops.js";
 import {
   sanitizeContentBlocksImages,
   sanitizeImageBlocks,
@@ -16,7 +18,11 @@ import {
 
 vi.mock("../media/image-ops.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../media/image-ops.js")>();
-  return { ...actual, resizeToJpeg: vi.fn(actual.resizeToJpeg) };
+  return {
+    ...actual,
+    convertHeicToJpeg: vi.fn(actual.convertHeicToJpeg),
+    resizeToJpeg: vi.fn(actual.resizeToJpeg),
+  };
 });
 
 vi.mock("@openclaw/media-core/base64", async (importOriginal) => {
@@ -57,6 +63,93 @@ describe("tool image sanitizing", () => {
 
     beforeEach(() => {
       resizeToJpegMock.mockClear();
+    });
+
+    it("preserves native HEIC and rejects a partial JPEG from the same source", async () => {
+      const source = await readFile(
+        new URL("../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const block = { ...imageBlock(source), mimeType: "image/heic" };
+      resizeToJpegMock.mockResolvedValueOnce(createTinyJpegBuffer());
+      expect(await replay(block, 997)).toEqual([block]);
+      expect(resizeToJpegMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ maxSide: 1, withoutEnlargement: true }),
+      );
+      resizeToJpegMock.mockClear();
+      vi.mocked(convertHeicToJpeg).mockResolvedValueOnce(createTinyJpegBuffer());
+      const onOmission = vi.fn();
+      expect(
+        await sanitizeImageBlocks([block], "prompt:images", {
+          convertHeic: true,
+          maxDimensionPx: 997,
+          verifyDecodability: true,
+          onOmission,
+        }),
+      ).toEqual({ images: [], dropped: 1 });
+      expect(resizeToJpegMock).not.toHaveBeenCalled();
+      expect(onOmission).toHaveBeenCalledExactlyOnceWith("incomplete HEIC image");
+    });
+
+    const convertedReplay = async (block: ReturnType<typeof imageBlock>, maxDimensionPx?: number) =>
+      (
+        await sanitizeImageBlocks([block], "prompt:images", {
+          verifyDecodability: true,
+          convertHeic: true,
+          maxDimensionPx,
+        })
+      ).images;
+    const matchingJpeg = async () => {
+      const jpeg = await resizeToJpeg({
+        buffer: createSolidPngBuffer(160, 96, { r: 1, g: 2, b: 3 }),
+        maxSide: 160,
+        quality: 90,
+        withoutEnlargement: true,
+      });
+      resizeToJpegMock.mockClear();
+      return jpeg;
+    };
+
+    it("converts a small HEIC prompt image to JPEG and reuses it on HEIF replay", async () => {
+      const source = await readFile(
+        new URL("../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const block = { ...imageBlock(source), mimeType: "image/heic" };
+      const jpeg = await matchingJpeg();
+      vi.mocked(convertHeicToJpeg).mockResolvedValueOnce(jpeg);
+
+      const result = await sanitizeImageBlocks([block], "prompt:images", {
+        verifyDecodability: true,
+        convertHeic: true,
+      });
+      const expected = { ...imageBlock(jpeg), mimeType: "image/jpeg" };
+      expect(result).toEqual({ images: [expected], dropped: 0 });
+      expect(convertHeicToJpeg).toHaveBeenLastCalledWith(source);
+      expect(resizeToJpegMock).not.toHaveBeenCalled();
+      expect(await convertedReplay({ ...block, mimeType: "image/heif" })).toEqual([expected]);
+    });
+
+    it("retries HEIC conversion after an uncached in-limit fallback", async () => {
+      const source = await readFile(
+        new URL("../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const block = { ...imageBlock(source), mimeType: "image/heic" };
+      const unavailable = new RastermillUnavailableError("encode", "backend missing");
+      const jpeg = await matchingJpeg();
+      vi.mocked(convertHeicToJpeg).mockRejectedValueOnce(unavailable).mockResolvedValueOnce(jpeg);
+      expect(await convertedReplay(block, 1023)).toEqual([block]);
+      expect(await convertedReplay(block, 1023)).toEqual([
+        { ...imageBlock(jpeg), mimeType: "image/jpeg" },
+      ]);
+      vi.mocked(convertHeicToJpeg).mockRejectedValueOnce(unavailable);
+      expect(
+        await sanitizeImageBlocks([block], "prompt:images", {
+          maxDimensionPx: 1,
+          convertHeic: true,
+        }),
+      ).toEqual({
+        images: [],
+        dropped: 1,
+      });
     });
 
     it("prepares unchanged image bytes once and revalidates edits", async () => {
@@ -195,6 +288,55 @@ describe("tool image sanitizing", () => {
       height: 1200,
     });
   }, 20_000);
+
+  it.each([false, true])(
+    "checks the full 48 MP HEIC frame before bounded resize, convertHeic=%s",
+    async (convertHeic) => {
+      const source = await readFile(
+        new URL("../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const extent = source.indexOf("ispe");
+      expect(extent).toBeGreaterThanOrEqual(0);
+      source.writeUInt32BE(8000, extent + 8);
+      source.writeUInt32BE(6000, extent + 12);
+      const fullFrame = Buffer.from(createTinyJpegBuffer());
+      const frameMarker = fullFrame.indexOf(Buffer.from([0xff, 0xc0]));
+      expect(frameMarker).toBeGreaterThanOrEqual(0);
+      fullFrame.writeUInt16BE(6000, frameMarker + 5);
+      fullFrame.writeUInt16BE(8000, frameMarker + 7);
+      const resized = createTinyJpegBuffer();
+      using worker = vi
+        .spyOn(WorkerTaskPool.prototype, "run")
+        .mockResolvedValueOnce({ kind: "encode", value: { data: fullFrame } })
+        .mockResolvedValueOnce({ kind: "encode", value: { data: resized } });
+      const result = await sanitizeImageBlocks(
+        [{ ...imageBlock(source), mimeType: "image/heic" }],
+        "test",
+        { convertHeic, maxDimensionPx: 1200, maxBytes: resized.length },
+      );
+
+      expect(result).toEqual({
+        images: [{ ...imageBlock(resized), mimeType: "image/jpeg" }],
+        dropped: 0,
+      });
+      expect(worker).toHaveBeenCalledTimes(2);
+      const requests = worker.mock.calls.map(([prepare]) =>
+        typeof prepare === "function" ? prepare() : prepare,
+      );
+      expect(requests[0]).toMatchObject({
+        kind: "encode",
+        limits: { inputPixels: 64_000_000, outputPixels: 64_000_000 },
+      });
+      expect(requests[0]).toHaveProperty("options", { format: "jpeg" });
+      expect(requests[0]).toHaveProperty("input", Uint8Array.from(source));
+      expect(requests[1]).toMatchObject({
+        kind: "encode",
+        limits: { inputPixels: 64_000_000, outputPixels: 25_000_000 },
+        options: { format: "jpeg", resize: { maxSide: 1200, enlarge: false } },
+      });
+      expect(requests[1]).toHaveProperty("input", Uint8Array.from(fullFrame));
+    },
+  );
 
   it("uses default image limits for non-finite options", async () => {
     const jpeg = createTinyJpegBuffer();

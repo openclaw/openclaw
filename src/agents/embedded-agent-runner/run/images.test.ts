@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { RastermillUnavailableError } from "rastermill";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSolidPngBuffer,
@@ -11,12 +12,18 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import { resolvePreferredOpenClawTmpDir } from "../../../infra/tmp-openclaw-dir.js";
 import type { UserMessage } from "../../../llm/types.js";
+import * as imageOps from "../../../media/image-ops.js";
 import * as mediaLocalRoots from "../../../media/local-roots.js";
 import {
   type MediaFact,
   attachRuntimePromptMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import {
+  readInboundImageDerivative,
+  writeInboundImageDerivative,
+} from "../../../media/store.image-derivatives.js";
+import * as webMedia from "../../../media/web-media.js";
 import {
   buildPersistedUserTurnMessage,
   mergePreparedUserTurnMessageForRuntime,
@@ -891,6 +898,320 @@ describe("persisted image replay", () => {
   beforeEach(() => {
     workspaceDir = tempDirs.make("openclaw-replay-");
   });
+  it.each(["inline", "managed", "prepared"])(
+    "keeps %s HEIC through the provider handoff without reviving omitted siblings",
+    async (kind) => {
+      const jpeg = await imageOps.resizeToJpeg({
+        buffer: createSolidPngBuffer(160, 96, { r: 10, g: 20, b: 30 }),
+        maxSide: 160,
+        quality: 90,
+      });
+      vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(jpeg);
+      vi.spyOn(imageOps, "resizeToJpeg").mockResolvedValue(jpeg);
+      const data = await fs.readFile(
+        new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+        "base64",
+      );
+      const block = { ...image(data), mimeType: "image/heic" };
+      setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+      const id = "switch.heic";
+      await writeImage(
+        path.join(workspaceDir, "media", "inbound"),
+        id,
+        Buffer.from(data, "base64"),
+      );
+      const session = { ...options(), imageSessionKey: workspaceDir };
+      const responses = "openai-chatgpt-responses";
+      for (const first of [responses, "google-generative-ai"]) {
+        const key = workspaceDir + first;
+        const late = path.join(workspaceDir, first + ".png");
+        const message = persistedMessage(kind === "inline" ? [block] : [], [
+          kind === "inline"
+            ? { kind: "image" }
+            : { url: "media://inbound/" + id, contentType: "image/heic" },
+          ...mediaAt(late),
+        ]);
+        const send = async (api: string, imageSessionKey: string, prepared = false) => {
+          const input = structuredClone(message);
+          if (prepared) {
+            Reflect.set(input, "content", [
+              { type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") },
+            ]);
+            Reflect.set(Reflect.get(input, "__openclaw"), "mediaImageBlockFactIndexes", [0]);
+          }
+          const hydrated = await hydratePromptMediaMessages([input], {
+            ...session,
+            imageSessionKey,
+            model: { ...session.model, api },
+          });
+          const request = await materializeProviderContext({
+            ...session,
+            imageSessionKey,
+            modelApi: api,
+            context: { messages: convertToLlm(hydrated) },
+          });
+          const content = request.messages[0]?.content;
+          return Array.isArray(content) ? content.filter((part) => part.type === "image") : [];
+        };
+        const initial = await send(first, key, kind === "prepared" && first === responses);
+        await writeImage(workspaceDir, first + ".png");
+        expect(await send("google-generative-ai", key)).toEqual([block]);
+        expect(await send(responses, key)).toEqual([
+          {
+            type: "image",
+            mimeType: "image/jpeg",
+            data: jpeg.toString("base64"),
+          },
+        ]);
+        expect(await send(first, key)).toEqual(initial);
+      }
+    },
+  );
+  it("asks for JPEG or PNG after a partial decode without losing the native HEIC", async () => {
+    const data = await fs.readFile(
+      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      "base64",
+    );
+    const tile = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+    vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(tile);
+    const message = persistedMessage(
+      [{ ...image(data), mimeType: "image/heic" }],
+      [{ kind: "image" }],
+    );
+    const session = {
+      ...options(),
+      maxDimensionPx: 511,
+      imageSessionKey: workspaceDir,
+      model: { input: ["text", "image"], api: "openai-responses" },
+    };
+    const native = { ...session, model: { ...session.model, api: "google-generative-ai" } };
+    const replay = async () =>
+      contentOf((await hydratePromptMediaMessages([structuredClone(message)], native))[0]);
+    const original = [{ ...image(data), mimeType: "image/heic" }];
+    expect(await replay()).toEqual(original);
+    const hydrated = await hydratePromptMediaMessages([structuredClone(message)], session);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const request = await materializeProviderContext({
+        ...session,
+        modelApi: session.model.api,
+        context: { messages: convertToLlm(hydrated) },
+      });
+      expect(request.messages[0]?.content).toEqual([
+        { type: "text", text: expect.stringContaining("JPEG or PNG") },
+      ]);
+    }
+    expect(await replay()).toEqual(original);
+  });
+  it("keeps only the readable HEIC for native replay when the first Responses decode fails", async () => {
+    setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+    const dir = path.join(workspaceDir, "media", "inbound");
+    const data = await fs.readFile(
+      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+    );
+    await writeImage(dir, "first.heic", data);
+    const decode = vi
+      .spyOn(imageOps, "convertHeicToJpeg")
+      .mockRejectedValue(new RastermillUnavailableError("encode", "missing"));
+    const message = persistedMessage(
+      [],
+      ["first.heic", "late.png"].map((name) => ({ url: "media://inbound/" + name })),
+    );
+    const replay = async (api: string) => {
+      const session = { ...options(), imageSessionKey: workspaceDir, maxDimensionPx: 509 };
+      const hydrated = await hydratePromptMediaMessages([structuredClone(message)], {
+        ...session,
+        model: { input: ["text", "image"], api },
+      });
+      const request = await materializeProviderContext({
+        ...session,
+        modelApi: api,
+        context: { messages: convertToLlm(hydrated) },
+      });
+      const content = request.messages[0]?.content;
+      return Array.isArray(content) ? content.filter((item) => item.type === "image") : [];
+    };
+    expect(await replay("openai-responses")).toEqual([]);
+    expect(decode).toHaveBeenCalledWith(data);
+    await writeImage(dir, "late.png");
+    const original = [{ ...image(data.toString("base64")), mimeType: "image/heic" }];
+    expect(await replay("google-generative-ai")).toEqual(original);
+    expect(await replay("openai-responses")).toEqual([]);
+    expect(await replay("google-generative-ai")).toEqual(original);
+    await writeImage(dir, "first.heic", tinyPng);
+    expect(await replay("google-generative-ai")).toEqual([]);
+  });
+  it.each(["google-generative-ai", "openai-responses"])(
+    "handles a legacy managed HEIC derivative on %s",
+    async (api) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+      const id = "cached.heic";
+      const data = await fs.readFile(
+        new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const jpeg = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+      await writeImage(path.join(workspaceDir, "media", "inbound"), id, data);
+      await writeInboundImageDerivative(id, "80x5242880", jpeg);
+      const decode = vi
+        .spyOn(imageOps, "convertHeicToJpeg")
+        .mockRejectedValue(new Error("no decoder"));
+      const message = persistedMessage(
+        [],
+        [{ url: "media://inbound/" + id, contentType: "image/heic" }],
+      );
+      const [result] = await hydratePromptMediaMessages([message], {
+        ...options(),
+        model: { input: ["text", "image"], api },
+        maxDimensionPx: 80,
+      });
+      if (api === "openai-responses") {
+        expect(decode).toHaveBeenCalledWith(data);
+        expect(contentOf(result)).not.toContainEqual(expect.objectContaining({ type: "image" }));
+        const request = await materializeProviderContext({
+          ...options(),
+          maxDimensionPx: 80,
+          modelApi: api,
+          context: { messages: convertToLlm([message]) },
+        });
+        expect(request.messages[0]?.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining("JPEG or PNG"),
+        });
+        return;
+      }
+      expect(contentOf(result)).toEqual([
+        { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+      ]);
+      expect(decode).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["legacy", "no-mime", "both", "native-first"] as const)(
+    "retains a managed HEIC across route changes with %s cache slots",
+    async (cache) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+      const id = "upgrade.heic";
+      const data = await fs.readFile(
+        new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      await writeImage(path.join(workspaceDir, "media", "inbound"), id, data);
+      const legacy = await imageOps.resizeToJpeg({ buffer: png(255), maxSide: 1, quality: 90 });
+      const verified = await imageOps.resizeToJpeg({
+        buffer: png(0, 255),
+        maxSide: 1,
+        quality: 90,
+      });
+      const maxDimensionPx = { legacy: 78, "no-mime": 77, both: 79, "native-first": 76 }[cache];
+      const variant = `${maxDimensionPx}x5242880`;
+      if (cache !== "native-first") {
+        await writeInboundImageDerivative(id, variant, legacy);
+      }
+      const decode = vi.spyOn(imageOps, "convertHeicToJpeg");
+      if (cache === "both") {
+        await writeInboundImageDerivative(id, `${variant}-heic-v2`, verified);
+        decode.mockRejectedValue(new Error("decoder unavailable"));
+      } else {
+        decode.mockResolvedValue(
+          await imageOps.resizeToJpeg({
+            buffer: createSolidPngBuffer(160, 96, { r: 0, g: 255, b: 0 }),
+            maxSide: 160,
+            quality: 90,
+          }),
+        );
+        vi.spyOn(imageOps, "resizeToJpeg").mockResolvedValue(verified);
+      }
+      const reads = vi.spyOn(webMedia, "loadWebMediaRaw");
+      const replay = async (api: string, expected: Buffer) => {
+        const message = persistedMessage(
+          [],
+          [
+            {
+              url: "media://inbound/" + id,
+              ...(cache === "no-mime" ? {} : { contentType: "image/heic" }),
+            },
+          ],
+        );
+        const hydrated = await hydratePromptMediaMessages([message], {
+          ...options(),
+          imageSessionKey: workspaceDir,
+          maxDimensionPx,
+          model: { input: ["text", "image"], api },
+        });
+        expect(contentOf(hydrated[0])).toEqual([
+          { type: "image", mimeType: "image/jpeg", data: expected.toString("base64") },
+        ]);
+        const request = await materializeProviderContext({
+          ...options(),
+          imageSessionKey: workspaceDir,
+          maxDimensionPx,
+          modelApi: api,
+          context: { messages: convertToLlm(hydrated) },
+        });
+        expect(request.messages[0]?.content).toEqual(contentOf(hydrated[0]));
+      };
+      const native = "google-generative-ai";
+      const responses = "openai-responses";
+      const hasLegacy = cache === "legacy" || cache === "no-mime";
+      if (hasLegacy) {
+        await replay(native, legacy);
+      }
+      if (cache === "native-first") {
+        await replay(native, verified);
+        expect(await readInboundImageDerivative(id, `${variant}-heic-v2`)).toEqual(verified);
+        decode.mockRejectedValue(new Error("decoder unavailable"));
+      }
+      await replay(responses, verified);
+      expect(reads).toHaveBeenCalled();
+      reads.mockClear();
+      await replay(native, hasLegacy ? legacy : verified);
+      await replay(responses, verified);
+      expect(reads).not.toHaveBeenCalled();
+      expect(decode).toHaveBeenCalledTimes(cache === "both" ? 0 : 1);
+    },
+  );
+  it("uses the shared resize for a managed PNG without a content type on Responses", async () => {
+    setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+    const id = "shot.png";
+    await writeImage(path.join(workspaceDir, "media", "inbound"), id);
+    const jpeg = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+    await writeInboundImageDerivative(id, "80x5242880", jpeg);
+    const reads = vi.spyOn(webMedia, "loadWebMediaRaw");
+    const [result] = await hydratePromptMediaMessages(
+      [persistedMessage([], [{ url: "media://inbound/" + id }])],
+      {
+        ...options(),
+        maxDimensionPx: 80,
+        model: { input: ["text", "image"], api: "openai-responses" },
+      },
+    );
+    expect(contentOf(result)).toEqual([
+      { type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") },
+    ]);
+    expect(reads).not.toHaveBeenCalled();
+  });
+  it.each(["openai-responses", "google-generative-ai"])(
+    "reports a partial local HEIC frame on %s",
+    async (api) => {
+      const data = await fs.readFile(
+        new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      await writeImage(workspaceDir, "grid.heic", data);
+      const tile = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+      vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(tile);
+      const result = await detectAndLoadPromptImages({
+        workspaceDir,
+        workspaceOnly: true,
+        maxDimensionPx: api === "openai-responses" ? 512 : 75,
+        prompt: "Describe ./grid.heic",
+        model: { input: ["text", "image"], api },
+      });
+      expect(result.loadedCount).toBe(1);
+      expect(imageOps.convertHeicToJpeg).toHaveBeenCalledWith(data);
+      expect(result).toMatchObject({
+        images: [],
+        failedMediaCount: 1,
+        failedMediaReasons: ["incomplete HEIC image"],
+      });
+    },
+  );
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
     const inline = image(createSolidPngBuffer(40, 100, { r: 255, g: 0, b: 0 }).toString("base64"));

@@ -11,7 +11,10 @@ import {
   readImageMetadataFromHeader,
   resolveDisplayImageMetadata,
 } from "./image-header-metadata.js";
-import { MAX_IMAGE_INPUT_PIXELS } from "./image-processor-config.js";
+import {
+  MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+  MAX_IMAGE_INPUT_PIXELS,
+} from "./image-processor-config.js";
 import {
   convertBmpToPngWithWorker,
   createImageProcessor,
@@ -155,8 +158,17 @@ export async function convertImageToJpeg(buffer: Buffer): Promise<Buffer> {
   return (await encodeImage(buffer, { format: "jpeg" })).data;
 }
 
-export async function convertHeicToJpeg(buffer: Buffer): Promise<Buffer> {
-  return (await encodeImage(buffer, { format: "jpeg" })).data;
+export async function convertHeicToJpeg(
+  buffer: Buffer,
+  options?: { forDownscale: true },
+): Promise<Buffer> {
+  const processor = options?.forDownscale
+    ? createImageProcessorWithPixelLimits({
+        inputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+        outputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
+      })
+    : undefined;
+  return (await encodeImage(buffer, { format: "jpeg" }, processor)).data;
 }
 
 export async function convertImageToPng(buffer: Buffer): Promise<Buffer> {

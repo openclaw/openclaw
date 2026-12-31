@@ -65,7 +65,7 @@ export function createSteeredCliMessageInjection(params: {
         : undefined;
       const text = edit?.prompt ?? originalText;
       const message = edit?.message ?? (await recorder?.resolveMessage());
-      const images = hasPromptImageInput(options)
+      const { images, notice } = hasPromptImageInput(options)
         ? await loadCliPromptImages({
             prompt: text,
             workspaceDir: params.context.params.workspaceDir,
@@ -76,7 +76,7 @@ export function createSteeredCliMessageInjection(params: {
             media: options?.media,
             userTurnTranscriptRecorder: recorder,
           })
-        : [];
+        : { images: [], notice: undefined };
       const buildPromptContext = (): CliBackendPromptContext | undefined => {
         const context = inboundContext?.consumeForSubmission?.() ?? inboundContext;
         if (!context) {
@@ -92,7 +92,7 @@ export function createSteeredCliMessageInjection(params: {
       };
       const deferred = Boolean(inboundContext?.consumeForSubmission);
       let promptContext = deferred ? undefined : buildPromptContext();
-      let steeredText = text;
+      let steeredText = notice ? `${text.trimEnd()}\n\n${notice}` : text;
       if (gate) {
         if (deferred) {
           await prepareCurrent?.();
@@ -100,7 +100,7 @@ export function createSteeredCliMessageInjection(params: {
           promptContext = buildPromptContext();
         }
         const request = await gate(
-          toCliModelRequestPayload(text, promptContext),
+          toCliModelRequestPayload(steeredText, promptContext),
           message ?? { role: "user", content: text },
         );
         steeredText = request.prompt;

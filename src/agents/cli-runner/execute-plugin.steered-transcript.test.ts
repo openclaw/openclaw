@@ -1,7 +1,64 @@
-import { expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { bindMessageInjectionAdmission } from "../../auto-reply/reply/message-injection-authority.js";
+import * as imageOps from "../../media/image-ops.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
+
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+it("queues the PNG and a resend instruction for a partial local HEIC but rejects missing attachments", async () => {
+  const workspaceDir = dirs.make("steer-images-");
+  const png = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+  await fs.writeFile(path.join(workspaceDir, "ok.png"), png);
+  await fs.copyFile(
+    new URL("../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+    path.join(workspaceDir, "grid.heic"),
+  );
+  const tile = await imageOps.resizeToJpeg({ buffer: png, maxSide: 1, quality: 90 });
+  using decode = vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(tile);
+  const accepted = vi.fn();
+  const injection = createSteeredCliMessageInjection({
+    getInjection: () => ({
+      isAvailable: () => true,
+      queueMessage: async (text, withCurrent, options) => {
+        await withCurrent(() => {
+          accepted(text, options?.images);
+        });
+      },
+    }),
+    signal: new AbortController().signal,
+    context: {
+      params: {
+        runId: "run",
+        workspaceDir,
+        cwd: workspaceDir,
+        config: {
+          tools: { fs: { workspaceOnly: true } },
+          agents: { defaults: { imageMaxDimensionPx: 73 } },
+        },
+      },
+      backendResolved: { id: "test-cli" },
+    },
+  });
+  const steer = (name: string) =>
+    injection.queueMessage(
+      "Describe ./grid.heic",
+      { media: [{ path: path.join(workspaceDir, name), contentType: "image/png" }] },
+      () => {},
+      "run",
+    );
+  await steer("ok.png");
+  expect(decode).toHaveBeenCalled();
+  expect(accepted).toHaveBeenCalledWith(
+    expect.stringMatching(/Describe .*grid\.heic[\s\S]*JPEG or PNG/),
+    [expect.objectContaining({ mimeType: "image/png", data: png.toString("base64") })],
+  );
+  await expect(steer("absent.png")).rejects.toThrow(/structured image/);
+  expect(accepted).toHaveBeenCalledOnce();
+});
 
 it.each([true, false])("keeps private steering context on admission (hook=%s)", async (hook) => {
   const order: string[] = [];

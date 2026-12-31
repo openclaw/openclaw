@@ -55,6 +55,7 @@ import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
+import { buildPromptImageFailureNotice } from "./images.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { reportOmittedHistory } from "./omitted-history-notice.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
@@ -713,7 +714,9 @@ export async function runEmbeddedAttemptPromptPhase(
         startProviderRequestPreparation: preparedStreamRuntime.startProviderRequestPreparation,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
-        modelPrompt: promptContext.promptForModel,
+        modelPrompt: imageResult.incompletePromptHeicCount
+          ? `${promptContext.promptForModel}\n\n${buildPromptImageFailureNotice(imageResult.incompletePromptHeicCount, imageResult.failedMediaReasons)}`
+          : promptContext.promptForModel,
         onFinalPromptText: (prompt) => {
           promptState.finalPromptText = prompt;
         },
