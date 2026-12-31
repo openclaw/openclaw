@@ -410,15 +410,13 @@ internal fun rememberChatReaderScrollController(
     remember(listState) {
       derivedStateOf {
         val layoutInfo = listState.layoutInfo
-        val bottomItem = currentTimeline.items.getOrNull(listState.firstVisibleItemIndex - currentItemIndexOffset)
-        if (bottomItem is ChatTimelineItem.QuestionPrompt) return@derivedStateOf false
         val latestItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentTimeline.latestContentIndex?.plus(currentItemIndexOffset) }
         latestItem?.let { it.offset < layoutInfo.viewportStartOffset } ?: listState.canScrollBackward
       }
     }
   return ChatReaderScrollController(
     listState = listState,
-    showJumpToLatest = readerState.hasNewerContent && !historyLoading && timeline.items.isNotEmpty() && latestContentHidden,
+    showJumpToLatest = readerState.hasNewerContent && timeline.items.isNotEmpty() && latestContentHidden,
     jumpToLatest = {
       navigation.retire()
       scope.launch(start = CoroutineStart.UNDISPATCHED) {
