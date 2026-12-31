@@ -63,7 +63,7 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
 
-type ParticipantDelivery = { failed?: boolean };
+type ParticipantDelivery = { errorType?: "CHANNEL_PARTIAL_DELIVERY" | "CHANNEL_DELIVERY_FAILED" };
 
 function participantDispatcher(
   parent: ReplyDispatcher,
@@ -89,7 +89,11 @@ function participantDispatcher(
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
       counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
       if (delivery && (result === "failed-before-deliver" || result === "failed-deliver")) {
-        delivery.failed = true;
+        if (outcome.wasPartiallyDelivered()) {
+          delivery.errorType = "CHANNEL_PARTIAL_DELIVERY";
+        } else {
+          delivery.errorType ??= "CHANNEL_DELIVERY_FAILED";
+        }
       }
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;
       if (kind !== "tool" && result === "delivered" && isReplyPayloadTerminalContent(delivered)) {
@@ -346,31 +350,33 @@ export async function dispatchGroupThread(
             () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
             sink,
           );
-          if (delivery.failed) {
-            recordFailure({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
-          } else if (
-            processedOutcome?.outcome === "error" ||
-            readAgentRunTerminalOutcome(result) === "failed"
-          ) {
-            recordFailure(processedOutcome);
+          const runFailed = readAgentRunTerminalOutcome(result) === "failed";
+          const participantOutcome: DispatchProcessedNote = processedOutcome ?? {
+            outcome: runFailed ? "error" : "completed",
+          };
+          if (delivery.errorType) {
+            recordFailure({ outcome: "error", errorType: delivery.errorType });
+          } else if (participantOutcome.outcome === "error" || runFailed) {
+            recordFailure(participantOutcome);
           }
           if (lastOutcome?.outcome !== "completed") {
-            lastOutcome = processedOutcome;
+            lastOutcome = participantOutcome;
           }
-          reportMissing(
-            processedOutcome ?? {
-              outcome: readAgentRunTerminalOutcome(result) === "failed" ? "error" : "completed",
-            },
-          );
+          reportMissing(participantOutcome);
           return result;
         } catch (error) {
           if (
             isDispatchInterrupted(error) &&
-            sink.current?.outcome === "skipped" &&
-            sink.current.reason === "reply_operation_aborted"
+            (!sink.current ||
+              (sink.current.outcome === "skipped" &&
+                sink.current.reason === "reply_operation_aborted"))
           ) {
-            interrupted ??= { ...sink.current, agentId: turn.agentId };
-            reportMissing(sink.current);
+            const note: DispatchProcessedNote = {
+              outcome: "skipped",
+              reason: "reply_operation_aborted",
+            };
+            interrupted ??= { ...note, agentId: turn.agentId };
+            reportMissing(note);
           } else {
             recordFailure(
               isChannelPartialDeliveryError(error)
