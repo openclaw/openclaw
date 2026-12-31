@@ -343,6 +343,10 @@ async function startStream(h: ReturnType<typeof harness>, text: string) {
   const sent = observeSend(h);
   h.utterance();
   await sent;
+  streamDelta(h, text);
+}
+
+function streamDelta(h: ReturnType<typeof harness>, text: string) {
   h.emit("chat", {
     runId: h.getRunId(),
     state: "delta",
@@ -359,6 +363,52 @@ async function finishPlayback() {
   }
   return audio;
 }
+
+it.each(["drops", "restores"])(
+  "does not restart speech when the final reply %s progress",
+  async (change) => {
+    const h = harness();
+    const progress = "Let me check.";
+    const answer = "Try again. Try again.";
+    const combined = `${progress}\n\n${answer}`;
+    if (change === "drops") {
+      await startStream(h, combined);
+    } else {
+      await startStream(h, progress);
+      streamDelta(h, "");
+      streamDelta(h, answer);
+    }
+    await speechStarted.promise;
+    if (change === "drops") {
+      audios[0]?.dispatchEvent(new Event("ended"));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    streamDelta(h, "");
+    h.answer(change === "drops" ? answer : combined);
+    const audio = await finishPlayback();
+    const expected =
+      change === "drops" ? [progress, "Try again.", "Try again."] : ["Try again.", "Try again."];
+    expect(h.spoken().map(({ text }) => text)).toEqual(expected);
+    expect(audio.play).toHaveBeenCalledTimes(expected.length + 1);
+    await h.nextCapture.promise;
+  },
+);
+
+it("withdraws pending progress before keeping the streamed answer", async () => {
+  const h = harness();
+  await startStream(h, "Checking. Still checking.\n\nAll done. See you.");
+  await speechStarted.promise;
+  h.answer("All done. See you.");
+  const audio = await finishPlayback();
+  expect(h.spoken().map(({ text }) => text)).toEqual([
+    "Checking.",
+    "Still checking.",
+    "All done.",
+    "See you.",
+  ]);
+  expect(audio.play).toHaveBeenCalledTimes(4);
+  await h.nextCapture.promise;
+});
 
 it("withdraws prefetched speech the final reply corrects", async () => {
   const h = harness();

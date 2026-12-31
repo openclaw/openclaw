@@ -148,7 +148,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       },
     });
     let prefix = "";
-    const queued: Array<{ text: string; withdraw: AbortController }> = [];
+    const queued: Array<{ start: number; text: string; withdraw: AbortController }> = [];
     const enqueue = (text: string, final: boolean) => {
       if (this.closed) {
         return;
@@ -182,13 +182,36 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         prefix += segment;
         if (segment.trim()) {
           const withdraw = new AbortController();
-          queued.push({ text: segment.trim(), withdraw });
+          queued.push({ start: prefix.length - segment.length, text: segment.trim(), withdraw });
           output.enqueue({ text: segment.trim(), signal: withdraw.signal });
         }
       }
     };
-    const reply = this.send(message, (text) => enqueue(text, false)).then((answer) => {
-      enqueue(answer, true);
+    let streamed = "";
+    let progress = "";
+    const reply = this.send(message, (text) => {
+      if (!text) {
+        if (!prefix) {
+          progress = streamed;
+        }
+        return;
+      }
+      streamed = text;
+      enqueue(text, false);
+    }).then((answer) => {
+      const matchesQueue = prefix.length > 0 && streamed.startsWith(prefix);
+      if (matchesQueue && answer && streamed.endsWith(`\n\n${answer}`)) {
+        const offset = streamed.length - answer.length;
+        const first = queued.findIndex((item) => item.start === offset);
+        if (first > 0) {
+          for (const item of queued.splice(0, first)) {
+            item.withdraw.abort();
+          }
+          prefix = prefix.slice(offset);
+        }
+      }
+      const restoredProgress = matchesQueue && progress && answer === `${progress}\n\n${streamed}`;
+      enqueue(restoredProgress ? streamed : answer, true);
       output.close();
     });
     await Promise.all([
