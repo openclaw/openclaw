@@ -95,24 +95,31 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     { mode: "progress", refused: false, uncertain: false },
     { mode: "progress", refused: true, uncertain: false },
     { mode: "partial", refused: false, uncertain: false },
+    { mode: "partial", refused: true, uncertain: false },
     { mode: "partial", refused: false, uncertain: true },
   ] as const)(
     "delivers completed answers while work continues ($mode, refused=$refused, uncertain=$uncertain)",
     async ({ mode, refused, uncertain }) => {
-      const first = setReplyPayloadMetadata(
-        { text: "First answer." },
-        { assistantMessageIndex: 0 },
-      );
+      const partialRefusal = mode === "partial" && refused;
+      const firstPreview = "First answer with enough text for a visible partial preview.";
+      const firstText = partialRefusal ? firstPreview + " Completed." : "First answer.";
+      const first = setReplyPayloadMetadata({ text: firstText }, { assistantMessageIndex: 0 });
       const finalReply: ReplyPayload[] = [first, { text: "Second answer." }];
       const directBlockDeliveries: DirectBlockDelivery[] = [];
       let attempts = 0;
+      let completionEditRefused = false;
       if (refused || uncertain) {
         http.respondToCall = (call) => {
           if (
-            call.method === "sendMessage" &&
-            call.fields.text === "First answer." &&
-            ++attempts === 1
+            partialRefusal &&
+            call.method === "editMessageText" &&
+            call.fields.text === firstText &&
+            attempts === 0
           ) {
+            completionEditRefused = true;
+            return { error_code: 400, description: "Bad Request: synthetic proof refusal" };
+          }
+          if (call.method === "sendMessage" && call.fields.text === firstText && ++attempts === 1) {
             return uncertain
               ? "no-message-id"
               : { error_code: 400, description: "Bad Request: synthetic proof refusal" };
@@ -136,22 +143,25 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             if (mode === "progress") {
               await options?.onBlockReply?.({ text: "Still checking." });
             }
-            if (refused) {
+            if (refused && mode === "progress") {
               await tool(options, "exec", "initial-tool", "start", {
                 command: "printf initial-work",
               });
               await http.waitForContaining("initial-work", "sendMessage");
             }
             if (mode === "partial") {
-              await options?.onPartialReply?.(first);
+              await options?.onPartialReply?.(partialRefusal ? { text: firstPreview } : first);
+              if (partialRefusal) {
+                await http.waitForText(firstPreview, "sendMessage");
+              }
             }
             await handler(first, { completed: true });
-            expect(http.texts().includes("First answer.")).toBe(!refused && !uncertain);
+            expect(http.texts().includes(firstText)).toBe(!refused && !uncertain);
             expect(http.texts()).not.toContain("Still checking.");
             await options?.onAssistantMessageStart?.();
             await tool(options, "exec", "next-tool", "start", { command: "printf continued-work" });
             await http.waitForContaining("continued-work", "sendMessage");
-            expect(http.texts().includes("First answer.")).toBe(!refused && !uncertain);
+            expect(http.texts().includes(firstText)).toBe(!refused && !uncertain);
             if (mode === "partial") {
               await options?.onPartialReply?.({ text: "Second answer." });
             }
@@ -166,23 +176,54 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           },
           { mode, toolProgress: true, finalReply, allowErrors: refused || uncertain },
         );
-        expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(
-          uncertain ? 0 : 1,
-        );
+        if (!partialRefusal) {
+          expect(sentTexts().filter((text) => text === firstText)).toHaveLength(uncertain ? 0 : 1);
+        }
         expect(http.texts()).toEqual(
-          uncertain ? ["Second answer."] : ["First answer.", "Second answer."],
+          uncertain ? ["Second answer."] : [firstText, "Second answer."],
         );
         if (uncertain) {
           expect(directBlockDeliveries[0]?.pending).toBe(true);
           expect(attempts).toBe(1);
-        } else if (refused) {
+        } else if (refused && !partialRefusal) {
           expect(attempts).toBe(2);
+        }
+        if (partialRefusal) {
+          expect(completionEditRefused).toBe(true);
+          expect(attempts).toBeGreaterThan(0);
         }
       } finally {
         typing.cleanup();
       }
     },
   );
+
+  it("retracts only the current draft and previews its rewrite", async () => {
+    const first = "Completed answer A remains visible while the next answer changes.";
+    const rejected = "Rejected draft B must disappear before the replacement is produced.";
+    const rewrite = "Rewritten answer B is visible as a new preview before final delivery.";
+    await produce(async ({ dispatcher, replyOptions }) => {
+      dispatcher.sendBlockReply(
+        setReplyPayloadMetadata(
+          { text: first },
+          { completedReply: true, assistantMessageIndex: 0 },
+        ),
+      );
+      await dispatcher.waitForIdle();
+      await replyOptions?.onAssistantMessageStart?.();
+      await replyOptions?.onPartialReply?.({ text: rejected });
+      await http.waitForText(rejected, "sendMessage");
+      await replyOptions?.onPartialReply?.({ text: "", replace: true });
+      await http.waitForMethod("deleteMessage");
+      expect(http.texts()).toEqual([first]);
+      await replyOptions?.onPartialReply?.({ text: rewrite });
+      await http.waitForText(rewrite, "sendMessage");
+      expect(http.texts()).toEqual([first, rewrite]);
+      dispatcher.sendFinalReply({ text: rewrite });
+      return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+    });
+    expect(http.texts()).toEqual([first, rewrite]);
+  });
 
   it.each([
     ["partial", ""],

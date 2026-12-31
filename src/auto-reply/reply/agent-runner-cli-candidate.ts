@@ -357,7 +357,11 @@ export async function runCliFallbackCandidate(
                 }
               : undefined,
           preserveProgressCallbackStartOrder: params.preserveProgressCallbackStartOrder,
-          onAssistantText: (text) => params.presentation.presentPartialReply({ text }, "cli"),
+          onAssistantText: (text, replace) =>
+            params.presentation.presentPartialReply(
+              { text, ...(replace ? { replace } : {}) },
+              "cli",
+            ),
           onCompletedReply: async (text, assistantMessageIndex) => {
             params.runAbortSignal?.throwIfAborted();
             assertSettlementCurrent();

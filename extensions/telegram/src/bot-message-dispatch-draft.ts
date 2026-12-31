@@ -358,12 +358,18 @@ function updateTelegramDraftFromPartial(
 
 export async function ingestDraftLaneSegments(
   turn: Turn,
-  update: { text?: string },
+  update: { text?: string; replace?: true },
   isReasoning?: boolean,
 ): Promise<void> {
   if (isReasoning !== true) {
     const stream = turn.answerLane.stream;
     if (!stream) {
+      return;
+    }
+    if (update.replace && update.text === "" && !turn.answerLane.finalized) {
+      await stream.clear();
+      stream.forceNewMessage();
+      resetLaneState(turn, turn.answerLane);
       return;
     }
     const rotationPending =

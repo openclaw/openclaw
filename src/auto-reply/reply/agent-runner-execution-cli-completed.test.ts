@@ -55,6 +55,7 @@ it.each([false, true])(
         ["assistant", { completedText: "Done.", assistantMessageIndex: 0 }],
         ["tool", { phase: "start", name: "Bash", toolCallId: "next-tool", args: {} }],
         ["assistant", { text: "Done.Done.", delta: "Done.", currentReplyText: "Done." }],
+        ["assistant", { text: "Done.", delta: "", currentReplyText: "", replace: true }],
       ],
       [{ text: "Done." }],
     );
@@ -64,7 +65,7 @@ it.each([false, true])(
     const releaseCompleted = createDeferred();
     const order: string[] = [];
     let boundaries = 0;
-    const previews: Array<[string, number]> = [];
+    const previews: Array<{ text: string; boundary: number; replace?: true }> = [];
     const onBlockReply: NonNullable<GetReplyOptions["onBlockReply"]> = async (payload) => {
       order.push(payload.text ?? "");
       if (payload.isCommentary) {
@@ -82,7 +83,11 @@ it.each([false, true])(
       commentaryPayloadsEnabled: true,
       preserveProgressCallbackStartOrder,
       onPartialReply: (payload) => {
-        previews.push([payload.text ?? "", boundaries]);
+        previews.push({
+          text: payload.text ?? "",
+          boundary: boundaries,
+          ...(payload.replace ? { replace: payload.replace } : {}),
+        });
       },
       onAssistantMessageStart: () => {
         boundaries += 1;
@@ -123,8 +128,9 @@ it.each([false, true])(
       "next tool",
     ]);
     expect(previews).toEqual([
-      ["Done.", 0],
-      ["Done.", 1],
+      { text: "Done.", boundary: 0 },
+      { text: "Done.", boundary: 1 },
+      { text: "", boundary: 1, replace: true },
     ]);
   },
 );

@@ -7,6 +7,7 @@ import type {
   LivePreviewDeliveryResult,
   OutboundPayloadPlan,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   isMessagePresentationInteractiveBlock,
@@ -39,6 +40,7 @@ import {
   isQueuedAnswerBlock,
   prepareAnswerLaneForText,
   prepareAnswerLaneForToolProgress,
+  repositionLaneForNewMessage,
   resetLaneState,
   rotateAnswerLaneForNewMessage,
   splitTextIntoLaneSegments,
@@ -582,19 +584,26 @@ async function deliverReplyWithNormalization(
             info.bindPendingFinalDelivery,
             info.onPlatformSendRejected,
           )
-        : await turn.deliverLaneText({
-            laneName: segment.lane,
-            text: segmentText,
-            payload: lanePayload,
-            infoKind: info.kind,
-            buttons: telegramButtons,
-            ...(isAskUserPayload || isCompletedAnswerBlock ? { finalizePreview: true } : {}),
-            ...(isCompletedAnswerBlock ? { allowStream: turn.streamMode !== "progress" } : {}),
-            onPlatformSendDispatch: info.onPlatformSendDispatch,
-            assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
-            bindPendingFinalDelivery: info.bindPendingFinalDelivery,
-            onMediaAccepted,
-          });
+        : await turn
+            .deliverLaneText({
+              laneName: segment.lane,
+              text: segmentText,
+              payload: lanePayload,
+              infoKind: info.kind,
+              buttons: telegramButtons,
+              ...(isAskUserPayload || isCompletedAnswerBlock ? { finalizePreview: true } : {}),
+              ...(isCompletedAnswerBlock ? { allowStream: turn.streamMode !== "progress" } : {}),
+              onPlatformSendDispatch: info.onPlatformSendDispatch,
+              assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
+              bindPendingFinalDelivery: info.bindPendingFinalDelivery,
+              onMediaAccepted,
+            })
+            .catch((error: unknown) => {
+              if (isCompletedAnswerBlock && error instanceof PlatformMessageNotDispatchedError) {
+                repositionLaneForNewMessage(turn, turn.answerLane);
+              }
+              throw error;
+            });
     const finalizedPreview =
       segment.lane === "answer" &&
       info.kind !== "final" &&
