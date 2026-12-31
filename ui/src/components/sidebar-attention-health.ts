@@ -1,3 +1,4 @@
+import type { UnknownCommands } from "../../../src/shared/openclaw-id-reset.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
@@ -14,6 +15,10 @@ import type {
   OpenClawIdPublication,
   OpenClawIdStatusResult,
 } from "../lib/openclaw-id/types.ts";
+import {
+  UNKNOWN_COMMANDS_GUIDE,
+  unknownCommandsText,
+} from "../lib/openclaw-id/unknown-commands.ts";
 import { planDeadlineItems, nextChangeAt } from "./sidebar-attention-auth-deadline.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
@@ -88,6 +93,33 @@ function buildOpenClawIdStandbyAttention(
   };
 }
 
+function unknownCommandsAttention(unknown: UnknownCommands): SidebarAttentionItem {
+  const text = unknownCommandsText(unknown.count);
+  const signature = unknown.endedAccess;
+  return {
+    type: "attention",
+    category: "system",
+    kind: "openClawIdUnknownCommands",
+    severity: "warning",
+    icon: "alertTriangle",
+    requiresAction: true,
+    dismissal: {
+      kind: "openClawIdUnknownCommands",
+      signature: `${unknown.endedAccess}\n${unknown.count}`,
+      coveredBy: (dismissed) => {
+        const [access, count] = dismissed.split("\n");
+        return (
+          access === unknown.endedAccess && unknown.count !== null && unknown.count <= Number(count)
+        );
+      },
+    },
+    signature,
+    label: text.label,
+    detail: text.detail,
+    action: { kind: "guide", label: text.guide, href: UNKNOWN_COMMANDS_GUIDE },
+  };
+}
+
 function listJoinRequests(link: OpenClawIdPeopleLink) {
   return [
     ...(link.invites ?? []).map((invite) => ({
@@ -110,6 +142,7 @@ function listJoinRequests(link: OpenClawIdPeopleLink) {
             name,
             requestedAt: pending.requestedAt,
             decideByMs: pending.decideBy * 1000,
+            v2: false,
           },
         ]
       : [];
@@ -140,6 +173,7 @@ function joinRequestAttention(
       }),
     },
     arrivedAtMs: request.requestedAt ? request.requestedAt * 1000 : undefined,
+    v2: request.v2,
     action: {
       kind: "navigate",
       routeId: "access",
@@ -246,6 +280,7 @@ async function readOpenClawIdAttention(
                   name: invite.label,
                   requestedAt: (invite.pending.requestedAtMs ?? 0) / 1000,
                   decideByMs: invite.expiresAtMs,
+                  v2: true,
                 },
               ]
             : [],
@@ -267,6 +302,7 @@ async function readOpenClawIdAttention(
   return {
     items: (nowMs) => [
       ...(key ? [key] : []),
+      ...(status.unknownCommands ? [unknownCommandsAttention(status.unknownCommands)] : []),
       ...pendingAt(nowMs).map((request) => joinRequestAttention(request, nowMs)),
       ...(pendingEnrollment(nowMs) && enrollment
         ? [

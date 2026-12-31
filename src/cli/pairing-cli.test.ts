@@ -288,6 +288,17 @@ it("rejects a whitespace-only --account for approve", async () => {
   expectNoCalls(approveChannelPairingCode, readConfigFileSnapshotForWrite, replaceConfigFile);
 });
 
+it.each(["", "   "])(
+  "rejects a blank --channel for approve before approving or bootstrapping an owner",
+  async (channel) => {
+    await expect(
+      runPairing("approve", "--channel", channel, "telegram", "ABCDEFGH", "--owner"),
+    ).rejects.toThrow("--channel must not be blank");
+
+    expectNoCalls(approveChannelPairingCode, readConfigFileSnapshotForWrite, replaceConfigFile);
+  },
+);
+
 it("keeps approve usage error when multiple channels exist and channel is omitted", async () => {
   await expect(runPairing("approve", "ABCDEFGH")).rejects.toThrow("Usage:");
 });
@@ -320,4 +331,33 @@ it("notifies the requester with the channel's resolved secrets", async () => {
   expect(notifyPairingApproved).toHaveBeenCalledWith(
     expect.objectContaining({ channelId: "telegram", id: "123", cfg: resolvedConfig }),
   );
+});
+
+it.each(["", "help"])("prints help for pairing %s", async (subcommand) => {
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command().exitOverride().configureOutput({
+    writeOut: (text) => stdout.push(text),
+    writeErr: (text) => stderr.push(text),
+  });
+  registerPairingCli(program);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(
+      subcommand ? ["node", "openclaw", "pairing", subcommand] : ["node", "openclaw", "pairing"],
+    );
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+    } else {
+      await parsed;
+      expect(process.exitCode).toBe(0);
+    }
+    expect(stdout.join("")).toContain("Usage: openclaw pairing [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+    expectNoCalls(listChannelPairingRequests, approveChannelPairingCode);
+  } finally {
+    process.exitCode = previousExitCode;
+  }
 });

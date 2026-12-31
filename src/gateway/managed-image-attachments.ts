@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import timers from "node:timers/promises";
 import { maxBytesForKind, mediaKindFromMime } from "@openclaw/media-core/constants";
-import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -21,10 +21,13 @@ import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { confirmCadMime, isCadDocumentMime, isCadFileName } from "../media/cad-media.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
 import type { OutboundMediaAccess } from "../media/load-options.js";
+import { readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { createImageProcessor, getImageMetadata } from "../media/media-services.js";
+import { confirmPatchMime, isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
 import {
   PlaybackInspectionBusyError,
   replacePlaybackFileExtension,
@@ -77,6 +80,7 @@ import {
 import {
   createManagedImageAttachmentError,
   getSanitizedManagedImageAttachmentError,
+  ManagedMediaTooLargeError,
 } from "./managed-image-attachments.errors.js";
 import {
   formatLimitMiB,
@@ -205,8 +209,9 @@ function assertManagedMediaByteLimit(
   maxBytes: number,
 ): void {
   if (size > maxBytes) {
-    throw createManagedImageAttachmentError(
+    throw new ManagedMediaTooLargeError(
       `Managed ${kind} attachment ${JSON.stringify(label)} exceeds the ${formatLimitMiB(maxBytes)} byte limit`,
+      kind,
     );
   }
 }
@@ -1134,6 +1139,58 @@ export async function createManagedOutgoingMediaBlocks(params: {
             });
         savedOriginalPath = savedOriginal.path;
         let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
+        const normalizedContentType = normalizeMimeType(savedOriginalContentType);
+        const genericLocalHint =
+          localMediaPath &&
+          item.trustedLocal &&
+          !savedOriginal.contentType &&
+          (normalizedContentType === "application/octet-stream" ||
+            normalizedContentType === "binary/octet-stream");
+        if (
+          normalizedContentType === PATCH_MIME ||
+          ((!savedOriginalContentType || genericLocalHint) && isPatchFileName(savedOriginal.path))
+        ) {
+          const documentMaxBytes = maxBytesForManagedMediaKind(
+            "document",
+            limits.maxBytes,
+            Boolean(localMediaPath),
+          );
+          assertManagedMediaByteLimit(savedOriginal.size, "document", label, documentMaxBytes);
+          params.abortSignal?.throwIfAborted();
+          const patchBytes = await readLocalMediaFile(
+            savedOriginal.path,
+            [path.dirname(savedOriginal.path)],
+            { maxBytes: documentMaxBytes },
+          );
+          params.abortSignal?.throwIfAborted();
+          savedOriginalContentType = confirmPatchMime(savedOriginal.path, patchBytes);
+          if (!savedOriginalContentType) {
+            failureCode = "unsupported-format";
+            throw new Error("Managed media attachment has an unsupported content type");
+          }
+        } else if (
+          isCadDocumentMime(normalizedContentType) ||
+          ((!savedOriginalContentType || genericLocalHint) && isCadFileName(savedOriginal.path))
+        ) {
+          const documentMaxBytes = maxBytesForManagedMediaKind(
+            "document",
+            limits.maxBytes,
+            Boolean(localMediaPath),
+          );
+          assertManagedMediaByteLimit(savedOriginal.size, "document", label, documentMaxBytes);
+          params.abortSignal?.throwIfAborted();
+          const cadBytes = await readLocalMediaFile(
+            savedOriginal.path,
+            [path.dirname(savedOriginal.path)],
+            { maxBytes: documentMaxBytes },
+          );
+          params.abortSignal?.throwIfAborted();
+          savedOriginalContentType = confirmCadMime(savedOriginal.path, cadBytes);
+          if (!savedOriginalContentType) {
+            failureCode = "unsupported-format";
+            throw new Error("Managed media attachment has an unsupported content type");
+          }
+        }
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
         }

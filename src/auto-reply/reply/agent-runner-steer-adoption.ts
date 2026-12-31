@@ -20,7 +20,10 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -56,7 +59,10 @@ import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
-import { prepareSteeringDelivery } from "./steering-delivery-preparation.js";
+import {
+  prepareSteeringDelivery,
+  shouldWaitForAutomation,
+} from "./steering-delivery-preparation.js";
 import type { TypingSignaler } from "./typing-mode.js";
 
 type ActiveReplySteerFallbackReason =
@@ -115,6 +121,7 @@ export function yieldPlanFollowupToQueuedInput(
 ): boolean {
   return (
     activeReplyOperation !== undefined &&
+    !followupRun.controllerInput?.withdrawalHolds &&
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance ||
       followupRun.run.inputProvenance.kind === "external_user") &&
@@ -139,6 +146,7 @@ export async function runActiveReplySteer(
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
+  const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   const activeReplyOperation = params.providedReplyOperation;
   const activeReplyKey = activeReplyOperation?.key;
   const activeController = activeReplyOperation
@@ -209,6 +217,12 @@ export async function runActiveReplySteer(
     runtimeReason?: MessageInjectionRuntimeReason,
   ): Promise<"handled"> => {
     assertReadCurrent();
+    if (
+      followupRun.controllerInput?.steer &&
+      shouldWaitForAutomation(injectionTarget?.runId, inputChannel, activeReplyOperation)
+    ) {
+      followupRun.controllerInput.steer.requestedAtSequence = undefined;
+    }
     parked.fallback();
     custodyFinished = true;
     const queueCapRejected = recordFollowupAdmission(reason);
@@ -222,10 +236,7 @@ export async function runActiveReplySteer(
       ...(error ? { error: error.slice(0, 512) } : {}),
       ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
-      channel:
-        followupRun.originatingChannel ??
-        followupRun.run.messageProvider ??
-        params.sessionCtx.Provider,
+      channel: inputChannel ?? params.sessionCtx.Provider,
       sessionKey: sessionKey ?? followupRun.run.sessionKey,
       runId: params.opts?.runId,
       activeRunId,
@@ -270,7 +281,7 @@ export async function runActiveReplySteer(
     assertReadCurrent();
     if (
       isInboundUserMessage &&
-      (followupRun.originatingChannel ?? followupRun.run.messageProvider) === "discord" &&
+      inputChannel === "discord" &&
       params.sessionCtx.ChatType === "channel" &&
       resolveCommandTurnContext(params.sessionCtx).kind === "normal" &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== false &&
@@ -369,6 +380,9 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
     }
+    if (isInboundUserMessage && shouldWaitForAutomation(injectionTarget.runId, inputChannel)) {
+      return await fallback("input_visibility_mismatch", injectionTarget.runId);
+    }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
     const isCurrentFallback = () =>
       !automaticFallbackRoute ||
@@ -419,7 +433,9 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
-      allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
+      allowPendingUserInputAnswer:
+        followupRun.controllerInput?.steer?.allowPendingUserInputAnswer ??
+        steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller
@@ -446,7 +462,13 @@ export async function runActiveReplySteer(
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
       queueIdentity,
-      abortSignal: resolveFollowupAbortSignal(followupRun),
+      abortSignal: followupRun.controllerInput
+        ? resolveSessionControllerInjectionSignal(
+            followupRun.controllerInput,
+            resolveFollowupAbortSignal(followupRun),
+          )
+        : resolveFollowupAbortSignal(followupRun),
+      onInputSubmitted: () => parked.submitted(),
       onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
@@ -455,6 +477,7 @@ export async function runActiveReplySteer(
       ...(steeringAuthority.continuationKind
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
+      ...(followupRun.run.typedInChatWindow ? { fromChatWindow: true as const } : {}),
       ...(followupRun.userTurnTranscriptRecorder
         ? { userTurnTranscriptRecorder: followupRun.userTurnTranscriptRecorder }
         : {}),

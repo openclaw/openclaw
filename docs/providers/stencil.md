@@ -54,23 +54,17 @@ provider plugin connects OpenClaw to it with a browser sign-in or a personal API
 
 ## Models
 
-OpenClaw lists the models your pass serves from `GET /v1/models` and hides rows
-Stencil marks unavailable. Model refs keep Stencil's vendor prefix, for example
-`stencil/anthropic/claude-opus-5-5`. Each vendor runs on its native API:
-
-| Models          | API                                 |
-| --------------- | ----------------------------------- |
-| `anthropic/*`   | Anthropic Messages (`/v1/messages`) |
-| `openai/*`      | OpenAI Responses (`/v1/responses`)  |
-| Everything else | Chat Completions                    |
+OpenClaw lists the models your pass serves and hides those Stencil marks
+unavailable. Model refs keep Stencil's vendor prefix, for example
+`stencil/anthropic/claude-opus-5-5`.
 
 Token costs use Stencil's list prices, the same rates the pass draws its
 included usage from. They are an estimate of pass usage, not a bill.
 
 ## Thinking levels
 
-Claude and GPT models use the same levels as on Anthropic and OpenAI. Chat
-Completions models send the level in `reasoning_effort`:
+Claude and GPT models use the same levels as on Anthropic and OpenAI. Other
+models support these levels:
 
 | Model               | Levels                                                    |
 | ------------------- | --------------------------------------------------------- |
@@ -92,7 +86,7 @@ Stencil lifts the limit.
 ## Usage
 
 `openclaw status --usage` and the Control UI usage panel show the pass plan and
-its 5-hour and weekly windows from `GET /v1/usage`.
+its 5-hour and weekly windows.
 
 ## Related
 

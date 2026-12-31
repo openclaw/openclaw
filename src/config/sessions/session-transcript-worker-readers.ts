@@ -121,6 +121,7 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     );
   };
 }
+
 const readers: Readers & ThisType<ReaderContext> = {
   discoverTranscriptFacts: reader(
     "transcript-facts-discover",
@@ -165,6 +166,11 @@ const readers: Readers & ThisType<ReaderContext> = {
   readLatestAssistant: reader(
     "transcript-latest-assistant",
     (input) => ({ kind: "transcript-latest-assistant", ...input }),
+    (value) => value.result,
+  ),
+  readForkPlan: reader(
+    "session-fork-plan",
+    (input) => ({ kind: "session-fork-plan", ...input }),
     (value) => value.result,
   ),
   readVisibleDelta: reader(
@@ -409,9 +415,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-activity-summary-source", ...input }),
     (value) => value.source,
   ),
-  async run(prepare, inputBytes) {
+  async run(prepare, inputBytes, onReadTiming) {
     return this.runRequest(prepare, inputBytes, (value) => value, undefined, undefined, {
       diagnosticOperation: "history-page",
+      onReadTiming,
     });
   },
   async readTranscript(input, signal, observeEventJson) {
@@ -545,7 +552,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readPendingInputHistory: reader(
     "session-pending-input-history",
-    (input) => ({ kind: "session-pending-input-history", ...input }),
+    (input) => ({ ...input, kind: "session-pending-input-history" }),
     (value) => value.snapshot,
   ),
   readPendingInputOrphans: reader(
@@ -555,7 +562,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readPendingInputReceipts: reader(
     "session-pending-input-receipts",
-    (input) => ({ kind: "session-pending-input-receipts", ...input }),
+    (input) => ({ ...input, kind: "session-pending-input-receipts" }),
     (value) => value.receipts,
   ),
   readPendingInputSource: reader(
@@ -629,6 +636,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     "session-identity-evidence",
     (input) => ({ kind: "session-identity-evidence", ...input }),
     (value) => value.evidence,
+  ),
+  scanProjections: reader(
+    "projection-scan",
+    (input) => ({ kind: "projection-scan", ...input }),
+    (value) => value.page,
   ),
   readProjectionStatus: reader(
     "projection-status",

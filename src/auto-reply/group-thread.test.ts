@@ -17,6 +17,7 @@ import type {
 } from "./reply/dispatch-from-config.types.js";
 import { createReplyDispatcher } from "./reply/reply-dispatcher.js";
 import type { ReplyDispatchRuntimeInfo } from "./reply/reply-dispatcher.types.js";
+import { resolveRoutedDeliveryThreadId } from "./reply/routed-delivery-thread.js";
 import * as sourceIds from "./reply/source-turn-id.js";
 import type { MsgContext } from "./templating.js";
 import type { ReplyPayload } from "./types.js";
@@ -295,6 +296,42 @@ describe("agent group thread dispatch", () => {
       }
     }
     expect(keys.size).toBe(8);
+  });
+
+  it.each<[string, Partial<MsgContext>, string | undefined]>([
+    ["no thread for a top-level group message", {}, undefined],
+    ["the existing group thread", { MessageThreadId: "1735000000.000001" }, "1735000000.000001"],
+    [
+      "the thread in a direct session key",
+      {
+        ChatType: "direct",
+        NativeChannelId: "D1",
+        SessionKey: "agent:routed:slack:work:direct:u1:thread:1735000000.000001",
+      },
+      "1735000000.000001",
+    ],
+  ])("routes a second account to %s", async (_name, context, expected) => {
+    const threads: unknown[] = [];
+    await completed({
+      cfg: {
+        agents: roster,
+        broadcast: { "slack:C1": ["alice", "bob"], "slack:D1": ["alice", "bob"] },
+      },
+      context: {
+        Provider: "slack",
+        Surface: "slack",
+        OriginatingChannel: "slack",
+        OriginatingTo: "channel:C1",
+        NativeChannelId: "C1",
+        AccountId: "work",
+        ...context,
+      },
+      reply: ({ ctx }) => {
+        threads.push(resolveRoutedDeliveryThreadId({ ctx, sessionKey: ctx.SessionKey }));
+        return ["A useful answer."];
+      },
+    });
+    expect(threads).toEqual([expected, expected]);
   });
 
   it("preserves shared main DM sessions", async () => {

@@ -29,6 +29,7 @@ import {
   createWorkerProviderCaller,
   createWorkerReconcileTrace,
 } from "./environment-operation.js";
+import { createGuestWorkerQueue } from "./guest-queue.js";
 import {
   joinInferenceOperations,
   registerWorkerInferenceSessionControl,
@@ -92,6 +93,26 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   let maintenanceInFlight: Promise<void> | undefined;
 
   const trackOperation = createPendingPromiseTracker(activeOperations);
+  const guestQueue: ReturnType<typeof createGuestWorkerQueue> | undefined =
+    options.guestWorkers &&
+    createGuestWorkerQueue({
+      route: options.guestWorkers,
+      providerCallTimeoutMs: options.providerCallTimeoutMs,
+      store,
+      now,
+      signal: scope.signal,
+      isPaused: isReconciliationPaused,
+      wake: () => {
+        if (serviceStarted) {
+          runOutsideAsyncWorkScope(reconcileGuests);
+        }
+      },
+      scheduleLeaseWake: (delayMs, run) => {
+        if (serviceStarted && !scope.signal.aborted && !isReconciliationPaused()) {
+          scope.schedule({ id: "worker-environments:guest-lease", mode: "earliest", delayMs, run });
+        }
+      },
+    });
 
   const withLock = <T>(environmentId: string, task: () => Promise<T>) =>
     trackOperation(operations.enqueue(environmentId, task));
@@ -347,6 +368,17 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     }
   };
 
+  function reconcileGuests() {
+    if (!guestQueue || scope.signal.aborted || isReconciliationPaused()) {
+      return;
+    }
+    trackOperation(guestQueue.reconcile()).catch(() => {
+      if (!scope.signal.aborted) {
+        warn("Guest worker reconciliation failed; outstanding holds remain reserved");
+      }
+    });
+  }
+
   const reconcileOnce = (environmentId?: string) => {
     if (isReconciliationPaused()) {
       return Promise.resolve();
@@ -354,6 +386,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     if (environmentId !== undefined) {
       return trackOperation(reconcilePass(environmentId));
     }
+    reconcileGuests();
     schedulePreparedRefill();
     if (options.maintainProviders && !maintenanceInFlight) {
       maintenanceInFlight = trackOperation(
@@ -499,6 +532,18 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     throwCollectedErrors(failures, "Worker environment shutdown failed");
   };
 
+  const resolveNodeRuntimeTarget = (profileId: string, machineClass?: string, os?: string) => {
+    const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
+    return profile
+      ? options
+          .resolveProvider(profile.provider)
+          ?.resolveNodeRuntimeTarget?.(
+            requireWorkerProfile(profile.settings ?? {}),
+            machineClass,
+            os,
+          )
+      : undefined;
+  };
   const providerSupportsExecutionMode = (providerId: string, mode: WorkerExecutionMode) =>
     options.resolveProvider(providerId)?.supportedExecutionModes?.includes(mode) === true;
   const requireProviderExecutionMode = (providerId: string, mode?: WorkerExecutionMode) => {
@@ -568,6 +613,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
 
   const service = {
     ...sessionAttachments,
+    guestQueue,
     prepare: (request: { profileId: string; projectPath: string }, authorize?: () => void) =>
       trackOperation(prepareBuild(request, authorize)),
     isStopping: () => stopping,
@@ -575,6 +621,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     list: environmentAccess.list,
     listForNode: (nodeId: string) =>
       store.list().filter((environment) => environment.nodeDeviceId === nodeId),
+    listSessionAttachmentRecords: store.listSessionAttachmentRecords,
     listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,
@@ -598,17 +645,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
       return profile ? providerSupportsExecutionMode(profile.provider, mode) : false;
     },
+    resolveNodeRuntimeTarget,
     sandboxExecTargetError: (profileId: string, machineClass?: string, os?: string) => {
-      const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
-      const target = profile
-        ? options
-            .resolveProvider(profile.provider)
-            ?.resolveNodeRuntimeTarget?.(
-              requireWorkerProfile(profile.settings ?? {}),
-              machineClass,
-              os,
-            )
-        : undefined;
+      const target = resolveNodeRuntimeTarget(profileId, machineClass, os);
       return target?.platform === "win32"
         ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet. Choose a Linux or macOS target, or run the session on the Gateway.`
         : undefined;

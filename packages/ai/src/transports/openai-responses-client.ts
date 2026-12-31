@@ -3,7 +3,12 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
+import {
+  codeModeToolSurfaceObserver,
+  providerRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+} from "../provider-options.js";
 import { projectProviderMessages } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
@@ -157,11 +162,10 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        const encodeBody = prepareModelRequestBody(
-          websocketMode ? undefined : options,
-          undefined,
-          "service_tier",
-        );
+        // Preparing an encoder defers final policy to HTTP. A socket needs it
+        // at payload time, so only bind its HTTP encoder if recovery uses it.
+        const prepareHttpBody = () => prepareModelRequestBody(options, undefined, "service_tier");
+        const encodeBody = websocketMode ? undefined : prepareHttpBody();
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
           turnId: randomUUID(),
@@ -209,6 +213,8 @@ function createResponsesTransportExecutor(config: {
           model,
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
+        const requestObservation = providerRequestObservation.get(options);
+        requestObservation?.onEndpoint?.(client.baseURL);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
         const astraModel = "gpt-6-astra";
         const nativeAstra = nativeEndpoint && model.id === astraModel;
@@ -341,6 +347,7 @@ function createResponsesTransportExecutor(config: {
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
           missingDeadline: responsesOptions?.missingCompactedDeadline,
+          cachePrewarm: responsesOptions?.cachePrewarm,
           messages: context.messages,
         });
         if (
@@ -436,7 +443,7 @@ function createResponsesTransportExecutor(config: {
             model,
             encodeBody: encodeCompactedBody
               ? (payload) => encodeCompactedBody(projectJsonValue(payload, "", new Map()))
-              : encodeBody,
+              : (encodeBody ?? prepareHttpBody()),
             observePrompt,
             initialAttemptKind,
             initialTierCeiling,
@@ -578,13 +585,14 @@ function createResponsesTransportExecutor(config: {
         } else {
           responseStream = await createSseStream();
         }
+        let terminalAt: number;
         try {
           const acceptedResponseStream = withResponsesRequestAcceptance(
             responseStream,
             requestLifecycle,
             transport === "websocket" ? websocketSignal : firstEvent.signal,
           );
-          const terminal = await processResponsesStream(
+          const result = await processResponsesStream(
             acceptedResponseStream,
             output,
             stream,
@@ -612,9 +620,13 @@ function createResponsesTransportExecutor(config: {
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
               onProviderToolResult: providerToolResultObserver.get(options),
+              requestObservation,
+              projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,
             },
           );
+          terminalAt = result.terminalAt;
+          const terminal = result.response;
           finishWebSocket?.();
           if (options?.signal?.aborted) {
             throw transportAbortError(options.signal);
@@ -652,7 +664,7 @@ function createResponsesTransportExecutor(config: {
             `[responses] completed provider=${model.provider} api=${model.api} model=${model.id} ` +
             `transport=${transport} elapsedMs=${Date.now() - requestStartedAt}`,
         );
-        finalizeTransportStream({ stream, output, signal: options?.signal });
+        finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
       } catch (error) {
         itemRecovery.reject(error);
         if (requestLifecycle) {

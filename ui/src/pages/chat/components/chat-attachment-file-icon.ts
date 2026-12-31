@@ -5,12 +5,14 @@ import "../../../styles/chat/attachments.css";
 export type AttachmentFileVisualMode = "preview-with-favicon" | "large-placeholder";
 
 type CompactFileIcon =
+  | "circuit"
   | "css"
   | "docx"
   | "html"
   | "js"
   | "json"
   | "md"
+  | "model"
   | "mp4"
   | "pdf"
   | "png"
@@ -184,6 +186,20 @@ const FILE_ICON_FAMILIES = [
     extensions: ["yaml", "yml"],
     mimeTypes: ["application/yaml", "text/yaml", "application/x-yaml", "text/x-yaml"],
     compact: "yaml",
+  },
+  {
+    family: "model",
+    accent: "#38BDF8",
+    extensions: ["glb", "stl", "obj", "step", "stp"],
+    mimeTypes: ["model/gltf-binary", "model/stl", "model/obj", "model/step"],
+    compact: "model",
+  },
+  {
+    family: "circuit",
+    accent: "#3FA66B",
+    extensions: ["kicad_pcb", "kicad_sch"],
+    mimeTypes: ["application/x-kicad-pcb", "application/x-kicad-schematic"],
+    compact: "circuit",
   },
 ] as const;
 

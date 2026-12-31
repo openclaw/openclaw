@@ -153,7 +153,7 @@ function withToolResultText(
   const nextContent: ToolContentBlock[] = result.content.map((block) => {
     if (!replaced && block.type === "text") {
       replaced = true;
-      return Object.assign({}, block, { text });
+      return block.text === text ? block : Object.assign({}, block, { text });
     }
     return block;
   });
@@ -335,7 +335,10 @@ async function executeReadWithAdaptivePaging(params: {
       );
     }
 
-    if (hasExplicitLimit && structuredContent !== undefined) {
+    if (
+      (hasExplicitLimit || (page === 0 && !pageContinuation)) &&
+      structuredContent !== undefined
+    ) {
       return pageResult;
     }
     aggregatedText += `${delimiter}${pageText}`;
@@ -536,6 +539,7 @@ type SandboxToolParams = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
 };
 
 function withSandboxToolAbortSignal<TDetails>(
@@ -592,6 +596,7 @@ export function createSandboxedReadTool(params: SandboxToolParams) {
       maxBytes: resolveAdaptiveReadMaxBytes(params),
       modelBudget: resolveToolResultBudget(params.modelContextWindowTokens),
       modelHasVision: params.modelHasVision,
+      onReadAudio: params.onReadAudio,
     }),
   );
   return withSandboxToolAbortSignal(

@@ -30,7 +30,7 @@ import {
   type GatewaySessionAccessAuthority,
 } from "../session-access-authority.js";
 import {
-  isAgentRunStartMethod,
+  resolveSessionRunAccess,
   isDirectSessionReadMethod,
   sessionMutationTargetFields,
 } from "../session-method-policy.js";
@@ -80,6 +80,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   assertPreparationCurrent?: () => void;
   controllerInput?: SessionControllerInput;
   markSessionSubscribePhase?: (phase: SessionSubscribePhase) => void;
+  traceSessionAccess?: () => Disposable | undefined;
   consumeSessionTurn?: {
     target: { sessionKey: string; agentId?: string; sessionId: string };
     consume: (entry: InternalSessionEntry) => unknown;
@@ -421,16 +422,20 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       }
       return null;
     };
+    const resolveSessionAccess = async () => {
+      using _ = params.traceSessionAccess?.();
+      return await resolveSessionMutationAuthorizationAsync({
+        ...sessionAuthorizationParams,
+        preparationSignal,
+        assertInvocationCurrent: assertSessionInvocationCurrent,
+      });
+    };
     const workerSessionMutation: Awaited<
       ReturnType<typeof resolveSessionMutationAuthorizationAsync>
     > =
-      sessionPolicy && !isAgentRunStartMethod(sessionMethod, requestParams)
+      sessionPolicy && !resolveSessionRunAccess(sessionMethod, requestParams)
         ? { error: null }
-        : await resolveSessionMutationAuthorizationAsync({
-            ...sessionAuthorizationParams,
-            preparationSignal,
-            assertInvocationCurrent: assertSessionInvocationCurrent,
-          });
+        : await resolveSessionAccess();
     let transferred = false;
     try {
       const authorizeSessionAndConsume = params.consumeSessionTurn

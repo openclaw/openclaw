@@ -134,12 +134,15 @@ To use mirrors, set:
 
 ### Existing nvm installations
 
-The installer uses a Node version you already have in nvm when it qualifies, and prints the
-`nvm use <version>` command to run later. Your default version does not change.
+The installer reuses compatible Node versions, prints `nvm use <version>` and
+preserves your default. If nvm loads but lacks a compatible version, it asks before
+running `nvm install 26`. Declining or running noninteractively stops installation
+with instructions.
 
-If none qualifies, it asks before it runs `nvm install 26`. If you decline, or run without a
-terminal, it exits with an error and prints the commands to run. If it does not find nvm,
-load nvm in your shell and run the installer again.
+If nvm won't load, export `NVM_DIR` pointing to the directory containing `nvm.sh`.
+If you uninstalled nvm, remove stale profile entries, move unused `~/.nvm`
+aside and run `unset NVM_DIR` in this terminal. Retry to resume Node setup or
+switch an unwritable Linux npm prefix to `~/.npm-global`.
 
 ### Git installs
 
@@ -463,17 +466,18 @@ directory, not a drive root. Your `PATH` does not change.
 <AccordionGroup>
   <Accordion title="Flags reference">
 
-| Flag                        | Description                                                |
-| --------------------------- | ---------------------------------------------------------- |
-| `-InstallMethod npm\|git`   | Install method (default: `npm`)                            |
-| `-Tag <tag\|version\|spec>` | npm dist-tag, version, or package spec (default: `latest`) |
-| `-GitDir <path>`            | Checkout directory (default: `%USERPROFILE%\openclaw`)     |
-| `-NoOnboard`                | Skip onboarding                                            |
-| `-NoGitUpdate`              | Skip `git pull`                                            |
-| `-DryRun`                   | Print actions only                                         |
-| `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged  |
-| `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`        |
-| `-Help`                     | Show usage for downloaded scriptblock invocation           |
+| Flag                        | Description                                                       |
+| --------------------------- | ----------------------------------------------------------------- |
+| `-InstallMethod npm\|git`   | Install method (default: `npm`)                                   |
+| `-Tag <tag\|version\|spec>` | npm dist-tag, version, or package spec (default: `latest`)        |
+| `-GitDir <path>`            | Checkout directory (default: `%USERPROFILE%\openclaw`)            |
+| `-NoOnboard`                | Skip onboarding                                                   |
+| `-NoGitUpdate`              | Skip `git pull`                                                   |
+| `-DryRun`                   | Print actions only                                                |
+| `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged         |
+| `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`               |
+| `-NodeVersion <version>`    | Exact Node version (`x.y.z`) for `-NodeOnly` (default: latest 26) |
+| `-Help`                     | Show usage                                                        |
 
   </Accordion>
 
@@ -491,7 +495,7 @@ directory, not a drive root. Your `PATH` does not change.
 </AccordionGroup>
 
 <Note>
-Pass options by name. For help, use `-Help` with the scriptblock form, or `-?` with a saved `install.ps1` file.
+Pass options by name. For help, use `-Help`, with either the scriptblock form or a saved `install.ps1` file.
 </Note>
 
 ---

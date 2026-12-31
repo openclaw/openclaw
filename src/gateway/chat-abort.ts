@@ -16,6 +16,7 @@ import {
   getAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
 import {
+  getAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
@@ -48,6 +49,7 @@ import {
   getRpcSourceLifecycleGeneration,
   isRpcSourceExecuting,
   isRpcSourceRegistered,
+  isRpcSourceWaitingForTurn,
   listRpcSourceEntries,
   registerRpcSource,
   retireRpcSource,
@@ -62,6 +64,7 @@ import {
   isSessionControllerInputWaitingForLocalModel,
   stopSession,
 } from "../sessions/session-controller.stop.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
@@ -91,6 +94,7 @@ type RegisteredChatAbortController = {
     timeoutMs?: number;
     now?: number;
     expiresAtMs?: number;
+    fixedDeadline?: boolean;
     onQueueTimeout?: (entry: RpcSourceRef) => void;
   }) => void;
   markExecutionStarted: () => boolean;
@@ -218,6 +222,10 @@ export function registerChatAbortController(params: {
       target,
       adapter,
     });
+  const writer = input.mailbox.claim;
+  if (!params.sourceInput && writer?.operation && !writer.released && !writer.operation.result) {
+    adapter.sessionLifecycleState = "queued-behind-writer";
+  }
   if (params.sourceInput) {
     if (target !== params.target) {
       retargetSessionControllerSource(input, target);
@@ -295,6 +303,7 @@ export function registerChatAbortController(params: {
         timeoutMs: options?.timeoutMs ?? params.timeoutMs,
         now: options?.now,
         expiresAtMs: options?.expiresAtMs,
+        fixedDeadline: options?.fixedDeadline,
         onQueueTimeout: onQueueTimeout ? () => onQueueTimeout(entry) : undefined,
       });
     },
@@ -408,6 +417,10 @@ export function abortChatRunById(
   const identity = getRpcSourceIdentity(active);
   const { sessionKey } = identity;
   const executionStarted = isRpcSourceExecuting(active);
+  const waitingForTurn =
+    isRpcSourceWaitingForTurn(active) &&
+    !active.input.putBack &&
+    getRpcSourceStartedAt(active) === undefined;
   const terminal = params.preserveTerminal
     ? undefined
     : reserveAgentTerminalEvent({
@@ -419,8 +432,23 @@ export function abortChatRunById(
       });
   const priorRetirement = active.input.retirementRequested;
   const priorOperationResult = active.input.claim?.operation?.result;
+  const settleQueuedStop =
+    !params.preserveTerminal &&
+    active.adapter.controlUiVisible !== false &&
+    stopReason === "rpc" &&
+    (params.diagnosticReason === "user-stop" || params.diagnosticReason === "rpc")
+      ? active.adapter.captureQueuedChatStop?.()
+      : undefined;
   const { message, liveTextGroup } =
     params.presentation ?? captureChatRunAbortPresentation(ops, runId);
+  const display = settleQueuedStop && message?.[ASSISTANT_DISPLAY_CONTENT_FIELD];
+  const publicMessage =
+    message && display !== undefined ? { ...message, content: display } : message;
+  const queuedStopHidden = () => {
+    const visibility = settleQueuedStop && getAgentRunContext(runId);
+    return visibility?.isControlUiVisible === false && visibility.projectSessionMessages === false;
+  };
+  const hiddenAtCapture = queuedStopHidden();
   const runProjection = ops.chatRunState.getOrCreate(runId);
   const previousMarker = runProjection.abortMarker;
   const previousProjectSessionActive = getRpcSourceProjectSessionActive(active);
@@ -464,6 +492,8 @@ export function abortChatRunById(
     runProjection.abortMarker = previousMarker;
   };
   const localModelMayStillBeFinishing = isSessionControllerInputWaitingForLocalModel(active.input);
+  const queuedErrorMessage =
+    settleQueuedStop && readToolValidationErrorSummary(active.adapter.toolErrorSummary);
   let cancelled: boolean;
   let cancellationFailure: { error: unknown } | undefined;
   try {
@@ -509,12 +539,21 @@ export function abortChatRunById(
   try {
     ops.onRunAborted?.(runId);
   } catch {}
-  if (ops.chatRunState.runs.get(runId) === runProjection) {
+  const queuedSettled = settleQueuedStop?.();
+  if (queuedSettled !== false && ops.chatRunState.runs.get(runId) === runProjection) {
     ops.chatRunState.clearRun(runId);
   }
   const removed = ops.removeChatRun(runId, runId, sessionKey);
-  if (!params.preserveTerminal && active.adapter.controlUiVisible !== false) {
-    const errorMessage = readToolValidationErrorSummary(active.adapter.toolErrorSummary);
+  if (
+    !params.preserveTerminal &&
+    queuedSettled !== false &&
+    !hiddenAtCapture &&
+    !queuedStopHidden() &&
+    active.adapter.controlUiVisible !== false
+  ) {
+    const errorMessage = settleQueuedStop
+      ? queuedErrorMessage
+      : readToolValidationErrorSummary(active.adapter.toolErrorSummary);
     const explicitAgentId = normalizeOptionalLowercaseString(identity.agentId);
     const defaultGlobalAgentId =
       sessionKey === "global" && !explicitAgentId
@@ -531,7 +570,7 @@ export function abortChatRunById(
       stopReason,
       ...(localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
       ...(errorMessage ? { errorMessage } : {}),
-      message: message ? { ...message, timestamp: Date.now() } : undefined,
+      message: publicMessage ? { ...publicMessage, timestamp: Date.now() } : undefined,
     };
     const deliverySessionKeys = resolveChatAbortDeliverySessionKeys(
       ops,
@@ -547,6 +586,9 @@ export function abortChatRunById(
     }
   }
   if (!params.preserveTerminal) {
+    if (waitingForTurn && active.adapter.sessionLifecycleState === "queued-behind-writer") {
+      active.adapter.sessionLifecycleState = "cancelled-while-queued";
+    }
     terminal?.publish({
       phase: "end",
       status: "cancelled",

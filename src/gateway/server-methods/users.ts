@@ -41,6 +41,7 @@ import {
   normalizeGitCoauthorOrganizationIdentity,
   publicGitHubCoauthorEmail,
 } from "../../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
+import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { resolveConfiguredGitHubHost } from "../../agents/github-host.js";
 import { resolveSystemGitHubIdentityStatus } from "../../agents/github-tool-identity.js";
 import { isAuditLedgerEnabled } from "../../audit/audit-config.js";
@@ -86,6 +87,7 @@ import {
 } from "./gateway-client-identity.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import { respondError } from "./response.js";
+import { pruneDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import { recordProfileDisplayNameChange } from "./system-changes.js";
 import type {
   GatewayRequestHandlerOptions,
@@ -549,7 +551,14 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!result.ok) {
-        if (result.error.code === "conflict") {
+        const expected = params.expectedEntries?.[UI_RAIL_SHORTCUTS_PREFERENCE_KEY];
+        if (
+          result.error.code === "conflict" ||
+          (result.error.code === "value-too-large" &&
+            result.error.key === UI_RAIL_SHORTCUTS_PREFERENCE_KEY &&
+            expected !== undefined &&
+            (await pruneDeletedSessionShortcuts(context, profileId, expected, assertCurrent)))
+        ) {
           respond(true, { status: "conflict" }, undefined);
           return;
         }

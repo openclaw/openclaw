@@ -8,7 +8,15 @@ const KEY_BYTES = 32;
 const keyFiles = new KeyedAsyncQueue();
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
-export class KeyFileRefusedError extends Error {}
+export class KeyFileRefusedError extends Error {
+  constructor(
+    message: string,
+    /** What to do about it, without the file's path. */
+    readonly guidance: string,
+  ) {
+    super(message);
+  }
+}
 
 export type BoundKeyRefusal = "keys_missing" | "key_mismatch";
 
@@ -22,11 +30,17 @@ export async function loadKeyFile(file: string): Promise<Buffer | undefined> {
     return undefined;
   }
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
-    throw new KeyFileRefusedError(`${file} must not be group- or world-accessible`);
+    throw new KeyFileRefusedError(
+      `${file} must not be group- or world-accessible`,
+      "Other users on the Gateway computer can access the OpenClaw ID connection key. Let only the Gateway's user read it, then restart the Gateway.",
+    );
   }
   const key = await fs.readFile(file);
   if (key.length !== KEY_BYTES) {
-    throw new KeyFileRefusedError(`${file} is not a ${KEY_BYTES}-byte key`);
+    throw new KeyFileRefusedError(
+      `${file} is not a ${KEY_BYTES}-byte key`,
+      "The OpenClaw ID connection key is damaged. Restore it from a backup, then restart the Gateway.",
+    );
   }
   return key;
 }
