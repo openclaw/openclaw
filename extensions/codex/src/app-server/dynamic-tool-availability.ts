@@ -23,6 +23,7 @@ import {
 export function finalizeCodexToolAvailability(
   entries: readonly ProjectedCodexDynamicTool<AnyAgentTool>[],
   acceptedSpecs?: readonly CodexDynamicToolSpec[],
+  match: "exact" | "supervised" = "exact",
 ) {
   const accepted = acceptedSpecs
     ? new Map(flattenCodexDynamicToolFunctions(acceptedSpecs).map((spec) => [spec.name, spec]))
@@ -58,6 +59,9 @@ export function finalizeCodexToolAvailability(
       return { tools, quarantinedTools, preparedNames };
     }
     const matching = tools.flatMap((entry) => {
+      if (match === "supervised" && entry.name !== "computer") {
+        return [entry];
+      }
       const declaration = accepted.get(entry.name);
       if (!declaration) {
         return [];
@@ -148,7 +152,10 @@ export function retainedComputerSchema(
     return undefined;
   }
   const properties = schema.properties;
-  if (!actions.length || !isJsonObject(properties) || !isJsonObject(properties.action)) {
+  if (!actions.length) {
+    return null;
+  }
+  if (!isJsonObject(properties) || !isJsonObject(properties.action)) {
     return undefined;
   }
   return {

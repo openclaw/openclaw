@@ -250,6 +250,7 @@ it.each([
   { kind: "ordinary", change: "none", policy: true },
   { kind: "protected", change: "added", policy: false },
   { kind: "ordinary", change: "added", policy: false },
+  { kind: "supervised", change: "added", policy: false },
 ])(
   "keeps $kind thread screenshots after disconnect (Gateway: $change, policy: $policy)",
   async ({ kind, change, policy }) => {
@@ -311,8 +312,8 @@ it.each([
       const tools = [...desktopTools, other];
       return createBridge(tools, {
         loading: "direct",
-        ...(kind === "protected"
-          ? { registeredSpecs: saved, requireExactRegisteredDefinitions: true }
+        ...(kind !== "ordinary"
+          ? { registeredSpecs: saved, requireExactRegisteredDefinitions: kind === "protected" }
           : {
               registeredTools: tools,
               managedComputer: { declaration, fingerprint, catalog: saved },
@@ -340,7 +341,9 @@ it.each([
     if (kind === "ordinary") {
       expect(codexDynamicToolsFingerprint(changed.specs)).not.toBe(fingerprint);
     } else {
-      expect(changed.availableTools.some((tool) => tool.name === "lookup")).toBe(false);
+      expect(changed.availableTools.some((tool) => tool.name === "lookup")).toBe(
+        kind === "supervised",
+      );
     }
     if (change !== "none") {
       expect(current?.inputSchema).toHaveProperty("properties.target.enum", ["node"]);
@@ -368,54 +371,80 @@ it.each([
   },
 );
 
-it("keeps a verified declaration but no executor when the only allowed action goes offline", async () => {
-  params.model = createCodexTestModel("codex", ["text", "image"]);
-  params.config = {
-    gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
-    tools: {
-      codeMode: false,
-      toolSearch: false,
-      gatewayPolicy: {
-        allow: ["computer"],
-        actions: { computer: ["list_windows"] },
+it.each(["offline", "disjoint"])(
+  "retains only the declaration for a desktop with %s actions",
+  async (state) => {
+    params.model = createCodexTestModel("codex", ["text", "image"]);
+    params.config = {
+      gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
+      tools: {
+        codeMode: false,
+        toolSearch: false,
+        gatewayPolicy: {
+          allow: ["computer"],
+          actions: { computer: ["list_windows", "start_recording"] },
+        },
       },
-    },
-  };
-  nodes = [
-    {
-      nodeId: "window-host",
-      connected: true,
-      commands: ["computer.act", "screen.snapshot"],
-      computerUse,
-    },
-  ];
-  const { specs } = createBridge(await buildDesktop("online"), { loading: "direct" });
-  const fingerprint = codexDynamicToolsFingerprint(specs);
-  const [declaration] = flattenCodexDynamicToolFunctions(specs);
-  if (!declaration) {
-    throw new Error("Expected the online action");
-  }
-  expect(declaration.inputSchema).toHaveProperty("properties.action.enum", ["list_windows"]);
-  nodes = [];
-  const tools = await buildDesktop("offline");
-  const managedComputer = { catalog: specs, declaration, fingerprint };
-  const offline = createBridge(tools, { loading: "direct", managedComputer });
-  expect(offline.specs).toEqual(specs);
-  expect(offline.availableSpecs).toEqual([]);
-  await expect(
-    offline.handleToolCall({
-      threadId: "fixture",
-      turnId: "offline",
-      callId: "offline",
-      tool: "computer",
-      arguments: { action: "list_windows" },
-    }),
-  ).resolves.toMatchObject({ success: false, executionStarted: false });
-  expect(invocations).toEqual([]);
-  const revoked = createBridge(tools, {
-    loading: "direct",
-    managedComputer,
-    hookContext: { config: { tools: { gatewayPolicy: { allow: [] } } } },
-  });
-  expect(revoked.specs).toEqual([]);
-});
+    };
+    nodes = [
+      {
+        nodeId: "window-host",
+        connected: true,
+        commands: ["computer.act", "screen.snapshot"],
+        computerUse: { ...computerUse, actions: ["screenshot", "list_windows"] },
+      },
+    ];
+    const { specs } = createBridge(await buildDesktop("online"), { loading: "direct" });
+    const fingerprint = codexDynamicToolsFingerprint(specs);
+    const [declaration] = flattenCodexDynamicToolFunctions(specs);
+    if (!declaration) {
+      throw new Error("Expected the online action");
+    }
+    expect(declaration.inputSchema).toHaveProperty("properties.action.enum", ["list_windows"]);
+    nodes =
+      state === "offline"
+        ? []
+        : [
+            {
+              nodeId: "recorder",
+              connected: true,
+              commands: ["computer.act", "screen.snapshot"],
+              computerUse: { ...computerUse, actions: ["screenshot", "start_recording"] },
+            },
+          ];
+    const tools = await buildDesktop("offline");
+    if (state === "disjoint") {
+      expect(tools[0]?.parameters).toHaveProperty("properties.action.enum", ["start_recording"]);
+    }
+    const managedComputer = { catalog: specs, declaration, fingerprint };
+    const offline = createBridge(tools, { loading: "direct", managedComputer });
+    expect(offline.specs).toEqual(specs);
+    expect(offline.availableSpecs).toEqual([]);
+    expect(offline.availableTools).toEqual([]);
+    await expect(
+      offline.handleToolCall({
+        threadId: "fixture",
+        turnId: "offline",
+        callId: "record",
+        tool: "computer",
+        arguments: { action: "start_recording" },
+      }),
+    ).resolves.toMatchObject({ success: false, executionStarted: false });
+    await expect(
+      offline.handleToolCall({
+        threadId: "fixture",
+        turnId: "offline",
+        callId: "offline",
+        tool: "computer",
+        arguments: { action: "list_windows" },
+      }),
+    ).resolves.toMatchObject({ success: false, executionStarted: false });
+    expect(invocations).toEqual([]);
+    const revoked = createBridge(tools, {
+      loading: "direct",
+      managedComputer,
+      hookContext: { config: { tools: { gatewayPolicy: { allow: [] } } } },
+    });
+    expect(revoked.specs).toEqual([]);
+  },
+);

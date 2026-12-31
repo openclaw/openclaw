@@ -189,9 +189,10 @@ export function createCodexDynamicToolBridge(params: {
     inheritedNames ?? new Set(registeredProjection.tools.map((entry) => entry.name));
   const finalized = finalizeCodexToolAvailability(
     availableProjection.tools.filter((entry) => registrationNames.has(entry.name)),
-    params.requireExactRegisteredDefinitions ? inheritedSpecs : undefined,
+    inheritedSpecs,
+    params.requireExactRegisteredDefinitions ? "exact" : "supervised",
   );
-  const availableTools = finalized.tools;
+  let availableTools = finalized.tools;
   const pluginLocalMediaTrustByToolName = new Map<string, ReadonlySet<string>>();
   for (const { name, tool } of availableTools) {
     const pluginMeta = getPluginToolMeta(tool);
@@ -279,20 +280,21 @@ export function createCodexDynamicToolBridge(params: {
   );
   const availableInheritedFunction = (spec: CodexDynamicToolFunctionSpec) => {
     const entry = toolMap.get(spec.name);
-    const showLiveSchema =
-      hasGatewayToolPolicy ||
-      (params.requireExactRegisteredDefinitions && spec.name === "computer");
+    const showLiveSchema = hasGatewayToolPolicy || spec.name === "computer";
     return entry ? [showLiveSchema ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
   };
   const specs =
     !inheritedSpecs && params.managedComputer
       ? retainManagedComputerDeclaration(
           proposedSpecs,
-          toolMap.get("computer"),
+          toolMap,
           params.managedComputer,
           params.hookContext?.config,
         )
       : proposedSpecs;
+  if (specs !== proposedSpecs) {
+    availableTools = [...toolMap.values()];
+  }
   const registeredToolNames =
     inheritedNames ?? new Set(flattenCodexDynamicToolFunctions(specs).map((spec) => spec.name));
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
@@ -308,7 +310,7 @@ export function createCodexDynamicToolBridge(params: {
           return tools.length ? [{ ...spec, tools }] : [];
         })
       : createCodexDynamicToolSpecs({
-          entries: specs === proposedSpecs ? availableTools : [...toolMap.values()],
+          entries: availableTools,
           loading: params.loading ?? "searchable",
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,

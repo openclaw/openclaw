@@ -34,14 +34,16 @@ export function registerCodexComputerTool(tools: AnyAgentTool[], registered: Any
 
 export function retainManagedComputerDeclaration(
   specs: CodexDynamicToolSpec[],
-  entry: ComputerEntry | undefined,
+  entries: Pick<Map<string, ComputerEntry>, "get" | "delete">,
   saved: ManagedComputerDeclaration,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
 ) {
   if (codexDynamicToolsFingerprint(specs) === saved.fingerprint) {
     return specs;
   }
-  if (!entry) {
+  const entry = entries.get("computer");
+  const schema = entry && retainedComputerSchema(entry, saved.declaration);
+  if (!entry || schema === null) {
     if (!config?.tools?.gatewayPolicy) {
       return specs;
     }
@@ -50,6 +52,8 @@ export function retainManagedComputerDeclaration(
     if (!allowed || !isDeepStrictEqual(allowed.parameters, parameters)) {
       return specs;
     }
+  }
+  if (!entry) {
     const remaining = saved.catalog.flatMap<CodexDynamicToolSpec>((spec) => {
       if (spec.type === "function") {
         return spec.name === "computer" ? [] : [spec];
@@ -61,8 +65,7 @@ export function retainManagedComputerDeclaration(
       ? saved.catalog
       : specs;
   }
-  const schema = retainedComputerSchema(entry, saved.declaration);
-  if (!schema) {
+  if (schema === undefined) {
     return specs;
   }
   const restore = (spec: CodexDynamicToolFunctionSpec) =>
@@ -79,7 +82,11 @@ export function retainManagedComputerDeclaration(
   if (codexDynamicToolsFingerprint(restored) !== saved.fingerprint) {
     return specs;
   }
-  entry.inputSchema = schema;
+  if (schema === null) {
+    entries.delete(entry.name);
+  } else {
+    entry.inputSchema = schema;
+  }
   return restored;
 }
 
