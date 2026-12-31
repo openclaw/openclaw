@@ -2,13 +2,11 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
-import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import {
   assistantMessageCanOwnTurnActions,
   groupEndsRunInFailure,
   hasTerminalRunOutcome,
 } from "./chat-assistant-reply.ts";
-import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   chatItemStartsDisplayTurn,
@@ -158,8 +156,8 @@ function repliesToEarlierMessage(
 ): boolean {
   return chatItemGroups(item).some((group) =>
     group.messages.some(({ message }) => {
-      const target = normalizeMessage(message).replyTarget;
-      return target?.kind === "id" && target.id !== turnMessageId;
+      const target = asRecord(asRecord(message)?.openclawDelivery)?.replyToId;
+      return typeof target === "string" && target.trim() !== "" && target.trim() !== turnMessageId;
     }),
   );
 }
@@ -316,7 +314,7 @@ export function coalesceAgentRunFrames(
       segmentId = undefined;
       const nextBoundaryId = groupBoundaryId(boundaryGroup);
       if (boundaryGroup.role === "user") {
-        turnMessageId = persistedMessageEntryId(boundaryGroup.messages[0]?.message) ?? undefined;
+        turnMessageId = readSessionMessageIdentity(boundaryGroup.messages[0]?.message)?.id;
       }
       if (
         boundaryGroup.role === "user" ||
