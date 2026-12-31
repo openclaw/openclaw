@@ -81,7 +81,7 @@ import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-clean
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
-import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
+import { createStreamingBinaryOutputSanitizer, type ShellConfig } from "./shell-utils.js";
 import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -210,6 +210,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  reviewedShell?: ShellConfig;
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;

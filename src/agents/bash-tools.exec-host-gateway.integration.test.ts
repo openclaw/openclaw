@@ -92,6 +92,25 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
+  it("launches the reviewed outer shell when a preferred shell appears during approval", async () => {
+    vi.stubEnv("SHELL", undefined);
+    const reviewed = fs.existsSync("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/bash";
+    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted", id: "login-shell" };
+      }
+      fs.symlinkSync("/bin/sh", path.join(binDir, "bash"));
+      return { decision: "allow-once" };
+    });
+    const result = await makeTool("ask").execute("login-shell", { command: "/bin/bash -lc true" });
+    expect(result.details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        argv: [reviewed, "--noprofile", "--norc", "-c", expect.any(String)],
+      }),
+    );
+  });
+
   it.each(
     [
       { command: "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'" },
@@ -100,11 +119,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       { command: "node -p 17 && command /bin/bash -l ./direct.sh", strict: true },
       { command: "node -p 17 && /bin/bash -l ./direct.sh", strict: true },
     ].flatMap(({ command, strict = false }) =>
-      [true, false].map((changed) => ({ command, strict, changed })),
+      (strict ? ["script", "directory", "none"] : ["script", "none"]).map((change) => ({
+        command,
+        strict,
+        change,
+      })),
     ),
   )(
-    "keeps direct script protection for $command (changed=$changed)",
-    async ({ command, changed, strict }) => {
+    "protects the script and directory for $command (change=$change)",
+    async ({ command, change, strict }) => {
       if (strict) {
         fs.symlinkSync(process.execPath, path.join(binDir, "node"));
         saveExecApprovals({
@@ -113,19 +136,26 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           agents: {},
         });
       }
-      const script = path.join(root, "direct.sh");
+      const workdir = path.join(root, "work");
+      fs.mkdirSync(workdir);
+      const script = path.join(workdir, "direct.sh");
       fs.writeFileSync(script, "#!/bin/sh\necho original\n", { mode: 0o755 });
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
         if (method === "exec.approval.request") {
           return { status: "accepted", id: "mixed-login" };
         }
-        if (method === "exec.approval.waitDecision" && changed) {
+        if (change === "script") {
           fs.writeFileSync(script, "echo changed");
+        } else if (change === "directory") {
+          fs.renameSync(workdir, path.join(root, "old"));
+          fs.mkdirSync(workdir);
+          fs.copyFileSync(path.join(root, "old", "direct.sh"), script);
         }
         return { decision: "allow-once" };
       });
       const result = await makeTool(strict ? "full" : "ask", strict).execute("mixed-login-call", {
         command,
+        workdir,
       });
       expect(callGatewayTool).toHaveBeenCalledWith(
         "exec.approval.request",
@@ -138,11 +168,13 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         }),
         { expectFinal: false },
       );
-      expect(spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
-      expect(result.details.status).toBe(changed ? "failed" : "completed");
-      if (changed) {
+      expect(spawn).toHaveBeenCalledTimes(change === "none" ? 1 : 0);
+      expect(result.details.status).toBe(change === "none" ? "completed" : "failed");
+      if (change !== "none") {
         expect(result.content[0]).toMatchObject({
-          text: expect.stringContaining("script operand changed"),
+          text: expect.stringContaining(
+            change === "directory" ? "cwd changed" : "script operand changed",
+          ),
         });
       }
     },

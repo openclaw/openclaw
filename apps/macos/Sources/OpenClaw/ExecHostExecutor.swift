@@ -80,19 +80,7 @@ enum ExecHostExecutor {
         case .requiresPrompt:
             guard let decision = await ExecApprovalsPromptPresenter.prompt(
                 ExecApprovalPromptRequest(
-                    command: context.displayCommand,
-                    cwd: effectiveCwd,
-                    host: "node",
-                    security: context.security.rawValue,
-                    ask: context.ask.rawValue,
-                    agentId: context.agentId,
-                    resolvedPath: context.resolution?.resolvedPath,
-                    sessionKey: request.sessionKey,
-                    allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
-                        forAsk: context.ask.rawValue,
-                        allowAlwaysEligible: context.canPersistAllowAlways),
-                    warningText: login ? ExecLoginReview.warning : nil,
-                    nodeId: request.nodeId ?? String(localized: "This Mac")),
+                    local: context, cwd: effectiveCwd, sessionKey: request.sessionKey, nodeId: request.nodeId),
                 timeoutMs: execApprovalsSocketTimeoutMs)
             else {
                 return self.errorResponse(
@@ -230,5 +218,25 @@ enum ExecHostExecutor {
                     ? nil
                     : ExecCommandResolution.approvalCwdDriftDeniedMessage
             })
+    }
+}
+
+extension ExecApprovalPromptRequest {
+    init(local context: ExecApprovalEvaluation, cwd: String, sessionKey: String?, nodeId: String?) {
+        let login = context.requiresLoginReview
+        self.init(
+            command: context.displayCommand,
+            cwd: login ? cwd.replacingOccurrences(of: "\\", with: "\\\\") : cwd,
+            host: "node",
+            security: context.security.rawValue,
+            ask: context.ask.rawValue,
+            agentId: context.agentId,
+            resolvedPath: context.resolution?.resolvedPath,
+            sessionKey: sessionKey,
+            allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
+                forAsk: context.ask.rawValue,
+                allowAlwaysEligible: context.canPersistAllowAlways),
+            warningText: login ? ExecLoginReview.warning : nil,
+            nodeId: nodeId ?? String(localized: "This Mac"))
     }
 }

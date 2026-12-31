@@ -122,7 +122,7 @@ export async function processGatewayAllowlist(
   if (capturedCwd && !capturedCwd.ok) {
     return deny(capturedCwd.message);
   }
-  const approvedCwdSnapshot = capturedCwd?.snapshot;
+  let approvedCwdSnapshot = capturedCwd?.snapshot;
   const evaluationPolicySnapshot = createExecApprovalPolicySnapshot({
     file: approvals.file,
     agentId: params.agentId,
@@ -146,23 +146,32 @@ export async function processGatewayAllowlist(
   const requiresInlineEvalApproval = inlineEvalFact(params, allowlistEval) !== null;
   const inspectionSegments = segmentsForInspection(allowlistEval.segments);
   const startup = inspectionSegments.filter(hasSegmentLoginStartup);
-  const login =
-    shell &&
-    startup.length &&
+  const reviewedShell =
+    startup.length > 0 &&
     (hostSecurity === "allowlist" || hostAsk === "always" || requiresInlineEvalApproval) &&
     hostSecurity !== "deny"
-      ? await prepareLoginOperation({
-          host: "gateway",
-          payload: allowlistEval.analysisOk
-            ? { kind: "segments", segments: allowlistEval.segments }
-            : { kind: "shell", text: params.command },
-          argv: buildShellCommandInvocation(params.command, shell).argv,
-          cwd: approvedCwdSnapshot?.cwd ?? params.workdir,
-          env: params.env,
-          overrides: params.requestedEnv,
-          agentId: params.agentId,
-        })
+      ? shell
       : undefined;
+  if (reviewedShell && !approvedCwdSnapshot) {
+    const initial = await captureApprovedCwdSnapshot(params.workdir);
+    if (!initial.ok) {
+      return deny(initial.message);
+    }
+    approvedCwdSnapshot = initial.snapshot;
+  }
+  const login = reviewedShell
+    ? await prepareLoginOperation({
+        host: "gateway",
+        payload: allowlistEval.analysisOk
+          ? { kind: "segments", segments: allowlistEval.segments }
+          : { kind: "shell", text: params.command },
+        argv: buildShellCommandInvocation(params.command, reviewedShell).argv,
+        cwd: approvedCwdSnapshot?.cwd ?? params.workdir,
+        env: params.env,
+        overrides: params.requestedEnv,
+        agentId: params.agentId,
+      })
+    : undefined;
   if (login && !login.ok) {
     return deny(login.message);
   }
@@ -318,11 +327,14 @@ export async function processGatewayAllowlist(
     return { ...state, approvedByAsk: deniedReason === null, deniedReason };
   };
   let assertCommittedAuthorization: (() => void) | undefined;
-  const assertCurrent = () => {
-    if (!assertCommittedAuthorization) {
-      throw new Error("Exec authorization has not been committed");
-    }
-    assertCommittedAuthorization();
+  const launch = {
+    reviewedShell,
+    assertCurrent() {
+      if (!assertCommittedAuthorization) {
+        throw new Error("Exec authorization has not been committed");
+      }
+      assertCommittedAuthorization();
+    },
   };
   const durableApprovalRequiresBinding =
     hostSecurity === "allowlist" &&
@@ -519,6 +531,7 @@ export async function processGatewayAllowlist(
         });
       return {
         execCommandOverride: enforcedCommand,
+        reviewedShell,
         assertCurrent: consumeGrant.assertCurrent,
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
@@ -747,7 +760,7 @@ export async function processGatewayAllowlist(
           });
           return {
             execCommandOverride: approvedEnforcedCommand,
-            assertCurrent,
+            ...launch,
             ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
           };
         }
@@ -892,7 +905,7 @@ export async function processGatewayAllowlist(
       return {
         execCommandOverride,
         allowWithoutEnforcedCommand: execCommandOverride === undefined,
-        assertCurrent,
+        ...launch,
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
       };
     }
@@ -1035,7 +1048,7 @@ export async function processGatewayAllowlist(
       return {
         execCommandOverride: approvalDecision.execCommandOverride,
         allowWithoutEnforcedCommand: approvalDecision.execCommandOverride === undefined,
-        assertCurrent,
+        ...launch,
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
       };
     }
@@ -1140,7 +1153,7 @@ export async function processGatewayAllowlist(
               agentId: params.agentId,
               timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,
-              assertCurrent,
+              ...launch,
               beforeSpawn: async () => {
                 finalBindingDenied = await resolveApprovalDrift();
                 if (finalBindingDenied) {
@@ -1255,7 +1268,7 @@ export async function processGatewayAllowlist(
 
   return {
     execCommandOverride: enforcedCommand,
-    assertCurrent,
+    ...launch,
     ...(approvedCwdSnapshot
       ? {
           revalidateBeforeExecution: () =>

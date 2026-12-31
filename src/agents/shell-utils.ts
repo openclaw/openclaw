@@ -12,7 +12,7 @@ import {
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getBinDir } from "./config.js";
 
-type ShellConfig = {
+export type ShellConfig = {
   shell: string;
   args: string[];
   commandTransport: "argv" | "stdin";

@@ -14,6 +14,7 @@ import {
   type ExecApprovalInitiatingSurfaceState,
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
+import { sanitizeExecApprovalDirectory } from "../infra/exec-approval-text-sanitize.js";
 import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   minSecurity,
@@ -421,7 +422,10 @@ export function buildExecApprovalPendingToolResult(params: {
   const request = {
     host: params.host,
     command: params.command,
-    cwd: params.cwd,
+    cwd:
+      params.loginOperation && params.cwd
+        ? sanitizeExecApprovalDirectory(params.cwd, params.loginOperation)
+        : params.cwd,
     nodeId: params.nodeId,
     warningText: params.warningText,
   };

@@ -94,6 +94,22 @@ struct ExecHostRequestEvaluatorTests {
         #expect(!ExecApprovalCommandDisplaySanitizer.sanitize(warning).contains("\n"))
     }
 
+    @Test func `local login directories distinguish invisible characters from literal escapes`() throws {
+        var context = Self.makeContext(security: .allowlist, ask: .onMiss, allowlistSatisfied: false)
+        context.requiresLoginReview = true
+        for (raw, shown) in [
+            ("/work/reports", "/work/reports"),
+            ("/work/re\tports", #"/work/re\u{9}ports"#),
+            (#"/work/re\u{9}ports"#, #"/work/re\\u{9}ports"#),
+        ] {
+            var prompt = ExecApprovalPromptRequest(local: context, cwd: raw, sessionKey: nil, nodeId: "test")
+            #expect(prompt.loginDetails?.directory == shown)
+            prompt.cwd = shown
+            let decoded = try JSONDecoder().decode(ExecApprovalPromptRequest.self, from: JSONEncoder().encode(prompt))
+            #expect(decoded.loginDetails?.directory == shown)
+        }
+    }
+
     @Test func `login queue and prompt use the same destination and standing scope`() throws {
         let decoder = JSONDecoder()
         let warning = try #require(String(data: JSONEncoder().encode(ExecLoginReview.warning), encoding: .utf8))

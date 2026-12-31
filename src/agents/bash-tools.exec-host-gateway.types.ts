@@ -8,6 +8,7 @@ import type {
   ExecApprovalFollowupFactory,
 } from "./bash-tools.exec-types.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import type { ShellConfig } from "./shell-utils.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   workdir: string;
@@ -32,6 +33,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
 
 export type ProcessGatewayAllowlistResult = {
   execCommandOverride?: string;
+  reviewedShell?: ShellConfig;
   allowWithoutEnforcedCommand?: boolean;
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
   assertCurrent?: () => void;

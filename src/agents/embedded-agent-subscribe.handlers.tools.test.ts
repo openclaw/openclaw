@@ -1327,7 +1327,12 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
   it.each(["gateway", "node"] as const)(
     "carries the %s login review into detached replies and keeps incomplete offers safe",
     async (host) => {
-      for (const warningText of [LOGIN_APPROVAL_WARNING, "partial"]) {
+      for (const [warningText, cwd, display] of [
+        [LOGIN_APPROVAL_WARNING, "/work/reports", "/work/reports"],
+        [LOGIN_APPROVAL_WARNING, "/work/re\u200Bports", "/work/re\\u{200B}ports"],
+        [LOGIN_APPROVAL_WARNING, "/work/re\\u{200B}ports", "/work/re\\\\u{200B}ports"],
+        ["partial", "/work", "/work"],
+      ] as const) {
         const { ctx } = createTestContext();
         const onToolResult = vi.fn();
         ctx.params.onToolResult = onToolResult;
@@ -1336,7 +1341,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           host,
           agentId: "reports-east",
           command,
-          cwd: "/work",
+          cwd,
           warningText,
           loginOperation: "a".repeat(64),
           nodeId: host === "node" ? "worker" : undefined,
@@ -1364,6 +1369,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           expect(text).toContain(warningText);
           expect(text).not.toContain("/approve 12345678 allow-");
           if (warningText === LOGIN_APPROVAL_WARNING) {
+            expect(text).toContain(display);
             expect(text).toContain("Agent: reports-east");
             expect(text).toContain("/approve --reviewed-login 12345678 allow-once");
             expect(text).toContain("/approve --reviewed-login 12345678 allow-always");

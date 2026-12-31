@@ -701,6 +701,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
+          reviewedShell: gatewayApproval?.reviewedShell,
           workdir,
           env,
           shellPathBaseline,

@@ -8,11 +8,12 @@ import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { readGitHubExecToken } from "./github-exec-credential.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
-import { getShellConfig } from "./shell-utils.js";
+import { getShellConfig, type ShellConfig } from "./shell-utils.js";
 
 export async function prepareHostExecSpawn(params: {
   command: string;
   execCommand?: string;
+  reviewedShell?: ShellConfig;
   workdir: string;
   env: Record<string, string>;
   shellPathBaseline?: string;
@@ -22,7 +23,7 @@ export async function prepareHostExecSpawn(params: {
   acceptsInput?: boolean;
 }) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
-    const { shell, args: shellArgs } = await getShellConfig();
+    const { shell, args: shellArgs } = params.reviewedShell ?? (await getShellConfig());
     const env = omitGatewayCredentialEnv(params.env);
     let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;
