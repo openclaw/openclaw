@@ -1,7 +1,6 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayConnectionDisplay
-import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawFooter
@@ -47,8 +46,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -546,12 +543,4 @@ internal fun CatalogDisconnected(
     if (!reconnecting) ClawSecondaryButton(nativeString("Retry"), onRetry)
     ClawTextButton(nativeString("Connection settings"), onOpenConnection)
   }
-}
-
-/** The name people gave this Gateway, not its address or server build. */
-@Composable
-internal fun rememberGatewayName(viewModel: MainViewModel): String {
-  val gateways by viewModel.pairedGateways.collectAsState()
-  val activeId by viewModel.activeGatewayStableId.collectAsState()
-  return gateways.firstOrNull { it.stableId == activeId }?.displayName?.takeIf(String::isNotBlank) ?: nativeString("Gateway")
 }

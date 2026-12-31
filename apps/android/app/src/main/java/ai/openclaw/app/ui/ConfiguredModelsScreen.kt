@@ -46,7 +46,7 @@ internal fun ConfiguredModelsScreen(
 ) {
   val isConnected by viewModel.isConnected.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
-  val gatewayName = rememberGatewayName(viewModel)
+  val gatewayName = settingsGatewayName(viewModel)
   val catalog by viewModel.providerModelCatalog.collectAsState()
   val refreshing by viewModel.providerModelCatalogRefreshing.collectAsState()
   val errorText by viewModel.providerModelCatalogErrorText.collectAsState()

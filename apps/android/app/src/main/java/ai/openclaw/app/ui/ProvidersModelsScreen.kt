@@ -67,7 +67,7 @@ private fun ProvidersOverview(
 ) {
   val isConnected by viewModel.isConnected.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
-  val gatewayName = rememberGatewayName(viewModel)
+  val gatewayName = settingsGatewayName(viewModel)
   val models by viewModel.providerModelCatalog.collectAsState()
   val providers by viewModel.modelAuthProviders.collectAsState()
   val refreshing by viewModel.providerModelCatalogRefreshing.collectAsState()
@@ -260,17 +260,22 @@ private fun providerPriority(provider: String): Int =
 
 internal fun providerAccessText(row: ProviderRow): String =
   when (row.access.size) {
-    0 -> row.models.firstNotNullOfOrNull { it.runtimeName } ?: configuredModelsCountText(row.models.size)
+    0 -> {
+      row.models.firstNotNullOfOrNull { it.runtimeName } ?: configuredModelsCountText(row.models.size)
+    }
 
-    1 ->
+    1 -> {
       when (row.access.single()) {
         GatewayProviderAccess.BrowserSignIn -> nativeString("Browser sign-in")
         GatewayProviderAccess.ApiKey -> nativeString("API key")
         GatewayProviderAccess.EnvironmentKey -> nativeString("Environment key")
         GatewayProviderAccess.Token -> nativeString("Access token")
       }
+    }
 
-    else -> nativeString("\$count accounts", row.access.size)
+    else -> {
+      nativeString("\$count accounts", row.access.size)
+    }
   }
 
 internal fun configuredModelsCountText(count: Int): String =
