@@ -16,6 +16,7 @@ import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
+  hasDerivedAssistantCommentaryText,
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
@@ -279,10 +280,16 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
       projectedContent.push(block);
       continue;
     }
-    if (parseAssistantTextSignature(entry)?.phase === "commentary") {
+    const signature = parseAssistantTextSignature(entry);
+    if (signature?.phase === "commentary" && signature.derived !== true) {
       continue;
     }
     if (typeof entry.text !== "string" || !entry.text.trim()) {
+      continue;
+    }
+    if (signature?.derived === true) {
+      projectedContent.push(block);
+      hasVisibleText = true;
       continue;
     }
     const truncated = truncateChatHistoryText(entry.text, maxChars);
@@ -705,6 +712,9 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     return false;
   }
   if (isProjectedForwardedMessage(entry)) {
+    return false;
+  }
+  if (hasDerivedAssistantCommentaryText(entry)) {
     return false;
   }
   return resolveAssistantMessagePhase(message) === "commentary"

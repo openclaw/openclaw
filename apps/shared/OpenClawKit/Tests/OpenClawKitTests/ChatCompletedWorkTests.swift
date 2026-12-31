@@ -149,13 +149,13 @@ struct ChatCompletedWorkTests {
         #expect(Self.visibleIDs(rows) == [final.id, unfinished.id, unfinished.id])
     }
 
-    @Test func `stopped reply still closes its turn and failed output after an answer stays put`() {
+    @Test func `interrupted reply stays inline and failed output after an answer stays put`() {
         let user = Self.message("user", "Check the layout", at: 1000)
         let tool = Self.toolCall(at: 2000)
         let stopped = testChatText(role: "assistant", text: "Partial answer", at: 3000, stopReason: "aborted")
         let rows = Self.collapse([user, tool, stopped])
-        #expect(Self.work(in: rows).map { $0.messages.map(\.id) } == [[tool.id]])
-        #expect(Self.visibleIDs(rows) == [user.id, stopped.id])
+        #expect(Self.work(in: rows).isEmpty)
+        #expect(Self.visibleIDs(rows) == [user.id, tool.id, stopped.id])
 
         let answer = Self.message("assistant", "Layout checked", at: 3000, phase: "final_answer")
         let timedOut = OpenClawChatMessage(
@@ -415,7 +415,7 @@ struct ChatCompletedWorkTests {
         ].map(Self.decode)
         let rows = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages))
 
-        let works = Self.work(in: ChatTranscriptRow.collapseCompletedWork(rows.answeredByOpenAI(), runWorking: false))
+        let works = Self.work(in: ChatTranscriptRow.collapseCompletedWork(rows.withFixtureAuthor(), runWorking: false))
         #expect(works.count == 1)
         let work = try #require(works.first)
         #expect(work.durationMilliseconds == 1_655_000)
@@ -455,7 +455,7 @@ struct ChatCompletedWorkTests {
         let rows = try ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: json.map(Self.decode)))
         // Automatic continuations resume the same request (web chat-turn-boundary.ts:88-102).
         #expect(rows.filter(\.startsTurn).count == 1)
-        let collapsed = ChatTranscriptRow.collapseCompletedWork(rows.answeredByOpenAI(), runWorking: false)
+        let collapsed = ChatTranscriptRow.collapseCompletedWork(rows.withFixtureAuthor(), runWorking: false)
         let projected = collapsed.dropFirst().map { row -> String? in
             switch row {
             case let .message(message): ChatMessageVisibleText.visibleText(in: message)
@@ -468,10 +468,11 @@ struct ChatCompletedWorkTests {
             case .systemNotice, .historyDivider, .delegatedActivity: nil
             }
         }
+        // Unlabelled narration in a mixed tool message stays visible with the answers.
         #expect(projected == [
             "a1", "Both problems will be fixed here.",
             "b1", "I hit a snag.",
-            "c1,c2", "The PR is not merged yet.",
+            "c1,c2", "This failure comes from the test.", "The PR is not merged yet.",
         ])
     }
 
@@ -574,10 +575,119 @@ struct ChatCompletedWorkTests {
         // Answered: the other tools fold into "Worked"; the launch stays beside the answer.
         let answer = Self.message("assistant", "Auditor is on it.", at: 3, run: "p", phase: "final_answer")
         let done = ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: (merged + [answer]).answeredByOpenAI()), runWorking: false)
+            ChatTranscriptRow.build(from: (merged + [answer]).withFixtureAuthor()), runWorking: false)
         #expect(Self.visibleIDs(done) == [user.id, launchRow.id, answer.id])
         #expect(Self.work(in: done).map(\.messages.count) == [4])
         #expect(Self.work(in: done).map(\.isActivityRun) == [false])
+    }
+
+    #if os(iOS)
+    @Test func `ordinary work stays on its own side of a standalone action`() {
+        func step(_ id: String, details: [String: Any]? = nil) -> [OpenClawChatMessage] {
+            [
+                OpenClawChatMessage(
+                    role: "assistant",
+                    content: [OpenClawChatMessageContent(
+                        type: "toolCall", id: id, name: "read", arguments: AnyCodable([String: String]()))],
+                    timestamp: 1,
+                    transcriptRunID: "r",
+                    stopReason: "toolUse"),
+                OpenClawChatMessage(
+                    role: "toolResult",
+                    content: [OpenClawChatMessageContent(type: "text", text: "ok")],
+                    timestamp: 2,
+                    transcriptRunID: "r",
+                    toolCallId: id,
+                    toolName: "read",
+                    details: details.map { AnyCodable($0) }),
+            ]
+        }
+        let user = Self.message("user", "Check the notes.", at: 0, run: "r")
+        let answer = Self.message("assistant", "Done.", at: 3, run: "r", phase: "final_answer")
+        let permission = step("permission", details: ["permissionMissing": [
+            "nodeId": "example-mac",
+            "nodeName": "Example Mac",
+            "command": "screen.capture",
+            "capabilities": ["screenRecording"],
+            "state": "denied",
+        ] as [String: Any]])
+        let merged = ChatTranscriptRow.mergeToolResults(
+            in: [user] + step("a") + permission + step("b") + [answer])
+        let rows = Self.collapse(merged)
+        #expect(Self.visibleIDs(rows) == [user.id, merged[2].id, answer.id])
+        #expect(rows.map(Self.callIDs) == [[], ["a"], ["permission"], ["b"], []])
+        #expect(Self.work(in: rows).count == 2)
+        #expect(Set(Self.work(in: rows).map(\.id)).count == 2)
+    }
+
+    private static func callIDs(_ row: ChatTranscriptRow) -> [String] {
+        let messages: [OpenClawChatMessage] = switch row {
+        case let .completedWork(work): work.messages
+        case let .message(message): [message]
+        default: []
+        }
+        return messages.flatMap { $0.content.filter(\.isToolCall).compactMap(\.id) }
+    }
+    #endif
+
+    @Test func `an oversized reply placeholder leaves the work before it inline`() throws {
+        let placeholder = try Self.decode(
+            #"{"role":"assistant","content":[{"type":"text","text":"[chat.history omitted: message too large]"}],"#
+                + #""timestamp":3,"__openclaw":{"truncated":true,"reason":"oversized"}}"#)
+        let result = OpenClawChatMessage(
+            role: "toolResult",
+            content: [.init(type: "text", text: "notes", mimeType: nil, fileName: nil, content: nil)],
+            timestamp: 2,
+            toolCallId: "call",
+            toolName: "read")
+        let source = [Self.message("user", "Read the notes.", at: 0), Self.toolCall(at: 1), result]
+
+        let answered = Self.collapse(source + [Self.message("assistant", "Done.", at: 3)])
+        #expect(Self.work(in: answered).map(\.isActivityRun) == [false])
+        let capped = Self.work(in: Self.collapse(source + [placeholder])).map(\.isActivityRun)
+        #expect(!capped.contains(false))
+    }
+
+    @Test func `oversized stopped partial keeps its same-run read beside it`() throws {
+        func read(_ id: String, at time: Double) throws -> [OpenClawChatMessage] {
+            [
+                try Self.decode(
+                    #"{"role":"assistant","timestamp":\#(time),"stopReason":"toolUse","__openclaw":{"runId":"r"},"#
+                        + #""content":[{"type":"toolCall","id":"\#(id)","name":"read","arguments":{"path":"notes.md"}}]}"#),
+                try Self.decode(
+                    #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"read","timestamp":\#(time + 0.5),"#
+                        + #""__openclaw":{"runId":"r"},"content":"notes"}"#),
+            ]
+        }
+        let user = Self.message("user", "Read the notes.", at: 0, run: "r")
+        let answer = Self.message("assistant", "First answer.", at: 3, run: "r", phase: "final_answer")
+        let placeholder = try Self.decode(
+            #"{"role":"assistant","timestamp":6,"__openclaw":{"runId":"r","truncated":true,"reason":"oversized"},"#
+                + #""content":[{"type":"text","text":"[chat.history omitted: message too large]"}]}"#)
+        let source = [user] + (try read("first", at: 1)) + [answer] + (try read("second", at: 4)) + [placeholder]
+        let rows = ChatTranscriptRow.collapseCompletedWork(
+            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: source).withFixtureAuthor()),
+            runWorking: false)
+
+        let works = Self.work(in: rows)
+        #expect(works.count == 1)
+        let folded = try Self.json(works.flatMap(\.messages))
+        #expect(folded.contains("\"first\""))
+        #expect(!folded.contains("\"second\""))
+        let visible = try Self.json(rows.compactMap { row -> OpenClawChatMessage? in
+            if case let .message(message) = row { return message }
+            return nil
+        })
+        #expect(visible.contains("\"second\""))
+        #expect(visible.contains("First answer."))
+        #expect(visible.contains("chat.history omitted"))
+        let readRange = try #require(visible.range(of: "\"second\""))
+        let placeholderRange = try #require(visible.range(of: "chat.history omitted"))
+        #expect(readRange.lowerBound < placeholderRange.lowerBound)
+    }
+
+    private static func json(_ messages: [OpenClawChatMessage]) throws -> String {
+        String(decoding: try JSONEncoder().encode(messages), as: UTF8.self)
     }
 
     private static func decode(_ json: String) throws -> OpenClawChatMessage {
@@ -615,7 +725,7 @@ struct ChatCompletedWorkTests {
 
     private static func collapse(_ messages: [OpenClawChatMessage], working: Bool = false) -> [ChatTranscriptRow] {
         ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: messages.answeredByOpenAI()), runWorking: working)
+            ChatTranscriptRow.build(from: messages.withFixtureAuthor()), runWorking: working)
     }
 
     private static func work(in rows: [ChatTranscriptRow]) -> [ChatTranscriptRow.CompletedWork] {

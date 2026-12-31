@@ -129,11 +129,14 @@ export function assistantMessageKind(
   );
 }
 
-export function groupEndsRunInFailure(group: MessageGroup): boolean {
-  return group.messages.some(
-    ({ message }) =>
-      assistantMessageIsInterrupted(message) || asRecord(message)?.stopReason === "error",
-  );
+export function groupEndsRunInFailure(
+  group: MessageGroup,
+  outcomeOf: (message: unknown) => unknown = (message) => message,
+): boolean {
+  return group.messages.some(({ message }) => {
+    const outcome = outcomeOf(message);
+    return assistantMessageIsInterrupted(outcome) || asRecord(outcome)?.stopReason === "error";
+  });
 }
 
 export function assistantGroupCanOwnActiveRunStatus(group: MessageGroup): boolean {

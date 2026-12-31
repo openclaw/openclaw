@@ -348,11 +348,7 @@ it.each([
       });
       expect(state.chatRunId).toBe(runId);
       expect(renderedText(state, false)).toBe(
-        [
-          "Original prompt",
-          ...(includeSteer && steerFirst ? ["Steer prompt"] : []),
-          "Saved A.",
-        ].join("\n"),
+        ["Original prompt", ...(includeSteer && steerFirst ? ["Steer prompt"] : [])].join("\n"),
       );
       if (includeSteer && !steerFirst) {
         applySteer();
@@ -372,11 +368,12 @@ it.each([
         });
         await loadChatHistory(state);
       }
+      const restoredSaved = reload ? ["Saved A."] : [];
       expect(renderedText(state)).toBe(
         [
           "Original prompt",
           ...(includeSteer && steerFirst ? ["Steer prompt"] : []),
-          "Saved A.",
+          ...restoredSaved,
           ...(includeSteer && !steerFirst ? ["Steer prompt"] : []),
           ...(tail === "[" ? [] : [tail]),
         ].join("\n"),
@@ -421,7 +418,7 @@ it.each([
         [
           "Original prompt",
           ...(includeSteer && steerFirst ? ["Steer prompt"] : []),
-          "Saved A.",
+          ...restoredSaved,
           ...(includeSteer && !steerFirst ? ["Steer prompt"] : []),
           tail,
         ].join("\n"),

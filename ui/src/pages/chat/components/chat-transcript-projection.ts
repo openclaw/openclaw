@@ -12,6 +12,7 @@ import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts"
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
 import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
+import { resolveFullMessageRecovery } from "../chat-message-recovery.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
@@ -202,8 +203,18 @@ export function projectChatTranscript(
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
+    showReasoning,
     bubbleMode: props.chatBubbleMode === true,
     session: props.transcriptMetadata ?? activeSession,
+    recoveryRevision: recovery.revision,
+    recoveredMessage: (message: unknown) => {
+      const expansion = resolveFullMessageRecovery(message, "assistant", {
+        canFetchFullMessage: Boolean(props.loadFullAssistantMessage),
+        displayFacts: props.displayFacts,
+        getAssistantMessageExpansion: recovery.get,
+      })?.state;
+      return expansion?.status === "loaded" ? expansion.message : undefined;
+    },
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
   const { collapsedItems, transcriptItems, continuations } = transcriptChain;

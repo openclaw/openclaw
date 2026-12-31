@@ -18,6 +18,7 @@ import {
   sessionParticipantIdentityKey,
   type SenderIdentity,
 } from "../../lib/chat/sender-label.ts";
+import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { prepareMessagesForGrouping } from "./chat-thread-duplicates.ts";
 import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
@@ -44,6 +45,8 @@ type GroupingPreparation = {
   assistantMessageCanOwnTurnActions: typeof import("./chat-assistant-reply.ts").assistantMessageCanOwnTurnActions;
   assistantMessageIsInterrupted: typeof import("./chat-assistant-reply.ts").assistantMessageIsInterrupted;
   assistantMessageKind: typeof import("./chat-assistant-reply.ts").assistantMessageKind;
+  assistantOutcomeIsCapped: typeof import("./chat-message-recovery.ts").assistantOutcomeIsCapped;
+  toolCardNeedsUserAction: typeof import("./chat-sessions-yield.ts").toolCardNeedsUserAction;
 };
 
 type ReplyState = {
@@ -403,9 +406,31 @@ function groupChatItemSegment(
   let currentGroup: MessageGroup | null = null;
   let currentUserTurnIdentity: string | null = null;
   let currentReplyTargetKey: string | null = null;
+  let currentUserActionKey: string | null = null;
   let turnStartId: string | null = null;
 
   const preparedItems = prepareMessagesForGrouping(items);
+  const userActionToolCallIds = new Set<string>();
+  for (const prepared of preparedItems) {
+    if (prepared.kind !== "message") {
+      continue;
+    }
+    const actionCards = extractToolCardsCached(prepared.item.message).filter(
+      preparation.toolCardNeedsUserAction,
+    );
+    if (actionCards.length === 0) {
+      continue;
+    }
+    for (const card of actionCards) {
+      const id = card.callId ?? card.id;
+      if (id) {
+        userActionToolCallIds.add(id);
+      }
+    }
+    for (const ref of extractToolMessageRefs(prepared.item.message)) {
+      userActionToolCallIds.add(ref.id);
+    }
+  }
   for (const [index, prepared] of preparedItems.entries()) {
     if (prepared.kind !== "message") {
       if (currentGroup) {
@@ -492,6 +517,37 @@ function groupChatItemSegment(
         currentGroup.visibleContent,
       ) !== preparation.assistantMessageKind(item.message, visibleContent);
 
+    const replyOutcome = (message: unknown) =>
+      preparation.assistantOutcomeIsCapped(message)
+        ? "unknown"
+        : preparation.assistantMessageIsInterrupted(message) ||
+            asRecord(message)?.stopReason === "error"
+          ? "failed"
+          : "completed";
+    const splitsReplyOutcome =
+      role === "assistant" &&
+      currentGroup?.role === "assistant" &&
+      ["reply", "final_answer"].includes(
+        preparation.assistantMessageKind(item.message, visibleContent),
+      ) &&
+      (replyOutcome(item.message) === "unknown" ||
+        replyOutcome(currentGroup.messages.at(-1)?.message) !== replyOutcome(item.message));
+
+    const userActionIds = new Set(
+      extractToolMessageRefs(item.message)
+        .map((ref) => ref.id)
+        .filter((id) => userActionToolCallIds.has(id)),
+    );
+    for (const card of extractToolCardsCached(item.message)) {
+      if (preparation.toolCardNeedsUserAction(card)) {
+        const id = card.callId ?? card.id;
+        if (id) {
+          userActionIds.add(id);
+        }
+      }
+    }
+    const userActionKey = userActionIds.size > 0 ? [...userActionIds].sort().join("|") : null;
+
     const next = preparedItems[index + 1];
     const nextMessage = next?.kind === "message" ? next : undefined;
     const view = nextMessage?.normalized.content[0];
@@ -507,6 +563,8 @@ function groupChatItemSegment(
       !currentGroup ||
       startsViewActivity ||
       startsProjectedTurn ||
+      splitsReplyOutcome ||
+      (role === "tool" && currentUserActionKey !== userActionKey) ||
       Boolean(
         readAutomationRun(item.message) ||
         readAutomationRun(currentGroup.messages[0]?.message) ||
@@ -537,6 +595,7 @@ function groupChatItemSegment(
       }
       currentUserTurnIdentity = userTurnIdentity;
       currentReplyTargetKey = replyTargetKey;
+      currentUserActionKey = userActionKey;
       currentGroup = {
         kind: "group",
         key: `group:${role}:${item.key}`,

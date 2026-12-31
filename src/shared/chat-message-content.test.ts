@@ -3,6 +3,8 @@ import {
   extractAssistantTextForPhase as extract,
   extractAssistantPhaseText as phaseText,
   extractFirstTextBlock as firstText,
+  labelUnphasedInterimCommentary as labelInterim,
+  labelUnphasedToolCallCommentary as labelCommentary,
   parseAssistantTextSignature as signature,
   resolveAssistantMessagePhase as messagePhase,
 } from "./chat-message-content.js";
@@ -86,4 +88,168 @@ it("retains selected phase source", () => {
   const text = "\n\n    code";
   expectPhaseText(text, text);
   expect(phaseText({ ...assistant([{ type: "text", text }]), phase: "final_answer" })).toBe(text);
+});
+
+it("labels unlabelled narration beside a tool call as commentary", () => {
+  const message = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Let me check the repo." },
+      { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse",
+  };
+  const labelled = labelCommentary(message);
+  expect(messagePhase(labelled)).toBe("commentary");
+  expect(extract(labelled, { phase: "commentary" })).toBe("Let me check the repo.");
+  expect(labelled.content[1]).toBe(message.content[1]);
+  expect(labelCommentary(labelled)).toBe(labelled);
+});
+
+it("labels tool-use narration followed by tool activity within its turn", () => {
+  const narration = {
+    role: "assistant",
+    content: [{ type: "text", text: "Let me check the repo." }],
+    stopReason: "toolUse",
+  };
+  const toolCall = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+    stopReason: "toolUse",
+  };
+  const answer = { role: "assistant", content: "Done.", stopReason: "stop" };
+  const labeled = labelInterim([{ role: "user", content: "go" }, narration, toolCall, answer]);
+  expect(messagePhase(labeled[1])).toBe("commentary");
+  expect(labeled[2]).toBe(toolCall);
+  expect(labeled[3]).toBe(answer);
+  expect(labelInterim(labeled)).toEqual(labeled);
+});
+
+it("labels consecutive tool-use narration before tool activity", () => {
+  const narration = {
+    role: "assistant",
+    content: [{ type: "text", text: "Looking first." }],
+    stopReason: "toolUse",
+  };
+  const nextNarration = {
+    role: "assistant",
+    content: [{ type: "text", text: "Checking details." }],
+    stopReason: "toolUse",
+  };
+  const toolCall = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call-1", name: "read" }],
+    stopReason: "toolUse",
+  };
+  const labeled = labelInterim([
+    { role: "user", content: "go" },
+    narration,
+    nextNarration,
+    toolCall,
+  ]);
+  expect(messagePhase(labeled[1])).toBe("commentary");
+  expect(messagePhase(labeled[2])).toBe("commentary");
+  expect(labeled[3]).toBe(toolCall);
+});
+
+it.each([
+  [
+    "a final answer without tool activity",
+    [
+      { role: "user", content: "go" },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Here it is." }],
+        stopReason: "toolUse",
+      },
+      { role: "assistant", content: "Done.", stopReason: "stop" },
+    ],
+  ],
+  [
+    "an unlabelled reply before a later tool call",
+    [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "text", text: "Narration." }], stopReason: "toolUse" },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Earlier reply." }],
+        stopReason: "stop",
+      },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read" }],
+        stopReason: "toolUse",
+      },
+    ],
+  ],
+  [
+    "a stopped message",
+    [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "text", text: "Stopped." }], stopReason: "aborted" },
+      { role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "read" }] },
+    ],
+  ],
+  [
+    "another turn",
+    [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "text", text: "Narration." }], stopReason: "toolUse" },
+      { role: "user", content: "next" },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read" }],
+        stopReason: "toolUse",
+      },
+    ],
+  ],
+])("leaves a tool-use message without following tool activity unchanged: %s", (_name, messages) => {
+  expect(labelInterim(messages)).toEqual(messages);
+});
+
+it.each([
+  ["final text", { ...assistant([{ type: "text", text: "Done." }]), stopReason: "stop" }],
+  [
+    "explicit commentary",
+    {
+      ...assistant([
+        {
+          type: "text",
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+        },
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ]),
+      stopReason: "toolUse",
+    },
+  ],
+  [
+    "stopped partial reply",
+    {
+      ...assistant([
+        { type: "text", text: "I started checking." },
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ]),
+      stopReason: "aborted",
+    },
+  ],
+  [
+    "blank narration",
+    {
+      ...assistant([
+        { type: "text", text: "  " },
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ]),
+      stopReason: "toolUse",
+    },
+  ],
+  [
+    "tool call only",
+    {
+      ...assistant([{ type: "toolCall", id: "call-1", name: "read", arguments: {} }]),
+      stopReason: "toolUse",
+    },
+  ],
+])("leaves %s unchanged", (_name, message) => {
+  expect(labelCommentary(message)).toBe(message);
 });

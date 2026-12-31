@@ -1,17 +1,17 @@
-import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
@@ -23,7 +23,12 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
-import { isHandoffBoundaryItem, readHandoffDisplay } from "./chat-sessions-yield.ts";
+import { assistantOutcomeIsCapped, splitReasoningContent } from "./chat-message-recovery.ts";
+import {
+  isHandoffBoundaryItem,
+  readHandoffDisplay,
+  toolCardNeedsUserAction,
+} from "./chat-sessions-yield.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -135,7 +140,12 @@ function isCollapsibleWorkGroup(item: TurnRenderItem): item is MessageGroup {
     (item.compaction && !item.runId) ||
     item.isStreaming ||
     groupHasVisibleReplyContent(item, false) ||
-    item.messages.some(({ message }) => isProviderVoiceTranscript(message))
+    item.messages.some(
+      ({ message }) =>
+        isProviderVoiceTranscript(message) ||
+        messageSubagentCompletions(message).length > 0 ||
+        extractToolCardsCached(message).some(toolCardNeedsUserAction),
+    )
   ) {
     return false;
   }
@@ -167,44 +177,140 @@ function groupHasVisibleReplyContent(group: MessageGroup, includeText: boolean):
   return group.visibleContent === "non-text" || (includeText && group.visibleContent === "text");
 }
 
-function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
+type ReplyClassification = {
+  outcome: unknown;
+  visibleContent: MessageGroup["visibleContent"];
+};
+
+function classifyReplyMessage(
+  message: unknown,
+  groupVisibleContent: MessageGroup["visibleContent"],
+  outcomeOf: (message: unknown) => unknown,
+): ReplyClassification {
+  const outcome = outcomeOf(message);
+  return {
+    outcome,
+    visibleContent: assistantOutcomeIsCapped(message)
+      ? resolveMessageVisibleContent(outcome, normalizeMessage(outcome))
+      : groupVisibleContent,
+  };
+}
+
+function groupIsCappedWithoutVisibleAnswer(
+  item: MessageGroup,
+  outcomeOf: (message: unknown) => unknown,
+): boolean {
   return (
-    item.kind === "group" &&
-    !item.isStreaming &&
-    assistantGroupCanOwnActiveRunStatus(item) &&
-    assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary"
+    item.messages.length > 0 &&
+    item.messages.every(
+      ({ message }) =>
+        assistantOutcomeIsCapped(message) &&
+        classifyReplyMessage(message, item.visibleContent, outcomeOf).visibleContent === "none",
+    )
   );
 }
 
-function isRecordedOpenAIModel(record: Record<string, unknown>): boolean {
-  const model = normalizeLowercaseStringOrEmpty(record.model);
-  const provider = normalizeLowercaseStringOrEmpty(record.provider);
-  if (!provider || !model) {
+function isFinalReplyGroup(
+  item: TurnRenderItem,
+  outcomeOf: (message: unknown) => unknown,
+): item is MessageGroup {
+  if (
+    item.kind !== "group" ||
+    item.isStreaming ||
+    !assistantGroupCanOwnActiveRunStatus(item) ||
+    groupIsCappedWithoutVisibleAnswer(item, outcomeOf)
+  ) {
     return false;
   }
-  const served = normalizeLowercaseStringOrEmpty(record.responseModel);
-  const direct = provider === "openai" || isLegacyCodexProviderId(provider);
-  const upstream = (id: string) =>
-    parseProviderModelRef(
-      !direct && id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id,
-    );
-  const requested = upstream(model);
-  const actual = upstream(served);
-  if (actual) {
-    return actual.provider === "openai";
-  }
-  if (direct) {
-    return !requested || requested.provider === "openai";
-  }
+  const first = classifyReplyMessage(item.messages[0]?.message, item.visibleContent, outcomeOf);
   return (
-    requested?.provider === "openai" &&
-    (!served ||
-      served === requested.model ||
-      served.replace(/-\d{4}-\d{2}-\d{2}$/, "") === requested.model)
+    assistantMessageKind(first.outcome, first.visibleContent) !== "commentary" &&
+    !groupEndsRunInFailure(item, outcomeOf)
   );
 }
 
-function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number): boolean {
+function isReplyBoundaryGroup(
+  item: MessageGroup,
+  outcomeOf: (message: unknown) => unknown,
+): boolean {
+  return (
+    assistantGroupCanOwnActiveRunStatus(item) &&
+    item.messages.some(({ message }) => {
+      const { outcome, visibleContent } = classifyReplyMessage(
+        message,
+        item.visibleContent,
+        outcomeOf,
+      );
+      return (
+        Boolean(extractTextCached(outcome)?.trim() || visibleContent === "non-text") &&
+        assistantMessageKind(outcome, visibleContent) !== "commentary"
+      );
+    })
+  );
+}
+
+function failedAttemptGroups(
+  turn: TurnRenderItem[],
+  outcomeOf: (message: unknown) => unknown,
+): ReadonlySet<MessageGroup> {
+  const groups = turn.filter((item): item is MessageGroup => item.kind === "group");
+  const boundaryFailed = (group: MessageGroup) =>
+    groupEndsRunInFailure(group, outcomeOf) || groupIsCappedWithoutVisibleAnswer(group, outcomeOf)
+      ? true
+      : isReplyBoundaryGroup(group, outcomeOf)
+        ? false
+        : undefined;
+  const failed = new Set<MessageGroup>();
+  const unresolved = new Set<MessageGroup>();
+  const later = new Map<string | undefined, boolean>();
+  let followingRunId: string | undefined;
+  const firstBoundary = new Map<string, number>();
+  groups.forEach((group, index) => {
+    if (group.runId !== undefined && !firstBoundary.has(group.runId)) {
+      if (boundaryFailed(group) !== undefined) {
+        firstBoundary.set(group.runId, index);
+      }
+    }
+  });
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index]!;
+    const ownOutcome = boundaryFailed(group);
+    if (ownOutcome !== undefined) {
+      later.set(group.runId, ownOutcome);
+    }
+    if (ownOutcome !== undefined || group.runId !== undefined) {
+      followingRunId = group.runId;
+    }
+    const settledEarlier =
+      group.runId !== undefined && (firstBoundary.get(group.runId) ?? index) < index;
+    const outcome =
+      ownOutcome ??
+      later.get(group.runId ?? followingRunId) ??
+      (settledEarlier ? undefined : later.get(undefined));
+    if (outcome === undefined) {
+      unresolved.add(group);
+    } else if (outcome) {
+      failed.add(group);
+    }
+  }
+  const earlier = new Map<string | undefined, boolean>();
+  let previous: boolean | undefined;
+  for (const group of groups) {
+    const ownOutcome = boundaryFailed(group);
+    if (ownOutcome !== undefined) {
+      earlier.set(group.runId, ownOutcome);
+      previous = ownOutcome;
+    } else if (
+      unresolved.has(group) &&
+      (group.runId === undefined ? previous : (earlier.get(group.runId) ?? earlier.get(undefined)))
+    ) {
+      failed.add(group);
+    }
+  }
+  return failed;
+}
+
+function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): boolean {
   let foundAuthor = false;
   for (let index = start; index <= end; index++) {
     const item = turn[index]!;
@@ -222,13 +328,55 @@ function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number)
       ) {
         continue;
       }
-      if (!isRecordedOpenAIModel(record)) {
-        return false;
-      }
       foundAuthor = true;
     }
   }
   return foundAuthor;
+}
+
+function splitMixedWorkGroup(
+  group: MessageGroup,
+  recoveredMessage?: (message: unknown) => unknown,
+): { reasoning: MessageGroup; visible: MessageGroup } | null {
+  const item: TurnRenderItem = group;
+  if (
+    group.role.toLowerCase() !== "assistant" ||
+    assistantGroupIsIndependentBoundary(group) ||
+    isCollapsibleWorkGroup(item) ||
+    group.messages.some(({ message }) => isProviderVoiceTranscript(message))
+  ) {
+    return null;
+  }
+  const reasoningMessages: MessageGroup["messages"] = [];
+  const visibleMessages: MessageGroup["messages"] = [];
+  for (const source of group.messages) {
+    const parts = splitReasoningContent(source.message, recoveredMessage?.(source.message));
+    if (!parts) {
+      visibleMessages.push(source);
+      continue;
+    }
+    reasoningMessages.push({
+      ...source,
+      key: `${source.key}:reasoning`,
+      message: parts.reasoning,
+      hasVisibleContent: true,
+    });
+    if (parts.visible) {
+      visibleMessages.push({ ...source, message: parts.visible });
+    }
+  }
+  if (reasoningMessages.length === 0 || visibleMessages.length === 0) {
+    return null;
+  }
+  return {
+    reasoning: {
+      ...group,
+      key: `${group.key}:reasoning`,
+      messages: reasoningMessages,
+      visibleContent: "none",
+    },
+    visible: { ...group, messages: visibleMessages },
+  };
 }
 
 function turnUserMessages(turn: TurnRenderItem[]): unknown[] {
@@ -312,8 +460,15 @@ export function collapseCompletedTurnWork(
     searchActive?: boolean;
     session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
     runDurations?: ReadonlyMap<string, number>;
+    showReasoning?: boolean;
+    drawsGroup?: (group: MessageGroup) => boolean;
+    recoveredMessage?: (message: unknown) => unknown;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
+  const outcomeOf = (message: unknown) =>
+    assistantOutcomeIsCapped(message)
+      ? (opts.recoveredMessage?.(message) ?? { ...asRecord(message), stopReason: "error" })
+      : message;
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
     opts.sessionKey,
   ).split(":");
@@ -357,6 +512,8 @@ export function collapseCompletedTurnWork(
     : -1;
 
   const result: Array<TurnRenderItem | WorkGroupRenderItem> = [];
+  const showReasoning = opts.showReasoning !== false;
+  const drawsGroup = opts.drawsGroup ?? (() => true);
   for (const [turnIndex, turn] of turns.entries()) {
     const isLive =
       turnIndex === liveTurnIndex ||
@@ -367,7 +524,9 @@ export function collapseCompletedTurnWork(
       result.push(...turn);
       continue;
     }
-    const terminalReply = turn.findLast(isFinalReplyGroup);
+    const terminalReply = turn.findLast((item): item is MessageGroup =>
+      isFinalReplyGroup(item, outcomeOf),
+    );
     if (!terminalReply) {
       result.push(...turn);
       continue;
@@ -389,10 +548,8 @@ export function collapseCompletedTurnWork(
     if (
       lastHandoff >= 0 &&
       (lastHandoff >= finalReplyIndex ||
-        !terminalReply.messages.some(
-          ({ message }) =>
-            assistantMessageCanOwnTurnActions(message, true) &&
-            isRecordedOpenAIModel(asRecord(message) ?? {}),
+        !terminalReply.messages.some(({ message }) =>
+          assistantMessageCanOwnTurnActions(outcomeOf(message), true),
         ))
     ) {
       const trailing = turn.slice(finalReplyIndex + 1);
@@ -404,13 +561,14 @@ export function collapseCompletedTurnWork(
             isCollapsibleWorkGroup(item) &&
             item.runId === terminalReply.runId &&
             !groupHasFailedResult(item) &&
-            !groupEndsRunInFailure(item),
+            !groupEndsRunInFailure(item, outcomeOf),
         );
       result.push(
         ...(answerLast ? [...turn.slice(0, finalReplyIndex), ...trailing, terminalReply] : turn),
       );
       continue;
     }
+    const failedGroups = failedAttemptGroups(turn, outcomeOf);
     const replyRunIds = new Set<string>();
     for (const item of turn) {
       if (item.kind === "stream-run") {
@@ -423,7 +581,10 @@ export function collapseCompletedTurnWork(
         continue;
       }
       const includeText = item.role.toLowerCase() !== "tool";
-      if (item.isStreaming || groupHasVisibleReplyContent(item, includeText)) {
+      if (
+        !failedGroups.has(item) &&
+        (item.isStreaming || groupHasVisibleReplyContent(item, includeText))
+      ) {
         replyRunIds.add(item.runId);
       }
     }
@@ -434,7 +595,7 @@ export function collapseCompletedTurnWork(
       }
       segmentEnd += 1;
     }
-    if (!isOpenAIWorkSegment(turn, segmentStart, segmentEnd)) {
+    if (!hasWorkAuthor(turn, segmentStart, segmentEnd)) {
       result.push(...turn);
       continue;
     }
@@ -446,9 +607,9 @@ export function collapseCompletedTurnWork(
         if (item.kind !== "group" || !item.runId || answeredRuns.has(item.runId)) {
           continue;
         }
-        if (groupEndsRunInFailure(item)) {
+        if (groupEndsRunInFailure(item, outcomeOf)) {
           answeredRuns.add(item.runId);
-        } else if (isFinalReplyGroup(item)) {
+        } else if (isFinalReplyGroup(item, outcomeOf)) {
           answeredRuns.add(item.runId);
           earlierRunReplies.add(item);
         }
@@ -457,13 +618,40 @@ export function collapseCompletedTurnWork(
     const groups: MessageGroup[] = [];
     const answers: TurnRenderItem[] = [];
     const workRunIds = new Set<string | undefined>();
+    let splitTerminalReply: MessageGroup | undefined;
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
+      const group = item.kind === "group" ? item : undefined;
+      const split =
+        showReasoning && group ? splitMixedWorkGroup(group, opts.recoveredMessage) : null;
+      const workAllowed =
+        group !== undefined &&
+        !failedGroups.has(group) &&
+        (index < finalReplyIndex ||
+          (!groupHasFailedResult(group) && !groupEndsRunInFailure(group, outcomeOf)));
+      if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
+        groups.push(split.reasoning);
+        if (earlierRunReplies.size > 0) {
+          let runId = split.reasoning.runId;
+          for (let next = index + 1; runId === undefined && next <= segmentEnd; next += 1) {
+            const later = turn[next]!;
+            runId = later.kind === "group" ? later.runId : undefined;
+          }
+          workRunIds.add(runId);
+        }
+        if (index === finalReplyIndex) {
+          splitTerminalReply = split.visible;
+        }
+        answers.push(split.visible);
+        continue;
+      }
       if (
         index !== finalReplyIndex &&
         isCollapsibleWorkGroup(item) &&
         !earlierRunReplies.has(item) &&
-        (index < finalReplyIndex || (!groupHasFailedResult(item) && !groupEndsRunInFailure(item)))
+        !(group && failedGroups.has(group)) &&
+        (index < finalReplyIndex ||
+          (!groupHasFailedResult(item) && !groupEndsRunInFailure(item, outcomeOf)))
       ) {
         groups.push(item);
         if (earlierRunReplies.size > 0) {
@@ -478,14 +666,14 @@ export function collapseCompletedTurnWork(
         answers.push(item);
       }
     }
-    if (groups.length === 0) {
+    if (!groups.some(drawsGroup)) {
       result.push(...turn);
       continue;
     }
     const firstAnswer = answers.find((answer): answer is MessageGroup => answer.kind === "group");
     const ownerReply =
       earlierRunReplies.size === 0
-        ? terminalReply
+        ? (splitTerminalReply ?? terminalReply)
         : workRunIds.size === 1 && firstAnswer && workRunIds.has(firstAnswer.runId)
           ? firstAnswer
           : undefined;

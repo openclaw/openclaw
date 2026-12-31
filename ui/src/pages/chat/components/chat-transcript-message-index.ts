@@ -34,6 +34,7 @@ import {
   coalesceActivityRuns,
   coalesceStreamRuns,
   collapseCompletedTurnWork,
+  isActivityMessageGroup,
   resolveTurnRunDurations,
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
@@ -162,7 +163,10 @@ type ChainOptions = {
   runWorking: boolean;
   searchActive: boolean;
   showToolCalls?: boolean;
+  showReasoning?: boolean;
   bubbleMode?: boolean;
+  recoveryRevision?: number;
+  recoveredMessage?: (message: unknown) => unknown;
   messages?: readonly unknown[];
   activeRunId?: string | null;
   activeRunIds?: readonly string[];
@@ -186,7 +190,9 @@ export function projectTranscriptChain(
     options.runWorking,
     options.searchActive,
     options.showToolCalls,
+    options.showReasoning,
     options.bubbleMode,
+    options.recoveryRevision,
     options.messages,
     options.activeRunId,
     JSON.stringify(options.activeRunIds),
@@ -227,6 +233,7 @@ function projectChainParts(
   const key = [
     options.showToolCalls,
     options.bubbleMode,
+    options.recoveryRevision,
     session?.key,
     session?.lastRunId,
     session?.status,
@@ -278,7 +285,18 @@ function projectChainPart(
   const runDurations = resolveTurnRunDurations(streamRuns, options);
   const frames = coalesceAgentRunFrames(
     coalesceActivityRuns(
-      collapseCompletedTurnWork(streamRuns, { ...options, runDurations }),
+      collapseCompletedTurnWork(streamRuns, {
+        ...options,
+        runDurations,
+        drawsGroup: (group) =>
+          !isActivityMessageGroup(group) ||
+          Boolean(
+            collectRenderableActivityGroup([group], {
+              showToolCalls: options.showToolCalls,
+              showReasoning: false,
+            }),
+          ),
+      }),
       options,
     ),
     options,

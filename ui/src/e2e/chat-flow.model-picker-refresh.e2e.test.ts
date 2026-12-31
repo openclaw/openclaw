@@ -302,10 +302,12 @@ suite.define(() => {
     const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
     const worked = thread.getByRole("button", { name: /^Worked/ });
     const expectHistory = async () => {
-      await thread.getByText("Finding from Claude.", { exact: true }).waitFor();
+      await thread.getByText("Answer from Claude.", { exact: true }).waitFor();
       await thread.getByText("Answer from GPT.", { exact: true }).waitFor();
-      expect(await worked.count()).toBe(1);
-      expect(await thread.getByText("Finding from GPT.", { exact: true }).isVisible()).toBe(false);
+      expect(await worked.count()).toBe(2);
+      for (const finding of ["Finding from Claude.", "Finding from GPT."]) {
+        expect(await thread.getByText(finding, { exact: true }).isVisible()).toBe(false);
+      }
     };
     await expectHistory();
     const selected = `clawrouter/${gpt.id}`;
@@ -314,7 +316,10 @@ suite.define(() => {
     await expectPatch(gateway, { key, model: selected });
     await expect.poll(() => selectedModel(pickerFor(page))).toBe(selected);
     await expectHistory();
-    await worked.click();
+    await worked.nth(0).click();
+    await thread.getByText("Finding from Claude.", { exact: true }).waitFor();
+    expect(await thread.getByText("Finding from GPT.", { exact: true }).isVisible()).toBe(false);
+    await worked.nth(1).click();
     await thread.getByText("Finding from GPT.", { exact: true }).waitFor();
   });
 

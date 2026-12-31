@@ -207,8 +207,12 @@ inputs, outputs, and errors.
 A tool shows **Running**, then its outcome. **Outcome unknown** means OpenClaw could not
 confirm the result, so check before you repeat the action.
 
-After a reply from an OpenAI model, the work folds into one **Worked for…** line above the
-answer. Other models keep it in place.
+After a reply with a final answer, the work folds into one **Worked for…** line above the
+answer on any model provider. Explicit commentary, reasoning, and tool activity fold.
+Narration is treated as commentary even when the provider does not label it: text that
+shares a message with a tool call, and tool-use narration followed by tool activity in the
+same turn. Assistant text without tool activity or a commentary label stays visible below
+it, including when the reasoning shares its message.
 
 #### Inline command trail
 

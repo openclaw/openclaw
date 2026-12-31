@@ -108,12 +108,12 @@ extension ChatTranscriptRow {
         }
 
         return turns.enumerated().flatMap { index, turn -> [Self] in
-            // A handoff's closing line describes the whole request, not one run's work. Only OpenAI
-            // models mark what they say between tool calls, so only their turns fold; every other
-            // model's text stays where it was said (web isOpenAIWorkSegment, chat-turn-presentation.ts:219-243).
+            // A handoff's closing line describes the whole request, not one run's work. Fold only
+            // turns with a model author; the provider does not decide, so unlabelled text stays
+            // where it was said for every model (web hasWorkAuthor, chat-turn-presentation.ts).
             guard !liveTurns.contains(index), terminalReplies[index] != nil,
                   !turn.contains(where: { $0.workMessage?.hasConfirmedHandoff == true }),
-                  Self.isOpenAIWork(turn)
+                  Self.hasWorkAuthor(turn)
             else {
                 #if os(iOS)
                 if liveTurns.contains(index) {
@@ -317,6 +317,7 @@ extension ChatTranscriptRow {
                 }
             }
         }
+        let failed = Self.failedAttemptCursors(in: turn)
         // Each visible answer bounds its own work. Keep later runs' tools below earlier answers.
         var projected = Array(turn[..<start])
         var lowerBound = start
@@ -326,6 +327,7 @@ extension ChatTranscriptRow {
                 range: lowerBound...reply,
                 finalIndex: reply,
                 continuationID: nil,
+                failed: failed,
                 runDurations: runDurations)
             lowerBound = reply + 1
         }
@@ -334,8 +336,61 @@ extension ChatTranscriptRow {
             range: lowerBound...end,
             finalIndex: finalIndex,
             continuationID: continuationID,
+            failed: failed,
             runDurations: runDurations)
         return projected + Array(turn[(end + 1)...])
+    }
+
+    private static func failedAttemptCursors(in turn: [Self]) -> Set<Int> {
+        // A capped placeholder is an unresolved attempt boundary: keep its tools beside it
+        // until a recovered outcome can decide (web outcomeOf maps it to a failure).
+        func boundaryFailed(_ message: OpenClawChatMessage) -> Bool? {
+            if message.endsRunInFailure || message.isOversizedPlaceholder { return true }
+            return message.isFinalReply ? false : nil
+        }
+        var failed = Set<Int>()
+        var unresolved = Set<Int>()
+        var later: [String?: Bool] = [:]
+        var followingRunID: String?
+        var firstBoundary: [String: Int] = [:]
+        for cursor in turn.indices {
+            if let message = turn[cursor].workMessage, let runID = message.workRunID,
+               firstBoundary[runID] == nil, boundaryFailed(message) != nil
+            {
+                firstBoundary[runID] = cursor
+            }
+        }
+        for cursor in turn.indices.reversed() {
+            guard let message = turn[cursor].workMessage else { continue }
+            let runID = message.workRunID
+            let ownOutcome = boundaryFailed(message)
+            if let ownOutcome {
+                later[runID] = ownOutcome
+            }
+            if ownOutcome != nil || runID != nil { followingRunID = runID }
+            let settledEarlier = runID.flatMap { firstBoundary[$0] }.map { $0 < cursor } ?? false
+            let untagged = settledEarlier ? nil : later[String?.none]
+            switch ownOutcome ?? later[runID ?? followingRunID] ?? untagged {
+            case true?: failed.insert(cursor)
+            case nil: unresolved.insert(cursor)
+            case false?: break
+            }
+        }
+        var earlier: [String?: Bool] = [:]
+        var previous: Bool?
+        for cursor in turn.indices {
+            guard let message = turn[cursor].workMessage else { continue }
+            let runID = message.workRunID
+            if let ownOutcome = boundaryFailed(message) {
+                earlier[runID] = ownOutcome
+                previous = ownOutcome
+            } else if unresolved.contains(cursor),
+                      (runID == nil ? previous : earlier[runID] ?? earlier[String?.none]) == true
+            {
+                failed.insert(cursor)
+            }
+        }
+        return failed
     }
 
     private static func foldOutput(
@@ -343,60 +398,70 @@ extension ChatTranscriptRow {
         range: ClosedRange<Int>,
         finalIndex: Int?,
         continuationID: UUID?,
+        failed: Set<Int>,
         runDurations: [String: Double]) -> [Self]
     {
-        var work: [OpenClawChatMessage] = []
-        var answers: [(row: Self, cursor: Int)] = []
+        var segments: [[(row: Self, cursor: Int, isWork: Bool)]] = [[]]
         for cursor in range {
             guard let source = turn[cursor].workMessage else {
-                answers.append((turn[cursor], cursor))
+                segments[segments.count - 1].append((turn[cursor], cursor, false))
                 continue
             }
-            if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
-               !source.content.contains(where: \.isWorkContent)
-            {
+            if source.isEmptyAssistantRow {
                 continue
             }
             // Only a later answer can put a failed result inside completed work (web :420-428).
-            let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
-                (!source.hasUnresolvedWork && !source.endsRunInFailure)
+            let canFold = !failed.contains(cursor) &&
+                ((finalIndex.map { cursor < $0 } ?? true) ||
+                    (!source.hasUnresolvedWork && !source.endsRunInFailure))
             // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
             // started, is blocked or was reviewed.
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {
-                work.append(source)
+                segments[segments.count - 1].append((turn[cursor], cursor, true))
                 continue
             }
             // Answers keep their text; tools recorded inside an answer's envelope still fold.
             for part in source.workPresentationParts {
-                if canFold, part.isCollapsibleWork, !part.standsAlone {
-                    work.append(part)
-                } else {
-                    answers.append((Self.message(part), cursor))
-                }
+                let standsAlone = part.standsAlone
+                segments[segments.count - 1].append(
+                    (Self.message(part), cursor, canFold && part.isCollapsibleWork && !standsAlone))
+                if standsAlone, !part.recordsSessionLaunch { segments.append([]) }
             }
         }
         // Text alone is not work: a fold needs tool activity in its output segment (calls,
         // results or reasoning, folded or kept on an unresolved row), so a turn of plain
         // replies (a greeting, an opening message) never folds.
-        guard let last = work.last,
-              turn[range].contains(where: { $0.workMessage?.recordsWork == true })
-        else { return Array(turn[range]) }
-        // History prepends change the first work row, but not the visible boundary
-        // that follows it (including a continuing steer turn).
-        let anchor = answers.first?.row.id ?? continuationID ?? last.presentationID
-        let owner: String? = finalIndex.flatMap { final in
-            guard let runID = turn[final].workMessage?.workRunID,
-                  answers.filter({ $0.cursor < final }).allSatisfy({ $0.row.workMessage?.workRunID == runID }),
-                  work.allSatisfy({ $0.belongsToWorkRun(runID, allowUnknown: true) })
-            else { return nil }
-            return runID
+        func folds(_ segment: [(row: Self, cursor: Int, isWork: Bool)]) -> Bool {
+            segment.contains(where: \.isWork) && segment.contains { $0.row.workMessage?.recordsWork == true }
         }
-        return [.completedWork(CompletedWork(
-            anchorID: anchor,
-            messages: work,
-            durationMilliseconds: owner.flatMap { runDurations[$0] }))] + answers.map(\.row)
+        let foldCount = segments.count(where: folds)
+        guard foldCount > 0 else { return Array(turn[range]) }
+        return segments.indices.flatMap { index -> [Self] in
+            let segment = segments[index]
+            let work = segment.compactMap { $0.isWork ? $0.row.workMessage : nil }
+            guard folds(segment), let last = work.last else { return segment.map(\.row) }
+            let answers = segment.filter { !$0.isWork }
+            // History prepends change the first work row, but not the visible boundary
+            // that follows it (including a continuing steer turn).
+            let anchor = answers.first?.row.id ?? segments[(index + 1)...].lazy.flatMap(\.self).first?.row.id ??
+                continuationID ?? last.presentationID
+            // One interval can describe a single fold, never several separate ones.
+            let owner: String? = finalIndex.flatMap { final in
+                guard foldCount == 1, let runID = turn[final].workMessage?.workRunID,
+                      segments.joined().allSatisfy({
+                          $0.isWork || $0.cursor >= final || $0.row.workMessage?.workRunID == runID
+                      }),
+                      work.allSatisfy({ $0.belongsToWorkRun(runID, allowUnknown: true) })
+                else { return nil }
+                return runID
+            }
+            return [.completedWork(CompletedWork(
+                anchorID: anchor,
+                messages: work,
+                durationMilliseconds: owner.flatMap { runDurations[$0] }))] + answers.map(\.row)
+        }
     }
 
     /// Elapsed run time: the user input's timestamp to the latest `recordTimestampMs` among the
@@ -455,47 +520,68 @@ extension ChatTranscriptRow {
         let end = Self.completedWorkEnd(
             in: turn, after: finalIndex ?? turn.count - 1, runID: runID, replyRuns: replyRuns)
         let answerRunID = finalIndex.flatMap { turn[$0].workMessage?.workRunID }
-        let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
+        let failed = Self.failedAttemptCursors(in: turn)
+        typealias Part = (row: Self, isWork: Bool)
+        var segments: [[Part]] = [[]]
+        func bound(_ row: Self) {
+            segments += [[(row, false)], []]
+        }
+        for cursor in start...end {
             let row = turn[cursor]
-            guard let source = row.workMessage else { return [(row, .visible)] }
+            guard let source = row.workMessage else {
+                segments[segments.count - 1].append((row, false))
+                continue
+            }
             guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity) else {
-                return [(row, .visible)]
+                bound(row)
+                continue
             }
             let standsAlone = source.standsAlone
-            if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
-               !source.content.contains(where: \.isWorkContent) { return [] }
+            if source.isEmptyAssistantRow { continue }
+            if failed.contains(cursor) {
+                bound(row)
+                continue
+            }
             if !standsAlone, let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
                source.hasWorkReplyContent, source.foldsAsWork
             {
-                return [(row, .work)]
+                segments[segments.count - 1].append((row, true))
+                continue
             }
-            let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
-            // A standalone operation keeps its content position: narration around it still reads in order.
-            return source.workPresentationParts.map { message in
-                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork &&
-                    !(standsAlone && message.standsAlone) ? .work : .visible
-                return (.message(message), kind)
+            let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
+                (!source.hasUnresolvedWork && !source.endsRunInFailure)
+            for message in source.workPresentationParts {
+                if standsAlone, message.standsAlone, !message.recordsSessionLaunch {
+                    bound(.message(message))
+                } else {
+                    segments[segments.count - 1].append(
+                        (.message(message), canFold && message.isCollapsibleWork && !message.standsAlone))
+                }
             }
+            if cursor == finalIndex { segments.append([]) }
         }
-        let chunks = ChatWorkChunks.project(parts, kind: { $0.kind })
-        func hasActivity(_ chunk: ChatWorkChunk<(row: Self, kind: ChatWorkPartKind)>) -> Bool {
-            chunk.isWork && chunk.parts.contains { $0.row.workMessage?.recordsWork == true }
+        func hasActivity(_ segment: [Part]) -> Bool {
+            segment.contains { $0.isWork && $0.row.workMessage?.recordsWork == true }
         }
-        // One interval can describe a single fold, never several separate work chunks.
-        let duration = chunks.lazy.filter(hasActivity).prefix(2).count == 1 && finalIndex != nil ?
+        // One interval can describe a single fold, never several separate ones.
+        let duration = segments.lazy.filter(hasActivity).prefix(2).count == 1 && finalIndex != nil ?
             runID.flatMap { runDurations[$0] } : nil
-        let projected = chunks.enumerated().flatMap { chunkIndex, chunk -> [Self] in
-            guard hasActivity(chunk) else { return chunk.parts.map(\.row) }
-            let messages = chunk.parts.compactMap(\.row.workMessage)
-            guard let last = messages.last else { return [] }
+        let projected = segments.indices.flatMap { index -> [Self] in
+            let segment = segments[index]
+            guard hasActivity(segment), let first = segment.firstIndex(where: \.isWork) else {
+                return segment.map(\.row)
+            }
+            let messages = segment.compactMap { $0.isWork ? $0.row.workMessage : nil }
+            guard let last = messages.last else { return segment.map(\.row) }
+            let visible = segment[first...].filter { !$0.isWork }.map(\.row)
             // History prepends change the first work row, but not the visible
             // boundary that follows it (including a continuing steer turn).
-            let anchor = chunks.dropFirst(chunkIndex + 1).first?.parts.first?.row.id ??
+            let anchor = visible.first?.id ?? segments[(index + 1)...].lazy.flatMap(\.self).first?.row.id ??
                 continuationID ?? last.presentationID
-            return [.completedWork(CompletedWork(
+            return segment[..<first].map(\.row) + [.completedWork(CompletedWork(
                 anchorID: anchor,
                 messages: messages,
-                durationMilliseconds: duration))]
+                durationMilliseconds: duration))] + visible
         }
         return Array(turn[..<start]) + projected + Array(turn[(end + 1)...])
     }
@@ -563,10 +649,10 @@ extension ChatTranscriptRow {
                     turn.lastIndex(where: { $0.workMessage?.isFinalReply == true }) : nil)
                 return nil
             }
-            let runID = inputRunID ?? replies.last(where: \.isCompletedReply)?.workRunID ??
+            let runID = inputRunID ?? replies.last(where: \.isCompletedFoldReply)?.workRunID ??
                 (replyRuns.count == 1 ? replyRuns.first : nil)
             finalIndexes.append(continuations[index] == nil ? turn.lastIndex(where: { row in
-                guard let reply = row.workMessage, reply.isCompletedReply else { return false }
+                guard let reply = row.workMessage, reply.isCompletedFoldReply, reply.isFinalReply else { return false }
                 return acceptsReply(reply) && reply.belongsToWorkRun(runID, allowUnknown: true)
             }) : nil)
             return runID
@@ -627,9 +713,10 @@ extension ChatTranscriptRow {
         return (next, previous)
     }
 
-    /// Every model-authored row was answered by an OpenAI model. Host rows, streamed commentary and
-    /// subagent completions are not authors; a turn with no author does not fold.
-    static func isOpenAIWork(_ turn: [Self]) -> Bool {
+    /// A turn folds only when some model-authored assistant row exists. Host rows, streamed
+    /// commentary and subagent completions are not authors; the provider does not decide
+    /// whether work folds, only the content does.
+    static func hasWorkAuthor(_ turn: [Self]) -> Bool {
         var foundAuthor = false
         for row in turn {
             let messages: [OpenClawChatMessage] = switch row {
@@ -644,7 +731,6 @@ extension ChatTranscriptRow {
                 message.provider?.lowercased() != "openclaw" && message.streamSegmentID == nil &&
                 !message.content.contains(where: { $0.type == "subagent_completion" })
             {
-                guard message.isRecordedOpenAIModel else { return false }
                 foundAuthor = true
             }
         }
@@ -743,16 +829,26 @@ extension OpenClawChatMessage {
             self.hasWorkReplyContent && self.workPhase != "commentary" && !self.hasUnresolvedWork
     }
 
+    /// A failed or interrupted attempt never closes a Worked fold, but it can still own a
+    /// same-run action card (ChatMCPConnectAction.attach uses `isCompletedReply`).
+    fileprivate var isCompletedFoldReply: Bool {
+        self.isCompletedReply && !self.endsRunInFailure
+    }
+
+    fileprivate var isEmptyAssistantRow: Bool {
+        self.role.lowercased() == "assistant" && !self.isInterruptedReply && !self.hasWorkReplyContent &&
+            !self.content.contains(where: \.isWorkContent)
+    }
+
     fileprivate var isCollapsibleWork: Bool {
         !self.hasWorkReplyContent && !self.isForwardedTurnBoundary && !self.isRealtimeVoiceTranscript &&
             (["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) || self.isNestedToolActivity ||
                 (self.role.lowercased() == "assistant" && self.content.contains(where: \.isWorkContent)))
     }
 
-    /// Tool output, reasoning, and narration that is not an explicit final answer; media and spoken
-    /// renditions stay visible (web isCollapsibleWorkGroup, chat-turn-presentation.ts:131-147).
-    /// Visible text is narration only when it is marked commentary, stopped for tool use, or rides
-    /// with tool blocks; a plain earlier reply stays visible.
+    /// Tool output, reasoning, and explicit commentary are work; media and spoken renditions stay
+    /// visible. Unlabelled assistant text is a reply, not work, whatever provider recorded it
+    /// (web isCollapsibleWorkGroup, chat-turn-presentation.ts:131-147).
     fileprivate var foldsAsWork: Bool {
         guard !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript, !self.hasWorkMedia else { return false }
         let role = self.role.lowercased()
@@ -760,17 +856,23 @@ extension OpenClawChatMessage {
         guard role == "assistant" else { return false }
         let phase = self.workPhase
         guard phase != "final_answer" else { return false }
-        return !self.hasWorkReplyContent || phase == "commentary" || self.stoppedForToolUse ||
-            self.content.contains { $0.isToolCall || $0.isToolResult }
+        return !self.hasWorkReplyContent || phase == "commentary"
     }
 
-    /// A tool call or result, or a reasoning step: what makes a fold worth showing.
+    /// A tool call or result, or reasoning with display text: what makes a fold worth showing.
     fileprivate var recordsWork: Bool {
         #if os(iOS)
         if self.presentationHidesWork { return false }
         #endif
         return ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
-            self.content.contains(where: \.isWorkContent)
+            self.content.contains(where: \.isToolCall) ||
+            self.content.contains(where: \.isToolResult) ||
+            self.content.contains { block in
+                let type = block.type?.lowercased() ?? ""
+                guard type == "thinking" || type == "redacted_thinking" else { return false }
+                if type == "redacted_thinking" { return true }
+                return !(block.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
     }
 
     /// A row that shows only tool operations: no narration, media, final answer, or the
@@ -785,11 +887,11 @@ extension OpenClawChatMessage {
     }
 
     /// Where a reply ends: visible assistant output that is not commentary. Without a phase, a stop
-    /// for tool use is commentary. Failures do not disqualify it: a stopped or errored reply still
-    /// closes its turn (web isFinalReplyGroup and assistantMessageKind, chat-assistant-reply.ts:93-125).
+    /// for tool use is commentary. An interrupted or errored reply does not close the turn, so its
+    /// work stays inline (web isFinalReplyGroup, chat-assistant-reply.ts:93-125).
     fileprivate var isFinalReply: Bool {
         guard self.role.lowercased() == "assistant", !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript,
-              self.hasWorkReplyContent else { return false }
+              !self.isOversizedPlaceholder, self.hasWorkReplyContent, !self.endsRunInFailure else { return false }
         let phase = self.workPhase
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
     }
@@ -823,30 +925,6 @@ extension OpenClawChatMessage {
 }
 
 extension OpenClawChatMessage {
-    /// The saved response, not the composer's model, says which model answered; a router counts by
-    /// the model it served (web isRecordedOpenAIModel, chat-turn-presentation.ts:186-216).
-    var isRecordedOpenAIModel: Bool {
-        func lowered(_ value: String?) -> String {
-            value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        }
-        let (model, provider, served) = (lowered(self.model), lowered(self.provider), lowered(self.responseModel))
-        guard !provider.isEmpty, !model.isEmpty else { return false }
-        let direct = ["openai", "codex", "openai-codex"].contains(provider)
-        func upstream(_ id: String) -> (provider: String, model: String)? {
-            let id = !direct && id.hasPrefix(provider + "/") ? String(id.dropFirst(provider.count + 1)) : id
-            guard let slash = id.firstIndex(of: "/") else { return nil }
-            let vendor = id[..<slash].trimmingCharacters(in: .whitespaces)
-            let name = id[id.index(after: slash)...].trimmingCharacters(in: .whitespaces)
-            return vendor.isEmpty || name.isEmpty ? nil : (vendor, name)
-        }
-        if let actual = upstream(served) { return actual.provider == "openai" }
-        let requested = upstream(model)
-        if direct { return requested.map { $0.provider == "openai" } ?? true }
-        guard let requested, requested.provider == "openai" else { return false }
-        let undated = served.replacingOccurrences(of: #"-\d{4}-\d{2}-\d{2}$"#, with: "", options: .regularExpression)
-        return served.isEmpty || served == requested.model || undated == requested.model
-    }
-
     /// A spoken realtime-voice rendition: its own footer identity, never collapsible work.
     var isRealtimeVoiceTranscript: Bool {
         self.provenance?.kind == "realtime_voice" || self.model == "realtime-voice"

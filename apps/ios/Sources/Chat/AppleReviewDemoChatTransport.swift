@@ -668,7 +668,8 @@ actor LocalFixtureChatStore {
             (arguments.contains("--openclaw-step-labels-fixture") && !arguments
                 .contains("--openclaw-nested-tools-fixture"))
         {
-            // These fixtures exercise Worked, which folds only when the recorded author is OpenAI.
+            // These fixtures exercise Worked; folding is provider-neutral, and stamping a recorded
+            // author keeps their transcript snapshots consistent with the original fixture history.
             historyWireMessages = historyWireMessages.map { row in
                 guard var message = row.dictionaryValue, message["role"]?.stringValue == "assistant" else {
                     return row
@@ -1038,6 +1039,10 @@ actor LocalFixtureChatStore {
         entry.goal = self.goal
         entry.visibility = .shared
         entry.sharingRole = .owner
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-goal-running-fixture") {
+            entry.hasActiveRun = self.activeRunID != nil
+            entry.activeRunIds = self.activeRunID.map { [$0] }
+        }
         var sessions = [entry]
         if let key = self.sentComposerDraftKey, key != entry.key {
             sessions.append(OpenClawChatSessionEntry(

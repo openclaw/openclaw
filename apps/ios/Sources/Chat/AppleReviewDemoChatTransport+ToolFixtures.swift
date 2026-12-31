@@ -461,6 +461,16 @@ enum ToolActivityFixtures {
             say(run, claude, "One lint check needs attention.", phase: nil, stop: "stop")
             return try JSONDecoder().decode([AnyCodable].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
         }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-stopped-attempt-fixture") {
+            user("prompt", "stopped", "Check the release notes.")
+            tool("stopped", claude, "read", #"{"path":"Release.md"}"#, "Read")
+            row(#"{"role":"assistant","provider":"anthropic","model":"\#(claude)","stopReason":"stop","#
+                + #""timestamp":@T,"openclawAbort":{"aborted":true},"content":[],"#
+                + #""__openclaw":{"id":"stopped-row","runId":"stopped"}}"#)
+            tool("retry", claude, "read", #"{"path":"Notes.md"}"#, "Read")
+            say("retry", claude, "The retry finished the check.", phase: nil, stop: "stop")
+            return try JSONDecoder().decode([AnyCodable].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
+        }
         user("tp-user-1", "tp-claude", "Why is the build red?")
         say("tp-claude", claude, "I’ll check the latest build log first.", phase: nil, stop: "toolUse")
         tool("tp-claude", claude, "read", #"{"path":"build/latest.log"}"#, "error: missing import")

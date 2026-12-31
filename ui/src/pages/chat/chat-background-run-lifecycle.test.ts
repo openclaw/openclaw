@@ -309,16 +309,20 @@ describe("self-woken continuation projection", () => {
     const [first, second, ...rest] = historyFrames(sessionKey, messages);
     expect(rest).toEqual([]);
     expect(first!.parts.map((part) => [part.kind, chatItemGroups(part)[0]?.runId])).toEqual([
+      ["work-group", "late"],
       ["group", "ask"],
-      ["activity-run", "late"],
-      ["activity-run", "settle"],
       ["group", "settle"],
     ]);
+    expect(
+      chatItemGroups(first!.parts[0]!).map((group) =>
+        readProjectedContinuation(group.messages[0]?.message),
+      ),
+    ).toEqual(["exec", "subagent"]);
     expect(
       first!.parts.map((part) =>
         readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
       ),
-    ).toEqual([undefined, "exec", "subagent", undefined]);
+    ).toEqual(["exec", undefined, undefined]);
     expect(second!.runId).toBe("next");
   });
 
@@ -336,7 +340,7 @@ describe("self-woken continuation projection", () => {
       first!.parts.map((part) =>
         readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
       ),
-    ).toEqual([undefined, "exec", undefined]);
+    ).toEqual(["exec", undefined, undefined]);
   });
 
   it("keeps the Resumed rule on the opening row of an answer split into rows", () => {
@@ -594,10 +598,15 @@ describe("self-woken continuation projection", () => {
     expect(blocks(answeredNext, "Command finished.")).toEqual(settled);
   });
 
-  it("opens an agent turn for a completion that arrives after the answer", () => {
+  it.each([
+    { name: "providerless", author: {} },
+    { name: "non-OpenAI", author: { provider: "openrouter", model: "qwen/qwen4-35b-a3b" } },
+  ])("opens an agent turn for a completion that arrives after the $name answer", ({ author }) => {
     const completion = { runId: "child", sessionKey: "agent:main:subagent:w", label: "W" };
+    const answered = answeredTurn();
     const messages = [
-      ...answeredTurn(),
+      answered[0]!,
+      { ...answered[1]!, ...author },
       row("receipt", 3, "announce", {
         phase: "commentary",
         content: [{ type: "subagent_completion" }],
@@ -607,18 +616,20 @@ describe("self-woken continuation projection", () => {
     ];
     for (const visible of [messages.slice(0, 3), messages]) {
       const sessionKey = `agent:main:dashboard:late-receipt-${visible.length}`;
-      expect(
-        historyFrames(sessionKey, visible).map((frame) => [
-          frame.runId,
-          frame.parts
-            .flatMap(chatItemGroups)
-            .flatMap((group) =>
-              group.messages.map(({ message }) => readSessionMessageIdentity(message)?.id),
-            ),
-        ]),
-      ).toEqual([
-        ["ask", ["answer"]],
-        ["announce", visible.slice(2).map((message) => readSessionMessageIdentity(message)?.id)],
+      const reported = historyFrames(sessionKey, visible).map((frame) => [
+        frame.runId,
+        frame.parts
+          .flatMap(chatItemGroups)
+          .flatMap((group) =>
+            group.messages.map(({ message }) => readSessionMessageIdentity(message)?.id),
+          ),
+      ]);
+      expect(reported).toEqual([
+        ["ask", [readSessionMessageIdentity(visible[1])?.id]],
+        [
+          "announce",
+          visible.slice(2).map((message) => readSessionMessageIdentity(message)?.id),
+        ],
       ]);
     }
   });

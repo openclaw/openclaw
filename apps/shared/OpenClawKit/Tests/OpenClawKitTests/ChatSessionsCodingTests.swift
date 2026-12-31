@@ -642,10 +642,20 @@ struct ChatSessionsCodingTests {
         #expect(items.map(\.id) == ["outer", "nested-call"])
         #expect(items.map(\.resultText) == ["Checked", "Nested success output"])
         #expect(items.allSatisfy { !$0.isPending && $0.displayState == .finished })
-        #expect(ChatCompletedWorkSummary.label(work: work) == "Read 1 file, ran 1 command")
-        #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
-        #expect(ChatTranscriptRow.collapseCompletedWork(
-            raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)
+        #expect(!work.isActivityRun)
+        #expect(ChatCompletedWorkSummary.label(work: work) == "Worked")
+        for live in [
+            ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true),
+            ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false, activeRunIDs: ["nested-run"]),
+        ] {
+            guard live.count == 3, case let .completedWork(log) = live[1] else {
+                Issue.record("Expected a live activity group above the answer")
+                continue
+            }
+            #expect(log.isActivityRun)
+            #expect(log.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+            #expect(ChatCompletedWorkSummary.label(work: log) == "Read 1 file, ran 1 command")
+        }
         let unanswered = ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false)
         guard unanswered.count == 2, case let .completedWork(log)? = unanswered.last else {
             Issue.record("Expected the unanswered turn to keep one activity group")
@@ -653,6 +663,204 @@ struct ChatSessionsCodingTests {
         }
         #expect(unanswered.first == raw.first && log.isActivityRun)
         #expect(log.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+    }
+
+    @MainActor @Test func `ios nested work folds only for a completed non-OpenAI reply and stays inline when stopped or failed`() async throws {
+        let cases: [(name: String, stop: String, aborted: Bool, phase: String?, folded: Bool)] = [
+            ("completed non-OpenAI", "stop", false, "final_answer", true),
+            ("stopped partial with abort marker", "stop", true, nil, false),
+            ("failed partial", "error", false, nil, false),
+        ]
+        for testCase in cases {
+            let prefix: [[String: Any]] = [
+                [
+                    "role": "user", "content": "Check the file", "timestamp": 0,
+                    "__openclaw": ["id": "question", "runId": "nested-run"],
+                ],
+                [
+                    "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                    "timestamp": 1, "stopReason": "toolUse",
+                    "__openclaw": ["id": "outer-row", "runId": "nested-run"],
+                    "content": [[
+                        "type": "toolCall",
+                        "id": "outer",
+                        "name": "exec",
+                        "arguments": ["command": "printf checked"],
+                    ]],
+                ],
+                [
+                    "role": "toolResult", "toolCallId": "outer", "toolName": "exec",
+                    "content": "Checked", "timestamp": 2,
+                    "__openclaw": ["id": "outer-result", "runId": "nested-run"],
+                ],
+            ]
+            var nested = Self.nestedEnvelope
+            nested["timestamp"] = 3
+            var partial: [String: Any] = [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "content": testCase.phase == nil ? "I started checking the file." : "The file is checked.",
+                "timestamp": 4, "stopReason": testCase.stop,
+                "__openclaw": ["id": "partial", "runId": "nested-run"],
+            ]
+            if let phase = testCase.phase { partial["phase"] = phase }
+            if testCase.aborted { partial["openclawAbort"] = ["aborted": true] }
+            let decoded = try await OpenClawChatViewModel.decodeMessages(
+                (prefix + [nested, partial]).map(Self.nestedRaw))
+            let raw = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: decoded))
+            let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
+            let works = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+                if case let .completedWork(work) = row { return work }
+                return nil
+            }
+            if testCase.folded {
+                let folded = try #require(works.first { !$0.isActivityRun })
+                #expect(folded.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+            } else {
+                let onlyActivityRuns = works.allSatisfy(\.isActivityRun)
+                #expect(onlyActivityRuns, "\(testCase.name)")
+                let visiblePartial = settled.contains { row -> Bool in
+                    guard case let .message(message) = row else { return false }
+                    return message.transcriptMessageID == "partial"
+                }
+                #expect(visiblePartial, "\(testCase.name)")
+                #expect(works.allSatisfy { work in
+                    !work.messages.contains { $0.transcriptMessageID == "partial" }
+                }, "\(testCase.name)")
+            }
+        }
+    }
+
+    @MainActor @Test func `ios stopped nested turn after an earlier answer keeps partial reasoning and activity inline`() async throws {
+        let earlier: [[String: Any]] = [
+            [
+                "role": "user", "content": "First request", "timestamp": 0,
+                "__openclaw": ["id": "first-input", "runId": "first-run"],
+            ],
+            [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "content": "The first answer is complete.", "timestamp": 1, "phase": "final_answer",
+                "stopReason": "stop",
+                "__openclaw": ["id": "first-answer", "runId": "first-run"],
+            ],
+        ]
+        let stoppedTurn: [[String: Any]] = [
+            [
+                "role": "user", "content": "Run the nested check", "timestamp": 2,
+                "__openclaw": ["id": "nested-input", "runId": "nested-run"],
+            ],
+            [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "timestamp": 3, "stopReason": "toolUse",
+                "__openclaw": ["id": "outer-row", "runId": "nested-run"],
+                "content": [[
+                    "type": "toolCall", "id": "outer", "name": "exec",
+                    "arguments": ["command": "printf checked"],
+                ]],
+            ],
+            [
+                "role": "toolResult", "toolCallId": "outer", "toolName": "exec",
+                "content": "Checked", "timestamp": 4,
+                "__openclaw": ["id": "outer-result", "runId": "nested-run"],
+            ],
+        ]
+        var nested = Self.nestedEnvelope
+        nested["timestamp"] = 5
+        let stopped: [String: Any] = [
+            "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+            "content": [
+                ["type": "thinking", "thinking": "Checking the nested result."],
+                ["type": "text", "text": "I stopped after the nested check."],
+            ],
+            "timestamp": 6, "stopReason": "stop", "openclawAbort": ["aborted": true],
+            "__openclaw": ["id": "stopped-partial", "runId": "nested-run"],
+        ]
+        let decoded = try await OpenClawChatViewModel.decodeMessages(
+            (earlier + stoppedTurn + [nested, stopped]).map(Self.nestedRaw))
+        let raw = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: decoded))
+        let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
+        let works = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            if case let .completedWork(work) = row { return work }
+            return nil
+        }
+        #expect(works.count == 1)
+        let activity = try #require(works.first)
+        #expect(activity.isActivityRun)
+        #expect(activity.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+        let visible = settled.compactMap { row -> OpenClawChatMessage? in
+            if case let .message(message) = row { return message }
+            return nil
+        }
+        let visibleJSON = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)
+        #expect(visibleJSON.contains("The first answer is complete."))
+        #expect(visibleJSON.contains("Checking the nested result."))
+        #expect(visibleJSON.contains("I stopped after the nested check."))
+        #expect(!activity.messages.contains { $0.transcriptMessageID == "stopped-partial" })
+        #expect(ChatTranscriptRow.collapseCompletedWork(settled, runWorking: false) == settled)
+    }
+
+    @MainActor @Test func `ios interrupted nested tail after an earlier answer stays inline`() async throws {
+        let prefix: [[String: Any]] = [
+            [
+                "role": "user", "content": "Check the file", "timestamp": 0,
+                "__openclaw": ["id": "question", "runId": "nested-run"],
+            ],
+            [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "timestamp": 1, "stopReason": "toolUse",
+                "__openclaw": ["id": "outer-row", "runId": "nested-run"],
+                "content": [[
+                    "type": "toolCall",
+                    "id": "outer",
+                    "name": "exec",
+                    "arguments": ["command": "printf checked"],
+                ]],
+            ],
+            [
+                "role": "toolResult", "toolCallId": "outer", "toolName": "exec",
+                "content": "Checked", "timestamp": 2,
+                "__openclaw": ["id": "outer-result", "runId": "nested-run"],
+            ],
+        ]
+        var nested = Self.nestedEnvelope
+        nested["timestamp"] = 3
+        let answer: [String: Any] = [
+            "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+            "content": "The first check is complete.", "timestamp": 4, "phase": "final_answer",
+            "stopReason": "stop",
+            "__openclaw": ["id": "answer", "runId": "nested-run"],
+        ]
+        let tail: [String: Any] = [
+            "role": "assistant", "provider": "openrouter", "model": "qwen/qwen4-35b-a3b",
+            "content": [
+                ["type": "thinking", "thinking": "Checking the tail."],
+                ["type": "text", "text": "I started the next check."],
+            ],
+            "timestamp": 5, "stopReason": "stop",
+            "openclawAbort": ["aborted": true],
+            "__openclaw": ["id": "tail", "runId": "nested-run"],
+        ]
+        let decoded = try await OpenClawChatViewModel.decodeMessages(
+            (prefix + [nested, answer, tail]).map(Self.nestedRaw))
+        let raw = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: decoded))
+        let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
+        let works = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            if case let .completedWork(work) = row { return work }
+            return nil
+        }
+        #expect(works.count == 1)
+        let folded = try #require(works.first)
+        #expect(folded.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+        let foldedJSON = String(decoding: try JSONEncoder().encode(folded.messages), as: UTF8.self)
+        #expect(!foldedJSON.contains("Checking the tail."))
+        #expect(!foldedJSON.contains("I started the next check."))
+        let visible = settled.compactMap { row -> OpenClawChatMessage? in
+            if case let .message(message) = row { return message }
+            return nil
+        }
+        let visibleJSON = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)
+        #expect(visibleJSON.contains("The first check is complete."))
+        #expect(visibleJSON.contains("Checking the tail."))
+        #expect(visibleJSON.contains("I started the next check."))
     }
 
     @Test(arguments: [
