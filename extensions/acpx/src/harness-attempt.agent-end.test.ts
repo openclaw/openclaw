@@ -992,7 +992,7 @@ it("opens a refreshed Antigravity session with skills and holds tool calls until
   const priorReply = {
     role: "assistant" as const,
     content: [{ type: "text" as const, text: "earlier reply" }],
-    acpRequestId: "prior-req",
+    idempotencyKey: "prior-user:acp:r1:acp:assistant",
     timestamp: 1,
   };
   sessionMock.openModelContext.mockResolvedValue({
