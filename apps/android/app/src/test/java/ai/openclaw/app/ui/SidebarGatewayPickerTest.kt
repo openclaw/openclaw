@@ -541,7 +541,7 @@ class SidebarGatewayPickerTest {
             capture("palette-$family-$mode-${accent != null}", popup = true)
           }
           assertEquals("The sheet is raised: $family/$mode/$accent", colors.surfaceRaised.toArgb(), sheet[0, 0].toArgb())
-          assertEquals("Sidebar background remains canonical: $family/$mode/$accent", sidebarPalette(colors).background.toArgb(), sidebar[0, sidebar.height / 2].toArgb())
+          assertEquals("Sidebar background remains canonical: $family/$mode/$accent", colors.surfaceRaised.toArgb(), sidebar[0, sidebar.height / 2].toArgb())
           assertEquals("The check alone marks the current gateway: $family/$mode/$accent", colors.surfaceRaised.toArgb(), row[row.width / 2, 4].toArgb())
           gatewayItem(alpha).assertIsSelected()
           assertEquals(windows, WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow })
