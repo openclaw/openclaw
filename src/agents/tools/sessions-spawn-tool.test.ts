@@ -1,7 +1,17 @@
 import "./sessions-spawn-tool.mocks.test-support.js";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -148,6 +158,52 @@ describe("sessions_spawn tool", () => {
       countActiveRuns: () => 0,
       ...options,
     });
+
+  it.each(["dispatch_action", "Code Mode"])(
+    "advertises and creates a nested visible child through %s",
+    async (route) => {
+      const callGateway = mockGateway(visibleCreated);
+      const agentSessionKey = "agent:main:dashboard:parent";
+      const tool = makeVisibleTool({ callGateway, agentSessionKey });
+      const args = { task: "Inspect the build", label: "Review", visible: true };
+      const { clearToolSearchCatalog, createToolSearchTools } = await import("../tool-search.js");
+      const {
+        createCatalogCodeModeHarness,
+        createHeadlessCodeModeHarness,
+        resetCodeModeTestState,
+      } = await import("../code-mode.test-support.js");
+      if (route === "dispatch_action") {
+        const ctx = createHeadlessCodeModeHarness([tool]);
+        onTestFinished(() => clearToolSearchCatalog(ctx));
+        const controls = createToolSearchTools(ctx);
+        const dispatch = controls.find((entry) => entry.name === "dispatch_action")!;
+        const search = controls.find((entry) => entry.name === "tool_search")!;
+        const discovery = await search.execute("search", { queries: [{ query: tool.name }] });
+        expect(discovery.details).toMatchObject({
+          results: [{ candidates: [{ description: expect.stringContaining("omit `group`") }] }],
+        });
+        await dispatch.execute("review", { id: tool.name, args });
+      } else {
+        const harness = createCatalogCodeModeHarness([tool], { codeMode: { executor: "quickjs" } });
+        onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+        onTestFinished(resetCodeModeTestState);
+        const result =
+          await harness.complete(`const [spawn] = await catalog.search("sessions_spawn");
+          const info = await spawn.describe();
+          return { description: info.description, child: await spawn(${JSON.stringify(args)}) };`);
+        expect(result).toMatchObject({
+          status: "completed",
+          value: {
+            description: expect.stringContaining("omit `group`"),
+            child: { status: "accepted" },
+          },
+        });
+      }
+      const created = mockCallArg(callGateway, 0, 1, "sessions.create");
+      expect(created).toMatchObject({ parentSessionKey: agentSessionKey, label: "Review" });
+      expect(created).not.toHaveProperty("category");
+    },
+  );
 
   registerSessionsSpawnCompletionTests({
     createTool,
