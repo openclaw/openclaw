@@ -76,6 +76,27 @@ describe("MCP OAuth provider", () => {
           expect(httpFetch).toHaveBeenLastCalledWith(
             expect.objectContaining({ resourceUrl: url, maxRedirects }),
           );
+          if (url === "http://localhost/mcp") {
+            for (const [method, limit] of [
+              ["resources/read", 10],
+              ["tools/list", 10],
+              ["tools/call", 0],
+              ["custom/write", 0],
+            ] as const) {
+              const reply = await fetch(entry.url, {
+                method: "POST",
+                headers: {
+                  authorization: headers.Authorization,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ jsonrpc: "2.0", id: 2, method, params: {} }),
+              });
+              expect(await reply.text()).toBe("{}");
+              expect(httpFetch).toHaveBeenLastCalledWith(
+                expect.objectContaining({ maxRedirects: limit }),
+              );
+            }
+          }
         }
       } finally {
         client.abort();

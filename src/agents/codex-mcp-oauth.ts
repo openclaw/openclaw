@@ -272,6 +272,17 @@ function authorizationFetch(config: ResolvedHttpMcpTransportConfig) {
   });
 }
 
+const redirectableMethods = new Set([
+  "initialize",
+  "notifications/initialized",
+  "tools/list",
+  "resources/read",
+  "resources/list",
+  "resources/templates/list",
+  "prompts/get",
+  "prompts/list",
+]);
+
 function allowsMcpRedirects(resource: string, headers: Headers) {
   if (
     headers.has("x-openai-agent-assertion") ||
@@ -296,7 +307,7 @@ async function forward(
   let admission = signal;
   let body: string | undefined;
   let initializing = false;
-  let discoverTools = false;
+  let allowRedirect = req.method === "GET";
   const session = req.headers["mcp-session-id"];
   let toolSession: string | undefined;
   let call: { controller: AbortController; dispatched: boolean } | undefined;
@@ -329,7 +340,7 @@ async function forward(
     }
     const method = "method" in parsed.data ? parsed.data.method : undefined;
     initializing = method === "initialize";
-    discoverTools = method === "notifications/initialized" || method === "tools/list";
+    allowRedirect = method !== undefined && redirectableMethods.has(method);
     if (method === "tools/call" && "id" in parsed.data) {
       toolSession = typeof session === "string" ? session : undefined;
       if (toolSession && binding.expiredSession === toolSession) {
@@ -417,7 +428,7 @@ async function forward(
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
     maxRedirects:
-      (initializing || discoverTools || req.method === "GET") &&
+      allowRedirect &&
       req.headers["x-openai-agent-assertion"] === undefined &&
       allowsMcpRedirects(config.url, headers)
         ? 10
