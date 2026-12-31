@@ -126,4 +126,48 @@ describe("resolveRequesterOriginForChild", () => {
       "bot-alpha",
     );
   });
+
+  describe("requester thread ownership", () => {
+    const telegramJira = binding("telegram", "jira");
+    const origin = (request: Partial<Request>) =>
+      resolve({
+        cfg: { bindings: [telegramJira] },
+        requesterChannel: "telegram",
+        requesterAccountId: "default",
+        requesterTo: "telegram:123456789",
+        ...request,
+      });
+
+    it("keeps the requester account with its private-chat topic", () => {
+      expect(origin({ requesterThreadId: 42, requesterChatType: "direct" })).toEqual({
+        channel: "telegram",
+        accountId: "default",
+        to: "telegram:123456789",
+        threadId: 42,
+      });
+    });
+
+    it("keeps target-account selection for direct-chat threads on other channels", () => {
+      expect(
+        resolve({
+          cfg: { bindings: [binding("matrix", "bot-alpha")] },
+          requesterChannel: "matrix",
+          requesterAccountId: "bot-beta",
+          requesterTo: "room:@alice:example.org",
+          requesterThreadId: "$thread",
+          requesterChatType: "direct",
+        }),
+      ).toMatchObject({ accountId: "bot-alpha", threadId: "$thread" });
+    });
+
+    it.each([
+      { name: "a direct chat without a topic", requesterChatType: "direct" as const },
+      { name: "a group forum topic", requesterChatType: "group" as const, requesterThreadId: 42 },
+      { name: "a topic of unknown chat type", requesterThreadId: 42 },
+    ])("selects the target account for $name", (request) => {
+      const resolved = origin(request);
+      expect(resolved?.accountId).toBe("jira");
+      expect(resolved?.threadId).toBe(request.requesterThreadId);
+    });
+  });
 });
