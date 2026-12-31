@@ -223,14 +223,14 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       if (!videoUrl) {
         throw new Error("DeepInfra video response missing video URL");
       }
-      const normalizedUrl =
-        videoUrl.startsWith("http://") ||
-        videoUrl.startsWith("https://") ||
-        videoUrl.startsWith("data:")
-          ? videoUrl
-          : URL.parse(videoUrl, baseUrl)?.href;
-      if (!normalizedUrl || !/^(?:https?:\/\/|data:)/iu.test(normalizedUrl)) {
-        throw new Error("DeepInfra video response: invalid hosted video URL");
+      let normalizedUrl = videoUrl;
+      if (!videoUrl.startsWith("data:")) {
+        const absolute = /^https?:\/\//iu.test(videoUrl);
+        const parsed = URL.parse(videoUrl, absolute ? undefined : baseUrl);
+        if (!parsed || !["http:", "https:", "data:"].includes(parsed.protocol)) {
+          throw new Error("DeepInfra returned an unusable video link. Try another video model.");
+        }
+        normalizedUrl = absolute ? videoUrl : parsed.href;
       }
       const dataAsset = await parseVideoDataUrl(
         normalizedUrl,

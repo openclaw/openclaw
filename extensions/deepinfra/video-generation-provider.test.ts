@@ -342,16 +342,19 @@ describe("deepinfra video generation provider", () => {
     expect(result.videos[0]?.url).toBe(url);
   });
 
-  it("rejects unsupported video result protocols without echoing the reference", async () => {
-    mockSubmit({
-      id: "videos_protocol",
-      status: "succeeded",
-      data: [{ url: "ftp://example.com/clip.mp4" }],
-    });
-    await expect(
-      buildDeepInfraVideoGenerationProvider().generateVideo(deepInfraVideoRequest),
-    ).rejects.toThrow(/^DeepInfra video response: invalid hosted video URL$/);
-  });
+  it.each(["ftp://example.com/clip.mp4", "https://[invalid]/clip.mp4"])(
+    "rejects unusable video links without echoing the reference: %s",
+    async (url) => {
+      mockSubmit({
+        id: "videos_protocol",
+        status: "succeeded",
+        data: [{ url }],
+      });
+      await expect(
+        buildDeepInfraVideoGenerationProvider().generateVideo(deepInfraVideoRequest),
+      ).rejects.toThrow(/^DeepInfra returned an unusable video link\. Try another video model\.$/);
+    },
+  );
 
   it("rejects oversized inline videos before decoding their base64", async () => {
     mockSubmit({
