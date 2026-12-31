@@ -1840,6 +1840,23 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         remaining.write_text(
             f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
         )
+        # XFCE has its own default. Other desktops still depend on the
+        # recorded native command in the shared index after a move.
+        preferences.unlink()
+        desktop_choice = f"[Default Applications]\n{mime}={remaining.name};\n".encode()
+        desktop.write_bytes(desktop_choice)
+        shared_index = f"[MIME Cache]\n{mime}={generated.name};\n".encode()
+        cache.write_bytes(shared_index)
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        try:
+            links.restart_for_registration()
+            links.expect_handler(remaining.name)
+        finally:
+            del os.environ["XDG_CURRENT_DESKTOP"]
+        links.expect_current_handler()
+        if preferences.exists() or desktop.read_bytes() != desktop_choice or cache.read_bytes() != shared_index:
+            raise RuntimeError("Repairing a shared native command changed a desktop choice")
+        desktop.unlink()
         package_binary.unlink()
         package_binary.symlink_to("/usr/bin/echo")
         # Tauri did not record Exec. Only the original, absent package

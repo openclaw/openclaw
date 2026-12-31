@@ -2827,9 +2827,12 @@ fn register_handler(
             // Neither resolver has to select a backup during its upgrade.
             // Record a verified in-place launch without rewriting its Exec.
             let named_backup = matches!(action, Registration::RepairCommand { named_backup: true });
+            // A desktop-specific default can hide a recorded native slot
+            // used by other desktops. Repair its command without reindexing.
+            let recorded_slot = cached && registered.is_some();
             let repair = track
                 && stock
-                && (!preserve_discovery || appimage.is_some() || command_only)
+                && (!preserve_discovery || appimage.is_some() || command_only || recorded_slot)
                 && !custom_launch(&entry)?
                 && command.as_deref().is_some_and(|command| {
                     let Some(previous) =
@@ -3015,8 +3018,15 @@ fn register_handler(
         }
         Ok(())
     })();
-    let package_change = evict_package.then(|| withdraw(false));
-    let write_generated = || -> Result<(), Box<dyn std::error::Error>> {
+    // Resolve both routes before writing. A failed save leaves the old
+    // command on disk, so only commit the planned route after that save.
+    let repaired = evict_package.then(|| withdraw(false));
+    let mut package_change = if evict_package && planned.take().is_some() {
+        Some(withdraw(false))
+    } else {
+        repaired
+    };
+    let generated_result = (|| -> Result<(), Box<dyn std::error::Error>> {
         if let Some(change) = clear_first {
             update(&generated, None, change)?;
         }
@@ -3027,12 +3037,13 @@ fn register_handler(
                 std::fs::create_dir_all(&applications)?;
             }
             entry.save_to_file(&file)?;
+            package_change = repaired;
         }
         if let Some((position, change)) = placement {
             update(&generated, position, change)?;
         }
         Ok(())
-    };
+    })();
     // A malformed or read-only generated launcher must not cancel
     // the independent withdrawal. Match the original order in both edits.
     let write_package = || {
@@ -3044,7 +3055,7 @@ fn register_handler(
             Ok(())
         }
     };
-    write_generated().and(write_package())
+    generated_result.and(write_package())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
