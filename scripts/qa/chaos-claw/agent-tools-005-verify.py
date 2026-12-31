@@ -2,15 +2,18 @@
 import base64,hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-005"
-PARENT="fd8eeacb7230101b7b2b76357fef6c65c3bc35e0"
+PARENT="f66e7b21ec6c9dc40271a16d9919daf5b7468652"
 PRODUCT="36f53121e85deed3f5cf202bd412896b53af439f"
 TREE="ac0f8523a7a5743d0c11a05db3a7522ebddc4af5"
 SUITE="src/gateway/server.agent-tools-005.product.test.ts"
 TITLE="keeps the first message yield scoped to the middle task's own child and delivers its completion once"
 NOTE='waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.'
 ACK="Waiting for the leaf check."
-PRIOR={"run":"53016674644","head":PARENT,"attempt":1,"authorization":"164159460447","trial":"164159557271","totalJobs":32,
+PRIOR={"run":"53016674644","head":"fd8eeacb7230101b7b2b76357fef6c65c3bc35e0","attempt":1,"authorization":"164159460447","trial":"164159557271","totalJobs":32,
        "skippedJobs":30,"artifact":"18351850500","zipSha256":"33f5e21fdfe0f67191138fc2b4a4eda1e3e581e067ec913e95a66dfa78c67a15","outcome":"inconclusive"}
+TRIAL1={"run":"53021298773","head":PARENT,"attempt":1,"authorization":"164174978761","trial":"164175055640","totalJobs":34,"skippedJobs":32,
+        "artifact":"18353655624","zipSha256":"37e96403886746c5eda1f5c41dbf778650d40cf88c439a3fc98b4251a866c484",
+        "receiptSha256":"49a1a6a4a1c72ff99678b60d8e89b63db41153859937ac60c83c378ed9e32876","outcome":"inconclusive"}
 def need(ok):
     if not ok:raise ValueError("incomplete evidence")
 def hashed(s):return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).rstrip(b"=").decode("ascii")
@@ -23,8 +26,13 @@ def grade(e):
     need(e["ack"]==root and e["expectedNote"]==note and e["expectedAck"]==ack)
     m,l=e["middle"],e["leaf"]
     for o,c,owner,issuer in [(m,calls["middleSpawn"],key,root),(l,calls["leafSpawn"],m["key"],m["run"])]:
-        exact(o,"call run key registered registeredKey owner issuer task")
+        exact(o,"call run key registered registeredKey owner issuer task opening")
+        model="folio-middle" if o is m else "folio-leaf"
+        opening=o["opening"];need(type(opening) is list and len(opening)==8 and all(tag(x) for x in opening))
+        published,pub_key,backend,http_model,row_model,asked,wire,saved=opening
+        need(published==backend==o["run"] and pub_key==o["key"] and http_model==hashed(model) and row_model==hashed("synthetic/"+model) and asked==wire==saved)
         need(o["registered"]==o["run"]==o["task"] and o["registeredKey"]==o["key"] and o["owner"]==owner and o["issuer"]==issuer and o["call"]==c)
+    need(m["opening"][5]!=l["opening"][5])
     ids=[key,sid,root,m["run"],m["key"],l["run"],l["key"],*calls.values()]
     need(all(tag(x) for x in ids) and len(ids)==len(set(ids)))
     start,result=e["start"],e["result"]
@@ -48,8 +56,11 @@ def grade(e):
     for k in ("messageWait","pauseRecords","rootNotices"):need(type(f[k]) is int and f[k]==0)
     for k in ("pairs","samples","publications"):need(type(f[k]) is int and 1<=f[k]<=10000)
     need(f["midConsumed"]==mid["run"] and f["rootConsumed"]==top["run"] and f["rootStatus"]=="ok")
-    tm=e["time"];exact(tm,"subscribed send middleAccepted leafAccepted middleStart leafHeld yieldIssue nativeStart nativeResult registered release leafAnswer middleReceive rootReceive fence")
+    tm=e["time"];exact(tm,"subscribed send middleArrival middlePublished middleIdentified leafArrival leafPublished leafIdentified middleAccepted leafAccepted middleStart leafHeld yieldIssue nativeStart nativeResult registered release leafAnswer middleReceive rootReceive fence")
     need(all(type(x) is int and 0<x<2**53 for x in tm.values()) and len(set(tm.values()))==len(tm))
+    for k in ("middle","leaf"):
+        need(all(tm["send"]<tm[k+s]<tm[k+"Identified"] for s in ("Arrival","Published","Accepted")))
+    need(tm["middleIdentified"]<tm["middleStart"] and tm["leafIdentified"]<tm["leafHeld"] and tm["leafPublished"]<tm["yieldIssue"])
     need(tm["subscribed"]<tm["send"]<tm["middleAccepted"]<tm["registered"] and tm["send"]<tm["middleStart"]<tm["leafHeld"]<tm["registered"] and
          tm["middleStart"]<tm["leafAccepted"]<tm["yieldIssue"]<tm["nativeStart"]<tm["nativeResult"]<tm["registered"]<
          tm["release"]<tm["leafAnswer"]<tm["middleReceive"]<tm["rootReceive"]<tm["fence"])
@@ -67,12 +78,23 @@ def same(a,b):
     return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
 def bound(c,env):
     return c["validation"]==env["GITHUB_SHA"] and c["run"]==env["GITHUB_RUN_ID"]
+def opening_diagnostic(o):
+    exact(o,"role check http held middle leaf")
+    need(o["role"] in ("request","middle","leaf") and o["check"] in ("none","arrival","route","model","wireTask","pair","spawn","rowCount","publication","owner","task","backend","identity","duplicate","leafHold","outsideOpening","opening"))
+    need(type(o["held"]) is bool and type(o["http"]) is int and 0<=o["http"]<=255)
+    for k in ("middle","leaf"):
+        z=o[k];exact(z,"http open route model wire pair spawn rows pub owner task rowModel back identified")
+        need(type(z["http"]) is int and 0<=z["http"]<=255 and type(z["open"]) is int and 0<=z["open"]<=2 and
+             type(z["rows"]) is int and -1<=z["rows"]<=2 and type(z["identified"]) is bool)
+        need(all(z[f] in ("?","ok","bad") for f in ("route","model","wire","pair","pub")) and
+             all(z[f] in ("?","ok","bad","none") for f in ("owner","task","rowModel")) and z["spawn"] in ("?","ok","bad","rejected") and z["back"] in ("?","ok","bad","none"))
+    return o
 def main():
     env=os.environ;root=Path(env["RUNNER_TEMP"]).resolve(strict=True)/PROFILE;data=root/"out"
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
@@ -90,7 +112,7 @@ def main():
         need(bound(d,env) and d["product"]==PRODUCT and d["tree"]==TREE and d["attempt"]=="1" and d["stage"] in ("startup","spawn","wait","completion","complete"))
         for k in ("broken","held","registered","transition","messageWait","pause","notice"):need(type(d[k]) is bool)
         for k in ("nativeStarts","nativeResults","mid","root"):need(type(d[k]) is int and 0<=d[k]<=2)
-        result["diagnostic"]={k:d[k] for k in ("stage","broken","held","registered","transition","messageWait","pause","notice","nativeStarts","nativeResults","mid","root")}
+        result["diagnostic"]={**{k:d[k] for k in ("stage","broken","held","registered","transition","messageWait","pause","notice","nativeStarts","nativeResults","mid","root")},"opening":opening_diagnostic(d["opening"])}
     except (ValueError,KeyError,OSError,TypeError,RecursionError):pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     b=encode()

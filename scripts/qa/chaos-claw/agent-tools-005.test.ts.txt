@@ -3,19 +3,32 @@ import { renameSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual as same } from "node:util";
-import { it } from "vitest";
+import { it, vi } from "vitest";
+import * as responses from "../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { prepareSystemPrompt } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
+import { isRuntimeContextMessage } from "../../packages/llm-core/src/types.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { isCompletionCheckRequest, writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import { resolveUserTimezone } from "../agents/date-time.js";
+import { normalizeMessagesForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import { escapeInternalRuntimeContextDelimiters, INTERNAL_RUNTIME_CONTEXT_BEGIN, INTERNAL_RUNTIME_CONTEXT_END } from "../agents/internal-runtime-context.js";
+import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.js";
+import { isUserMessage } from "../sessions/user-turn-transcript.message.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
+import * as spawnPrompt from "../agents/subagents/spawn/subagent-system-prompt.js";
+import { withSubagentRunBudget } from "../agents/subagents/spawn/subagent-system-prompt.js";
+import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { readInterSessionPromptEnvelope } from "../sessions/input-provenance.js";
-import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
+import { getAttachedBackend, getSessionControllerOperation, waitForReplyOperationBackend } from "../sessions/session-controller.state.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
-import { createSubagentModelConfig, findSubagentSpawnReceipt, type SpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
+import { createSubagentModelConfig, findSubagentRecords, findSubagentSpawnReceipt, type SpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
 const title="keeps the first message yield scoped to the middle task's own child and delivers its completion once";
@@ -79,19 +92,150 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
   const rows:Partial<Record<Kind,SpawnReceipt>>={},receipts:Partial<Record<Kind,boolean>>={};
   const wakes:Partial<Record<Kind,Wake>>={},consumed:Partial<Record<Kind,string>>={};
   const backend=(k:string)=>{const o=getSessionControllerOperation(k);return o && getAttachedBackend(o)?.runId;};
-  function currentOriginal(kind:Kind){
-    const parent=kind==="middle"?root:rows.middle?.runId,owner=kind==="middle"?key:rows.middle?.childSessionKey;
-    const candidates=[...subagentRuns.values()].filter(x=>x.requesterSessionKey===owner && x.requesterTurnRunId===parent &&
-      x.task===tasks[kind] && (x.taskRunId??x.runId)===x.runId && x.expectsCompletionMessage===true && !x.collect);
-    need(candidates.length===1);const c=candidates[0]!;const prev=rows[kind];if(prev)need(prev.runId===c.runId && prev.childSessionKey===c.childSessionKey);
-    rows[kind]={runId:c.runId,childSessionKey:c.childSessionKey};return c;
+  const openingState=()=>({http:0,open:0,route:"?",model:"?",wire:"?",pair:"?",spawn:"?",rows:-1,pub:"?",owner:"?",task:"?",rowModel:"?",back:"?",identified:false});
+  const D={middle:openingState(),leaf:openingState()};
+  let http=0,stopInfo:{role:string;check:string;http:number;held:boolean;middle:ReturnType<typeof openingState>;leaf:ReturnType<typeof openingState>}|undefined;
+  const stopped=new AbortController(),openingSignal=AbortSignal.any([signal,stopped.signal]);
+  let revision=createDeferred<void>();const notify=()=>{const was=revision;revision=createDeferred<void>();was.resolve();};
+  const seenPub:Partial<Record<Kind,SpawnReceipt & {issuer:string;owner:string}>>={},got:Partial<Record<Kind,SpawnReceipt>>={};
+  const missing=(k:Kind)=>{const z=D[k];return !z.open?"arrival":z.route!=="ok"?"route":z.model!=="ok"?"model":
+    z.pair!=="ok"?"pair":z.spawn!=="ok"?"spawn":z.rows!==1?"rowCount":z.owner!=="ok"?"owner":
+    z.task!=="ok"?"task":z.rowModel!=="ok"?"model":z.pub!=="ok"?"publication":z.wire!=="ok"?"wireTask":z.back!=="ok"?"backend":!z.identified?"identity":k==="leaf"&&!leafHeld?"leafHold":"outsideOpening";};
+  const freeze=(role?:Kind|"request",check?:string)=>{
+    role??=!D.middle.identified?"middle":!D.leaf.identified || !leafHeld?"leaf":"request";
+    stopInfo??={role,check:check??(role==="request"?"outsideOpening":missing(role)),http,held:leafHeld,middle:{...D.middle},leaf:{...D.leaf}};
+  };
+  const reject=(k:Kind|"request",reason:string):never=>{freeze(k,reason);broken=true;stopped.abort();notify();throw Error("Unbound opening");};
+  const ownerOf=(k:Kind)=>k==="middle"?key:rows.middle?.childSessionKey;
+  const issuerOf=(k:Kind)=>k==="middle"?root:rows.middle?.runId;
+  const childRows=(k:Kind)=>[...subagentRuns.values()].filter(c=>c.runId===got[k]?.runId || c.childSessionKey===got[k]?.childSessionKey ||
+    c.task===tasks[k] || (c.taskName==="folio_"+k && c.requesterSessionKey===ownerOf(k)));
+  function candidate(k:Kind){
+    const list=childRows(k),z=D[k];z.rows=Math.min(2,list.length);if(list.length>1)reject(k,"rowCount");const c=list[0];if(!c)return;
+    if(!id(c.runId) || !id(c.childSessionKey))return;
+    const checkId=(p:SpawnReceipt|undefined)=>!p || (p.runId===c.runId && p.childSessionKey===c.childSessionKey);
+    if(!checkId(got[k]) || !checkId(seenPub[k]))reject(k,"identity");
+    const owner=ownerOf(k),issuer=issuerOf(k);if(!owner || !issuer)return;
+    if((id(c.requesterSessionKey) && c.requesterSessionKey!==owner) || (id(c.requesterTurnRunId) && c.requesterTurnRunId!==issuer) ||
+        (c.taskRunId??c.runId)!==c.runId || c.expectsCompletionMessage===false || c.collect){z.owner="bad";reject(k,"owner");}
+    if(id(c.task) && c.task!==tasks[k]){z.task="bad";reject(k,"task");}
+    if(id(c.model) && c.model!=="synthetic/"+models[k]){z.rowModel="bad";reject(k,"model");}
+    const pub=seenPub[k],wake=c.requesterSettleWake;
+    const transferred=c.requesterTurnRunId===undefined && pub?.issuer===issuer && pub.owner===owner &&
+      wake?.requesterYieldBatch===true && wake.requesterRunId===issuer && same(wake.batchRunIds,[c.runId]);
+    if(!c.requesterTurnRunId && pub && wake?.requesterRunId && wake.requesterRunId!==issuer){z.owner="bad";reject(k,"owner");}
+    z.owner=c.requesterSessionKey===owner && (c.requesterTurnRunId===issuer || transferred) && c.expectsCompletionMessage===true?"ok":"none";
+    z.task=id(c.task)?"ok":"none";z.rowModel=id(c.model)?"ok":"none";
+    return z.owner==="ok" && z.task==="ok" && z.rowModel==="ok"?c:undefined;
   }
-  function accept(kind:Kind,a:Obj[],s:Tool){
-    const got=findSubagentSpawnReceipt(pair(a,s).output);need(got && !receipts[kind]);const c=currentOriginal(kind);
-    need(got.runId===c.runId && got.childSessionKey===c.childSessionKey && (c.taskRunId??c.runId)===got.runId && c.requesterTurnRunId);
-    e[kind]={call:digest(s.call),run:digest(got.runId),key:digest(got.childSessionKey),registered:digest(c.runId),registeredKey:digest(c.childSessionKey),
-      owner:digest(c.requesterSessionKey),issuer:digest(c.requesterTurnRunId),task:digest(c.taskRunId??c.runId)};
-    receipts[kind]=true;tick(kind+"Accepted");
+  function published({runIds,sessionKeys}:{runIds:readonly string[]|undefined;sessionKeys:readonly (string|undefined)[]|undefined}){
+    if(closing || broken)return;
+    try{for(const k of ["middle","leaf"] as const){
+      if(D[k].identified)continue;
+      const c=candidate(k);if(!c)continue;
+      if(!(runIds?.includes(c.runId) || (!runIds?.length && sessionKeys?.includes(c.childSessionKey))))continue;
+      if(!seenPub[k] && id(c.requesterTurnRunId)){seenPub[k]={runId:c.runId,childSessionKey:c.childSessionKey,issuer:c.requesterTurnRunId,owner:c.requesterSessionKey};D[k].pub="ok";tick(k+"Published");}
+    }}catch{if(!broken)rejectPublication();}finally{notify();}
+  }
+  function rejectPublication(){freeze(undefined,"publication");broken=true;stopped.abort();}
+  async function accept(k:Kind,a:Obj[],s:Tool){
+    const z=D[k];if(got[k])reject(k,"duplicate");
+    let output:unknown;try{output=pair(a,s).output;z.pair="ok";}catch{z.pair="bad";return reject(k,"pair");}
+    let o:Obj;try{o=result(output);}catch{z.spawn="bad";return reject(k,"spawn");}
+    if(o.status!=="accepted"){z.spawn=["forbidden","error","denied"].includes(String(o.status))?"rejected":"bad";reject(k,"spawn");}
+    z.spawn="ok";const p=findSubagentSpawnReceipt(output);
+    if(findSubagentRecords(o,x=>x.status==="accepted").length!==1)reject(k,"duplicate");
+    if(!p || !id(p.runId) || !id(p.childSessionKey) || p.runId!==o.runId || p.childSessionKey!==o.childSessionKey)return reject(k,"identity");
+    if(o.resolvedModel!=="synthetic/"+models[k] || s.args.model!==o.resolvedModel){z.model="bad";reject(k,"model");}
+    got[k]=p;tick(k+"Accepted");notify();
+    for(;;){
+      openingSignal.throwIfAborted();need(!broken && !closing);
+      const change=revision.promise,c=candidate(k);
+      if(c && seenPub[k]){rows[k]=p;receipts[k]=true;notify();return;}
+      await withinTest(change,openingSignal);
+    }
+  }
+  const observeEnvelope=()=>vi.spyOn(spawnPrompt,"buildSubagentSpawnEnvelope");
+  const observeRequest=()=>vi.spyOn(responses,"buildOpenAIResponsesParams");
+  let envelopeCalls:ReturnType<typeof observeEnvelope>|undefined,requestCalls:ReturnType<typeof observeRequest>|undefined;
+  function taskOnWire(a:Obj[],k:Kind,c:R){
+    try{
+      const builds=envelopeCalls?.mock,requests=requestCalls?.mock;need(builds && requests);
+      const issued=builds.calls.flatMap(([x],i)=>x.childSessionKey===c.childSessionKey?[i]:[]);need(issued.length===1);
+      const [launch]=builds.calls[issued[0]!]!,built=builds.results[issued[0]!];
+      need(built?.type==="return" && launch.task===c.task && c.task===tasks[k] && launch.requesterSessionKey===ownerOf(k) &&
+        launch.spawnMode==="run" && launch.completionMode==="announce" && launch.childDepth===(k==="middle"?1:2) &&
+        launch.maxSpawnDepth===2 && (launch.runTimeoutSeconds??0)===(c.runTimeoutSeconds??0));
+      const envelope=built.value.message;need(id(envelope));
+      const joined=requests.results.flatMap((x,i)=>x.type==="return" && x.value.model===models[k] && same(JSON.parse(JSON.stringify(x.value.input)),a)?[i]:[]);
+      need(joined.length===1);const [model,context]=requests.calls[joined[0]!]!;
+      need(model.provider==="synthetic" && model.id===models[k] && context.messages.length>0);
+      const items:Obj[]=[];let current=-1;
+      for(const m of context.messages){
+        need(m.role==="user" && !m.synthetic);
+        if(!m.operatorMessage && !isRuntimeContextMessage(m)){
+          need(current===-1 && !m.runtimeContextCarrier);current=items.length;
+          const source=Reflect.get(m,"idempotencyKey");need(source===undefined || source===buildRunUserTurnIdempotencyKey(c.runId));
+        }else need(isRuntimeContextMessage(m) || typeof m.operatorMessage?.turnScoped==="boolean");
+        const parts=convertResponsesMessages(model,{messages:[m]},new Set<string>(),{includeSystemPrompt:false});
+        need(parts.length===1);items.push(obj(JSON.parse(JSON.stringify(parts[0]))));
+      }
+      need(current>=0 && items[current]!.role==="user");
+      const prompt=context.systemPrompt?prepareSystemPrompt(context.systemPrompt,context.preparedSystemPrompt):undefined;
+      const firstUser=items.findIndex(x=>x.role==="user"),relocation=prompt?.relocation;
+      if(relocation){const x=items[firstUser]!;need(Array.isArray(x.content));x.content=[...x.content,{type:"input_text",text:relocation.relocatable}];}
+      const offset=a.length-items.length;need(offset===0 || (offset===1 && !!prompt && ["system","developer"].includes(String(a[0]?.role)) &&
+        same(a[0]?.content,[{type:"input_text",text:relocation?.remainingPrompt??prompt.instructions}])));
+      need(same(a.slice(offset),items));
+      const content=a[offset+current]!.content;
+      need(Array.isArray(content) && content.length===(relocation && firstUser===current?2:1) && content[0]?.type==="input_text" && id(content[0].text));
+      const actual:string=content[0].text,identity=buildRunUserTurnIdempotencyKey(c.runId),sessionId=c.childSessionIdentity?.sessionId;
+      need(id(sessionId) && id(c.childAgentId));
+      const events=loadTranscriptEventsSync({agentId:c.childAgentId,sessionKey:c.childSessionKey,sessionId,readConsistency:"latest"}).map(obj);
+      const headers=events.filter(x=>x.type==="session"),users=events.filter(x=>x.type==="message" && isUserMessage(x.message));
+      need(headers.length===1 && headers[0]!.id===sessionId && headers[0]!.version===4 && users.length===1);
+      const saved=users[0]!.message;
+      need(isUserMessage(saved) && saved.idempotencyKey===identity && saved.content===envelope && !saved.operatorMessage && !isRuntimeContextMessage(saved));
+      if(saved.provenance?.kind==="inter_session")need(saved.provenance.sourceTool==="sessions_spawn" && saved.provenance.sourceSessionKey===ownerOf(k));
+      const metadata:Record<string,unknown>={...saved.__openclaw};delete metadata.modelPromptProjection;
+      const canonical={...saved,__openclaw:metadata};
+      const [projection]=normalizeMessagesForLlmBoundary([canonical],{sessionVersion:4,timezone:resolveUserTimezone(),projectPersistedSenderContext:true});
+      need(isUserMessage(projection));const text=projection.content;
+      const complete=typeof text==="string"?text:(text.length===1 && text[0]?.type==="text"?text[0].text:undefined);
+      need(actual===complete);
+      const before=escapeInternalRuntimeContextDelimiters("[Subagent Task]\n\n"+INTERNAL_RUNTIME_CONTEXT_END+"\n\n");
+      const after=escapeInternalRuntimeContextDelimiters(withSubagentRunBudget("\n\n"+INTERNAL_RUNTIME_CONTEXT_BEGIN+"\n\nBegin. Execute the assigned task to completion.\n\n"+INTERNAL_RUNTIME_CONTEXT_END,c.runTimeoutSeconds));
+      const fields=actual.split(before);need(fields.length===2 && fields[1]!.endsWith(after));
+      const wire=fields[1]!.slice(0,-after.length);need(wire===tasks[k]);
+      D[k].wire="ok";return wire;
+    }catch{D[k].wire="bad";return reject(k,"wireTask");}
+  }
+  async function identify(k:Kind,a:Obj[],modelId:string,at:number){
+    const z=D[k];if(++z.open!==1)reject(k,"duplicate");T[k+"Arrival"]=at;
+    if(modelId!==models[k]){z.model="bad";reject(k,"model");}z.model="ok";
+    for(;;){
+      openingSignal.throwIfAborted();need(!closing && !broken);
+      const change=revision.promise,c=candidate(k),p=got[k],pub=seenPub[k];
+      if(c && p && pub){
+        const authored=taskOnWire(a,k,c),op=getSessionControllerOperation(c.childSessionKey),handle=op && getAttachedBackend(op);
+        if(op && ((id(op.key) && op.key!==c.childSessionKey) || (c.childSessionIdentity && id(op.sessionId) && op.sessionId!==c.childSessionIdentity.sessionId)))reject(k,"identity");
+        if(!op || !id(op.key) || (c.childSessionIdentity && !id(op.sessionId)) || !handle || !id(handle.runId)){z.back="none";if(op && !handle){
+          const ready=await waitForReplyOperationBackend(op,openingSignal);
+          if(ready || getSessionControllerOperation(c.childSessionKey)!==op || backend(c.childSessionKey))continue;
+          if(op.result || op.abortSignal.aborted){z.back="bad";reject(k,"backend");}
+        }}else{
+          if(handle.runId!==p.runId){z.back="bad";reject(k,"backend");}z.back="ok";
+          need(pub.issuer===issuerOf(k) && pub.owner===ownerOf(k) && c.model);
+          const s=k==="middle"?ms:ls;
+          e[k]={call:digest(s.call),run:digest(p.runId),key:digest(p.childSessionKey),registered:digest(c.runId),registeredKey:digest(c.childSessionKey),
+            owner:digest(c.requesterSessionKey),issuer:digest(pub.issuer),task:digest(c.taskRunId??c.runId),
+            opening:[digest(pub.runId),digest(pub.childSessionKey),digest(handle.runId!),digest(modelId),digest(c.model),
+              digest(String(s.args.task)),digest(authored),digest(c.task)]};
+          rows[k]=p;z.identified=true;tick(k+"Identified");notify();return c;
+        }
+      }
+      await withinTest(change,openingSignal);
+    }
   }
   function inspect(kind:Kind,c:R){
     const original=rows[kind];if(!original || c.childSessionKey!==original.childSessionKey || (c.taskRunId??c.runId)!==original.runId)return;
@@ -111,7 +255,8 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
     const found={run:p.runId,source:c.runId,sourceKey:c.childSessionKey,task:original.runId,to,parent,body:p.message,final:final.text};
     if(previous)need(same(previous,found));else wakes[kind]=found;
   }
-  const watch=()=>{if(closing || broken)return;try{for(const c of subagentRuns.values()){inspect("middle",c);inspect("leaf",c);}}catch{broken=true;}};
+  const watch=()=>{if(closing || broken)return;try{for(const c of subagentRuns.values()){inspect("middle",c);inspect("leaf",c);}}catch{freeze("request","outsideOpening");broken=true;stopped.abort();notify();}};
+  const stopPublished=subscribeSubagentRunChanges("persistence",published),stopMetrics=onGatewayWorkMetricsChanged(notify);
   const stop=subscribeSubagentRunChanges("projection",({runIds,sessionKeys})=>{
     const m=rows.middle;
     if(m && (!runIds?.length || runIds.some(run=>run===m.runId || subagentRuns.get(run)?.taskRunId===m.runId) || sessionKeys?.includes(m.childSessionKey)))
@@ -127,19 +272,23 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
         e.start={run:digest(ev.runId),call:digest(my.call),waitFor:"message",ack:digest(handoff)};return;}
       const out=result(ev.data.result);need(++nativeResults===1 && nativeStarts===1 && ev.data.isError===false && out.status==="yielded" && out.note===note && out.acknowledgment===handoff);
       tick("nativeResult");e.result={run:digest(ev.runId),call:digest(my.call),status:out.status,note:digest(out.note),ack:digest(out.acknowledgment)};
-    }catch{broken=true;}
+    }catch{freeze("request","outsideOpening");broken=true;stopped.abort();notify();}
   });
   const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=performance.now()+45000;do{signal.throwIfAborted();need(!broken);if(await fn())return;
     await sleep(25,undefined,{signal});}while(performance.now()<end);throw Error("Observation deadline");};
   let model:Awaited<ReturnType<typeof startOpenAiResponsesModelServer>>|undefined,gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined;
   try{
+    envelopeCalls=observeEnvelope();requestCalls=observeRequest();
     model=await startOpenAiResponsesModelServer({modelId:models.root,bindError:"Expected folio loopback fixture",onRequest:async(req,res)=>{
+      const at=++seq;http=Math.min(255,http+1);let role:Kind|"request"="request",site="route";
       try{
         const raw=await readRequestText(req),b=JSON.parse(raw),a:Obj[]=b.input;
         const reply=(s:string)=>{const k="msg_"+randomUUID();writeOpenAiResponsesText(res,{text:s,messageId:k,responseId:"resp_"+randomUUID()});};
         if(closing){res.destroy();return;}
+        if(b.model===models.middle || b.model===models.leaf){role=b.model===models.middle?"middle":"leaf";D[role].http=Math.min(255,D[role].http+1);}
         if(isCompletionCheckRequest(raw) || (typeof b.instructions==="string" && b.instructions.includes('Label only the text in the "conversationLabelSource" field'))){reply("NO_REPLY");return;}
-        need(Array.isArray(a) && b.stream===true && id(key));watch();need(!broken);
+        const routed=req.method==="POST" && req.url?.split("?",1)[0]==="/v1/responses" && b.stream===true && Array.isArray(a);
+        if(role!=="request")D[role].route=routed?"ok":"bad";need(routed && id(key));site="outsideOpening";watch();need(!broken);
         const called=(s:Tool)=>a.some(x=>x.type==="function_call" && x.call_id===s.call);
         const rootTurn=called(ry),midTurn=called(my);
         if(rootTurn || midTurn){
@@ -165,16 +314,17 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
           }
           need(++rootInputs===1 && report!=="" && received.text===report);e.rootReceive=record;tick("rootReceive");reply("NO_REPLY");return;
         }
-        if(called(ms)){need(b.model===models.root && backend(key)===root && ++rootYieldCount===1);accept("middle",a,ms);issue(res,ry);return;}
-        if(called(ls)){const m=rows.middle;need(b.model===models.middle && m && backend(m.childSessionKey)===m.runId && ++midYieldCount===1);
-          accept("leaf",a,ls);tick("yieldIssue");issue(res,my);return;}
+        if(called(ms) && called(ls))reject("request","pair");
+        if(called(ms)){role="middle";site="model";if(b.model!==models.root)reject(role,site);site="owner";need(backend(key)===root);if(++rootYieldCount!==1)reject(role,"duplicate");site="opening";await accept("middle",a,ms);site="backend";need(backend(key)===root && !closing && !broken);issue(res,ry);return;}
+        if(called(ls)){role="leaf";site="model";if(b.model!==models.middle)reject(role,site);const m=rows.middle;site="owner";need(m && backend(m.childSessionKey)===m.runId);if(++midYieldCount!==1)reject(role,"duplicate");
+          site="opening";await accept("leaf",a,ls);site="backend";need(backend(m.childSessionKey)===m.runId && !closing && !broken);tick("yieldIssue");issue(res,my);return;}
         need(!a.some(x=>x.type==="function_call"));
-        if(b.model===models.root){need(++openings===1 && backend(key)===root);issue(res,ms);return;}
-        if(b.model===models.middle){const m=currentOriginal("middle");need(!T.middleStart && backend(m.childSessionKey)===m.runId);tick("middleStart");issue(res,ls);return;}
-        if(b.model===models.leaf){const l=currentOriginal("leaf");need(!leafHeld && backend(l.childSessionKey)===l.runId);
+        if(b.model===models.root){if(++openings!==1)reject("request","duplicate");site="backend";need(backend(key)===root);issue(res,ms);return;}
+        if(b.model===models.middle){role="middle";site="opening";const m=await identify("middle",a,b.model,at);site="backend";need(!closing && !broken && !T.middleStart && backend(m.childSessionKey)===m.runId);tick("middleStart");issue(res,ls);return;}
+        if(b.model===models.leaf){role="leaf";site="opening";const l=await identify("leaf",a,b.model,at);site="backend";need(backend(l.childSessionKey)===l.runId);site="leafHold";need(!closing && !broken && !leafHeld);
           leafHeld=true;tick("leafHeld");if(!await withinTest(release.promise,signal)||closing){res.destroy();return;}need(id(leafText));tick("leafAnswer");reply(leafText);return;}
-        need(false);
-      }catch{if(!closing)broken=true;res.destroy();}
+        reject("request","model");
+      }catch{if(!closing){freeze(role,site==="opening" && role!=="request"?missing(role):site);broken=true;stopped.abort();notify();}res.destroy();}
     }});
     const base=createSubagentModelConfig(state.workspaceDir,{modelId:models.root,name:"Folio root",baseUrl:model.baseUrl+"/v1",runtime:true});
     const provider=base.models!.providers!.synthetic!,defs=provider.models;
@@ -211,8 +361,8 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
     e.fence={midInputs,rootInputs,openings,rootYieldCount,midYieldCount,nativeStarts,nativeResults,pairs,samples,publications,messageWait,pauseRecords,rootNotices,
       midConsumed:digest(consumed.leaf!),rootConsumed:digest(consumed.middle!),rootStatus:done.status};
     const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6000);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");stage="complete";
-  }finally{closing=true;stopNative();stop();release.resolve(false);
-    try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,broken,nativeStarts:Math.min(2,nativeStarts),nativeResults:Math.min(2,nativeResults),
+  }finally{freeze(stage==="complete"?"request":undefined,stage==="complete"?"none":undefined);closing=true;
+    try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,broken,opening:stopInfo,nativeStarts:Math.min(2,nativeStarts),nativeResults:Math.min(2,nativeResults),
       held:leafHeld,registered:!!T.registered,transition:publications>0,messageWait:messageWait>0,pause:pauseRecords>0,notice:rootNotices>0,mid:Math.min(2,midInputs),root:Math.min(2,rootInputs)}));}
-    finally{try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio fixture complete"});}finally{try{await model?.close();}finally{await state.cleanup();}}}}}
+    finally{requestCalls?.mockRestore();envelopeCalls?.mockRestore();stopped.abort();notify();stopMetrics();stopPublished();stopNative();stop();release.resolve(false);try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio fixture complete"});}finally{try{await model?.close();}finally{await state.cleanup();}}}}}
 });
