@@ -176,6 +176,7 @@ internal fun ChatScreen(
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
+  val readerId by viewModel.chatReaderId.collectAsState()
   val browserPresentation =
     remember(messages) {
       messages.asReversed().firstNotNullOfOrNull { message ->
@@ -876,8 +877,8 @@ internal fun ChatScreen(
     )
   }
   val peers =
-    remember(messages, reactionViewerId, activeSession?.sharingRole) {
-      chatMessagePeers(messages, reactionViewerId, viewerOwnsChat = activeSession?.sharingRole.let { it == null || it == "owner" })
+    remember(messages, readerId, activeSession?.sharingRole) {
+      chatMessagePeers(messages, readerId, viewerOwnsChat = activeSession?.sharingRole.let { it == null || it == "owner" })
     }
   val origins =
     rememberChatOriginNavigation(
