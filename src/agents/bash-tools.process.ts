@@ -219,7 +219,7 @@ export function collectFinishedProcess(
   pollScope = currentPollScope(),
 ) {
   resetPollRetrySuggestion(finished.id);
-  const delivery = prepareSessionPoll(finished, pollScope);
+  const delivery = prepareSessionPoll(finished, pollScope, reader);
   const { output: unreadOutput, outputDropped } = delivery;
   const output = unreadOutput.trim();
   const retainedOutputNote = outputDropped
@@ -242,7 +242,7 @@ export function collectFinishedProcess(
       acknowledgeNotifyOnExitFrom(
         finished,
         reader,
-        !outputDropped && unreadOutput.length === finished.output.length,
+        !outputDropped && (finished.polledOutputChars ?? 0) === finished.totalOutputChars,
       );
     },
   };
@@ -611,7 +611,7 @@ export function createProcessTool(
             resetPollRetrySuggestion(sessionId);
             return failText(missingProcessMessage(sessionId));
           }
-          const delivery = prepareSessionPoll(scopedSession, pollScope);
+          const delivery = prepareSessionPoll(scopedSession, pollScope, defaults);
           const { output: unreadOutput, outputDropped } = delivery;
           const output = unreadOutput.trim();
           const aggregateOutputNote = renderExecDroppedOutputNote(scopedSession);

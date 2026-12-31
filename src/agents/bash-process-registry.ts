@@ -127,6 +127,7 @@ export interface ProcessSession {
   exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
   outputDelivered?: true;
+  polledOutputChars?: number;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
   processActivity?: ProcessRunActivity;
@@ -708,7 +709,16 @@ function drainSession(session: ProcessSession) {
   return { output, outputDropped };
 }
 
-export function prepareSessionPoll(session: ProcessSession, scope: object | undefined) {
+export function prepareSessionPoll(
+  session: ProcessSession,
+  scope: object | undefined,
+  reader?: Pick<ProcessSession, "agentId" | "sessionKey">,
+) {
+  const recordRead = (chars: number) => {
+    if (chars && matchesProcessOwner(session, reader)) {
+      session.polledOutputChars = (session.polledOutputChars ?? 0) + chars;
+    }
+  };
   let delivery = session.pendingPollDelivery;
   if (!scope) {
     if (delivery && typeof session.pendingOutput === "string") {
@@ -718,7 +728,14 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     if (drained.output.length > 0 || drained.outputDropped) {
       session.durable?.markRead?.();
     }
-    return { ...drained, acknowledge() {} };
+    let remaining = drained.output.length;
+    return {
+      ...drained,
+      acknowledge() {
+        recordRead(remaining);
+        remaining = 0;
+      },
+    };
   }
   if (delivery) {
     if (delivery.scope === scope) {
@@ -755,6 +772,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     outputDropped: receipt.outputDropped,
     acknowledge() {
       if (session.pendingPollDelivery === receipt) {
+        recordRead(receipt.output.length);
         receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
         receipt.markRead?.commit();
