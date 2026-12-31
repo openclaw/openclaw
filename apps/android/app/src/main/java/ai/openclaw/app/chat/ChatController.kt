@@ -3677,11 +3677,13 @@ class ChatController internal constructor(
     expectedOwner: ChatComposerOwner? = null,
     idempotencyKey: String? = null,
     canAdmit: () -> Boolean = { true },
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
     onSaved: () -> Unit = {},
   ): Boolean {
     admittingMessageIdState.value = idempotencyKey
     try {
-      return admitMessage(message, thinkingLevel, attachments, expectedOwner, idempotencyKey, canAdmit, onSaved)
+      return admitMessage(message, thinkingLevel, attachments, expectedOwner, idempotencyKey, canAdmit, followUpMode, replyToId, onSaved)
     } finally {
       admittingMessageIdState.compareAndSet(idempotencyKey, null)
     }
@@ -3694,6 +3696,8 @@ class ChatController internal constructor(
     expectedOwner: ChatComposerOwner?,
     idempotencyKey: String?,
     canAdmit: () -> Boolean,
+    followUpMode: ChatFollowUpMode,
+    replyToId: String?,
     onSaved: () -> Unit,
   ): Boolean {
     val sendCacheScope = currentCacheScope()
@@ -3762,6 +3766,7 @@ class ChatController internal constructor(
         canAdmit = canAdmit,
         ownerAgentId = capturedOwner.agentId,
         idempotencyKey = idempotencyKey,
+        delivery = sendDelivery(followUpMode, text, ChatOutboxScope(effectiveSessionKey, capturedOwner.agentId.trim().lowercase())).copy(replyToId = replyToId),
       ) ?: return false
     if (!ownsCapturedUi()) {
       // Restore the draft only when the still-queued row is atomically removed. A reconnect
@@ -3798,7 +3803,7 @@ class ChatController internal constructor(
       return true
     }
     val journaledScope = journaled.outboxScope()
-    val waitsHere = journaledScope != null && waitsForReply(journaled) && !steersByDefault(journaledScope) && holdForReply(journaledScope)
+    val waitsHere = journaledScope != null && waitsForReply(journaled) && holdForReply(journaledScope)
     if (waitsHere || sessionHasDurableBacklog(journaled)) {
       // An older row for this session is still queued or unresolved; a direct dispatch
       // would reorder the conversation, so the FIFO flush owns delivery.
@@ -4188,9 +4193,13 @@ class ChatController internal constructor(
     thinking: String,
     idempotencyKey: String,
     attachments: List<OutgoingAttachment>,
+    queueMode: String?,
+    replyToId: String?,
   ): String =
     sessionRequestParams(sessionKey, ownerAgentId) {
+      replyToId?.let { put("replyToId", JsonPrimitive(it)) }
       put("message", JsonPrimitive(text))
+      queueMode?.let { put("queueMode", JsonPrimitive(it)) }
       put("thinking", JsonPrimitive(thinking))
       // No timeoutMs override: it becomes the server-side run expiry, and agent
       // turns can legitimately run for many minutes. Omitting it applies the
@@ -4241,10 +4250,22 @@ class ChatController internal constructor(
 
   private fun sessionEntry(scope: ChatOutboxScope): ChatSessionEntry? = _sessions.value.firstOrNull { sameOutboxSession(it.key, scope.sessionKey) && (it.ownerAgentId ?: scope.ownerAgentId) == scope.ownerAgentId }
 
-  /** Commands act on the reply itself; other messages wait unless this chat steers by default. */
-  private fun waitsForReply(row: ChatOutboxItem): Boolean = row.gatedEpoch == null
+  /** Commands act on the reply itself, whatever the person chose for ordinary messages. */
+  private fun waitsForReply(row: ChatOutboxItem): Boolean = row.gatedEpoch == null && row.delivery.waitsForReply
 
-  private fun steersByDefault(scope: ChatOutboxScope): Boolean = sessionEntry(scope)?.effectiveQueueMode in setOf(null, "steer", "interrupt")
+  private fun sendDelivery(
+    mode: ChatFollowUpMode,
+    text: String,
+    scope: ChatOutboxScope,
+  ): ChatSendDelivery {
+    if (text.startsWith("/")) return ChatSendDelivery()
+    return resolveChatSendDelivery(
+      mode = mode,
+      replyInProgress = _healthOk.value && replyAhead(scope),
+      steersByDefault = chatSteersByDefault(sessionEntry(scope)?.effectiveQueueMode),
+      hasWaitingMessages = _outboxItems.value.any { it.status == ChatOutboxStatus.Queued && it.outboxScope() == scope },
+    )
+  }
 
   private fun releaseHeldMessages() {
     synchronized(gatewayScopeApplyLock) {
@@ -6341,6 +6362,7 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean,
     ownerAgentId: String,
     idempotencyKey: String?,
+    delivery: ChatSendDelivery,
   ): ChatOutboxItem? {
     if (outboxScope == null) {
       if (canPublishUi()) updateLocalizedErrorText(nativeText("Gateway health not OK; cannot send"))
@@ -6377,6 +6399,7 @@ class ChatController internal constructor(
               gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null,
               ownerAgentId = ownerAgentId,
               idempotencyKey = idempotencyKey,
+              delivery = delivery,
             ).also { queued ->
               if (queued is ChatOutboxEnqueueResult.Queued && rename != null) {
                 synchronized(gatewayScopeApplyLock) {
@@ -7148,7 +7171,9 @@ class ChatController internal constructor(
       // Reconnect rechecks the visible model; other queued owners keep their captured level.
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
-      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
+      // A message for a reply that has already ended starts a turn of its own.
+      val queueMode = item.delivery.queueMode?.takeIf { item.delivery.waitsForReply || replyAhead(ChatOutboxScope(sessionKey, ownerAgentId)) }
+      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments, queueMode, item.delivery.replyToId)
       val response =
         when {
           renameLease == null -> requestGatewayBound(gatewayId, "chat.send", params)

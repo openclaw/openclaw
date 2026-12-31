@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
@@ -2158,6 +2159,8 @@ class MainViewModel internal constructor(
   internal fun beginChatComposerSend(
     owner: ChatComposerOwner,
     thinking: String,
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
   ): ChatComposerSendStartResult {
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
@@ -2174,6 +2177,8 @@ class MainViewModel internal constructor(
               thinking = thinking,
               attachments = outgoing,
               idempotencyKey = request.commandId,
+              followUpMode = followUpMode,
+              replyToId = replyToId,
               onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)

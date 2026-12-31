@@ -134,12 +134,13 @@ class ChatControllerOutboxTest {
       gatedEpoch: Long?,
       ownerAgentId: String,
       idempotencyKey: String?,
+      delivery: ChatSendDelivery,
     ): ChatOutboxEnqueueResult {
       enqueueGate?.await()
       gateways += gatewayId
       // Inject QueueFull with a small fixture; Room's actual capacity is covered by its suite.
       if (capacity < OUTBOX_MAX_QUEUED && store.load(gatewayId).size >= capacity) return ChatOutboxEnqueueResult.QueueFull
-      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey)
+      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, delivery)
     }
 
     override suspend fun claimForSendingIfAttempt(
@@ -240,6 +241,7 @@ class ChatControllerOutboxTest {
     val sentSessionKeys = mutableListOf<String>()
     val sentAgentIds = mutableListOf<String>()
     val sentThinkingLevels = mutableListOf<String>()
+    val sentQueueModes = mutableListOf<String?>()
     val sentAttachmentFileNames = mutableListOf<List<String>>()
     val historyAgentIds = mutableListOf<String?>()
     var echoDeliveredSendsInHistory = true
@@ -289,6 +291,7 @@ class ChatControllerOutboxTest {
           sentSessionKeys += sessionKey
           sentAgentIds += agentId
           sentThinkingLevels += (params["thinking"] as JsonPrimitive).content
+          sentQueueModes += (params["queueMode"] as? JsonPrimitive)?.content
           sentAttachmentFileNames +=
             (params["attachments"] as? JsonArray)
               ?.mapNotNull { ((it as? JsonObject)?.get("fileName") as? JsonPrimitive)?.content }
@@ -2165,6 +2168,44 @@ class ChatControllerOutboxTest {
       chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[1], 1, state = "aborted"))
       runCurrent()
       assertEquals(listOf("first", "second, edited", "third"), gateway.sentMessages)
+    }
+
+  @Test
+  fun sendReachesTheRunningReplyOrWaitsForItAsChosen() =
+    outboxTest {
+      var chat = controller()
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("agent:main:main")
+      runCurrent()
+
+      suspend fun send(
+        text: String,
+        mode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+      ) = assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList(), followUpMode = mode))
+
+      send("question")
+      send("default")
+      send("later", ChatFollowUpMode.WaitForReply)
+      send("behind the queue")
+      send("now", ChatFollowUpMode.SendNow)
+      send("/status")
+      runCurrent()
+      // Automatic leaves the choice to the chat; only an explicit choice names a mode.
+      assertEquals(listOf("question" to null, "default" to null, "now" to "steer", "/status" to null), gateway.sentMessages.zip(gateway.sentQueueModes))
+
+      // The choice belongs to the message, so it survives the app being closed.
+      gateway.inFlightRunId = gateway.sentIdempotencyKeys.first()
+      chat = controller()
+      chat.load("agent:main:main")
+      runCurrent()
+      assertEquals(
+        listOf("later" to "followup", "behind the queue" to null),
+        chat.outboxItems.value
+          .filter { it.status == ChatOutboxStatus.Queued }
+          .map { it.text to it.delivery.queueMode },
+      )
+      gateway.inFlightRunId = null
     }
 
   @Test

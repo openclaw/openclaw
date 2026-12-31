@@ -10,6 +10,7 @@ import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxStatus
@@ -315,6 +316,10 @@ internal fun ChatScreen(
       messages = messages,
     )
   val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
+  val steeringMessages =
+    remember(outboxItems, messages, sessionKey, mainSessionKey, composerOwner) {
+      chatSteeringMessages(outboxItemsForSession(outboxItems, sessionKey, mainSessionKey, composerOwner.agentId), messages)
+    }
   val renameWarnings =
     buildMap {
       for (item in currentSessionOutboxItems) {
@@ -527,6 +532,7 @@ internal fun ChatScreen(
   ) { mutableStateOf<String?>(null) }
   val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
+  val sendOptions = rememberChatPicker(viewModel)
   val branchPicker = rememberChatPicker(viewModel)
   var branchOpening by remember(branchPicker) { mutableStateOf<ChatBranchOpening?>(null) }
 
@@ -539,7 +545,7 @@ internal fun ChatScreen(
     return true
   }
 
-  val pickers = listOf(modelPicker, accessPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
+  val pickers = listOf(modelPicker, accessPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker, sendOptions)
   rememberWindowDisplayFeatureState { publication -> pickers.forEach { it.publishFeatures(publication) } }
   SideEffect {
     pickers.forEach { it.refreshTarget() }
@@ -899,6 +905,18 @@ internal fun ChatScreen(
       streaming = streamingAssistant != null,
       settingsMutationPending = sessionSettingsPending,
     )
+
+  fun sendDraft(
+    owner: ChatComposerOwner,
+    mode: ChatFollowUpMode,
+  ) {
+    // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
+    if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
+    if (!viewModel.isCurrentChatComposerOwner(owner)) return
+    val result = viewModel.beginChatComposerSend(owner = owner, thinking = thinkingLevel, followUpMode = mode)
+    sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
+    sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
+  }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -907,7 +925,7 @@ internal fun ChatScreen(
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
-    messages = messages,
+    messages = remember(messages, steeringMessages) { withoutSteeringCopies(messages, steeringMessages) },
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
@@ -1017,6 +1035,7 @@ internal fun ChatScreen(
       composerNotices = {
         ChatQueuedMessages(
           messages = remember(currentSessionOutboxItems, admittingMessageId) { chatWaitingMessages(currentSessionOutboxItems, admittingMessageId) },
+          steering = steeringMessages,
           chatTitle = activeSessionTitle,
           loadImagePreview = viewModel::loadChatOutboxImagePreview,
           onEdit = viewModel::editQueuedChatMessage,
@@ -1174,23 +1193,27 @@ internal fun ChatScreen(
         )
       },
       onAbort = viewModel::abortChat,
-      onSend = {
-        // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
-        val currentShare = viewModel.chatShareDraftForOwner(composerOwner, mainSessionKey)
-        if (currentShare != null || composerOwner in sendStates) {
-          return@ChatComposer
-        }
-        val ownerSnapshot = composerOwner
-        if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
-        val result =
-          viewModel.beginChatComposerSend(
-            owner = ownerSnapshot,
-            thinking = thinkingLevel,
-          )
-        sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
-        sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
-      },
+      onSend = { sendDraft(composerOwner, ChatFollowUpMode.Automatic) },
+      onOpenSendOptions =
+        if (healthOk && selectedActiveRun.count > 0 && !selectedActiveRun.stopping) {
+          { sendOptions.open(composerOwner, sessionKey) }
+        } else {
+          null
+        },
     )
+  }
+
+  sendOptions.visible?.let { opening ->
+    key(opening) {
+      ChatSendOptions(
+        opening = opening,
+        composerAnchor = composerAnchor,
+        admit = { sendOptions.admit(opening) },
+        onDismiss = { sendOptions.retire(opening) },
+        onSend = { mode -> sendDraft(opening.composerOwner, mode) },
+        onStop = viewModel::abortChat,
+      )
+    }
   }
 
   attachmentPicker.visible?.let { opening ->

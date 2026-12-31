@@ -91,6 +91,7 @@ internal fun ChatOutboxItem.attachmentLabel(): String = if (attachments.size > 1
 @Composable
 internal fun ChatQueuedMessages(
   messages: List<ChatOutboxItem>,
+  steering: List<ChatOutboxItem>,
   chatTitle: String,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
   onEdit: suspend (id: String, text: String) -> Boolean,
@@ -99,11 +100,12 @@ internal fun ChatQueuedMessages(
 ) {
   var openMessageId by rememberSaveable { mutableStateOf<String?>(null) }
   var listOpen by rememberSaveable { mutableStateOf(false) }
-  val newest = messages.lastOrNull()
-  if (messages.size < 2) listOpen = false
+  val shown = steering + messages
+  val newest = shown.lastOrNull()
+  if (shown.size < 2) listOpen = false
 
   if (newest != null) {
-    val stacked = messages.size > 1
+    val stacked = shown.size > 1
     BoxWithConstraints(modifier.fillMaxWidth().testTag("chat-queued-messages")) {
       Column(
         modifier = Modifier.fillMaxWidth().padding(start = queueInset, top = 8.dp, end = queueInset, bottom = 6.dp),
@@ -112,13 +114,19 @@ internal fun ChatQueuedMessages(
       ) {
         ChatQueuedBubble(
           message = newest,
-          queuedCount = messages.size,
+          steering = newest in steering,
+          queuedCount = shown.size,
           maxWidth = (this@BoxWithConstraints.maxWidth - queueInset * 2) * QUEUED_BUBBLE_WIDTH,
           loadImagePreview = loadImagePreview,
           onClick = { if (stacked) listOpen = true else openMessageId = newest.id },
         )
         Text(
-          text = if (stacked) nativeString("\$count queued", messages.size) else nativeString("Queued"),
+          text =
+            when {
+              stacked -> nativeString("\$count queued", shown.size)
+              newest in steering -> nativeString("Steering…")
+              else -> nativeString("Queued")
+            },
           modifier = Modifier.padding(end = 4.dp).clearAndSetSemantics {},
           style = ClawTheme.type.captionSmall,
           color = ClawTheme.colors.textMuted,
@@ -126,7 +134,8 @@ internal fun ChatQueuedMessages(
       }
       if (listOpen) {
         ChatQueuedMessageList(
-          messages = messages,
+          messages = shown,
+          steering = steering,
           loadImagePreview = loadImagePreview,
           onOpen = { openMessageId = it },
           onDismiss = { listOpen = false },
@@ -155,6 +164,7 @@ internal fun ChatQueuedMessages(
 @Composable
 private fun ChatQueuedMessageList(
   messages: List<ChatOutboxItem>,
+  steering: List<ChatOutboxItem>,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
   onOpen: (String) -> Unit,
   onDismiss: () -> Unit,
@@ -183,6 +193,7 @@ private fun ChatQueuedMessageList(
             key(message.id) {
               ChatQueuedBubble(
                 message = message,
+                steering = message in steering,
                 queuedCount = 1,
                 maxWidth = 300.dp - queueInset * 2,
                 loadImagePreview = loadImagePreview,
@@ -199,6 +210,7 @@ private fun ChatQueuedMessageList(
 @Composable
 private fun ChatQueuedBubble(
   message: ChatOutboxItem,
+  steering: Boolean,
   queuedCount: Int,
   maxWidth: Dp,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -209,10 +221,10 @@ private fun ChatQueuedBubble(
   val caption = message.authoredText
   val text = caption.ifBlank { if (photos.isEmpty() || stacked) message.attachmentLabel() else "" }
   val description =
-    if (stacked) {
-      nativeString("\$count queued. Show messages", queuedCount)
-    } else {
-      nativeString("Queued: \$message", caption.ifBlank { message.attachmentLabel() })
+    when {
+      stacked -> nativeString("\$count queued. Show messages", queuedCount)
+      steering -> nativeString("Steering: \$message", caption.ifBlank { message.attachmentLabel() })
+      else -> nativeString("Queued: \$message", caption.ifBlank { message.attachmentLabel() })
     }
   val interactions = remember { MutableInteractionSource() }
   val pressed by interactions.collectIsPressedAsState()
@@ -226,8 +238,15 @@ private fun ChatQueuedBubble(
           scaleX = pressScale
           scaleY = pressScale
           transformOrigin = TransformOrigin(1f, 1f)
-        }.combinedClickable(interactions, indication = null, role = Role.Button, onClick = onClick, onLongClick = onClick.takeUnless { stacked })
-        .semantics(mergeDescendants = true) { contentDescription = description },
+        }.combinedClickable(
+          interactions,
+          indication = null,
+          // A message already on its way can no longer be edited or dropped.
+          enabled = stacked || !steering,
+          role = Role.Button,
+          onClick = onClick,
+          onLongClick = onClick.takeUnless { stacked },
+        ).semantics(mergeDescendants = true) { contentDescription = description },
     horizontalAlignment = Alignment.End,
     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
   ) {
