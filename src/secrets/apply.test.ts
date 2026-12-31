@@ -708,6 +708,7 @@ describe("secrets apply", () => {
     const secretPath = path.join(configDir, "secrets.json");
     await fs.mkdir(configDir, { recursive: true });
     await writeJsonFile(secretPath, { openai: credential });
+    await fs.chmod(secretPath, 0o600);
     fixture.env.OPENCLAW_CONFIG_PATH = configPath;
     fixture.env.OPENAI_API_KEY = credential;
     await writeJsonFile(configPath, {
