@@ -1536,6 +1536,29 @@ test.each([
   },
 );
 
+test("links a restarted harness only to a valid exported predecessor", async () => {
+  await startOtelService({ traces: true });
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+  const spanId = "00f067aa0ba902b7";
+  for (const restartTraceparent of [`00-${traceId}-${spanId}-01`, "invalid", undefined]) {
+    const harness = { runId: "resume", harnessId: "test", trace: createDiagnosticTraceContext() };
+    emitTrustedDiagnosticEventWithPrivateData(
+      { ...harness, type: "harness.run.started" },
+      { restartTraceparent },
+    );
+    emit({ ...harness, type: "harness.run.completed", ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  const spans = finishedSpansNamed("openclaw.harness.run");
+  expect(spans.map((span) => span.links.map((link) => link.context))).toEqual([
+    [expect.objectContaining({ traceId, spanId, isRemote: true })],
+    [],
+    [],
+  ]);
+  expect(spans[0]?.parentSpanContext).toBeUndefined();
+  expect(spans[0]?.spanContext().traceId).not.toBe(traceId);
+});
+
 test("links live and delayed agent harness runs to the caller's RPC dispatch", async () => {
   await startOtelService({ traces: true });
   const caller = {

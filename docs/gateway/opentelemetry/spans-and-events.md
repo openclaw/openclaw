@@ -74,6 +74,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
 - `openclaw.harness.run`
+  - When the Gateway resumes an interrupted run, follow the span link to the previous harness run. The link is present only if the Gateway saved a sampled span before shutdown.
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`
   - On error: `openclaw.harness.phase`, `openclaw.errorCategory`, optional `openclaw.harness.cleanup_failed`

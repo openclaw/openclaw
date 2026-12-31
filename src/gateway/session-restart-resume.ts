@@ -258,6 +258,17 @@ async function persistRunningSessions(
                 : session.operatorSource,
               sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
             });
+            const sourceRun =
+              marker.sourceRunId && marker.sourceRunId === session.sourceRunId
+                ? getAgentRunContext(marker.sourceRunId)
+                : undefined;
+            if (
+              sourceRun?.harnessTraceparent &&
+              sourceRun.sessionId === entry.sessionId &&
+              sourceRun.sessionKey === sessionKey
+            ) {
+              marker.traceparent = sourceRun.harnessTraceparent;
+            }
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
               params.collectNotice &&
@@ -975,6 +986,7 @@ async function resumeRestartStore(
                     agentId,
                     sessionKey,
                     source: "restart",
+                    restartTraceparent: marker.traceparent,
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
