@@ -70,6 +70,11 @@ it.runIf(process.platform !== "win32")(
       env: { OPENCLAW_PROFILE: "default" },
     });
     expect(finding?.fixHint).toContain("`openclaw --profile default doctor --fix`");
+    const [devFinding] = await collectStalePluginRuntimeSymlinkHealthFindings({
+      packageRoot,
+      env: { OPENCLAW_PROFILE: "dev" },
+    });
+    expect(devFinding?.fixHint).toContain("`openclaw doctor --fix`");
   },
 );
 
@@ -84,6 +89,9 @@ it.runIf(process.platform !== "win32")(
     const note = vi.spyOn(terminal, "note").mockImplementation(() => {});
     await noteStalePluginRuntimeSymlinks(packageRoot);
     expect(note.mock.calls[0]?.[0]).toContain("`openclaw --profile work doctor --fix`");
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    await noteStalePluginRuntimeSymlinks(packageRoot);
+    expect(note.mock.calls[1]?.[0]).toContain("`openclaw doctor --fix`");
   },
 );
 
