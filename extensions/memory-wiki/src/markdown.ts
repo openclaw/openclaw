@@ -143,12 +143,6 @@ export function wikiPathKeys(raw: string, exactStems?: ReadonlySet<string>) {
 export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
   const folded = new Set<string>();
   const ambiguous = new Set<string>();
-  const aliasFallbacks = new Set<string>();
-  const allowAlias = (key: string) => {
-    if (folded.has(key)) {
-      aliasFallbacks.add(key);
-    }
-  };
   for (const page of pages) {
     const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
     if (folded.has(basename)) {
@@ -158,31 +152,38 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
       folded.add(normalizeLowercaseStringOrEmpty(key));
     }
   }
+  const literals = new Map<string, Set<string>>();
+  const slugs = new Map<string, Set<string>>();
+  function add(index: Map<string, Set<string>>, key: string, destination: string) {
+    const paths = index.get(key) ?? new Set<string>();
+    paths.add(destination);
+    index.set(key, paths);
+  }
   for (const page of pages) {
     const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
     for (const alias of wikiLiteralAliases(page)) {
-      const filename = alias + ".md";
-      if (filename !== basename && !alias.includes("/")) {
-        if (alias.includes("?") && alias !== basename) {
-          allowAlias(alias);
-        }
-        allowAlias(filename);
+      if (alias !== basename && alias + ".md" !== basename && !alias.includes("/")) {
+        add(literals, alias, page.relativePath);
       }
     }
     const title = normalizeLowercaseStringOrEmpty(normalizeWikiAlias(page.title));
     const slug = slugifyWikiSegment(title);
-    if (title && slug !== title && (basename !== slug + ".md" || !ambiguous.has(basename))) {
-      allowAlias(slug + ".md");
+    if (
+      title &&
+      title + ".md" !== basename &&
+      (basename !== slug + ".md" || !ambiguous.has(basename))
+    ) {
+      add(slugs, slug, page.relativePath);
     }
   }
-  return { folded, aliasFallbacks, ambiguous };
+  return { folded, literals, slugs };
 }
 
 export function wikiLinkLookupKeys(
   raw: string,
   resolvedMarkdown: boolean,
   filenames: ReadonlySet<string>,
-  { folded, aliasFallbacks }: ReturnType<typeof wikiFoldedFilenames>,
+  { folded, literals, slugs }: ReturnType<typeof wikiFoldedFilenames>,
   literalAliases: ReadonlySet<string>,
 ) {
   if (resolvedMarkdown) {
@@ -192,18 +193,14 @@ export function wikiLinkLookupKeys(
   const literal = normalizeWikiFilename(target);
   const hasQuery = target.includes("?");
   const foldedLiteral = normalizeLowercaseStringOrEmpty(literal);
-  if (hasQuery && folded.has(foldedLiteral)) {
+  if ((hasQuery || /\.md$/i.test(literal)) && folded.has(foldedLiteral)) {
     if (filenames.has(literal) || literal.includes("/")) {
       return { path: literal, alias: "", slug: "" };
     }
-    const stem = normalizeWikiAlias(literal);
-    const alias = literalAliases.has(foldedLiteral) ? literal : stem;
-    const literalMatch = literalAliases.has(normalizeLowercaseStringOrEmpty(alias));
-    return {
-      path: literal,
-      alias: literalMatch && !aliasFallbacks.has(foldedLiteral) ? "" : alias,
-      slug: stem ? slugifyWikiSegment(stem) : "",
-    };
+    const stem = normalizeWikiAlias(foldedLiteral);
+    const slug = stem ? slugifyWikiSegment(stem) : "";
+    const fallbackPaths = literals.get(foldedLiteral) ?? literals.get(stem) ?? slugs.get(slug);
+    return { path: literal, alias: "", slug, fallbackPaths };
   }
   const pathPart = (target.split("?")[0] ?? "").trim();
   const filename = hasQuery ? normalizeWikiFilename(pathPart) : literal;
@@ -211,11 +208,6 @@ export function wikiLinkLookupKeys(
   const extension = /\.md$/i.test(filename);
   let alias = filename.includes("/") ? "" : literal;
   if (/\.md$/i.test(alias) && !alias.includes("/")) {
-    if (folded.has(foldedLiteral) && !aliasFallbacks.has(foldedLiteral)) {
-      const stem = normalizeWikiAlias(alias);
-      const slug = stem && !hasQuery ? slugifyWikiSegment(stem) : "";
-      return { path: alias, alias: "", slug };
-    }
     if (!literalAliases.has(foldedLiteral)) {
       alias = normalizeWikiAlias(alias);
     }

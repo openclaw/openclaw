@@ -256,10 +256,13 @@ describe("lintMemoryWikiVault", () => {
     },
   );
 
-  it("does not pick a case-ambiguous file through its own title slug", async () => {
+  it.each([
+    ["Plan!", "Plan."],
+    ["Plan", "Plan"],
+  ])("does not pick a case-ambiguous file through its own title %s", async (title, otherTitle) => {
     const { config, page, read } = await createLintVault();
     await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title: "Schedule" });
-    await page("concepts/plan.md", { pageType: "concept", id: "concept.plan", title: "Plan!" });
+    await page("concepts/plan.md", { pageType: "concept", id: "concept.plan", title });
     await page(
       "sources/indexer.md",
       { pageType: "source", id: "source.indexer", title: "Indexer" },
@@ -273,7 +276,7 @@ describe("lintMemoryWikiVault", () => {
     await page("syntheses/spec.md", {
       pageType: "synthesis",
       id: "synthesis.spec",
-      title: "Plan.",
+      title: otherTitle,
     });
     const withTitle = await lintMemoryWikiVault(config);
     expect(issueCodesForPath(withTitle, "sources/indexer.md")).not.toContain("broken-wikilink");
@@ -310,40 +313,56 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("concepts/alpha-database.md")).not.toContain("Indexer");
   });
 
-  it
-    .skipIf(process.platform === "win32")
-    .each(["./Roadmap? v2", "./Roadmap? v2.md", "Roadmap?V2#Next"])(
-    "does not redirect %s to a shorter filename when a title also matches",
-    async (link) => {
-      const { config, page, read } = await createLintVault();
-      await page("entities/Roadmap.md", {
-        pageType: "entity",
-        id: "entity.overview",
-        title: "Overview",
-      });
-      const file = link.includes("#") ? "entities/roadmap?v2.md" : "entities/Roadmap? V2.md";
-      await page(file, {
-        pageType: "entity",
-        id: "entity.next",
-        title: "Archive",
-      });
-      await page("entities/milestone.md", {
-        pageType: "entity",
-        id: "entity.milestone",
-        title: "Roadmap? V2",
-      });
-      await page(
-        "sources/indexer.md",
-        { pageType: "source", id: "source.indexer", title: "Indexer" },
-        "# Indexer\n\n[[" + link + "]]\n",
-      );
-      const result = await lintMemoryWikiVault(config);
-      expect(await read("entities/Roadmap.md")).not.toContain("Indexer");
-      expect(await read(file)).not.toContain("Indexer");
-      expect(await read("entities/milestone.md")).toContain("Indexer");
-      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
-    },
-  );
+  it.skipIf(process.platform === "win32").each([
+    ["./Roadmap? v2", "entities/Roadmap? V2.md", "Archive"],
+    ["./Roadmap? v2.md", "entities/Roadmap? V2.md", "Archive"],
+    ["Roadmap?V2#Next", "entities/roadmap?v2.md", "Archive"],
+    ["Roadmap?V2#Next", "entities/roadmap?v2.md", "Roadmap?V2"],
+  ])("keeps %s on the matching title when %s is titled %s", async (link, file, title) => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Roadmap.md", {
+      pageType: "entity",
+      id: "entity.overview",
+      title: "Overview",
+    });
+    await page(file, {
+      pageType: "entity",
+      id: "entity.next",
+      title,
+    });
+    await page("entities/milestone.md", {
+      pageType: "entity",
+      id: "entity.milestone",
+      title: "Roadmap? V2",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[" + link + "]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(await read("entities/Roadmap.md")).not.toContain("Indexer");
+    expect(await read(file)).not.toContain("Indexer");
+    expect(await read("entities/milestone.md")).toContain("Indexer");
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+  });
+
+  it("keeps a title slug distinct from an explicitly linked dashboard", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/contradictions.md", {
+      pageType: "entity",
+      id: "entity.contradictions",
+      title: "Contradictions!",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[CONTRADICTIONS.md]]\n[[reports/contradictions.md]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(await read("entities/contradictions.md")).toContain("Indexer");
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+  });
 
   it("keeps a title backlink after lint creates a report with the same name", async () => {
     const { config, page, read } = await createLintVault();

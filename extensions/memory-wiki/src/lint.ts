@@ -109,7 +109,7 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
     pathTargets: new Set(),
     importedStems: new Set(),
     importedSlugs: new Set(),
-    foldedFilenames: wikiFoldedFilenames(pages),
+    foldedFilenames: wikiFoldedFilenames(pages.filter((page) => page.kind !== "report")),
     aliasTargets: new Set(),
     slugTargets: new Set(),
   };
@@ -138,7 +138,7 @@ function hasValidWikiLinkTarget(
     index.foldedFilenames,
     index.aliasTargets,
   );
-  if (!keys.path && !keys.alias) {
+  if (keys.fallbackPaths?.size || (!keys.path && !keys.alias)) {
     return true;
   }
   if (

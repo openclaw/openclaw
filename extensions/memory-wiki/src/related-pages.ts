@@ -20,7 +20,6 @@ export type RelatedPageIndex = {
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
   positionsByAlias: Map<string, number[]>;
-  positionsByAmbiguousSlug: Map<string, number[]>;
   positionsByTitleSlug: Map<string, number[]>;
 };
 
@@ -53,7 +52,6 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
-  const positionsByAmbiguousSlug = new Map<string, number[]>();
   const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
   const filenames = new Set(candidatePages.flatMap((page) => wikiPathKeys(page.relativePath)));
@@ -84,18 +82,15 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       if (keys.path) {
         pushPosition(positionsByLinkTarget, keys.path, position);
       }
+      for (const destination of keys.fallbackPaths ?? []) {
+        pushPosition(positionsByLinkTarget, destination, position);
+      }
       if (keys.alias && !filenames.has(keys.path)) {
         const alias = normalizeLowercaseStringOrEmpty(keys.alias);
         if (literalAliases.has(alias)) {
           pushPosition(positionsByAlias, alias, position);
         } else if (keys.slug) {
-          const name = normalizeLowercaseStringOrEmpty(keys.path);
-          const ambiguous = name === keys.slug + ".md" && foldedFilenames.ambiguous.has(name);
-          pushPosition(
-            ambiguous ? positionsByAmbiguousSlug : positionsByTitleSlug,
-            keys.slug,
-            position,
-          );
+          pushPosition(positionsByTitleSlug, keys.slug, position);
         }
       }
     }
@@ -109,7 +104,6 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
     positionsByLinkTarget,
     positionsByAlias,
     positionsByTitleSlug,
-    positionsByAmbiguousSlug,
   };
 }
 
@@ -142,16 +136,12 @@ export function selectRelatedPages(
   const title = normalizeWikiAlias(page.title);
   const slug = title ? slugifyWikiSegment(title) : "";
   const pathKeys = wikiPathKeys(page.relativePath, index.exactStems);
-  const sharesFilename = pathKeys.some(
-    (key) => normalizeLowercaseStringOrEmpty(key) === slug + ".md",
-  );
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
       ...pathKeys.map((key) => positionsByLinkTarget.get(key)),
       ...wikiLiteralAliases(page).map((alias) => positionsByAlias.get(alias)),
       positionsByTitleSlug.get(slug),
-      sharesFilename ? undefined : index.positionsByAmbiguousSlug.get(slug),
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];
