@@ -109,7 +109,10 @@ export function resolveCliRestartRows(
       if (heldIndex !== undefined) {
         const answer = heldAnswers.get(heldIndex) ?? { text };
         for (const range of ranges) {
-          answer.lastId = range.coveredExternalIds?.at(-1) ?? answer.lastId;
+          answer.lastId =
+            range.coveredExternalIds?.at(-1) ??
+            (range.kind === "native" ? range.externalId : undefined) ??
+            answer.lastId;
         }
         heldAnswers.set(heldIndex, answer);
       }

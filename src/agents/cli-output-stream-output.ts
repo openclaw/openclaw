@@ -59,6 +59,24 @@ export function* cliReplyReceiptEnds(range: CliReplyRange) {
   yield range.end;
 }
 
+export function claudeReplyParagraphs(
+  result: string,
+  boundaries = [0, ...paragraphStarts(result)],
+) {
+  return boundaries.map((offset, index) => {
+    const end = boundaries[index + 1] ?? result.length;
+    const paragraph = result.slice(offset, end).trimEnd();
+    const ir = markdownToIR(paragraph);
+    const labels = [...ir.links, ...ir.styles]
+      .toSorted((a, b) => a.start - b.start || b.end - a.end)
+      .filter(
+        (span, i, all) => !i || span.start !== all[i - 1]!.start || span.end !== all[i - 1]!.end,
+      )
+      .map((span) => ir.text.slice(span.start, span.end));
+    return { end, labels, text: ir.text, source: paragraph };
+  });
+}
+
 function heldSegments(
   ranges: ObservedRange[],
   result: string,
@@ -74,22 +92,14 @@ function heldSegments(
     }
   };
   const boundaries = [0, ...paragraphStarts(result)];
-  let formatted: { end: number; labels: string[]; text: string }[] | undefined;
+  let formatted: ReturnType<typeof claudeReplyParagraphs> | undefined;
   const formattedParagraph = (text: string, limit: number) => {
-    formatted ??= boundaries.map((offset, index) => {
-      const end = boundaries[index + 1] ?? result.length;
-      const paragraph = result.slice(offset, end).trimEnd();
-      const ir = markdownToIR(paragraph);
-      const labels = [...ir.links, ...ir.styles]
-        .toSorted((a, b) => a.start - b.start || b.end - a.end)
-        .filter(
-          (span, i, all) => !i || span.start !== all[i - 1]!.start || span.end !== all[i - 1]!.end,
-        )
-        .map((span) => ir.text.slice(span.start, span.end));
-      return { end, labels, text: ir.text !== paragraph ? ir.text : "" };
-    });
+    formatted ??= claudeReplyParagraphs(result, boundaries);
     return formatted.find(
-      (p) => p.end > cursor && p.end <= limit && (p.text === text || p.labels.includes(text)),
+      (p) =>
+        p.end > cursor &&
+        p.end <= limit &&
+        ((p.text !== p.source && p.text === text) || p.labels.includes(text)),
     );
   };
   let cursor = 0;

@@ -159,14 +159,21 @@ function readPreparedPage(
   });
 }
 
-it.each([1, 2, "mirror"] as const)(
+it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
   "does not reimport native labels after a formatted restart: %s",
   async (count) => {
     await withPagingHistory("cli-format-restart", async (fixture) => {
-      const labels = ["Details", "Schedule"].slice(0, count === "mirror" ? 2 : count);
-      const result = labels
-        .map((label) => `[${label}](https://example.test/${label})`)
-        .join(" and ");
+      const mirrored = typeof count === "string";
+      const labels = ["Details", count === "plain tail" ? "Done." : "Schedule"].slice(
+        0,
+        mirrored ? 2 : count,
+      );
+      const result =
+        count === "mixed"
+          ? "**Details** and [Schedule](https://example.test/time)"
+          : count === "plain tail"
+            ? "[Details](https://example.test/info)\n\nDone."
+            : labels.map((label) => `[${label}](https://example.test/${label})`).join(" and ");
       const frames = labels.map((text, i) => ({
         type: "assistant",
         uuid: `label-${i}`,
@@ -201,7 +208,7 @@ it.each([1, 2, "mirror"] as const)(
       const parser = createClaudeParser(collector.callbacks);
       finishCliFrames(parser, ...frames, { type: "result", result, openclaw_interim_result: true });
       const output = expectDefined(parser.getOutput(), "interrupted Claude output");
-      if (count === "mirror") {
+      if (mirrored) {
         const saved = await appendAssistantMessageToSessionTranscript({
           ...fixture.scope,
           expectedSessionId: fixture.scope.sessionId,
@@ -224,7 +231,7 @@ it.each([1, 2, "mirror"] as const)(
       const page = await fixture.owner.run(fixture.target.database, () =>
         readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
       );
-      if (count === "mirror") {
+      if (mirrored) {
         expect(page.messages).toContainEqual(
           expect.objectContaining({
             model: "delivery-mirror",

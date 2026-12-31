@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
+import { claudeReplyParagraphs } from "../agents/cli-output-stream-output.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -165,19 +165,25 @@ function nativeAnswerCoverage() {
       ) {
         const last = textRecords.get(key);
         if (last !== undefined) {
-          const ir = markdownToIR(readClaudeReplyContent(row.content).text);
-          const labels = ir.links.length ? ir.links : ir.styles;
-          const start = last - labels.length + 1;
-          if (
-            labels.every(
-              (span, i) =>
-                labelDigests.get(start + i) ===
-                hash(ir.text.slice(span.start, span.end)).digest("hex"),
-            )
-          ) {
-            for (let i = start; i <= last; i++) {
-              covered.set(i, localId);
+          const paragraphs = claudeReplyParagraphs(readClaudeReplyContent(row.content).text);
+          let index = last;
+          const matchText = (text: string) => labelDigests.get(index) === hash(text).digest("hex");
+          for (const paragraph of paragraphs.toReversed()) {
+            if (
+              matchText(paragraph.source) ||
+              (paragraph.text !== paragraph.source && matchText(paragraph.text))
+            ) {
+              index--;
+            } else {
+              for (const label of paragraph.labels.toReversed()) {
+                if (matchText(label)) {
+                  index--;
+                }
+              }
             }
+          }
+          for (let i = index + 1; i <= last; i++) {
+            covered.set(i, localId);
           }
         }
       }
