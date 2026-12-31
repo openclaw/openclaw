@@ -40,6 +40,8 @@ internal data class ProviderAuthState(
   val errorText: NativeText? = null,
   val noticeText: NativeText? = null,
   val apiKeySaveRevision: Long = 0L,
+  val removedProfileId: String? = null,
+  val probe: ProviderProbe? = null,
 ) {
   val signInActive: Boolean get() = activeAuthChoice != null
 
@@ -59,6 +61,11 @@ internal data class ProviderAuthState(
         .map { it.jsonObject }
         .distinctBy { it.getValue("id").jsonPrimitive.content }
 }
+
+internal data class ProviderProbe(
+  val provider: String,
+  val status: String,
+)
 
 /** One agent on one physical connection. Replace and close this owner when either changes. */
 internal class ProviderAuthController(
@@ -160,6 +167,49 @@ internal class ProviderAuthController(
         )
       }
       refreshPublishedAuthStatus()
+    }
+  }
+
+  val usable: Boolean get() = !closed && isCurrent() && lease.isCurrent()
+
+  fun removeSignIn(
+    provider: String,
+    profileId: String,
+  ) {
+    if (closed || state.value.busy || state.value.cancelling || sessionId != null) return
+    runRequest(null) {
+      val result =
+        request(
+          GatewayMethod.ModelsAuthLogout.rawValue,
+          buildJsonObject {
+            put("provider", provider)
+            put("profileIds", JsonArray(listOf(JsonPrimitive(profileId))))
+            put("agentId", agentId)
+          },
+        )
+      if ((result["removedProfiles"] as? JsonArray).orEmpty().none { (it as? JsonPrimitive)?.contentOrNull == profileId }) {
+        publish { it.copy(errorText = nativeText("Couldn’t remove this sign-in")) }
+        return@runRequest
+      }
+      publish { it.copy(removedProfileId = profileId) }
+      refreshPublishedAuthStatus()
+    }
+  }
+
+  fun checkConnection(provider: String) {
+    if (closed || state.value.busy || state.value.cancelling || sessionId != null) return
+    publish { it.copy(probe = null) }
+    runRequest(null) {
+      val result =
+        request(
+          GatewayMethod.ModelsProbe.rawValue,
+          buildJsonObject {
+            put("provider", provider)
+            put("agentId", agentId)
+          },
+        )
+      val checked = (result["results"] as? JsonArray).orEmpty().isNotEmpty()
+      publish { it.copy(probe = ProviderProbe(provider, if (checked) result["status"]?.jsonPrimitive?.contentOrNull ?: "unknown" else "no_account")) }
     }
   }
 

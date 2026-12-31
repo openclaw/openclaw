@@ -2118,6 +2118,20 @@ class MainViewModel internal constructor(
     }
   }
 
+  private val providerSettingsAuthState = MutableStateFlow<ProviderAuthController?>(null)
+  internal val providerSettingsAuth: StateFlow<ProviderAuthController?> = providerSettingsAuthState.asStateFlow()
+
+  internal fun openProviderSettingsAuth(): ProviderAuthController? {
+    providerSettingsAuthState.value?.takeIf { it.usable }?.let { return it }
+    closeProviderSettingsAuth()
+    return createProviderAuthController().also { providerSettingsAuthState.value = it }
+  }
+
+  internal fun closeProviderSettingsAuth() {
+    providerSettingsAuthState.value?.close()
+    providerSettingsAuthState.value = null
+  }
+
   internal fun createProviderAuthController(): ProviderAuthController? {
     val runtime = ensureRuntime()
     val gatewayStableId = activeGatewayStableId.value ?: return null
