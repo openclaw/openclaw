@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { verifyStablePublishRecovery } from "../scripts/lib/stable-publish-recovery.mjs";
 import {
   extractStableChangelogSection,
   findAppcastWithdrawal,
@@ -451,43 +452,107 @@ describe("stable release closeout", () => {
     );
   });
 
-  it("records the independently verified split attempts and refuses missing or changed replay proof", () => {
-    const publishRecovery = {
-      npmDockerVerified: true,
-      mode: "split-publication-v1",
-      releaseTag: "v2026.6.8",
-      sourceSha: "tag-sha",
-      toolingSha: "a".repeat(40),
-      fullReleaseValidation: { runId: "11", runAttempt: "2" },
-      originalParent: { runId: "12", runAttempt: "3", conclusion: "failure" },
-      npm: { runId: "13", runAttempt: "1", jobId: "130" },
-      docker: { runId: "14", runAttempt: "1", jobId: "140" },
-    };
-    const params = {
-      ...validCloseoutParams,
-      allowFailedPublishRecovery: true,
-      publishRecovery,
-    };
-    const first = succeeds(params);
-    expect(first?.releasePublishRecovery).toEqual(publishRecovery);
-    const replay = { ...params, existingManifest: first };
-    expect(verify(replay).manifest).toEqual(first);
-    for (const replacement of [
-      undefined,
-      { ...publishRecovery, docker: { ...publishRecovery.docker, runAttempt: "2" } },
-    ]) {
-      rejects({ ...replay, publishRecovery: replacement });
-    }
-    for (const patch of [
-      { allowFailedPublishRecovery: false },
-      { releaseTagSha: "another-sha" },
-      { tag: "v2026.6.8-2", release: { ...release, tagName: "v2026.6.8-2" } },
-      { fullReleaseValidationRunAttempt: "3" },
-      { releasePublishRunId: "15" },
-    ]) {
-      rejects({ ...params, ...patch });
-    }
+  it("rejects incomplete, reused, or unbound resumed attempts before fetching publication proof", async () => {
+    const sourceSha = "a".repeat(40);
+    const runs = { original: "12/1", npm: "13/2", docker: "14/1", activation: "16/1" };
+    const verifyResume = (patch: Partial<typeof runs>) =>
+      verifyStablePublishRecovery({
+        tag: release.tagName,
+        sourceSha,
+        manifest: { targetSha: sourceSha, runId: "11", runAttempt: "2" },
+        evidence: {
+          releaseTag: release.tagName,
+          releaseVersion: "2026.6.8",
+          releasePublishRunId: "16",
+          npmDistTag: "latest",
+          workflowRuns: [
+            { label: "Full Release Validation", id: "11", runAttempt: "2", targetSha: sourceSha },
+            { label: "OpenClaw NPM Release", id: "13", runAttempt: 2 },
+          ],
+        },
+        resumedActivation: { ...runs, ...patch },
+      });
+    await expect(verifyResume({ docker: "14" })).rejects.toThrow("invalid docker run/attempt");
+    await expect(verifyResume({ original: "13/1" })).rejects.toThrow("distinct runs");
+    await expect(verifyResume({ npm: "13/1" })).rejects.toThrow(
+      "resumed evidence identity mismatch",
+    );
+    await expect(verifyResume({ activation: "17/1" })).rejects.toThrow(
+      "resumed evidence identity mismatch",
+    );
   });
+
+  it.each([false, true])(
+    "binds split attempts and rejects changed replay proof (resumed: %s)",
+    (resumed) => {
+      const publishRecovery = {
+        npmDockerVerified: true,
+        mode: resumed ? "resumed-activation-v1" : "split-publication-v1",
+        ...(resumed
+          ? {
+              activation: {
+                runId: "16",
+                runAttempt: "1",
+                approvalJobId: "160",
+                activationJobId: "161",
+                toolingSha: "b".repeat(40),
+              },
+            }
+          : {}),
+        releaseTag: "v2026.6.8",
+        sourceSha: "tag-sha",
+        toolingSha: "a".repeat(40),
+        fullReleaseValidation: { runId: "11", runAttempt: "2" },
+        originalParent: { runId: "12", runAttempt: "3", conclusion: "failure" },
+        npm: { runId: "13", runAttempt: "1", jobId: "130" },
+        docker: { runId: "14", runAttempt: "1", jobId: "140" },
+      };
+      const params = {
+        ...validCloseoutParams,
+        releasePublishRunId: resumed ? "16" : "12",
+        allowFailedPublishRecovery: !resumed,
+        recoverResumedActivation: resumed,
+        publishRecovery,
+      };
+      const first = succeeds(params);
+      expect(first?.releasePublishRecovery).toEqual(publishRecovery);
+      const replay = { ...params, existingManifest: first };
+      expect(verify(replay).manifest).toEqual(first);
+      if (resumed) {
+        rejects(
+          { ...params, publishRecovery: undefined },
+          "Resumed activation requires its own verified publication recovery.",
+        );
+        rejects(
+          {
+            ...replay,
+            publishRecovery: {
+              ...publishRecovery,
+              activation: { ...publishRecovery.activation, approvalJobId: "162" },
+            },
+          },
+          "Recorded split publication recovery must be independently reverified without changes.",
+        );
+      }
+      for (const replacement of [
+        undefined,
+        { ...publishRecovery, docker: { ...publishRecovery.docker, runAttempt: "2" } },
+      ]) {
+        rejects({ ...replay, publishRecovery: replacement });
+      }
+      for (const patch of [
+        { allowFailedPublishRecovery: resumed },
+        { recoverResumedActivation: !resumed },
+        { releasePublishRunId: resumed ? "12" : "16" },
+        { releaseTagSha: "another-sha" },
+        { tag: "v2026.6.8-2", release: { ...release, tagName: "v2026.6.8-2" } },
+        { fullReleaseValidationRunAttempt: "3" },
+        { releasePublishRunId: "15" },
+      ]) {
+        rejects({ ...params, ...patch });
+      }
+    },
+  );
 
   it("allows mirrored prose changes only with unchanged frozen release accounting", () => {
     const section = extractStableChangelogSection(changelog, "2026.6.8");

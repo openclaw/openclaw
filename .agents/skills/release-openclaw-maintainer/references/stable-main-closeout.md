@@ -107,7 +107,13 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    `gh workflow run openclaw-stable-main-closeout.yml --ref main -f tag=vYYYY.M.PATCH`
    after a direct Actions publication. Unrelated source pushes do not poll for
    publication completion. Manual initial closeout or replay needs only `tag`
-   when repository drill variables are configured. Replay requires successful
+   when repository drill variables are configured. For a resumed activation
+   waiting only on duplicate Docker approval, use manual `recover_resumed_activation=true`
+   with `resume_original`, `resume_npm`, `resume_docker`, and `resume_activation`
+   each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
+   This requires supported pinned workflow sources, successful approval and activation
+   jobs, the original failed publisher, and independent successful npm and Docker proof.
+   The waiting job supplies no publication proof. Replay requires successful
    stable/full evidence with soak and blocking performance. Complete
    manifest/checksum pairs remain recorded without rewriting. Historical
    candidate-side skip-waiver receipt replay and repair remain unsupported: the original

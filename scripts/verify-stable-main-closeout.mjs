@@ -178,6 +178,7 @@ function main() {
     rollbackDrillId: args["rollback-drill-id"],
     rollbackDrillDate: args["rollback-drill-date"],
     allowStaleRollbackDrill: args["allow-stale-rollback-drill"] === "true",
+    recoverResumedActivation: args["recover-resumed-activation"] === "true",
     allowFailedPublishRecovery: args["allow-failed-publish-recovery"] === "true",
     publishRecovery: args["publish-recovery"]
       ? readJson(resolve(args["publish-recovery"]))
