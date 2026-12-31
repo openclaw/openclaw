@@ -8,6 +8,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "./accounts.js";
 import { mergeSlackBoundChannelEntries } from "./channel-policy-state.js";
 import { slackSetupPlugin } from "./channel.setup.js";
+import { resolveSlackUserAllowed } from "./monitor/allow-list.js";
 import { resolveSlackChannelConfig } from "./monitor/channel-config.js";
 import { resolveSlackChannelAllowlist } from "./resolve-channels.js";
 import { slackSetupWizard } from "./setup-surface.js";
@@ -272,13 +273,14 @@ it.each<{
       .filter((key) => key === "#staff" || key === "staff")
       .map((key) => [key, "CMAIN0001"]),
   );
-  expect(
-    resolveSlackChannelConfig({
-      channelId: "CMAIN0001",
-      channelName: "staff",
-      channels: mergeSlackBoundChannelEntries(saved, bindings),
-    }),
-  ).toMatchObject({ allowed, users: ["uowner001"] });
+  const policy = resolveSlackChannelConfig({
+    channelId: "CMAIN0001",
+    channelName: "staff",
+    channels: mergeSlackBoundChannelEntries(saved, bindings),
+  });
+  expect(policy?.allowed).toBe(allowed);
+  expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOWNER001" })).toBe(true);
+  expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOUTSIDE1" })).toBe(false);
 });
 
 it("returns stable channel ids without listing a workspace", async () => {

@@ -106,7 +106,7 @@ async function resolveSlackGroupAllowlist(params: {
         ...new Set([
           ...params.entries,
           ...Object.entries(accountWithTokens.config.channels ?? {})
-            .filter(([, rule]) => rule.enabled === false)
+            .filter(([key, rule]) => key !== "*" && rule.enabled === false)
             .map(([key]) => key),
         ]),
       ]
