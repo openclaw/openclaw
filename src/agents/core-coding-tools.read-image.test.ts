@@ -201,8 +201,11 @@ it.each(["global", "codex", "none"])(
     using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
     const manifest = await import("../plugins/manifest-contract-eligibility.js");
     using metadata = vi.spyOn(manifest, "loadManifestMetadataSnapshot");
+    const pluginMetadata = await import("../plugins/plugin-metadata-snapshot.js");
+    using authMetadata = vi.spyOn(pluginMetadata, "loadPluginMetadataSnapshot");
     expect((await notice("pixel.png")).includes("view_image")).toBe(disabled === "none");
     expect(metadata).not.toHaveBeenCalled();
+    expect(authMetadata).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
   },
 );
@@ -475,15 +478,67 @@ it.each(["explicit", "subscription"])(
     const manifest = await import("../plugins/manifest-contract-eligibility.js");
     using contracts = vi.spyOn(manifest, "loadManifestContractSnapshot");
     using metadata = vi.spyOn(manifest, "loadManifestMetadataSnapshot");
+    const pluginMetadata = await import("../plugins/plugin-metadata-snapshot.js");
+    using authMetadata = vi.spyOn(pluginMetadata, "loadPluginMetadataSnapshot");
     const text = await notice("pixel.png");
     expect(missing).toHaveBeenCalledWith(
       expect.objectContaining({ allowSynchronousPolicyRead: false }),
     );
     expect(contracts).not.toHaveBeenCalled();
     expect(metadata).not.toHaveBeenCalled();
+    expect(authMetadata).not.toHaveBeenCalled();
     expect(text).not.toContain("view_image");
   },
 );
+
+it("does not suggest a decision-only model that rejects generic image chat", async () => {
+  const root = tempDirs.make("read-decision-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { tools, notice } = imageTools(root);
+  const config = { agents: { defaults: { imageModel: { primary: "liquid-ai/d1" } } } };
+  const { createEmptyAgentDiscoveryStores, resolveModelAsync } =
+    await import("./embedded-agent-runner/model.js");
+  const createStores = vi.fn(createEmptyAgentDiscoveryStores);
+  const preparedModelRuntime = {
+    ...createEmptyPreparedModelRuntimeFixture({
+      agentDir: root,
+      config,
+      metadataSnapshot: loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+      createStores,
+    }),
+    modelCatalog: {
+      entries: [
+        {
+          id: "d1",
+          name: "D1",
+          provider: "liquid-ai",
+          input: ["text", "image"] as ("text" | "image")[],
+          inference: { chat: false },
+        },
+      ],
+      routeVariants: [],
+    },
+  };
+  const viewer = createImageTool({
+    agentDir: root,
+    workspaceDir: root,
+    config,
+    modelHasVision: false,
+    fsPolicy: { workspaceOnly: true },
+    preparedModelRuntime,
+  });
+  assert.isNotNull(viewer);
+  finalizeAgentToolAvailability([...tools, viewer]);
+  const text = await notice("pixel.png");
+  expect(createStores).not.toHaveBeenCalled();
+  await expect(
+    resolveModelAsync("liquid-ai", "d1", root, config, {
+      preparedModelRuntime,
+      workspaceDir: root,
+    }),
+  ).rejects.toMatchObject({ code: "model_chat_unsupported" });
+  expect(text).not.toContain("view_image");
+});
 
 it("does not resolve a donor transport to suggest a viewer for an unlisted model", async () => {
   const root = tempDirs.make("read-cold-transport-");

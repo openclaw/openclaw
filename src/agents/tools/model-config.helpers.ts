@@ -237,6 +237,7 @@ function hasAuthProfileTypeForProvider(params: {
 }
 
 function hasDirectProviderApiKeyAuthForTool(params: {
+  allowExternalCli?: boolean;
   provider: string;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
@@ -270,6 +271,7 @@ function hasDirectProviderApiKeyAuthForTool(params: {
 }
 
 function resolveDirectProviderEntryAuthFromProfileReference(params: {
+  allowExternalCli?: boolean;
   provider: string;
   cfg?: OpenClawConfig;
   authStore?: AuthProfileStore;
@@ -297,7 +299,7 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
   if (storeResult !== undefined) {
     return storeResult;
   }
-  if (params.authStore) {
+  if (params.authStore && params.allowExternalCli !== false) {
     const externalStore = overlayExternalCliAuthStoreForProvider({
       provider: params.provider,
       authStore: params.authStore,
@@ -308,6 +310,7 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
 }
 
 export function resolveOpenAiImageMediaCandidate(params: {
+  allowExternalCli?: boolean;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
@@ -334,6 +337,7 @@ export function resolveOpenAiImageMediaCandidate(params: {
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
       authStore: params.authStore,
+      allowExternalCli: params.allowExternalCli,
       modelApi: OPENAI_RESPONSES_MODEL_API,
       runtimeLookup: params.runtimeLookup,
     })
@@ -349,7 +353,7 @@ export function resolveOpenAiImageMediaCandidate(params: {
       provider: OPENAI_PROVIDER_ID,
       cfg: params.cfg,
       authStore: params.authStore,
-      includeExternalCli: true,
+      includeExternalCli: params.allowExternalCli !== false,
       type: ["oauth", "token"],
     })
   ) {

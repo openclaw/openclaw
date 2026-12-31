@@ -25,7 +25,10 @@ import {
 } from "../../media/media-reference.js";
 import type { ImageCompressionPolicy, WebMediaResult } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
-import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
+import {
+  getCurrentPluginMetadataSnapshot,
+  withPluginMetadataSnapshotScope,
+} from "../../plugins/current-plugin-metadata-snapshot.js";
 import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -33,7 +36,7 @@ import { bindLocalImageCheck } from "../agent-tool-availability.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
-import { createRuntimeProviderAuthLookup } from "../model-auth.js";
+import { resolveProviderEnvAuthLookupMaps } from "../model-auth-env-vars.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
 import type { AgentToolResult } from "../runtime/index.js";
@@ -134,20 +137,31 @@ function resolveImageModelConfigForTool(params: {
     });
   }
 
+  if (params.hintMetadata === null && (params.authStore || !params.cfg?.models?.providers)) {
+    return null;
+  }
   const primary = resolveDefaultModelRef(
     params.cfg,
     params.hintMetadata === null ? [] : params.hintMetadata,
   );
+  const authMaps = params.hintMetadata
+    ? resolveProviderEnvAuthLookupMaps({
+        config: params.cfg,
+        workspaceDir: params.workspaceDir,
+        metadataSnapshot: params.hintMetadata,
+      })
+    : undefined;
   const runtimeLookup =
-    params.hintMetadata !== undefined
-      ? {
-          envApiKey: createRuntimeProviderAuthLookup({
-            cfg: params.cfg,
-            workspaceDir: params.workspaceDir,
-            includePluginSyntheticAuth: false,
-          }).envApiKey,
-        }
-      : undefined;
+    params.hintMetadata === undefined
+      ? undefined
+      : {
+          envApiKey: {
+            aliasMap: authMaps?.aliasMap ?? {},
+            candidateMap: authMaps?.envCandidateMap ?? {},
+            authEvidenceMap: authMaps?.authEvidenceMap ?? {},
+            skipSetupProviderFallback: true,
+          },
+        };
   let verifiedSubstituteProvider: string | undefined;
   const resolveCodexMediaRoute = () => {
     const preparedProviders =
@@ -210,6 +224,7 @@ function resolveImageModelConfigForTool(params: {
       workspaceDir: params.workspaceDir,
       authStore: params.authStore,
       openAiModel,
+      allowExternalCli: params.hintMetadata === undefined,
       runtimeLookup,
       resolveCodexMediaRoute,
     });
@@ -421,13 +436,22 @@ export function createImageTool(options?: {
           ? options?.authProfileStore
           : await prepareToolAuthProfileStore(options);
         assertCurrent();
-        imageModelConfig = resolveImageModelConfigForTool({
-          hintMetadata: localOnly ? hintMetadata : undefined,
-          cfg: options?.config,
-          workspaceDir: options?.workspaceDir,
-          authStore,
-          preparedModelRuntime: options?.preparedModelRuntime,
-        });
+        const select = () =>
+          resolveImageModelConfigForTool({
+            hintMetadata: localOnly ? hintMetadata : undefined,
+            cfg: options?.config,
+            workspaceDir: options?.workspaceDir,
+            authStore,
+            preparedModelRuntime: options?.preparedModelRuntime,
+          });
+        imageModelConfig =
+          localOnly && hintMetadata
+            ? withPluginMetadataSnapshotScope(hintMetadata, select, {
+                config: options?.config,
+                workspaceDir: options?.workspaceDir,
+                trustConfigIdentity: true,
+              })
+            : select();
       }
       if (!imageModelConfig) {
         throw new Error(

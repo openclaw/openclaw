@@ -34,13 +34,12 @@ import { mergeModelMediaInput } from "../embedded-agent-runner/model.compat.js";
 import { resolveProviderModelInput } from "../embedded-agent-runner/model.inline-provider.js";
 import { resolveBundledStaticCatalogModel } from "../embedded-agent-runner/model.static-catalog.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
-import { findModelInCatalog } from "../model-catalog-lookup.js";
 import {
   resolveAllowedImageFallbackCandidates,
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
 import { findNormalizedProviderValue } from "../model-selection.js";
-import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import { resolvePreparedModelRoute } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
@@ -119,13 +118,12 @@ export async function prepareImageCompressionPolicy(params: {
   const quality = params.cfg?.agents?.defaults?.imageQuality;
   if (params.hintMetadata !== undefined) {
     const runtime = params.preparedModelRuntime;
-    const catalog =
-      runtime && (readCapturedPreparedModelRuntimeCatalog(runtime) ?? runtime.modelCatalog);
     let canView = false;
     const models = modelCandidates.map(({ provider, model }) => {
       const providerConfig = findNormalizedProviderValue(params.cfg?.models?.providers, provider);
       const configured = findConfiguredProviderModel(providerConfig, provider, model);
-      const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
+      const { captured, declared, chat } = resolvePreparedModelRoute(runtime, { provider, model });
+      const prepared = captured ?? declared;
       const bundled =
         snapshot &&
         resolveBundledStaticCatalogModel({
@@ -153,7 +151,8 @@ export async function prepareImageCompressionPolicy(params: {
         fallbackInput: prepared?.input ?? bundled?.input,
       });
       canView ||=
-        input.includes("image") || hasLocalImageProvider(provider, params.cfg, snapshot, runtime);
+        (chat !== false && input.includes("image")) ||
+        hasLocalImageProvider(provider, params.cfg, snapshot, runtime);
       const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
       return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
     });
