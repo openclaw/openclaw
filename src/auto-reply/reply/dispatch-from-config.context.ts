@@ -11,6 +11,7 @@ import {
 } from "../../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -49,10 +50,19 @@ export function shouldLetSlackRoutedThreadBypassBusyReplyOperation(params: {
   );
 }
 
-export function selectDispatchSession(ctx: FinalizedMsgContext, cfg: OpenClawConfig): void {
-  if (cfg.session?.scope !== "global") {
-    return;
+const routedSessionKeys = new WeakMap<FinalizedMsgContext, string>();
+
+export function selectDispatchSession(
+  ctx: FinalizedMsgContext,
+  cfg: OpenClawConfig,
+): string | undefined {
+  const routedSessionKey =
+    routedSessionKeys.get(ctx) ??
+    normalizeOptionalString(resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey);
+  if (cfg.session?.scope !== "global" || !routedSessionKey) {
+    return routedSessionKey;
   }
+  routedSessionKeys.set(ctx, routedSessionKey);
   const resolve = (value: string | undefined) => {
     const sessionKey = normalizeOptionalString(value);
     if (!sessionKey) {
@@ -63,7 +73,19 @@ export function selectDispatchSession(ctx: FinalizedMsgContext, cfg: OpenClawCon
       config: cfg,
       fallbackAgentId: ctx.AgentId,
     });
-    return { agentId, sessionKey: canonicalizeMainSessionAlias({ cfg, agentId, sessionKey }) };
+    return {
+      agentId,
+      sessionKey: canonicalizeMainSessionAlias({
+        cfg,
+        agentId,
+        sessionKey: resolveSessionKey(
+          "global",
+          { ...ctx, SessionKey: sessionKey },
+          cfg.session?.mainKey,
+          agentId,
+        ),
+      }),
+    };
   };
   const source = resolve(ctx.SessionKey);
   const target = resolve(ctx.CommandTargetSessionKey);
@@ -75,6 +97,7 @@ export function selectDispatchSession(ctx: FinalizedMsgContext, cfg: OpenClawCon
     ctx.CommandTargetSessionKey = target.sessionKey;
     ctx.AgentId = target.agentId;
   }
+  return routedSessionKey;
 }
 
 export async function resolveSessionStoreLookup(

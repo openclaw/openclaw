@@ -19,8 +19,10 @@ import {
 import type { MsgContext } from "../templating.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import { gatherDispatchRequest } from "./dispatch-from-config.gather.js";
+import { prepareDispatchOperationContext } from "./dispatch-from-config.prepare-context.js";
 import { prepareDispatchDelivery } from "./dispatch-from-config.prepare-delivery.js";
 import * as runtimeLoaders from "./dispatch-from-config.runtime-loaders.js";
+import { finalizeInboundContext } from "./inbound-context.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -46,26 +48,30 @@ async function createOwnerState(label: string) {
   return cfg;
 }
 
+function createInbound(
+  session: Pick<MsgContext, "SessionKey" | "CommandTargetSessionKey" | "CommandSource">,
+) {
+  return finalizeInboundContext({
+    AgentId: "work",
+    ...session,
+    Body: "hello",
+    Provider: "webchat",
+    Surface: "webchat",
+    ChatType: "direct",
+    CommandAuthorized: false,
+  });
+}
+
 async function gather(
   cfg: OpenClawConfig,
   dispatcher: ReturnType<typeof createReplyDispatcher>,
   resources: DisposableStack,
-  session: Pick<MsgContext, "SessionKey" | "CommandTargetSessionKey" | "CommandSource"> = {
-    SessionKey: "global",
-  },
+  ctx = createInbound({ SessionKey: "global" }),
 ) {
   const gathered = await gatherDispatchRequest(
     {
       cfg,
-      ctx: {
-        AgentId: "work",
-        ...session,
-        Body: "hello",
-        Provider: "webchat",
-        Surface: "webchat",
-        ChatType: "direct",
-        CommandAuthorized: false,
-      },
+      ctx,
       dispatcher,
     },
     undefined,
@@ -188,6 +194,7 @@ it.each([
 
 it.each([
   { SessionKey: "agent:work:main" },
+  { SessionKey: "agent:work:MAIN" },
   {
     SessionKey: "agent:work:telegram:slash:7",
     CommandTargetSessionKey: "agent:work:main",
@@ -204,7 +211,7 @@ it.each([
   using resources = new DisposableStack();
   const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
   try {
-    const { state: turn } = await gather(cfg, dispatcher, resources, session);
+    const { state: turn } = await gather(cfg, dispatcher, resources, createInbound(session));
     expect(turn.sessionStoreEntry).toMatchObject({
       agentId: "work",
       sessionKey: "global",
@@ -218,6 +225,32 @@ it.each([
     await dispatcher.waitForIdle();
   }
 });
+
+it.each([
+  { default: "deny", rule: "allow" },
+  { default: "allow", rule: "deny" },
+] as const)(
+  "applies a send rule for the routed main chat, also when dispatch starts over: $rule",
+  async (policy) => {
+    const cfg = await createOwnerState("dispatch-global-send-rule");
+    cfg.session!.sendPolicy = {
+      default: policy.default,
+      rules: [{ action: policy.rule, match: { rawKeyPrefix: "agent:work:main" } }],
+    };
+    const ctx = createInbound({ SessionKey: "agent:work:main" });
+    using resources = new DisposableStack();
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    try {
+      await gather(cfg, dispatcher, resources, ctx);
+      const { state: turn } = await gather(cfg, dispatcher, resources, ctx);
+      const prepared = await prepareDispatchOperationContext(await prepareDispatchDelivery(turn));
+      expect(prepared).toMatchObject({ status: "ready", state: { sendPolicy: policy.rule } });
+    } finally {
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+  },
+);
 
 it("reads the command target in a worker and preserves missing-target lookup facts", async () => {
   state = await createOpenClawTestState({ label: "dispatch-entry-worker" });

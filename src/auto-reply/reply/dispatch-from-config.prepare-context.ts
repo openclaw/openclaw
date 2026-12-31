@@ -169,7 +169,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   const sendPolicy = resolveSendPolicy({
     cfg,
     entry: sessionStoreEntry.entry,
-    sessionKey: sessionStoreEntry.sessionKey ?? sessionKey,
+    sessionKey: state.sendPolicySessionKey,
     channel:
       (state.shouldRouteToOriginating ? state.routeReplyChannel : undefined) ??
       sessionDeliveryChannel(sessionStoreEntry.entry) ??

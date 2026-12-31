@@ -93,7 +93,7 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
-  selectDispatchSession(ctx, params.cfg);
+  const routedSessionKey = selectDispatchSession(ctx, params.cfg);
   if (!(await admitGroupSender(params.cfg, ctx))) {
     const reason = "group-sender-not-allowed";
     noteDispatchProcessedOutcome({ outcome: "skipped", reason });
@@ -226,7 +226,7 @@ export async function gatherDispatchRequest(
     const sendPolicy = resolveSendPolicy({
       cfg,
       entry,
-      sessionKey: initialSessionStoreEntry.sessionKey ?? sessionKey,
+      sessionKey: routedSessionKey ?? sessionKey,
       channel: sessionDeliveryChannel(entry) ?? ctx.Surface ?? ctx.Provider,
       chatType: entry?.chatType,
     });
@@ -422,6 +422,10 @@ export async function gatherDispatchRequest(
   const sessionStoreEntry = boundAcpDispatchSessionKey
     ? await resolveSessionStoreLookup({ ...ctx, SessionKey: boundAcpDispatchSessionKey }, cfg)
     : initialSessionStoreEntry;
+  const sendPolicySessionKey =
+    sessionStoreEntry.sessionKey === initialSessionStoreEntry.sessionKey
+      ? (routedSessionKey ?? sessionKey)
+      : sessionStoreEntry.sessionKey;
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -638,6 +642,7 @@ export async function gatherDispatchRequest(
     acpDispatchSessionKey,
     dispatchKind,
     markProgress,
+    sendPolicySessionKey,
     sessionStoreEntry,
     notePreparedSession,
     resolvePreparedTranscriptBinding,
