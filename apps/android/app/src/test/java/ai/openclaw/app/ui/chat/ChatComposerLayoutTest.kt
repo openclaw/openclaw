@@ -643,7 +643,7 @@ class ChatComposerLayoutTest {
     val statusBounds = chatWindowBounds(status)
     assertTrue("Long status must stay in its bounded upper remainder", statusBounds.bottom <= 430 && statusBounds.height > 0)
     assertTrue("Status cannot consume the reader floor", chatWindowBounds(readerTranscript()).height >= with(renderedDensity) { 48.dp.roundToPx() })
-    readerTranscript().performTouchInput { swipeDown() }
+    readerTranscript().performTouchInput { repeat(2) { swipeDown() } }
     readerControl("Jump to latest").assertDoesNotExist()
     readerControl("Chat actions").performClick()
     composeRule.onNode(hasText(nativeString("Jump to latest")) and hasClickAction()).assertIsDisplayed().performClick()
