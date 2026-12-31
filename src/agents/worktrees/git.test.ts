@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -30,6 +31,7 @@ import {
   runGitBuffered,
   runGitBytes,
 } from "./git.js";
+import { resolveRepositoryIdentity } from "./repository-paths.js";
 
 const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
 const commit = (cwd: string, message: string) =>
@@ -615,6 +617,19 @@ describe("Git checkout discovery", () => {
       expect(command.mock.calls.map(([argv]) => argv.slice(-2))).toEqual([
         ["rev-parse", "--git-common-dir"],
       ]);
+      command.mockClear();
+      const nested = path.join(linked, "nested");
+      await fs.mkdir(nested);
+      await expect(resolveRepositoryIdentity(nested)).resolves.toEqual({
+        checkoutRoot: await fs.realpath(linked),
+        repoRoot: canonicalRoot,
+        originUrl: "",
+        fingerprint: createHash("sha256")
+          .update(`${await fs.realpath(commonDir)}\n`)
+          .digest("hex")
+          .slice(0, 16),
+      });
+      expect(command.mock.calls).toHaveLength(2);
       command.mockRestore();
       const detachedPath = await fs.realpath(detached);
       await fs.rm(detached, { recursive: true });

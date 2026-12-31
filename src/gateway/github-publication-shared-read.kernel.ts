@@ -7,6 +7,7 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type {
   GitHubPublicationRow,
+  GitHubSessionReceiptGeneration,
   RepositoryGitHubPublicationRow,
   SharedGitHubPublicationReadInput,
 } from "../state/github-publication-read.types.js";
@@ -43,8 +44,13 @@ function matchesPublicationOrigin(
 function matchesOriginSource(
   row: Pick<GitHubPublicationRow, "session_id" | "session_key">,
   lifecycle: string | null,
-  sources: NonNullable<SharedGitHubPublicationReadInput["originSources"]>,
+  sources: GitHubSessionReceiptGeneration[] | undefined,
+  candidates: Set<string>,
 ) {
+  if (!sources) {
+    candidates.add(row.session_key);
+    return false;
+  }
   return sources.some(
     (source) =>
       source.sessionId === row.session_id &&
@@ -134,7 +140,8 @@ export function readSharedGitHubPublicationRequestInDatabase(
   session: SharedGitHubPublicationReadInput["session"],
   selector: SharedGitHubPublicationReadInput["selector"],
   entry: SharedGitHubPublicationReadInput["entry"],
-  originSources: SharedGitHubPublicationReadInput["originSources"] = [],
+  originSources?: GitHubSessionReceiptGeneration[],
+  candidates = new Set<string>(),
 ): GitHubPublicationRow | undefined {
   return runSqliteReadSnapshotSync(db, () => {
     if (!tableExists(db, "github_publication_requests")) {
@@ -204,17 +211,22 @@ export function readSharedGitHubPublicationRequestInDatabase(
     } else if (selector.idempotencyKey !== undefined) {
       selection = selection.where("idempotency_key", "=", selector.idempotencyKey);
     }
-    selection = selection.where("session_id", "in", [
-      session.sessionId,
-      ...originSources.map((source) => source.sessionId),
-    ]);
+    if (originSources) {
+      selection = selection.where("session_id", "in", [
+        session.sessionId,
+        ...originSources.map((source) => source.sessionId),
+      ]);
+    }
     if ("status" in selector && selector.status === "published") {
       selection = selection.where("github_publication_requests.status", "=", "published");
     }
     if (!tableExists(db, "github_publication_session_lifecycles")) {
       const pending = executeSqliteQueryTakeFirstSync(
         db,
-        selection.where("status", "not in", ["published", "failed"]).limit(1),
+        selection
+          .where("session_id", "=", session.sessionId)
+          .where("status", "not in", ["published", "failed"])
+          .limit(1),
       );
       if (
         pending &&
@@ -236,6 +248,15 @@ export function readSharedGitHubPublicationRequestInDatabase(
           eb("github_publication_requests.status", "not in", ["published", "failed"]),
         ]),
       )
+      .where((eb) =>
+        eb.or([
+          eb("session_id", "=", session.sessionId),
+          eb.and([
+            eb("session_key", "!=", session.sessionKey),
+            eb("lifecycle.requester_authority_json", "is not", null),
+          ]),
+        ]),
+      )
       .select([
         "lifecycle.request_id as lifecycle_request_id",
         "lifecycle.lifecycle_revision",
@@ -248,12 +269,15 @@ export function readSharedGitHubPublicationRequestInDatabase(
     for (const row of iterateSqliteQuerySync(db, ordered)) {
       if (row.session_key !== session.sessionKey) {
         if (
-          matchesOriginSource(row, row.lifecycle_revision, originSources) &&
-          matchesPublicationOrigin(row.requester_authority_json, session)
+          matchesPublicationOrigin(row.requester_authority_json, session) &&
+          matchesOriginSource(row, row.lifecycle_revision, originSources, candidates)
         ) {
           checkSharedWorktreeReceipt(row);
           return row;
         }
+        continue;
+      }
+      if (candidates.size > 0 || row.session_id !== session.sessionId) {
         continue;
       }
       if (!workspaceRead) {
@@ -268,7 +292,6 @@ export function readSharedGitHubPublicationRequestInDatabase(
         throw new Error("GitHub publication session binding is unavailable.");
       }
       if (
-        row.session_id === session.sessionId &&
         row.lifecycle_revision === (entry.lifecycleRevision ?? null) &&
         row.worktree_id === workspace.worktreeId &&
         row.repository_fingerprint === workspace.repositoryFingerprint &&
@@ -286,7 +309,8 @@ export function readSharedRepositoryGitHubPublicationInDatabase(
   session: SharedGitHubPublicationReadInput["session"],
   selector: SharedGitHubPublicationReadInput["selector"],
   entry: SharedGitHubPublicationReadInput["entry"],
-  originSources: SharedGitHubPublicationReadInput["originSources"] = [],
+  originSources?: GitHubSessionReceiptGeneration[],
+  candidates = new Set<string>(),
 ): RepositoryGitHubPublicationRow | undefined {
   return runSqliteReadSnapshotSync(db, () => {
     if (!tableExists(db, table)) {
@@ -337,10 +361,20 @@ export function readSharedRepositoryGitHubPublicationInDatabase(
     } else if (selector.idempotencyKey !== undefined) {
       selection = selection.where("idempotency_key", "=", selector.idempotencyKey);
     }
-    selection = selection.where("session_id", "in", [
-      session.sessionId,
-      ...originSources.map((source) => source.sessionId),
-    ]);
+    selection = originSources
+      ? selection.where("session_id", "in", [
+          session.sessionId,
+          ...originSources.map((source) => source.sessionId),
+        ])
+      : selection.where((eb) =>
+          eb.or([
+            eb("session_id", "=", session.sessionId),
+            eb.and([
+              eb("session_key", "!=", session.sessionKey),
+              eb("requester_authority_json", "is not", null),
+            ]),
+          ]),
+        );
     if ("status" in selector && selector.status === "published") {
       selection = selection.where("status", "=", "published");
     }
@@ -350,13 +384,16 @@ export function readSharedRepositoryGitHubPublicationInDatabase(
     for (const row of iterateSqliteQuerySync(db, ordered)) {
       if (row.session_key !== session.sessionKey) {
         if (
-          matchesOriginSource(row, row.session_lifecycle_revision, originSources) &&
-          matchesPublicationOrigin(row.requester_authority_json, session)
+          matchesPublicationOrigin(row.requester_authority_json, session) &&
+          matchesOriginSource(row, row.session_lifecycle_revision, originSources, candidates)
         ) {
           checked(row);
           assertReadableSharedGitHubPublication(row);
           return row;
         }
+        continue;
+      }
+      if (candidates.size > 0 || row.session_id !== session.sessionId) {
         continue;
       }
       if (!workspaceRead) {
@@ -369,7 +406,6 @@ export function readSharedRepositoryGitHubPublicationInDatabase(
       checked(row);
       assertReadableSharedGitHubPublication(row);
       if (
-        row.session_id === session.sessionId &&
         row.session_lifecycle_revision === (entry.lifecycleRevision ?? null) &&
         row.workspace_id === workspace.workspaceId &&
         row.branch === workspace.branch

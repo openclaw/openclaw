@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { worktreeRegistryPublication } from "../agents/worktrees/registry-publication.js";
-import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
+import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
+import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -65,8 +66,12 @@ export async function readSharedGitHubPublication(
   let workspaceIndependent = false;
   const memory = captureSessionEntryMetadataRead(session, () => {});
   const context = captureOpenClawStateReadWorkerContext();
-  const observe = async (entry: SessionEntry, storePath?: string) => {
-    const input = { session, selector: capturedSelector, entry: workspaceSelection(entry) };
+  const observe = async (entry: SessionEntry, storePath: string) => {
+    const input: SharedGitHubPublicationReadInput = {
+      session,
+      selector: capturedSelector,
+      entry: workspaceSelection(entry),
+    };
     const key =
       memory || context.maintenanceScope
         ? undefined
@@ -74,25 +79,37 @@ export async function readSharedGitHubPublication(
     let pending = key ? pendingObservations.get(key) : undefined;
     if (!pending) {
       pending = withArtifactPreservingStateReads(async () => {
-        const children =
-          "requestId" in capturedSelector ||
-          (entry.worktree?.githubPullRequest && capturedSelector.idempotencyKey === undefined)
-            ? []
-            : await listSessionChildEntriesReadOnly({
-                ...session,
-                storePath,
-                projection: "list",
-              });
-        const originSources = children.map((child) => ({
-          sessionKey: child.sessionKey,
-          sessionId: child.entry.sessionId,
-          lifecycleRevision: child.entry.lifecycleRevision ?? null,
-        }));
-        return executeExistingOpenClawStateRead(
-          { path: context.admission.databasePath, env: context.environment },
-          { type: "githubPublications.sharedObservation", input: { ...input, originSources } },
-          { live: true, context },
-        );
+        for (;;) {
+          const result = await executeExistingOpenClawStateRead(
+            { path: context.admission.databasePath, env: context.environment },
+            { type: "githubPublications.sharedObservation", input },
+            { live: true, context },
+          );
+          if (!result || !("candidateKeys" in result) || !result.candidateKeys) {
+            return result;
+          }
+          context.admission.assertCurrent();
+          const { entries } = await readSessionEntriesFromStoreInWorker({
+            agentId: session.agentId,
+            storePath,
+            sessionKeys: result.candidateKeys,
+            projection: "list",
+          });
+          input.originSources ??= {};
+          input.originSources[result.kind] = entries.flatMap(({ sessionKey, entry: child }) =>
+            !isInternalSessionEffectsKey(sessionKey) &&
+            (child.parentSessionKey === session.sessionKey ||
+              child.spawnedBy === session.sessionKey)
+              ? [
+                  {
+                    sessionKey,
+                    sessionId: child.sessionId,
+                    lifecycleRevision: child.lifecycleRevision ?? null,
+                  },
+                ]
+              : [],
+          );
+        }
       });
       if (key) {
         pending = pending.finally(() => {
@@ -126,7 +143,7 @@ export async function readSharedGitHubPublication(
       return entry;
     };
     const entry = readCurrent();
-    const row = await observe(entry);
+    const row = await observe(entry, memory.storePath);
     const current = readCurrent();
     if (
       !workspaceIndependent &&

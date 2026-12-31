@@ -3,17 +3,25 @@ import fs from "node:fs/promises";
 import { normalizeGitPathForFilesystem } from "../../infra/git-exec.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { WorktreeRepositoryError } from "./errors.js";
-import { commandError, insideGitCheckout, resolveGitRepositoryPaths, runGit } from "./git.js";
+import {
+  commandError,
+  insideGitCheckout,
+  resolveGitCommonDirectory,
+  resolveGitRepositoryPaths,
+  runGit,
+} from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import { WorktreeMetadataUnavailableError, WorktreeNotGitError } from "./repository-errors.js";
 
-export async function resolveCheckoutRootFromRealPath(
+async function readCheckoutPaths(
   requested: string,
   requestedLabel: string,
-): Promise<{ root: string }> {
+  includeCommon: boolean,
+): Promise<{ root: string; common?: string }> {
   const rootResult = await runGit(requested, [
     "rev-parse",
     "--show-toplevel",
+    ...(includeCommon ? ["--git-common-dir"] : []),
     "--verify",
     "HEAD^{commit}",
   ]);
@@ -43,15 +51,28 @@ export async function resolveCheckoutRootFromRealPath(
     }
     throw new WorktreeNotGitError(`not a git checkout: ${requestedLabel}`);
   }
-  const output = rootResult.stdout.replace(/\n$/, "");
+  const output = rootResult.stdout.replace(/\r?\n$/, "");
   const separator = output.lastIndexOf("\n");
-  const root = separator < 0 ? "" : output.slice(0, separator);
+  const paths = separator < 0 ? "" : output.slice(0, separator).replace(/\r$/, "");
+  const [root, common, extra] = includeCommon ? paths.split(/\r?\n/u) : [paths];
+  if (includeCommon && extra !== undefined) {
+    return resolveCheckoutRootFromRealPath(requested, requestedLabel);
+  }
   if (!root) {
     throw new WorktreeNotGitError(`not a git checkout: ${requestedLabel}`);
   }
   return {
     root: await fs.realpath(normalizeGitPathForFilesystem(root)),
+    common,
   };
+}
+
+export async function resolveCheckoutRootFromRealPath(
+  requested: string,
+  requestedLabel: string,
+): Promise<{ root: string }> {
+  const { root } = await readCheckoutPaths(requested, requestedLabel, false);
+  return { root };
 }
 
 export type ResolvedRepository = {
@@ -63,8 +84,11 @@ export type ResolvedRepository = {
 };
 
 async function resolveRepositoryPathsFromRealPath(requested: string, requestedLabel: string) {
-  const { root: sourceRoot } = await resolveCheckoutRootFromRealPath(requested, requestedLabel);
-  return { sourceRoot, ...(await resolveGitRepositoryPaths(sourceRoot)) };
+  const { root: sourceRoot, common } = await readCheckoutPaths(requested, requestedLabel, true);
+  const paths = common
+    ? await resolveGitCommonDirectory(requested, normalizeGitPathForFilesystem(common))
+    : await resolveGitRepositoryPaths(sourceRoot);
+  return { sourceRoot, ...paths };
 }
 
 async function readRepositoryIdentity(

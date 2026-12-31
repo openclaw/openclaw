@@ -14,12 +14,17 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { readSessionActorStorageResult } from "../config/sessions/session-actor-storage-result.js";
+import * as childReads from "../config/sessions/session-entry-children-read.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { bumpAgentRunIndexVersion } from "../infra/agent-run-registry-state.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { GitHubPublicationRow } from "../state/github-publication-read.types.js";
 import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
-import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import {
@@ -52,6 +57,7 @@ import {
   publicationWorktree,
   registryPublicationWorktree,
   root,
+  systemPublicationRequester,
 } from "./github-publication.test-support.js";
 import {
   insertSharedWorktreeReceipt,
@@ -213,6 +219,68 @@ async function createPrivatePublicationSession(sessionKey: string) {
 }
 
 describe("shared worktree receipt observation", () => {
+  it.each([0, 100, 1_000])(
+    "checks only receipt candidates among %i children and falls back past stale generations",
+    async (count) => {
+      const persisted = await persistPublicationTestSession();
+      const origin = { ...session, lifecycleRevision: persisted.read().lifecycleRevision ?? null };
+      const child = {
+        agentId: session.agentId,
+        sessionKey: "agent:main:child-0",
+        sessionId: "child-0",
+        lifecycleRevision: "child-generation",
+      };
+      runOpenClawAgentWriteTransaction(() => {
+        for (let index = 0; index < count; index++) {
+          replaceSessionEntrySync(
+            { agentId: session.agentId, sessionKey: `agent:main:child-${index}` },
+            {
+              sessionId: `child-${index}`,
+              lifecycleRevision: child.lifecycleRevision,
+              updatedAt: 1,
+              spawnedBy: SESSION_KEY,
+            },
+          );
+        }
+      }, session);
+      const list = vi.spyOn(childReads, "listSessionChildEntriesReadOnly");
+      const exact = vi.spyOn(sessionReads, "readSessionEntriesFromStoreInWorker");
+      const coordinator = sharedPublicationCoordinator();
+      expect(await coordinator.latestShared(origin)).toBeNull();
+      insertSharedWorktreeReceipt("direct", { session: origin, createdAtMs: 1 });
+      expect((await coordinator.latestShared(origin))?.result.requestId).toBe("direct");
+      const requester = {
+        ...systemPublicationRequester,
+        snapshot: { ...systemPublicationRequester.snapshot, origin },
+      };
+      insertSharedWorktreeReceipt("foreign", {
+        session: child,
+        createdAtMs: 4,
+        requester: {
+          ...requester,
+          snapshot: { ...requester.snapshot, origin: { ...origin, sessionId: "other" } },
+        },
+      });
+      expect((await coordinator.latestShared(origin))?.result.requestId).toBe("direct");
+      expect(exact).not.toHaveBeenCalled();
+      insertSharedWorktreeReceipt("child", { session: child, requester, createdAtMs: 2 });
+      insertSharedWorktreeReceipt("stale", {
+        session: { ...child, lifecycleRevision: "retired" },
+        requester,
+        createdAtMs: 3,
+      });
+      expect((await coordinator.latestShared(origin))?.result.requestId).toBe(
+        count ? "child" : "direct",
+      );
+      expect(exact.mock.calls.map(([input]) => input.sessionKeys)).toEqual([[child.sessionKey]]);
+      exact.mockClear();
+      insertSharedWorktreeReceipt("newest", { session: origin, createdAtMs: 5 });
+      expect((await coordinator.latestShared(origin))?.result.requestId).toBe("newest");
+      expect(exact).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["worktree", "repository"] as const)(
     "discovers a %s task's receipt from its parent across restart without rebinding that parent",
     async (kind) => {

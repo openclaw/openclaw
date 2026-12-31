@@ -88,18 +88,34 @@ export const publicationReadOperations = {
   "githubPublications.sharedObservation": (
     { session, selector, entry, originSources }: SharedGitHubPublicationReadInput,
     db,
-  ) => ({
-    type: "githubPublications.sharedObservation" as const,
-    row:
-      readSharedRepositoryGitHubPublicationInDatabase(
+  ) => {
+    const type = "githubPublications.sharedObservation" as const;
+    const candidates = new Set<string>();
+    const directOnly =
+      "requestId" in selector ||
+      (entry.worktree?.githubPullRequest && selector.idempotencyKey === undefined);
+    for (const kind of ["repository", "worktree"] as const) {
+      const read =
+        kind === "repository"
+          ? readSharedRepositoryGitHubPublicationInDatabase
+          : readSharedGitHubPublicationRequestInDatabase;
+      const row = read(
         db,
         session,
         selector,
         entry,
-        originSources,
-      ) ??
-      readSharedGitHubPublicationRequestInDatabase(db, session, selector, entry, originSources),
-  }),
+        directOnly ? [] : originSources?.[kind],
+        candidates,
+      );
+      if (row) {
+        return { type, row };
+      }
+      if (candidates.size) {
+        return { type, row: undefined, kind, candidateKeys: [...candidates] };
+      }
+    }
+    return { type, row: undefined };
+  },
   "githubPublications.taskReceipts": (input: TaskPublicationRead, db) => ({
     type: "githubPublications.taskReceipts" as const,
     result: readTaskPublicationReceipts(db, input),

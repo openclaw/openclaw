@@ -92,8 +92,7 @@ it("discovers a new worktree source once while preserving its nested cwd", () =>
       expect(
         gitRequests.mock.calls.filter(
           ([cwd, args]) =>
-            cwd === workspace &&
-            args.join(" ") === "rev-parse --show-toplevel --verify HEAD^{commit}",
+            cwd === workspace && args.includes("--show-toplevel") && args.includes("HEAD^{commit}"),
         ),
       ).toHaveLength(1);
     } finally {

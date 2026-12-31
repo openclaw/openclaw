@@ -58,11 +58,7 @@ export type GitHubSessionReceiptIdentities = Record<
 >;
 
 export type SharedGitHubPublicationReadInput = {
-  originSources?: Array<{
-    sessionKey: string;
-    sessionId: string;
-    lifecycleRevision: string | null;
-  }>;
+  originSources?: Partial<Record<"repository" | "worktree", GitHubSessionReceiptGeneration[]>>;
   session: {
     agentId: string;
     sessionKey: string;
