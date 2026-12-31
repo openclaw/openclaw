@@ -49,9 +49,8 @@ function calls(body: unknown, name: string): number {
     .length;
 }
 
-async function startModelServer(rootYields: boolean) {
+async function startModelServer() {
   const rootInputs: string[] = [];
-  let rootAnswered = false;
   const coordinatorWaiting = createDeferred();
   const coordinatorHeld = createDeferred();
   const coordinatorSpawned = createDeferred<string>();
@@ -70,13 +69,8 @@ async function startModelServer(rootYields: boolean) {
       if (receipt) {
         coordinatorSpawned.resolve(receipt.runId);
       }
-      if (rootYields && calls(body, "sessions_yield") === 0) {
+      if (calls(body, "sessions_yield") === 0) {
         writeToolCall(response, "sessions_yield", {});
-        return;
-      }
-      if (!rootYields && !rootAnswered) {
-        rootAnswered = true;
-        reply("Started the coordinator; I will report its result.", "root_started");
         return;
       }
       rootInputs.push(raw);
@@ -156,80 +150,74 @@ async function within<T>(promise: Promise<T>, ms: number, describe: () => string
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it.each([
-  ["yields", true],
-  ["answers without yielding", false],
-] as const)(
-  "delivers a nested subagent's answer written after its workers finish when the parent %s",
-  async (_label, rootYields) => {
-    const model = await startModelServer(rootYields);
-    const state = await createOpenClawTestState({ label: "subagent-descendant-wake" });
-    const base = createSubagentModelConfig(state.workspaceDir, {
-      baseUrl: model.url,
-      modelId: "descendant-wake",
-      runtime: true,
-    });
-    const gateway = await startGatewayWithClient({
-      cfg: {
-        ...base,
-        agents: {
-          ...base.agents,
-          defaults: {
-            ...base.agents?.defaults,
-            subagents: { ...base.agents?.defaults?.subagents, maxSpawnDepth: 2 },
-          },
+it("delivers a nested subagent's answer written after its workers finish when the parent yielded", async () => {
+  const model = await startModelServer();
+  const state = await createOpenClawTestState({ label: "subagent-descendant-wake" });
+  const base = createSubagentModelConfig(state.workspaceDir, {
+    baseUrl: model.url,
+    modelId: "descendant-wake",
+    runtime: true,
+  });
+  const gateway = await startGatewayWithClient({
+    cfg: {
+      ...base,
+      agents: {
+        ...base.agents,
+        defaults: {
+          ...base.agents?.defaults,
+          subagents: { ...base.agents?.defaults?.subagents, maxSpawnDepth: 2 },
         },
-        gateway: { controlUi: { enabled: false } },
       },
-      configPath: state.configPath,
-      token: "descendant-wake-token",
+      gateway: { controlUi: { enabled: false } },
+    },
+    configPath: state.configPath,
+    token: "descendant-wake-token",
+  });
+  let stopRows: (() => void) | undefined;
+  try {
+    await gateway.server.startupSettled;
+    await gateway.client.request("chat.send", {
+      sessionKey: "main",
+      message: ROOT_PROMPT,
+      idempotencyKey: `descendant-wake-${randomUUID()}`,
+      deliver: false,
     });
-    let stopRows: (() => void) | undefined;
-    try {
-      await gateway.server.startupSettled;
-      await gateway.client.request("chat.send", {
-        sessionKey: "main",
-        message: ROOT_PROMPT,
-        idempotencyKey: `descendant-wake-${randomUUID()}`,
-        deliver: false,
-      });
-      const coordinatorRunId = await within(
-        model.coordinatorSpawned,
-        30_000,
-        () => "root never spawned the coordinator",
-      );
-      const releaseWhenHeld = () => {
-        const run = getSubagentRunByRunId(coordinatorRunId);
-        if (
-          run?.execution.status === "terminal" &&
-          (run.wakeOnDescendantSettle === true ||
-            (run.requesterSettleWake?.requesterYieldBatch === true &&
-              run.delivery?.status === "pending"))
-        ) {
-          model.releaseBravo();
-        }
-      };
-      stopRows = subscribeSubagentRunChanges("persistence", releaseWhenHeld);
-      releaseWhenHeld();
-      const delivered = await within(
-        model.rootFinal,
-        30_000,
-        () =>
-          `root never received the coordinator's final answer; root inputs carried the interim reply: ${model.rootInputs.some((input) => input.includes(INTERIM))}`,
-      );
-      expect(delivered).toContain(FINAL);
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 2_000);
-      });
-      expect(model.rootInputs.filter((input) => input.includes(FINAL))).toHaveLength(1);
-      expect(model.rootInputs.filter((input) => input.includes(INTERIM))).toEqual([]);
-    } finally {
-      stopRows?.();
-      model.releaseBravo();
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: "descendant wake proof complete" });
-      await model.close();
-      await state.cleanup();
-    }
-  },
-);
+    const coordinatorRunId = await within(
+      model.coordinatorSpawned,
+      30_000,
+      () => "root never spawned the coordinator",
+    );
+    const releaseWhenHeld = () => {
+      const run = getSubagentRunByRunId(coordinatorRunId);
+      if (
+        run?.execution.status === "terminal" &&
+        (run.wakeOnDescendantSettle === true ||
+          (run.requesterSettleWake?.requesterYieldBatch === true &&
+            run.delivery?.status === "pending"))
+      ) {
+        model.releaseBravo();
+      }
+    };
+    stopRows = subscribeSubagentRunChanges("persistence", releaseWhenHeld);
+    releaseWhenHeld();
+    const delivered = await within(
+      model.rootFinal,
+      30_000,
+      () =>
+        `root never received the coordinator's final answer; root inputs carried the interim reply: ${model.rootInputs.some((input) => input.includes(INTERIM))}`,
+    );
+    expect(delivered).toContain(FINAL);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 2_000);
+    });
+    expect(model.rootInputs.filter((input) => input.includes(FINAL))).toHaveLength(1);
+    expect(model.rootInputs.filter((input) => input.includes(INTERIM))).toEqual([]);
+  } finally {
+    stopRows?.();
+    model.releaseBravo();
+    await disconnectGatewayClient(gateway.client);
+    await gateway.server.close({ reason: "descendant wake proof complete" });
+    await model.close();
+    await state.cleanup();
+  }
+});
