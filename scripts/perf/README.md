@@ -6339,14 +6339,15 @@ node --import ./scripts/tsx.mjs scripts/perf/models-list-responsiveness-measure.
 
 The first list of each Gateway is cold. Warm lists send `refresh: true`, because a
 plain repeat can skip the scan. Latency counts from the scheduled time, and CPU
-covers exactly 3 s from each request. `NODE_OPTIONS` reaches the Gateway.
+covers a nominal 3 s window from each request. `NODE_OPTIONS` reaches the Gateway.
 
 Acceptance: for warm lists, the candidate medians of the worst `/healthz` and of
 the worst `health` RPC latency are at most 80% of baseline, at least 50 ms lower,
-and lower in 5 of 6 pairs. Lists are identical, no probe fails, and list duration,
-main-thread time and RSS stay less than 20% worse.
+and lower in 5 of 6 pairs; fewer than 6 pairs are not judged. Lists are identical,
+no probe fails, and list duration, main-thread time and the final RSS stay less than
+20% worse.
 
-`--replace` instead swaps one model in the config five times. Ordinary reads and
-refreshes share one connection, so replies are judged in the order they were sent.
+`--replace` instead changes one model in the config five times. Ordinary reads and
+refreshes share one connection, so replies are judged in the order they arrive.
 Each reply is the complete old or new list or a retryable error, no old list follows
 a new one, and in every round a refresh crosses the announced switch.

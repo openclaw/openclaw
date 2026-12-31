@@ -263,7 +263,7 @@ function replaceModels(checkout) {
       const { view } = options;
       await Promise.all([read("read", { view }), read("refresh", { view, refresh: true }), swap()]);
       const counts = {};
-      for (const { kind, outcome } of replies.filter(({ received }) => received > written)) {
+      for (const { kind, outcome } of replies) {
         counts[`${kind} ${outcome}`] = (counts[`${kind} ${outcome}`] ?? 0) + 1;
       }
       const firstNew = replies.findIndex(({ outcome }) => outcome === "new");
@@ -361,7 +361,12 @@ async function runLatency() {
   if (hashes.size !== 1) {
     problems.push("different lists");
   }
-  console.log(`Acceptance rule ${verdict(problems)}`);
+  const judged = results.baseline.length >= 6;
+  console.log(
+    judged
+      ? `Acceptance rule ${verdict(problems)}`
+      : `Not judged: fewer than 6 pairs. Problems seen: ${problems.join("; ") || "none"}`,
+  );
 }
 
 assert(process.platform === "linux", "CPU time is read from Linux /proc");

@@ -98,7 +98,7 @@ it.each(["merge", "replace"] as const)(
   },
 );
 
-async function publishDeferredCatalog() {
+it("starts the renewal of a hung list after one second, so waiting refreshes finish", async () => {
   const config = configuredProvider("custom", {
     api: "openai-completions",
     baseUrl: "https://fixture.invalid/v1",
@@ -111,11 +111,6 @@ async function publishDeferredCatalog() {
     catalogMode: "static",
   });
   const owner = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
-  return { config, owner };
-}
-
-it("starts the renewal of a hung list after one second, so waiting refreshes finish", async () => {
-  const { config, owner } = await publishDeferredCatalog();
   const getConfig = () => config;
   const context = createDirectChatContext({ getRuntimeConfig: getConfig });
   registerGatewayModelCatalogPrivateAccess(context.loadGatewayModelCatalogSnapshot, {
@@ -163,6 +158,7 @@ it("starts the renewal of a hung list after one second, so waiting refreshes fin
     });
     await vi.advanceTimersByTimeAsync(999);
     await settle();
+    expect(owner.modelCatalog.pendingProviders).toContain("custom");
     expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await settle();
@@ -176,20 +172,6 @@ it("starts the renewal of a hung list after one second, so waiting refreshes fin
     hung.reject(new Error("list closed"));
     await expect(first.done).rejects.toThrow("list closed");
   }
-});
-
-it("reports providers as pending while a renewal waits to start", async () => {
-  const { owner } = await publishDeferredCatalog();
-  const replied = createDeferred();
-  const renewal = owner.loadFullModelCatalog!({ changedOnly: true, startAfter: replied.promise });
-  await new Promise((resolve) => {
-    setImmediate(resolve);
-  });
-  expect(owner.modelCatalog.pendingProviders).toContain("custom");
-  expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
-  replied.resolve();
-  await renewal;
-  expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledOnce();
 });
 
 it("retains the prepared plugin generation during deferred catalog normalization", async () => {
