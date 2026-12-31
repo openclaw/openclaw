@@ -680,6 +680,21 @@ it.each([undefined, "draft"])(
   },
 );
 
+it("freezes restart output before custom text projection", () => {
+  let suppressed = false;
+  const parser = createClaudeParser({
+    onNativeReply: () => {},
+    shouldSuppressAssistantOutput: () => suppressed,
+    parseJsonlEvent: (line) => ({ kind: "text", text: JSON.parse(line).text }),
+  });
+  parser.push(joinJsonlFrames({ text: "Checking." }, ""));
+  suppressed = true;
+  finishFrames(parser, { text: "Late reply." });
+  expect(parser.getOutput()?.restartSegments?.flatMap((s) => s.ranges.map((r) => r.text))).toEqual([
+    "Checking.",
+  ]);
+});
+
 it("freezes restart output between records in one frame", () => {
   let suppressed = false;
   const parser = createClaudeParser({

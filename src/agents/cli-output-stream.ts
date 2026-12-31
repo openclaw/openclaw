@@ -259,6 +259,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
+  const captureSuppressionBoundary = () => {
+    if (restart && !beforeSuppression && params.shouldSuppressAssistantOutput?.()) {
+      beforeSuppression = restart.snapshot(
+        assistantText + pendingClaudeText,
+        params.turnTaint?.observed,
+      );
+    }
+  };
+
   const handleCustomJsonlLine = (line: string, rawLine: string, account = true): boolean => {
     const lifecycle = cliOutputLifecycle.parseCliBackendLifecycleLine({
       line,
@@ -301,6 +310,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     }
     for (const event of events) {
+      captureSuppressionBoundary();
       if (event.kind === "result") {
         terminalResultCount++;
       }
@@ -356,12 +366,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
-    if (restart && !beforeSuppression && params.shouldSuppressAssistantOutput?.()) {
-      beforeSuppression = restart.snapshot(
-        assistantText + pendingClaudeText,
-        params.turnTaint?.observed,
-      );
-    }
+    captureSuppressionBoundary();
     if (parseErrorText) {
       return;
     }
