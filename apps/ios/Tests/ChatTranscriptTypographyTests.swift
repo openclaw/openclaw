@@ -114,6 +114,8 @@ struct ChatTranscriptTypographyTests {
             let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
             let expected = UIFontMetrics(forTextStyle: .body).scaledFont(for: base, compatibleWith: traits).pointSize
             let actual = font.resolve(in: environment.fontResolutionContext).pointSize
+            let work = OpenClawChatTypography.transcriptWork.resolve(in: environment.fontResolutionContext)
+            #expect(work.pointSize == actual)
             #expect(actual == expected)
             #expect(actual >= 11)
         }
