@@ -47,7 +47,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     func testCappedSearchPreviewStartsUnderFilters() throws {
         self.launchApp(for: Self.controlScreenshotTarget, additionalArguments: ["--openclaw-group-controls-fixture"])
         let app = try XCTUnwrap(self.app)
-        app.buttons["Sessions.Search"].tap()
+        app.buttons.matching(NSPredicate(
+            format: "identifier IN %@",
+            ["Sessions.Search", "RootTabs.Rail.search"])).firstMatch.tap()
         let field = app.textFields["Search.Field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // The fixture session titles do not contain “i”; the built-in pages exceed the All preview limit.

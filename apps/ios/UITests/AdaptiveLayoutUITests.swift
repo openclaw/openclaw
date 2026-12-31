@@ -288,9 +288,17 @@ final class AdaptiveLayoutUITests: XCTestCase {
         }
         self.capture("open-rail-sidebar", in: app)
 
+        app.buttons["chat-agent-identity"].firstMatch.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["RootTabs.Rail.newChat"].firstMatch.isHittable)
+        self.capture("open-rail-chat-info", in: app)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
         XCTAssertTrue(hide.exists)
         XCTAssertTrue(app.buttons["Chat actions"].firstMatch.isHittable)
         self.capture("open-rail-typing", in: app)
