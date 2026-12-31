@@ -5,7 +5,7 @@ import { sharedPluginsProjection } from "../../../lib/reactive/shared-applicatio
 
 export const DOCUMENT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 
-export function inlineFilePluginPreviewName(name: string, contentType?: string) {
+export function attachmentFilePluginPreviewName(name: string, contentType?: string) {
   const mimeType = contentType?.split(";", 1)[0]?.trim().toLowerCase();
   if (
     mimeType === "text/markdown" ||

@@ -26,10 +26,11 @@ import {
 } from "./chat-attachment-href.ts";
 import { DOCUMENT_PREVIEW_MAX_BYTES } from "./chat-document-preview.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import {
+  attachmentFilePluginPreviewName,
   createFilePreviewRendererForName,
-  FilePluginPreview,
-} from "./chat-file-plugin-preview.tsx";
+} from "./chat-file-preview-match.ts";
 import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
@@ -267,7 +268,10 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
     if (sizeBytes !== undefined && sizeBytes > DOCUMENT_PREVIEW_MAX_BYTES) {
       return undefined;
     }
-    return { name: props.content.title, mimeType: props.content.mimeType ?? undefined };
+    return attachmentFilePluginPreviewName(
+      props.content.title,
+      props.content.mimeType ?? undefined,
+    );
   });
   const pluginPreviewSource = createMemo<FilePreviewSource | string | undefined>(() => {
     if (props.content.src || props.content.resolveSource) {
