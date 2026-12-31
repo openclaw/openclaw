@@ -1286,29 +1286,74 @@ test.each(["record", "attempt"] as const)(
   },
 );
 
-test("keeps a deferred delivery under a settled turn across exporter reload", async () => {
+test("records the last rejection when the exporter reloads during attempt settlement", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
-  const release = Promise.withResolvers<void>();
-  let deferred: Promise<unknown> | undefined;
-  await sendOtelChannelReply("discord", "early", {
-    when: "before",
-    run: () => {
-      deferred = release.promise.then(() => deliverTestPayload("discord"));
-    },
-  });
-  const turn = sdk.exporter.getFinishedSpans().find((s) => s.name === "openclaw.message.processed");
-  expect(turn).toBeDefined();
-  expect(deferred).toBeDefined();
-  await service.start(ctx);
-  release.resolve();
-  await deferred;
-  await waitForDiagnosticEventsDrained();
-  const deliveries = sdk.exporter
+  await expect(
+    sendOtelChannelReply("discord", "retry-rejected", {
+      when: "settling",
+      run: () => service.start(ctx),
+    }),
+  ).rejects.toThrow("synthetic preparation failure on retry");
+  const turns = sdk.exporter
     .getFinishedSpans()
-    .filter((s) => s.name === "openclaw.message.delivery");
-  expect(deliveries).toHaveLength(2);
-  expect(deliveries[1]?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+    .filter((span) => span.name === "openclaw.message.processed");
+  expect(turns).toHaveLength(2);
+  expect(turns[1]?.parentSpanContext?.spanId).toBe(turns[0]?.spanContext().spanId);
+  expect(turns[1]?.status).toEqual({ code: SpanStatusCode.ERROR });
+  expect(turns[1]?.attributes["openclaw.reason"]).toBeUndefined();
 });
+
+test.each(["turn", "harness"] as const)(
+  "keeps a deferred delivery under a settled %s across exporter reload",
+  async (parent) => {
+    const { service, ctx } = await startOtelService({ traces: true });
+    const release = Promise.withResolvers<void>();
+    let deferred: Promise<unknown> | undefined;
+    await sendOtelChannelReply("discord", "early", {
+      when: "before",
+      run: async () => {
+        if (parent === "harness") {
+          const run = { ...runBase, trace: createDiagnosticTraceContextFromActiveScope() };
+          const harness = {
+            ...runBase,
+            harnessId: "openclaw",
+            trace: createChildDiagnosticTraceContext(run.trace),
+          };
+          emit({ type: "run.started", ...run });
+          emit({ type: "harness.run.started", ...harness });
+          await waitForDiagnosticEventsDrained();
+          deferred = runWithDiagnosticTraceContext(harness.trace, () =>
+            release.promise.then(() => deliverTestPayload("discord")),
+          );
+          emit({ type: "harness.run.completed", ...harness, ...completed });
+          emit({ type: "run.completed", ...run, ...completed });
+          return;
+        }
+        deferred = release.promise.then(() => deliverTestPayload("discord"));
+      },
+    });
+    const turn = sdk.exporter
+      .getFinishedSpans()
+      .find((s) => s.name === "openclaw.message.processed");
+    expect(turn).toBeDefined();
+    expect(deferred).toBeDefined();
+    await service.start(ctx);
+    release.resolve();
+    await deferred;
+    await waitForDiagnosticEventsDrained();
+    const deliveries = sdk.exporter
+      .getFinishedSpans()
+      .filter((s) => s.name === "openclaw.message.delivery");
+    expect(deliveries).toHaveLength(2);
+    const expectedParent =
+      parent === "turn"
+        ? turn
+        : sdk.exporter.getFinishedSpans().find((s) => s.name === "openclaw.harness.run");
+    expect(expectedParent).toBeDefined();
+    expect(deliveries[1]?.parentSpanContext?.spanId).toBe(expectedParent?.spanContext().spanId);
+    expect(deliveries[1]?.spanContext().traceId).toBe(turn?.spanContext().traceId);
+  },
+);
 
 test("keeps a routed observer retry on one processing span", async () => {
   await startOtelService({ traces: true });

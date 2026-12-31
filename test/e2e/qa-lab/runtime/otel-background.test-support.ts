@@ -241,6 +241,7 @@ export async function sendOtelChannelReply(
     | "after-dispatch"
     | "retry"
     | "observer-retry"
+    | "retry-rejected"
     | "observer-skip"
     | "exhausted"
     | "placeholder"
@@ -253,7 +254,7 @@ export async function sendOtelChannelReply(
     | "not-sent"
     | "mixed",
   restart?: {
-    when: "record" | "before" | "after" | "attempt" | "backoff";
+    when: "record" | "before" | "after" | "attempt" | "settling" | "backoff";
     run: () => void | Promise<void>;
   },
 ) {
@@ -290,16 +291,30 @@ export async function sendOtelChannelReply(
         },
         runDispatch: async () => {
           const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
-          if (phase === "retry" || phase === "observer-retry" || phase === "exhausted") {
+          if (
+            phase === "retry" ||
+            phase === "observer-retry" ||
+            phase === "retry-rejected" ||
+            phase === "exhausted"
+          ) {
             let attempts = 0;
             return runWithSessionInitConflictRetry(
               async () => {
                 if (++attempts === 1 || phase === "exhausted") {
                   const error = new ReplySessionInitConflictError(routeSessionKey);
-                  return await sendOtelBufferedReply(channel, false, undefined, ctxPayload, {
-                    error,
-                    beforeError: restart?.when === "attempt" ? restart.run : undefined,
-                  });
+                  return await sendOtelBufferedReply(
+                    channel,
+                    false,
+                    restart?.when === "settling" ? restart.run : undefined,
+                    ctxPayload,
+                    {
+                      error,
+                      beforeError: restart?.when === "attempt" ? restart.run : undefined,
+                    },
+                  );
+                }
+                if (phase === "retry-rejected") {
+                  throw new Error("synthetic preparation failure on retry");
                 }
                 await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
                 return { ...result, attempts };

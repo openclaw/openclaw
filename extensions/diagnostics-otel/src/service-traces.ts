@@ -387,6 +387,22 @@ export function createDiagnosticsTraceRuntime(
         evt.type === "message.dispatch.started"
       ) {
         owners.set(span, { kind: "turn", trace: context });
+        if (context.parentSpanId && evt.type !== "message.dispatch.started") {
+          const parent = activeTrustedSpans.get(context.parentSpanId);
+          const parentKey = retainedTrustedSpanContextKey(context.traceId, context.parentSpanId);
+          if (
+            (parent &&
+              channelTurnSpans.has(parent) &&
+              owners.get(parent)?.trace.traceId === context.traceId) ||
+            retainedChannelTurns.get(parentKey)?.context
+          ) {
+            retainChannelTurn(
+              retainedTrustedSpanContextKey(context.traceId, context.spanId),
+              span,
+              true,
+            );
+          }
+        }
       }
     }
     return span;
@@ -631,6 +647,14 @@ export function createDiagnosticsTraceRuntime(
       startChannelTurn,
       retryChannelTurn(scope: DiagnosticTraceContext, state: "waiting" | "cancelled") {
         const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
+        if (!span && scope.spanId && state === "waiting") {
+          const retained = retainedChannelTurns.get(
+            retainedTrustedSpanContextKey(scope.traceId, scope.spanId),
+          );
+          if (retained) {
+            retained.reported = false;
+          }
+        }
         if (span && channelTurnSpans.has(span)) {
           channelTurnSpans.set(
             span,
