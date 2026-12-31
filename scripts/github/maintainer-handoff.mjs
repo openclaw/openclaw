@@ -271,6 +271,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (marker.at < baseChangedAt) {
     return no("review-before-base-change");
   }
+  if (!pr.base?.ref || !Number.isSafeInteger(pr.base.repo?.id)) {
+    return { state: "unknown", reason: "unverified-pr-base" };
+  }
   const ciRun = snapshot.workflowRuns
     .filter(
       (run) =>
@@ -281,13 +284,18 @@ export function quotaReadiness(snapshot, now = Date.now()) {
         run.check_suite_id > 0 &&
         time(run.created_at) &&
         time(run.created_at) >= baseChangedAt &&
-        run.pull_requests?.some(
+        (run.pull_requests?.some(
           (item) =>
             item.number === pr.number &&
             item.head?.sha === pr.head.sha &&
-            item.base?.ref === pr.base?.ref &&
-            item.base?.repo?.id === pr.base?.repo?.id,
-        ),
+            item.base?.ref === pr.base.ref &&
+            item.base?.repo?.id === pr.base.repo.id,
+        ) ||
+          (run.event === "pull_request" &&
+            Array.isArray(run.pull_requests) &&
+            run.pull_requests.length === 0 &&
+            snapshot.uniqueSource === true &&
+            time(run.created_at) >= time(pr.created_at))),
     )
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
   if (!ciRun) {

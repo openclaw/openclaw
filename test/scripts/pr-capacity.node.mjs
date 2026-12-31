@@ -178,6 +178,12 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         updateLabel: async () => data({}),
       },
       pulls: {
+        list: async ({ head }) =>
+          data(
+            [...state.values()]
+              .map((item) => item.pr)
+              .filter((pr) => `${pr.head.repo.owner.login}:${pr.head.ref}` === head),
+          ),
         get: async (params) => data(pick(params).pr),
         listReviewComments: pages((item) => item.reviewComments),
         listFiles: async () => data([]),
@@ -778,14 +784,12 @@ describe("protected contributor capacity", () => {
     it(`evaluates the current ${action} episode after a contributor push`, async () => {
       const h = harness(inventory(21), 21, action);
       if (action === "reopened") {
-        h.state
-          .get(21)
-          .timeline.push({
-            id: 901,
-            event: "reopened",
-            created_at: new Date(NOW).toISOString(),
-            actor: author,
-          });
+        h.state.get(21).timeline.push({
+          id: 901,
+          event: "reopened",
+          created_at: new Date(NOW).toISOString(),
+          actor: author,
+        });
         h.context.payload.pull_request.updated_at = new Date(NOW).toISOString();
       }
       h.state.get(21).pr.head.sha = "c".repeat(40);
@@ -826,4 +830,51 @@ describe("protected contributor capacity", () => {
     s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-23");
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
+
+  it("binds fork CI with an empty PR array through the existing unique-source reader", async () => {
+    const h = harness(inventory(21, 1));
+    h.state.get(1).workflowRuns[0].pull_requests = [];
+    const decision = await h.read();
+    assert.equal(decision.status, "admit");
+    assert.equal(decision.protected, 1);
+    h.github.rest.pulls.list = async () => ({
+      data: [h.state.get(1).pr, { ...h.state.get(1).pr, number: 999 }],
+    });
+    assert.equal((await h.read()).status, "reconcile");
+  });
+  for (const removedAfterReopen of [true, false]) {
+    it(`preserves a carried manual hold only when it covered the reopened episode: ${removedAfterReopen}`, async () => {
+      const h = harness(inventory(21), 21, "reopened");
+      const target = h.state.get(21);
+      const reopened = "2026-12-25T00:00:00Z";
+      target.pr.updated_at = reopened;
+      h.context.payload.pull_request.updated_at = reopened;
+      target.timeline.push(
+        {
+          id: 801,
+          event: "labeled",
+          label: { name: "hold" },
+          actor: author,
+          created_at: "2026-12-02T00:00:00Z",
+        },
+        { id: 802, event: "closed", actor: author, created_at: "2026-12-03T00:00:00Z" },
+        { id: 803, event: "reopened", actor: author, created_at: reopened },
+      );
+      if (removedAfterReopen) {
+        target.pr.labels.push({ name: "hold" });
+        await h.run();
+        assert.deepEqual(h.writes, []);
+        target.pr.labels = [];
+      }
+      target.timeline.push({
+        id: 804,
+        event: "unlabeled",
+        label: { name: "hold" },
+        actor: author,
+        created_at: removedAfterReopen ? "2026-12-26T00:00:00Z" : "2026-12-24T00:00:00Z",
+      });
+      await h.run();
+      assert.deepEqual(closed(h), removedAfterReopen ? [] : [21]);
+    });
+  }
 });

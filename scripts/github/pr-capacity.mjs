@@ -37,7 +37,7 @@ export function admittedCapacity(snapshot) {
     episode &&
     snapshot.timeline.some(
       (event) =>
-        event.event === "labeled" &&
+        ["labeled", "unlabeled"].includes(event.event) &&
         time(event.created_at) >= episode.at &&
         (event.label?.name === CAPACITY_OVERRIDE ||
           cheapProtection(
