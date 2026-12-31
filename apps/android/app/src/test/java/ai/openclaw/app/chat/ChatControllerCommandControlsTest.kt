@@ -916,6 +916,20 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun invitedPersonReadsWithoutChangingTheChatReadState() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list", """{"sessions":[{"key":"main","sharingRole":"member","invitedAccess":"send","unread":true}]}""")
+        }
+      controller.refreshSessions()
+      advanceUntilIdle()
+      controller.switchSession("main")
+      advanceUntilIdle()
+      assertEquals(0, requests.count { it.first == "sessions.patch" })
+    }
+
+  @Test
   fun manualUnreadOnOpenSessionSurvivesRunUpdatesUntilReactivation() =
     runTest {
       val (controller, requests) =
