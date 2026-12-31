@@ -11,7 +11,6 @@ import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetRegisteredAgentHarnessSessions } from "../../agents/harness/registry.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../../channels/plugins/registry.js";
 import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
@@ -67,7 +66,6 @@ import {
   type ChannelRouteRef,
   channelRoutesMatchExact,
   normalizeChannelRouteRef,
-  normalizeChannelRouteTarget,
   stringifyRouteThreadId,
 } from "../../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -162,63 +160,66 @@ const log = createSubsystemLogger("session-init");
 
 export { resolveReplySessionPreprocessingState } from "./session-initialization-admission.js";
 
-function resolveRolloverThread(channel: string, threadId?: string | number) {
-  if (typeof threadId !== "string") {
-    return threadId;
-  }
-  return (
-    getChannelPlugin(channel)?.messaging?.resolveDeliveryTarget?.({
-      conversationId: threadId,
-    })?.threadId ?? threadId
-  );
-}
+type ExplicitRolloverRoute = {
+  stored?: ChannelRouteRef;
+  requested?: ChannelRouteRef;
+  matchesStored: boolean;
+};
 
-function matchesStoredDeliveryRoute(
-  stored: ChannelRouteRef,
+async function resolveExplicitRolloverRoute(
   { cfg, ctx }: Pick<InitSessionStateParams, "cfg" | "ctx">,
-): boolean {
+  agentId: string,
+  stored?: ChannelRouteRef,
+): Promise<ExplicitRolloverRoute | undefined> {
   const channel = normalizeOptionalLowercaseString(ctx.OriginatingChannel);
-  if (!channel || channel !== stored.channel || !stored.target?.to || !ctx.OriginatingTo) {
-    return false;
+  if (
+    !channel ||
+    !ctx.OriginatingTo ||
+    isInternalMessageChannel(channel) ||
+    !isInternalMessageChannel(ctx.Provider)
+  ) {
+    return undefined;
   }
-  const accountId = normalizeOptionalString(ctx.AccountId);
   const plugin = getChannelPlugin(channel);
-  const requested = normalizeChannelRouteTarget({
-    channel,
-    to: ctx.OriginatingTo,
-    accountId:
-      accountId ??
-      (plugin && stored.accountId
-        ? resolveChannelDefaultAccountId({ plugin, cfg })
-        : resolveSessionDefaultAccountId({ cfg, channelRaw: channel })),
-    threadId: ctx.MessageThreadId ?? ctx.TransportThreadId,
-  });
-  if (!requested?.target?.to || stored.accountId !== requested.accountId) {
-    return false;
-  }
-  if (stored.target.to !== requested.target.to && (stored.thread || requested.thread)) {
-    const resolveRecipient = (to: string) =>
-      plugin?.messaging?.resolveInboundConversation?.({ to, conversationId: to, isGroup: true })
-        ?.conversationId;
-    if (!resolveRecipient(stored.target.to) || !resolveRecipient(requested.target.to)) {
-      return false;
+  const defaultAccountId = plugin
+    ? resolveChannelDefaultAccountId({ plugin, cfg })
+    : resolveSessionDefaultAccountId({ cfg, channelRaw: channel });
+  const resolveOutbound = plugin?.messaging?.resolveOutboundSessionRoute;
+  const resolveRoute = async (to: string, account?: string, threadId?: string | number) => {
+    const accountId = normalizeOptionalString(account) ?? defaultAccountId;
+    if (!resolveOutbound) {
+      return normalizeChannelRouteRef({ channel, to, accountId, threadId });
     }
-  }
-  const comparisonRoute = (to: string, threadId?: string | number) => {
-    const resolved = resolveRolloverThread(channel, threadId);
-    const thread = stringifyRouteThreadId(resolved);
-    const encodedThread = thread
-      ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: to })?.threadId
-      : undefined;
-    return { to, threadId: thread === encodedThread ? undefined : resolved, transport: true };
+    try {
+      const route = await resolveOutbound({ cfg, agentId, accountId, target: to, threadId });
+      return route
+        ? normalizeChannelRouteRef({
+            channel,
+            to: route.to,
+            accountId,
+            threadId: route.threadId,
+            threadSource: "explicit",
+          })
+        : undefined;
+    } catch (error) {
+      log.debug(`could not resolve ${channel} rollover route: ${String(error)}`);
+      return undefined;
+    }
   };
-  return (
-    deliveryRoutesShareConversation({
-      channel,
-      left: comparisonRoute(stored.target.to, stored.thread?.id),
-      right: comparisonRoute(requested.target.to, requested.thread?.id),
-    }) ?? channelRoutesMatchExact({ left: stored, right: requested })
+  const requested = await resolveRoute(
+    ctx.OriginatingTo,
+    ctx.AccountId,
+    ctx.MessageThreadId ?? ctx.TransportThreadId,
   );
+  const current =
+    stored?.channel === channel && stored.target?.to
+      ? await resolveRoute(stored.target.to, stored.accountId, stored.thread?.id)
+      : undefined;
+  return {
+    stored,
+    requested: resolveOutbound ? requested : undefined,
+    matchesStored: channelRoutesMatchExact({ left: current, right: requested }),
+  };
 }
 
 export async function initSessionState(params: InitSessionStateParams): Promise<SessionInitResult> {
@@ -250,13 +251,19 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   const runLockedAttempt = (
     lifecycleMutationIdentity?: InitSessionLifecycleMutation,
     writerIdentity?: string,
+    explicitRoute?: ExplicitRolloverRoute,
   ) =>
     measureDiagnosticsTimelineSpan("reply.session.writer", () =>
       runExclusiveSessionStoreWrite(
         attemptContext.storePath,
         async () =>
           await measureDiagnosticsTimelineSpan("reply.session.initialize", () =>
-            initSessionStateAttemptLocked(params, attemptContext, lifecycleMutationIdentity),
+            initSessionStateAttemptLocked(
+              params,
+              attemptContext,
+              lifecycleMutationIdentity,
+              explicitRoute,
+            ),
           ),
         { identities: writerIdentity ? [writerIdentity] : undefined, signal: params.signal },
       ),
@@ -264,6 +271,12 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   let rollover = await runLockedAttempt(undefined, storeWriterIdentity);
   while (rollover.kind !== "complete") {
     const candidate = rollover;
+    const explicitRoute = await resolveExplicitRolloverRoute(
+      params,
+      attemptContext.agentId,
+      candidate.deliveryRoute,
+    );
+    params.signal?.throwIfAborted();
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
     let stopResetSubagents: StopChildren = async (applyParentStop) => {
       await applyParentStop();
@@ -369,7 +382,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
             reason: current.endReason,
           });
           cleanup.assertCurrent();
-          return await runLockedAttempt(current);
+          return await runLockedAttempt(current, undefined, explicitRoute);
         } finally {
           cleanup.release();
         }
@@ -383,6 +396,7 @@ async function initSessionStateAttemptLocked(
   params: InitSessionStateParams,
   attemptContext: InitSessionStateAttemptContext,
   lifecycleMutationIdentity: InitSessionLifecycleMutation | undefined,
+  explicitRoute?: ExplicitRolloverRoute,
 ): Promise<InitSessionStateAttemptOutcome> {
   const { ctx, cfg, commandAuthorized } = params;
   const {
@@ -604,6 +618,7 @@ async function initSessionStateAttemptLocked(
       resetTriggered,
       endReason: previousSessionEndReason ?? "unknown",
       cyberAccessProgram: previousSessionEntry.cyberAccessProgram,
+      deliveryRoute: sessionDeliveryRoute(previousSessionEntry),
     };
   }
   const recoveredTerminalEntry =
@@ -648,8 +663,8 @@ async function initSessionStateAttemptLocked(
   const storedRoute = isNewSession && !isSystemEvent ? sessionDeliveryRoute(entry) : undefined;
   const requestsStoredRoute =
     storedRoute &&
-    isInternalMessageChannel(ctx.Provider) &&
-    matchesStoredDeliveryRoute(storedRoute, { cfg, ctx });
+    explicitRoute?.matchesStored &&
+    channelRoutesMatchExact({ left: explicitRoute.stored, right: storedRoute });
   const retainedExternalEntry =
     storedRoute?.target?.to &&
     storedRoute.target.to !== sessionKey &&
@@ -699,31 +714,16 @@ async function initSessionStateAttemptLocked(
         ctx.TransportThreadId ??
         (preservePersistedThread ? deliveryContext?.threadId : undefined),
     };
-    if (
-      storedRoute &&
-      channel &&
-      to &&
-      ctx.ExplicitDeliverRoute &&
-      isInternalMessageChannel(ctx.Provider) &&
-      channel === storedRoute.channel &&
-      to === storedRoute.target?.to &&
-      deliveryContext.accountId === storedRoute.accountId &&
-      deliveryContext.threadId != null
-    ) {
-      const threadId = resolveRolloverThread(channel, deliveryContext.threadId);
-      const plugin = getChannelPlugin(channel);
-      const scopedTo = plugin?.threading?.resolveCurrentChannelId?.({ to, threadId });
-      const encoded =
-        scopedTo && scopedTo !== to
-          ? plugin?.messaging?.resolveDeliveryTarget?.({ conversationId: scopedTo })
-          : undefined;
-      deliveryRoute = normalizeChannelRouteRef({
-        ...deliveryContext,
-        to: encoded?.threadId === stringifyRouteThreadId(threadId) ? (scopedTo ?? to) : to,
-        threadId,
-        threadSource: "explicit",
-      });
+    if (ctx.ExplicitDeliverRoute && explicitRoute?.requested?.thread) {
+      deliveryRoute = explicitRoute.requested;
     }
+  } else if (
+    ctx.ExplicitDeliverRoute &&
+    requestsStoredRoute &&
+    deliveryRoute?.thread &&
+    !deliveryRoute.thread.source
+  ) {
+    deliveryRoute = { ...deliveryRoute, thread: { ...deliveryRoute.thread, source: "explicit" } };
   }
   const delivery =
     isSystemEvent && !isThread
