@@ -141,6 +141,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
@@ -372,10 +373,17 @@ class ChatComposerLayoutTest {
     }
     observe("agent-atlas", "Message Atlas")
     val atlasOwner = model.captureChatShareOwner()
-    editor.performTextReplacement("  Atlas draft\nkeep spacing  ")
+    editor.assertIsNotFocused().performClick().performTextReplacement("  Atlas draft\nkeep spacing  ")
+    composeRule.runOnIdle {
+      val lifecycle = (chatActivity as LifecycleOwner).lifecycle as LifecycleRegistry
+      lifecycle.currentState = Lifecycle.State.CREATED
+      lifecycle.currentState = Lifecycle.State.RESUMED
+    }
+    editor.assertIsNotFocused().assertTextEquals("  Atlas draft\nkeep spacing  ")
+    editor.performSemanticsAction(SemanticsActions.OnClick).assertIsFocused()
     composeRule.runOnIdle { model.switchChatSession("agent:lyra:placeholder", "lyra") }
     observe("agent-lyra", "Message Lyra")
-    editor.performTextReplacement("Lyra draft")
+    editor.assertIsNotFocused().performTextReplacement("Lyra draft")
     composeRule.runOnIdle { model.switchChatSession(originalSession, "main") }
     editor.assertTextEquals("  Atlas draft\nkeep spacing  ")
     composeRule.runOnIdle {
