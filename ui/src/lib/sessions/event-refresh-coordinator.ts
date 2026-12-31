@@ -22,6 +22,8 @@ export function createSessionEventRefreshCoordinator({
   let active = initialActive;
   let timer: ReturnType<typeof setTimeout> | 0 = 0;
   let nextAllowed = 0;
+  let nextFirstWork = 0;
+  let checkFirstWork: (() => boolean) | undefined;
   let pending: object | null = null;
   let revision = 0;
   let queued = false;
@@ -40,7 +42,23 @@ export function createSessionEventRefreshCoordinator({
   };
 
   const arm = (debounce = true) => {
-    if (!active || pending || !needsRefresh() || timer) {
+    if (!active || pending || !needsRefresh() || (checkFirstWork && windowRead)) {
+      return;
+    }
+    if (checkFirstWork) {
+      const early =
+        retryAt === null &&
+        !windowWake?.retryAt &&
+        monotonicNow() >= nextFirstWork &&
+        checkFirstWork();
+      checkFirstWork = undefined;
+      if (early) {
+        clearTimer();
+        timer = setTimeout(() => start(true), 0);
+        return;
+      }
+    }
+    if (timer) {
       return;
     }
     const delay = debounce ? SESSION_EVENT_REFRESH_DEBOUNCE_MS * (1 - 0.2 * Math.random()) : 0;
@@ -52,7 +70,7 @@ export function createSessionEventRefreshCoordinator({
     );
   };
 
-  const start = () => {
+  const start = (firstWork = false) => {
     clearTimer();
     if (!active || pending || !needsRefresh()) {
       return;
@@ -79,6 +97,9 @@ export function createSessionEventRefreshCoordinator({
         pending = null;
         const elapsed = monotonicNow() - started;
         nextAllowed = monotonicDeadlineAfter(Math.min(15_000, Math.max(5_000, 3 * elapsed)));
+        if (firstWork) {
+          nextFirstWork = nextAllowed;
+        }
         arm();
       });
   };
@@ -89,6 +110,7 @@ export function createSessionEventRefreshCoordinator({
     revision += 1;
     clearTimer();
     queued = false;
+    checkFirstWork = undefined;
     retryAt = null;
   };
   const acceptWindowExpiry = (receipt: SessionWindowExpiry | null | undefined, append = false) => {
@@ -131,6 +153,7 @@ export function createSessionEventRefreshCoordinator({
     windowRead = undefined;
     pending = null;
     nextAllowed = 0;
+    nextFirstWork = 0;
   };
 
   return {
@@ -164,6 +187,8 @@ export function createSessionEventRefreshCoordinator({
         }
         if (windowWake?.queued) {
           arm(false);
+        } else if (checkFirstWork) {
+          arm();
         }
       };
     },
@@ -185,8 +210,9 @@ export function createSessionEventRefreshCoordinator({
       clearTimer();
       arm(false);
     },
-    schedule() {
+    schedule(firstWork?: () => boolean) {
       queued = true;
+      checkFirstWork ??= firstWork;
       arm();
     },
     setActive(next: boolean, markDirty = false) {

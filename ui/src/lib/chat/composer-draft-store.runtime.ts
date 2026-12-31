@@ -130,7 +130,7 @@ function expiredRecord(
   if (isLegacyChatDraft(record) || record.updatedAt > now - DRAFT_EXPIRY_MS) {
     return undefined;
   }
-  return isActiveDraft(record)
+  return isActiveDraft(record, "retention")
     ? { ...tombstone(record, now), pendingDictationIds: undefined }
     : null;
 }
@@ -206,7 +206,7 @@ export async function listDurableChatDraftPresence(
           presence.set(
             record.scopeKey.slice(CHAT_SCOPE_PREFIX.length),
             record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
-              ? { revision: record.revision, active: isActiveDraft(record) }
+              ? { revision: record.revision, active: isActiveDraft(record, "presence") }
               : { revision: Number.MAX_SAFE_INTEGER, active: false },
           );
         },
@@ -256,7 +256,7 @@ async function pruneOwnerRecords(
         cursor.delete();
       } else if (expired) {
         cursor.update(expired);
-      } else if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
+      } else if (isActiveDraft(record, "retention") && !isLegacyChatDraft(record)) {
         active.push({ key: record.key, updatedAt: record.updatedAt });
       }
     },
@@ -278,7 +278,7 @@ function isLegacyChatDraft(record: StoredDurableComposerDraft): boolean {
     !record.scopeKey.startsWith("questions:v1:") &&
     !record.scopeKey.startsWith("comments:v1:") &&
     record.scopeKey.includes("\u0000agent:") &&
-    isActiveDraft(record)
+    isActiveDraft(record, "retention")
   );
 }
 
@@ -310,7 +310,7 @@ export async function prepareDurableComposerRecovery(
       (record) => {
         if (isLegacyChatDraft(record)) {
           sources.push(record.key);
-        } else if (isActiveDraft(record)) {
+        } else if (isActiveDraft(record, "retention")) {
           activeCount++;
         }
       },
@@ -341,7 +341,7 @@ export async function prepareDurableComposerRecovery(
       if (
         identifiable &&
         retired &&
-        !isActiveDraft(retired) &&
+        !isActiveDraft(retired, "retention") &&
         retired.revision > record.revision
       ) {
         store.put(tombstone(record, Date.now()));
@@ -446,7 +446,7 @@ export async function restoreDurableComposerRecovery(
       original.writeId !== source.writeId ||
       (current?.revision ?? 0) !== expectedDestinationRevision ||
       current?.writeId !== expectedDestinationWriteId ||
-      (current && isActiveDraft(current))
+      (current && isActiveDraft(current, "retention"))
     ) {
       store.transaction.abort();
       return { status: "conflict" };

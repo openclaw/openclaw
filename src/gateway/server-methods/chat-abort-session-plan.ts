@@ -5,6 +5,7 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -17,6 +18,7 @@ import {
 import {
   isRpcSourceQueued,
   isRpcSourceRegistered,
+  saveQueuedAgentStops,
   listRpcSourceEntries,
   listRpcSourceEntriesForSession,
   listRpcSourceEntriesForTarget,
@@ -150,14 +152,11 @@ export function prepareChatSessionAbort(
     includeProtectedRuns: params.includeProtectedRuns,
   };
   const keepQueued = params.keepQueued === true;
-  const queuedPlan = selectAuthorizedRpcSourceRuns(
-    keepQueued
-      ? []
-      : chatSources.filter(
-          ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
-        ),
-    authority,
+  const queuedSources = chatSources.filter(
+    ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
   );
+  const queuedPlan = selectAuthorizedRpcSourceRuns(keepQueued ? [] : queuedSources, authority);
+  const ownsQueue = !selectAuthorizedRpcSourceRuns(queuedSources, authority).hasUnauthorizedRuns;
   const {
     authorizedRuns,
     matchedRunIds: matchedActiveRunIds,
@@ -324,6 +323,7 @@ export function prepareChatSessionAbort(
 
   let workerCancellationPersistence: Promise<string[]> | undefined;
   let stopExecution: SessionStopExecution | undefined;
+  const failures = new Set<unknown>();
   const result: ChatSessionAbortResult = { aborted: false, runIds: [], unauthorized: false };
   const recordRun = (runId: string) => {
     result.aborted = true;
@@ -349,6 +349,11 @@ export function prepareChatSessionAbort(
         result.unauthorized = true;
         return result;
       }
+    }
+    if (ownsQueue) {
+      params.onStopAuthorized?.(
+        queuedSources.flatMap(({ entry }) => (entry.adapter.kind === "agent" ? [] : [entry.input])),
+      );
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
@@ -497,13 +502,26 @@ export function prepareChatSessionAbort(
     selectedRunIds,
     result,
     abort: abortAuthorizedRuns,
+    async stop() {
+      if (!isExplicitRunStopSource(params.stopSource)) {
+        return abortAuthorizedRuns();
+      }
+      return await saveQueuedAgentStops(
+        targetByInput.keys(),
+        (unsaved) => {
+          unsaved.forEach((error) => failures.add(error));
+          return abortAuthorizedRuns();
+        },
+        params.assertCurrent,
+        recordRun,
+      );
+    },
     async finish() {
-      let stopFailure: unknown;
       params.markPhase?.("stopSettlement");
       try {
         await stopExecution?.completed;
       } catch (error) {
-        stopFailure = error;
+        failures.add(error);
       }
       params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
@@ -521,10 +539,6 @@ export function prepareChatSessionAbort(
         ]),
       );
 
-      const failures = new Set<unknown>();
-      if (stopFailure !== undefined) {
-        failures.add(stopFailure);
-      }
       for (const settled of [worker, terminal, exec, waiting]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
@@ -533,12 +547,7 @@ export function prepareChatSessionAbort(
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
       }
-      if (failures.size > 0) {
-        const errors = [...failures];
-        throw errors.length === 1
-          ? errors[0]
-          : new AggregateError(errors, "Chat cancellation persistence failed");
-      }
+      throwCollectedErrors([...failures], "Chat cancellation persistence failed");
     },
   };
 }

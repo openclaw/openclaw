@@ -136,6 +136,15 @@ export function wakeSessionControllerMailboxes(key: string) {
   }
 }
 
+export function resumeSessionControllerMailboxes(target: SessionTarget) {
+  for (const { mailbox } of findSessionControllerEntries(target.sessionKey, target)) {
+    for (const input of mailbox?.entries ?? []) {
+      input.paused = undefined;
+    }
+    mailbox?.wake();
+  }
+}
+
 export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
   const mailbox = getExistingSessionControllerMailbox(key, target);
   return (

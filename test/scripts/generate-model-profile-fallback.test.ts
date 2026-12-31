@@ -171,6 +171,31 @@ it("generates config-only cache policy without adding a selectable model profile
   );
 });
 
+it("generates a catalog-only model output limit without publishing a chat binding", async () => {
+  const path = "extensions/synthetic/model-profiles/output-limit.yml";
+  const classId = "openclaw:synthetic-output-limit";
+  const source = [
+    "OUTPUT",
+    path,
+    { provider, classId, fallback: "defaultMaxOutputTokens", pluginOnly: true },
+  ] as const satisfies ProfileSource;
+  put(path, leaf("synthetic-output-limit", classId, { generation: { maxOutputTokens: 32_000 } }));
+  const outputs = await generateModelProfileModules([source]);
+  expect(outputs.get("extensions/synthetic/model-profiles/output-limit.generated.ts")).toContain(
+    "export const OUTPUT_MAX_OUTPUT_TOKENS = 32000 as const;",
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-output-limit.generated.ts")).toBe(false);
+
+  put(path, {
+    ...leaf("synthetic-output-limit", classId, {
+      generation: { maxOutputTokens: 32_000, temperature: 1 },
+    }),
+  });
+  await expect(generateModelProfileModules([source])).rejects.toThrow(
+    "Unsupported profile fallback or non-leaf origin",
+  );
+});
+
 it("checks transport-only effort without installing a host binding", async () => {
   const source = [
     thinking[0],

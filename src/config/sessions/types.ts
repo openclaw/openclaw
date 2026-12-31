@@ -350,6 +350,7 @@ type SessionEntryCore = SessionEntryProvenance &
     suppressErrorNotice?: boolean;
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
+    queuePausedAt?: number;
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
@@ -564,6 +565,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   resumeAfterRestart?: {
     sourceRunId?: string;
+    traceparent?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
     memoryImport?: {

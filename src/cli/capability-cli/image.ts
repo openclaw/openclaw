@@ -12,6 +12,7 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { MediaInputFile } from "../media-output.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { collectOption } from "../program/helpers.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
@@ -28,6 +29,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
     .command("image")
     .description("Image generation and description")
     .option("--agent <id>", "Agent whose model and auth state should be used");
+  applyParentDefaultHelpAction(imageCommand.helpCommand(true));
 
   for (const [commandName, description] of [
     ["generate", "Generate images"],
