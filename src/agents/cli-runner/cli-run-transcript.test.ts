@@ -772,7 +772,7 @@ it.each([
   },
 );
 
-it("retains a held response across a warning, trailing thinking and later silent work", async () => {
+async function heldResponseFixture(privateExecWake?: "unmarked" | "withheld") {
   const { runParams, target, persist } = await transcriptFixture("derived-held");
   const collector = collectCliNativeReplies(runParams, "fixture-model");
   const parser = createClaudeParser(collector.callbacks);
@@ -834,15 +834,35 @@ it("retains a held response across a warning, trailing thinking and later silent
   if (!output) {
     throw new Error("Expected native output");
   }
-  await persist(
-    resolveCliAssistantRows({
+  await persist({
+    runParams: { ...runParams, privateExecWake },
+    ...resolveCliAssistantRows({
       output,
       cliSessionId: sessionId,
       nativeReplies: collector.replies.values(),
+      preserveNativeWrites: privateExecWake !== undefined,
       sourceReplyWasDelivered: false,
     }),
-  );
-  const messages = await transcriptMessages(target);
+  });
+  return transcriptMessages(target);
+}
+
+it.each(["unmarked", "withheld"] as const)(
+  "keeps both held answer records private after NO_REPLY on a %s wake",
+  async (privateExecWake) => {
+    const messages = await heldResponseFixture(privateExecWake);
+    expect(messages.slice(0, 2)).toMatchObject([
+      { display: false, __openclaw: { externalId: "held-a" } },
+      { display: false, __openclaw: { externalId: "held-b" } },
+    ]);
+    const visible = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
+    expect(JSON.stringify(visible)).not.toContain("held-a");
+    expect(JSON.stringify(visible)).not.toContain("held-b");
+  },
+);
+
+it("retains a held response across a warning, trailing thinking and later silent work", async () => {
+  const messages = await heldResponseFixture();
   const projected = projectChatDisplayMessagesWithState(messages, {
     includeCommentaryFallbacks: true,
     activity: false,

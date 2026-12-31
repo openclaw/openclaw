@@ -81,6 +81,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
+  let boundaryReplyIds: string[] | undefined;
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -431,6 +432,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
+      // A stop-hook notification can close the segment before its result arrives.
+      boundaryReplyIds =
+        stopHook === "refused" ? undefined : (nativeReplies.finalReplyIds() ?? boundaryReplyIds);
       resetReplySegment();
     }
 
@@ -443,6 +447,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
+      const answerIds = params.onNativeReply
+        ? (nativeReplies.finalReplyIds() ?? boundaryReplyIds)
+        : undefined;
+      boundaryReplyIds = undefined;
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
@@ -514,7 +522,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         finalMessageText.trimEnd(),
         resumeCheckpointId,
       );
-      const finalNativeReplyIds = finalReplies?.finalReplyIds();
+      const currentReplyIds = finalReplies && answerIds;
+      const heldReplyIds = output?.finalNativeReplyIds;
+      const finalNativeReplyIds = heldReplyIds
+        ? [...heldReplyIds, ...(currentReplyIds ?? [])]
+        : currentReplyIds;
       const completedInterim = interim && completedText;
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
@@ -541,6 +553,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               .disposition === "visible"
           ) {
             settled.answerTextParts = [...answers, partIndex];
+            if (answerIds) {
+              settled.finalNativeReplyIds = [...(heldReplyIds ?? []), ...answerIds];
+            }
           } else if (answers.length) {
             settled.answerTextParts = answers;
           }
