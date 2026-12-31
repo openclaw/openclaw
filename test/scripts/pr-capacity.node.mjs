@@ -54,6 +54,8 @@ function entry(number, ready = false) {
     reviews: [],
     edits: [],
     bodyEditedAt: null,
+    deletedComments: [],
+    lastCommentDeletedAt: 0,
     changeRequestedAt: 0,
     runs: [],
     workflowRuns: [],
@@ -335,6 +337,25 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         };
       }
       const item = state.get(variables.number);
+      if (query.includes("timelineItems")) {
+        assert.ok(query.includes("itemTypes:[COMMENT_DELETED_EVENT]"));
+        const offset = Number(variables.after ?? 0);
+        return {
+          rateLimit,
+          repository: {
+            pullRequest: {
+              timelineItems: {
+                totalCount: item.timeline.length + item.deletedComments.length,
+                nodes: item.deletedComments.slice(offset, offset + 100),
+                pageInfo: {
+                  hasNextPage: offset + 100 < item.deletedComments.length,
+                  endCursor: String(offset + 100),
+                },
+              },
+            },
+          },
+        };
+      }
       return {
         rateLimit,
         repository: {
@@ -786,6 +807,53 @@ describe("protected contributor capacity", () => {
     }
   });
 
+  it("reconciles deleted proof comments across pages until a refreshed passing review", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.pr.labels = [{ name: READY }];
+    s.deletedComments = Array.from({ length: 100 }, (_, id) => ({
+      id: String(id),
+      createdAt: "2026-12-19T00:00:00Z",
+    }));
+    assert.equal((await h.read()).status, "admit");
+    s.deletedComments.push({ id: "101", createdAt: "2026-12-21T00:00:00Z" });
+    const result = await h.read();
+    assert.equal(result.status, "reconcile");
+    assert.ok(result.reason.includes("proof-comment-deleted-after-review"));
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    s.comments[0].updated_at = "2026-12-22T00:00:00Z";
+    s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-22");
+    assert.equal((await h.read()).status, "admit");
+  });
+
+  for (const failure of ["unavailable", "repeated-cursor", "invalid-event", "missing-page"]) {
+    it(`reconciles incomplete proof-deletion history: ${failure}`, async () => {
+      const h = harness(inventory(21, 1));
+      const graphql = h.github.graphql;
+      h.github.graphql = async (query, variables) => {
+        const result = await graphql(query, variables);
+        if (query.includes("timelineItems")) {
+          if (failure === "unavailable") {
+            throw new Error("Deletion history unavailable");
+          }
+          const timeline = result.repository.pullRequest.timelineItems;
+          if (failure === "repeated-cursor") {
+            timeline.pageInfo = { hasNextPage: true, endCursor: "same" };
+          } else if (failure === "invalid-event") {
+            timeline.nodes = [{ id: "missing-time" }];
+          } else {
+            timeline.pageInfo = undefined;
+          }
+        }
+        return result;
+      };
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
   it("accepts proof waived by an authenticated current-head passing verdict", () => {
     const s = entry(1, true);
     s.pr.labels = [{ name: READY }];
@@ -988,8 +1056,36 @@ describe("protected contributor capacity", () => {
     h.state.set(999, closedOtherBase);
     const ambiguous = await h.read();
     assert.equal(ambiguous.status, "reconcile");
-    assert.ok(ambiguous.reason.includes("unverified-ci-context"));
+    assert.ok(ambiguous.reason.includes("unknown-ci-authorization"));
   });
+  it("accepts ref-qualified CI paths and reconciles newer ambiguous authorization", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.workflowRuns[0].path += "@refs/pull/1/merge";
+    assert.equal((await h.read()).status, "admit");
+    s.workflowRuns[0].path = ".github/workflows/ci.yml";
+    const other = entry(999);
+    other.pr.state = "closed";
+    other.pr.head = structuredClone(s.pr.head);
+    other.pr.base.ref = "release";
+    h.state.set(999, other);
+    s.workflowRuns.push({
+      ...structuredClone(s.workflowRuns[0]),
+      id: 901,
+      check_suite_id: 901,
+      pull_requests: [],
+      created_at: "2026-12-21T00:00:00Z",
+      updated_at: "2026-12-21T00:00:00Z",
+      status: "action_required",
+      conclusion: "action_required",
+    });
+    const result = await h.read();
+    assert.equal(result.status, "reconcile");
+    assert.ok(result.reason.includes("unknown-ci-authorization"));
+    await h.run();
+    assert.deepEqual(closed(h), []);
+  });
+
   for (const removedAfterReopen of [true, false]) {
     it(`preserves a carried manual hold only when it covered the reopened episode: ${removedAfterReopen}`, async () => {
       const h = harness(inventory(21), 21, "reopened");
@@ -1306,6 +1402,59 @@ describe("protected contributor capacity", () => {
     h.state.get(1).statuses = [];
     assert.equal((await h.read()).status, "reconcile");
   });
+  it("reads every branch-rule page and reconciles a missing or changing final page", async () => {
+    const h = harness(inventory(21, 1));
+    const request = h.github.request;
+    const visited = [];
+    let mode = "stable";
+    h.github.request = async (route, params) => {
+      const page = params.page ?? 1;
+      visited.push(page);
+      if (page === 1) {
+        const response = await request(route, params);
+        response.data.push(...Array.from({ length: 99 }, () => ({ type: "deletion" })));
+        return response;
+      }
+      assert.equal(params.page, 2);
+      if (mode === "unavailable") {
+        throw new Error("Final policy page unavailable");
+      }
+      return {
+        data: [
+          {
+            type: "required_status_checks",
+            parameters: {
+              required_status_checks: [
+                {
+                  context:
+                    mode === "changed" && visited.length > 2 ? "new-policy-check" : "page-two",
+                  integration_id: 15368,
+                },
+              ],
+            },
+          },
+        ],
+      };
+    };
+    const s = h.state.get(1);
+    s.runs.push({
+      ...structuredClone(s.runs[0]),
+      id: 902,
+      name: "page-two",
+      conclusion: "failure",
+    });
+    assert.equal((await h.read()).status, "restrict");
+    assert.deepEqual(visited, [1, 2, 1, 2]);
+    s.runs.at(-1).conclusion = "success";
+    assert.equal((await h.read()).status, "admit");
+    for (mode of ["unavailable", "changed"]) {
+      visited.length = 0;
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    }
+  });
+
   it("does not guess required checks when the live rules read fails or changes", async () => {
     const h = harness(inventory(21, 1));
     const read = h.github.request;

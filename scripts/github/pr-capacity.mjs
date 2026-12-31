@@ -260,7 +260,7 @@ async function requiredCapacityChecks(io, github, branch) {
   if (!branch) {
     throw new Error("Missing base branch for required checks");
   }
-  const { data } = await io.call(
+  const data = await io.pages(
     (params) => github.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", params),
     { branch },
   );
@@ -323,6 +323,42 @@ async function requiredCapacityChecks(io, github, branch) {
       (a, b) =>
         a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
     );
+}
+
+async function lastCommentDeletion(io, number) {
+  const cursors = new Set();
+  const seen = new Set();
+  let after = null;
+  let latest = 0;
+  for (let page = 0; page < 100; page++) {
+    if (cursors.has(after)) {
+      throw new Error("Repeated comment-deletion cursor");
+    }
+    cursors.add(after);
+    const response = await io.graphql(
+      `query($owner:String!,$repo:String!,$number:Int!,$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(itemTypes:[COMMENT_DELETED_EVENT],first:100,after:$after){nodes{...on CommentDeletedEvent{id createdAt}} pageInfo{hasNextPage endCursor}}}}}`,
+      { number, after },
+    );
+    const history = response.repository?.pullRequest?.timelineItems;
+    if (!Array.isArray(history?.nodes) || typeof history.pageInfo?.hasNextPage !== "boolean") {
+      throw new Error("Incomplete comment-deletion history");
+    }
+    for (const event of history.nodes) {
+      if (!event?.id || seen.has(event.id) || !time(event.createdAt)) {
+        throw new Error("Invalid comment-deletion event");
+      }
+      seen.add(event.id);
+      latest = Math.max(latest, time(event.createdAt));
+    }
+    if (!history.pageInfo.hasNextPage) {
+      return latest;
+    }
+    after = history.pageInfo.endCursor;
+    if (!after) {
+      throw new Error("Missing comment-deletion cursor");
+    }
+  }
+  throw new Error("Incomplete comment-deletion pagination");
 }
 
 async function completeCapacityGates(snapshot, io, checksGithub) {
@@ -422,6 +458,7 @@ export async function readContributorCapacity({
           requirements.set(branch, await requiredCapacityChecks(io, github, branch));
         }
         snapshot.requiredChecks = requirements.get(branch);
+        snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
       }
       if (PROTECTED_PR_LIMIT > 0) {
         await completeCapacityGates(snapshot, io, checksGithub);

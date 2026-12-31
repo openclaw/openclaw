@@ -268,6 +268,12 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "proof-edited-after-review" };
   }
+  if (!Number.isFinite(snapshot.lastCommentDeletedAt)) {
+    return { state: "unknown", reason: "unknown-comment-deletion-history" };
+  }
+  if (snapshot.lastCommentDeletedAt > marker.at) {
+    return { state: "unknown", reason: "proof-comment-deleted-after-review" };
+  }
   if (snapshot.changeRequestedAt) {
     return no("changes-requested");
   }
@@ -281,6 +287,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   }
   if (!pr.base?.ref || !Number.isSafeInteger(pr.base.repo?.id)) {
     return { state: "unknown", reason: "unverified-pr-base" };
+  }
+  if (snapshot.ci?.protection) {
+    return { state: "unknown", reason: snapshot.ci.protection };
   }
   const ciRun = quotaCiRun(snapshot);
   if (!ciRun) {
@@ -341,7 +350,7 @@ export function quotaCiRun(snapshot) {
   return snapshot.workflowRuns
     .filter(
       (run) =>
-        run.path === ".github/workflows/ci.yml" &&
+        run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
         !(
           run.event === "pull_request" &&
           run.status === "completed" &&
