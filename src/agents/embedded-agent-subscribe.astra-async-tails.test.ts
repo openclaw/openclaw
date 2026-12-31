@@ -2038,7 +2038,9 @@ it.each(
     await agent.prompt("Calculate.");
     expect(requests).toHaveLength(1);
     expect(sent).toEqual([enforce ? expected : source]);
-    expect(extractText(structuredClone(agent.state.messages.at(-1)))).toBe(expected);
+    expect(extractText(structuredClone(agent.state.messages.at(-1)))).toBe(
+      enforce ? expected + "\n" : expected,
+    );
   },
 );
 
