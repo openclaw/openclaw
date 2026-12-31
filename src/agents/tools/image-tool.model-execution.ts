@@ -22,7 +22,6 @@ import {
 } from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
-import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import {
@@ -58,36 +57,21 @@ export function resolveImageModelConfigForOverride(params: {
   });
 }
 
-function hasLocalImageProvider(
+function hasPreparedImageHandler(
   provider: string,
   cfg?: OpenClawConfig,
-  snapshot?: PluginMetadataSnapshot,
   runtime?: PreparedModelRuntimeSnapshot,
 ): boolean {
-  if (cfg?.plugins?.enabled === false) {
-    return false;
-  }
   const providers = runtime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
-  if (providers) {
-    const selected = findCapabilityProviderById({
-      providers,
-      providerId: provider,
-      normalizeProviderId: normalizeMediaProviderId,
-    });
-    return Boolean(selected?.describeImage);
-  }
-  if (!snapshot) {
+  if (!providers || cfg?.plugins?.enabled === false) {
     return false;
   }
-  const id = normalizeMediaProviderId(provider);
-  return listAvailableManifestContractPlugins({
-    snapshot,
-    config: cfg,
-    contract: "mediaUnderstandingProviders",
-    value: id,
-  }).some((plugin) =>
-    plugin.mediaUnderstandingProviderMetadata?.[id]?.capabilities?.includes("image"),
-  );
+  const selected = findCapabilityProviderById({
+    providers,
+    providerId: provider,
+    normalizeProviderId: normalizeMediaProviderId,
+  });
+  return typeof selected?.describeImage === "function";
 }
 
 export async function prepareImageCompressionPolicy(params: {
@@ -152,7 +136,7 @@ export async function prepareImageCompressionPolicy(params: {
       });
       canView ||=
         (chat !== false && input.includes("image")) ||
-        hasLocalImageProvider(provider, params.cfg, snapshot, runtime);
+        hasPreparedImageHandler(provider, params.cfg, runtime);
       const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
       return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
     });

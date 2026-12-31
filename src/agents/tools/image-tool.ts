@@ -29,7 +29,6 @@ import {
   getCurrentPluginMetadataSnapshot,
   withPluginMetadataSnapshotScope,
 } from "../../plugins/current-plugin-metadata-snapshot.js";
-import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { bindLocalImageCheck } from "../agent-tool-availability.js";
@@ -137,13 +136,10 @@ function resolveImageModelConfigForTool(params: {
     });
   }
 
-  if (params.hintMetadata === null && (params.authStore || !params.cfg?.models?.providers)) {
+  if (params.hintMetadata === null) {
     return null;
   }
-  const primary = resolveDefaultModelRef(
-    params.cfg,
-    params.hintMetadata === null ? [] : params.hintMetadata,
-  );
+  const primary = resolveDefaultModelRef(params.cfg, params.hintMetadata);
   const authMaps = params.hintMetadata
     ? resolveProviderEnvAuthLookupMaps({
         config: params.cfg,
@@ -166,32 +162,8 @@ function resolveImageModelConfigForTool(params: {
   const resolveCodexMediaRoute = () => {
     const preparedProviders =
       params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
-    if (params.hintMetadata !== undefined && params.cfg?.plugins?.enabled === false) {
+    if (params.hintMetadata && (!preparedProviders || params.cfg?.plugins?.enabled === false)) {
       return undefined;
-    }
-    if (params.hintMetadata !== undefined && !preparedProviders) {
-      const snapshot = params.hintMetadata;
-      if (!snapshot) {
-        return undefined;
-      }
-      const eligible = listAvailableManifestContractPlugins({
-        snapshot,
-        config: params.cfg,
-        contract: "mediaUnderstandingProviders",
-        value: "codex",
-      });
-      if (!eligible.length) {
-        return undefined;
-      }
-      const model = resolveDefaultMediaModel({
-        metadataSnapshot: params.hintMetadata,
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        providerId: "codex",
-        capability: "image",
-        includeConfiguredImageModels: false,
-      });
-      return model ? { model } : undefined;
     }
     const provider = preparedProviders
       ? findCapabilityProviderById({

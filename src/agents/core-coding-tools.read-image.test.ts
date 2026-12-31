@@ -111,13 +111,14 @@ function imageTools(
       fsPolicy: { workspaceOnly: true },
       sandbox: bridge ? { root, bridge } : undefined,
     });
-  const viewer = model
-    ? makeViewer()
-    : withPluginMetadataSnapshotScope(
-        loadManifestMetadataSnapshot({ config, workspaceDir: root }),
-        makeViewer,
-        { config, workspaceDir: root, trustConfigIdentity: true },
-      );
+  const viewer =
+    model && !model.auto
+      ? makeViewer()
+      : withPluginMetadataSnapshotScope(
+          loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+          makeViewer,
+          { config, workspaceDir: root, trustConfigIdentity: true },
+        );
   assert.isNotNull(viewer);
   const notice = async (file: string) => {
     const result = await read.execute("read-image", { path: file });
@@ -156,7 +157,7 @@ it("normalizes configured image model IDs before using their byte limits", async
   expect(await notice("local.gif")).not.toContain("view_image");
 });
 
-it.each(["global", "codex", "none"])(
+it.each(["global", "codex", "missing", "none"])(
   "checks subscription availability without loading the capability (disabled=%s)",
   async (disabled) => {
     const root = tempDirs.make("read-cold-");
@@ -171,30 +172,50 @@ it.each(["global", "codex", "none"])(
             ? { entries: { codex: { enabled: false } } }
             : {},
     };
-    const viewer = withPluginMetadataSnapshotScope(
-      loadManifestMetadataSnapshot({ config, workspaceDir: root }),
-      () =>
-        createImageTool({
+    const viewer = createImageTool({
+      preparedModelRuntime: {
+        ...createEmptyPreparedModelRuntimeFixture({
           agentDir: root,
-          workspaceDir: root,
-          modelHasVision: false,
           config,
-          authProfileStore: {
-            version: 1,
-            profiles: {
-              "openai:default": {
-                type: "oauth",
-                provider: "openai",
-                access: "test-access",
-                refresh: "test-refresh",
-                expires: 4102444800000,
-              },
-            },
-          },
-          fsPolicy: { workspaceOnly: true },
+          metadataSnapshot: loadManifestMetadataSnapshot({ config, workspaceDir: root }),
+          createStores: () => expect.fail("checking the hint must not open a model store"),
         }),
-      { config, workspaceDir: root, trustConfigIdentity: true },
-    );
+        mediaCapabilityProviders: {
+          mediaUnderstandingProviders:
+            disabled === "none"
+              ? [
+                  {
+                    id: "codex",
+                    capabilities: ["image"],
+                    defaultModels: { image: "gpt-6-astra" },
+                    describeImage: async () =>
+                      expect.fail("checking the hint must not call the image provider"),
+                  },
+                ]
+              : [],
+          imageGenerationProviders: undefined,
+          videoGenerationProviders: undefined,
+          musicGenerationProviders: undefined,
+        },
+      },
+      agentDir: root,
+      workspaceDir: root,
+      modelHasVision: false,
+      config,
+      authProfileStore: {
+        version: 1,
+        profiles: {
+          "openai:default": {
+            type: "oauth",
+            provider: "openai",
+            access: "test-access",
+            refresh: "test-refresh",
+            expires: 4102444800000,
+          },
+        },
+      },
+      fsPolicy: { workspaceOnly: true },
+    });
     assert.isNotNull(viewer);
     finalizeAgentToolAvailability([...tools, viewer]);
     const runtime = await import("../plugins/capability-provider-runtime.js");
@@ -209,6 +230,70 @@ it.each(["global", "codex", "none"])(
     expect(resolve).not.toHaveBeenCalled();
   },
 );
+
+it("does not use a manifest capability as an image handler for text-only OpenRouter", async () => {
+  const root = tempDirs.make("read-router-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { tools, notice } = imageTools(root);
+  const config: import("../config/config.js").OpenClawConfig = {
+    agents: { defaults: { imageModel: { primary: "openrouter/acme/local-text" } } },
+    models: {
+      providers: {
+        openrouter: {
+          api: "openai-completions",
+          baseUrl: "https://example.invalid",
+          models: [
+            {
+              id: "acme/local-text",
+              name: "Local text",
+              reasoning: false,
+              input: ["text"],
+              contextWindow: 128000,
+              maxTokens: 4096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const metadataSnapshot = loadManifestMetadataSnapshot({ config, workspaceDir: root });
+  const viewer = withPluginMetadataSnapshotScope(
+    metadataSnapshot,
+    () =>
+      createImageTool({
+        agentDir: root,
+        workspaceDir: root,
+        modelHasVision: false,
+        config,
+        fsPolicy: { workspaceOnly: true },
+      }),
+    { config, workspaceDir: root, trustConfigIdentity: true },
+  );
+  assert.isNotNull(viewer);
+  finalizeAgentToolAvailability([...tools, viewer]);
+  expect(await notice("pixel.png")).not.toContain("view_image");
+});
+
+it("skips automatic provider auth when assembly misses the snapshot", async () => {
+  const root = tempDirs.make("read-auto-miss-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const current = await import("../plugins/current-plugin-metadata-snapshot.js");
+  using missing = vi.spyOn(current, "getCurrentPluginMetadataSnapshot").mockReturnValue(undefined);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    auto: true,
+    maxBytes: 4096,
+  });
+  finalizeAgentToolAvailability(withViewer);
+  expect(missing).toHaveBeenCalledWith(
+    expect.objectContaining({ allowSynchronousPolicyRead: false }),
+  );
+  const auth = await import("../plugins/provider-auth-scope.js");
+  using scope = vi.spyOn(auth, "resolveProviderAuthScope");
+  const text = await notice("pixel.png");
+  expect(scope).not.toHaveBeenCalled();
+  expect(text).not.toContain("view_image");
+});
 
 it("does not load provider setup for a configured automatic image candidate", async () => {
   const root = tempDirs.make("read-setup-");
