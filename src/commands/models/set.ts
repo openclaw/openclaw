@@ -1,9 +1,10 @@
 import type { ModelRef } from "../../agents/model-selection.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { updateDefaultModelPrimaryConfig } from "./shared.js";
+import { formatAgentModelOverride, updateDefaultModelPrimaryConfig } from "./shared.js";
 
 async function resolveSetupHint(config: OpenClawConfig, { provider, model }: ModelRef) {
   const { buildProviderUnknownModelHintWithPlugin } =
@@ -33,6 +34,7 @@ export async function modelsSetCommand(
     modelRaw,
     field,
   });
+  const override = field === "model" && formatAgentModelOverride(getRuntimeConfig());
   if (catalogWarning) {
     const hint = uncatalogued ? await resolveSetupHint(updated, uncatalogued) : undefined;
     runtime.error?.(hint ? `${catalogWarning} ${hint}` : catalogWarning);
@@ -46,4 +48,8 @@ export async function modelsSetCommand(
 
   logConfigUpdated(runtime);
   runtime.log(`${field === "model" ? "Default" : "Image"} model: ${selectedModel}`);
+  if (override) {
+    runtime.log(`Agent override: ${override}`);
+    runtime.log("To change it, send /model <model> -a in that agent's chat.");
+  }
 }

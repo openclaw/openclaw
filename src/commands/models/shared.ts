@@ -1,9 +1,19 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
+import {
+  sanitizeTerminalText,
+  terminalText,
+} from "../../../packages/terminal-core/src/safe-text.js";
+import {
+  resolveAgentNativeModelPrimary,
+  resolveAgentWorkspaceDir,
+  resolveAmbientOwnerAgentId,
+  tryResolveAmbientOwnerAgentId,
+} from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { resolveConfiguredPrimaryModelRef } from "../../agents/model-selection-shared.js";
 import {
   buildModelAliasIndex,
   inferUniqueProviderFromConfiguredModels,
@@ -32,6 +42,8 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
@@ -259,6 +271,39 @@ export function resolveModelsTargetAgent(
   const agentDirOverride = mode.kind === "read" ? mode.agentDirOverride : undefined;
   const agentDir = resolveAgentDir(cfg, agentId);
   return { agentId, agentDir: agentDirOverride ?? agentDir };
+}
+
+export function formatAgentModelOverride(
+  cfg: OpenClawConfig,
+  scopedAgentId?: string,
+): string | undefined {
+  const agentId = scopedAgentId ?? tryResolveAmbientOwnerAgentId(cfg);
+  if (!agentId) {
+    return undefined;
+  }
+  const primary = resolveAgentNativeModelPrimary(cfg, agentId);
+  if (!primary) {
+    return undefined;
+  }
+  const format = () => {
+    const resolved = resolveConfiguredPrimaryModelRef(
+      { cfg, agentId, defaultProvider: DEFAULT_PROVIDER, allowPluginNormalization: false },
+      primary,
+    );
+    const detail = resolved
+      ? `uses ${buildModelCatalogRef(resolved.provider, resolved.model)}`
+      : `has an unresolved primary "${primary}"`;
+    return terminalText`${agentId} ${detail} (agents.entries.${agentId}.model)`;
+  };
+  if (scopedAgentId) {
+    return format();
+  }
+  const context = {
+    config: cfg,
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    env: process.env,
+  };
+  return withPluginMetadataSnapshotScope(loadManifestMetadataSnapshot(context), format, context);
 }
 
 type PrimaryFallbackConfig = NonNullable<ReturnType<typeof toAgentModelListLike>>;

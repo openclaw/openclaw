@@ -113,6 +113,43 @@ it("rejects unknown alias providers without changing config", async () => {
   expect(fs.readFileSync(configPath, "utf8")).toBe(before);
 });
 
+it.each([
+  ["demo/short", "demo/long"],
+  ["work-short", "openai/work-short"],
+])("reports the system agent's %s as %s after a global set", async (primary, expected) => {
+  const workspace = path.join(root, "probe");
+  const dir = path.join(workspace, ".openclaw", "extensions", "workspace-alias");
+  fs.mkdirSync(dir, { recursive: true });
+  writeJson(path.join(dir, "openclaw.plugin.json"), {
+    id: "workspace-alias",
+    providers: ["demo", "openai"],
+    modelIdNormalization: {
+      providers: {
+        demo: { aliases: { short: "long" } },
+        openai: { aliases: { "work-short": "work-long" } },
+      },
+    },
+    configSchema: { type: "object", properties: {} },
+  });
+  fs.writeFileSync(path.join(dir, "index.js"), "");
+  config.agents!.entries = { probe: { workspace, model: primary }, other: {} };
+  config.models = {
+    providers: {
+      openai: {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [modelDefinition("work-short"), modelDefinition("other-model")],
+      },
+    },
+  };
+  writeConfig();
+
+  await setModel("openai/other-model");
+  expect(runtime.log).toHaveBeenCalledWith(
+    `Agent override: probe uses ${expected} (agents.entries.probe.model)`,
+  );
+});
+
 it("saves an installed Ollama namespace independently of the plain model", async () => {
   const id = "ollama/team-vision:latest";
   const ref = `ollama/${id}`;
@@ -328,6 +365,7 @@ it.each(["exact", "retained", "empty"] as const)(
 it("resolves built-in and authored aliases without activating unused providers", async () => {
   const canonical = DEFAULT_MODEL_ALIASES.sonnet;
   assert(canonical, "Expected the built-in sonnet alias");
+  config.agents!.entries!.probe = { model: "sonnet" };
   config.agents!.defaults!.models = { [canonical]: {} };
   const providerDir = path.join(root, "alias-fixture");
   manifest(providerDir, "alias-fixture", ["anthropic"]);
@@ -345,6 +383,10 @@ it("resolves built-in and authored aliases without activating unused providers",
   writeConfig();
   await setModel("sonnet");
   expectModel({ primary: canonical });
+  expect(defaults()?.models).toEqual({ [canonical]: {} });
+  expect(runtime.log).toHaveBeenCalledWith(
+    `Agent override: probe uses ${canonical} (agents.entries.probe.model)`,
+  );
   await fallback("add", "sonnet");
   expectModel({ primary: canonical, fallbacks: [canonical] });
   await fallback("remove", "sonnet");
@@ -363,6 +405,9 @@ it("resolves built-in and authored aliases without activating unused providers",
     [authored]: { alias: "sonnet" },
   });
   expect(runtime.log).toHaveBeenCalledWith(`Default model: ${authored}`);
+  expect(runtime.log).toHaveBeenCalledWith(
+    `Agent override: probe uses ${authored} (agents.entries.probe.model)`,
+  );
   expect(fs.existsSync(marker)).toBe(false);
 });
 

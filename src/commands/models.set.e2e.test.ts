@@ -33,6 +33,7 @@ vi.mock("../config/config.js", async () => {
   };
   return {
     ...actual,
+    getRuntimeConfig: () => getWrittenConfig(),
     readConfigFileSnapshot,
     transformConfigFile: async ({ base, transform }: TransformConfigFileParams<unknown>) => {
       const snapshot = await readConfigFileSnapshot();
@@ -112,9 +113,24 @@ describe("models set + fallbacks", () => {
   ] as const)("sets %s as %s", async (input, expected, checkWarnings) => {
     await modelsSetCommand(input, runtime);
     expectWrittenPrimaryModel(expected);
+    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Agent override"));
     if (checkWarnings) {
       expect(runtime.error).not.toHaveBeenCalled();
     }
+  });
+
+  it("names the agent primary that still overrides the saved global default", async () => {
+    mockConfigSnapshot({ agents: { entries: { main: { model: "ollama/qwen3:8b" } } } });
+    await modelsSetCommand("z.ai/glm-4.7", runtime);
+    expect(getWrittenConfig().agents).toMatchObject({
+      defaults: { model: { primary: "zai/glm-4.7" } },
+      entries: { main: { model: "ollama/qwen3:8b" } },
+    });
+    expect(runtime.log).toHaveBeenCalledWith("Default model: zai/glm-4.7");
+    expect(runtime.log).toHaveBeenCalledWith(
+      "Agent override: main uses ollama/qwen3:8b (agents.entries.main.model)",
+    );
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("/model <model> -a"));
   });
 
   it("rejects an unknown text model provider without writing config", async () => {
@@ -125,7 +141,9 @@ describe("models set + fallbacks", () => {
   });
 
   it("warns but saves an unknown image model for a known provider", async () => {
+    mockConfigSnapshot({ agents: { entries: { main: { model: "ollama/qwen3:8b" } } } });
     await modelsSetCommand("openai/not-in-the-local-catalog", runtime, "imageModel");
+    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Agent override"));
     expect(runtime.error).toHaveBeenCalledWith(
       expect.stringContaining(
         'Model "openai/not-in-the-local-catalog" is not in the local model catalog',

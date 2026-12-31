@@ -32,7 +32,9 @@ All other subcommands (`set`, `set-image`, `scan`, `refresh`, `aliases`, `fallba
 
 ### Status
 
-`openclaw models status` shows the default model, fallbacks, and authentication for their routes. It also shows provider usage and quota when available.
+`openclaw models status` shows the global default, fallbacks, route authentication, and available provider usage and quota.
+
+If the agent has its own primary, `models set` and unscoped human-readable status show **Agent override**. Use `status --agent <agentId>` for its model and fallbacks in text or JSON.
 
 ```bash
 openclaw models status --agent <agentId>
@@ -44,7 +46,7 @@ Status does not show a chat session's model override. Use [`/model status`](/con
 | Flag                      | Effect                                                                                                   |
 | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `--json`                  | JSON on stdout; diagnostics go to stderr.                                                                |
-| `--plain`                 | Plain text output.                                                                                       |
+| `--plain`                 | Only the resolved primary model.                                                                         |
 | `--check`                 | Return an exit code for auth and runtime problems (see below).                                           |
 | `--probe`                 | Send a real request per auth profile. May consume tokens and trigger rate limits.                        |
 | `--probe-provider <name>` | Check one provider only.                                                                                 |
