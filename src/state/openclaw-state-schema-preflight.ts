@@ -90,14 +90,17 @@ export function inspectStateDatabaseSchema(
       }
       throw error;
     }
+    const withdrawn = contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION;
     const readerVersion =
-      runtime || contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
-        ? readStateSchemaMinReader(database)
-        : contentVersion;
+      runtime || withdrawn ? readStateSchemaMinReader(database) : contentVersion;
     if (readerVersion > supportedVersion) {
       const writerAppVersion = readSqliteWriterAppVersion(database);
-      const readerFloor =
-        contentVersion > OPENCLAW_STATE_SCHEMA_VERSION ? undefined : readFloorForRefusal(database);
+      let readerFloor: number | undefined;
+      if (withdrawn) {
+        readerFloor = readerVersion;
+      } else if (contentVersion <= OPENCLAW_STATE_SCHEMA_VERSION) {
+        readerFloor = readFloorForRefusal(database);
+      }
       schemas.incompatible.push({
         kind: "state",
         path: pathname,

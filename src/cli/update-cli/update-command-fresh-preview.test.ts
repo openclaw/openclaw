@@ -15,6 +15,7 @@ import { defaultRuntime, ExitError } from "../../runtime.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { NEWER_DATABASE_SCHEMA_DOCS_URL } from "../../state/openclaw-state-db-contract.js";
 import {
@@ -371,6 +372,7 @@ describe("update command admission with fresh state", () => {
     "incompatible service",
     "compatible service",
     "readable floor",
+    "withdrawn schema",
     "missing metadata",
     "missing entrypoint",
     "unknown launcher",
@@ -410,6 +412,12 @@ describe("update command admission with fresh state", () => {
     const { db } = openOpenClawStateDatabase({ env: process.env });
     if (reader === "readable floor" || reader === "incompatible service") {
       writeStateSchemaContentVersion(db, state - 1);
+    } else if (reader === "withdrawn schema") {
+      db.exec(`UPDATE schema_meta SET schema_version = ${WITHDRAWN_STATE_SCHEMA_VERSION};
+        INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+          VALUES ('state.schema.contentVersion', '${WITHDRAWN_STATE_SCHEMA_VERSION}', 1)
+          ON CONFLICT (state_key) DO UPDATE SET value_json = excluded.value_json;
+        PRAGMA user_version = ${WITHDRAWN_STATE_SCHEMA_VERSION};`);
     }
     closeOpenClawStateDatabaseForTest();
     const caller = process.env.OPENCLAW_STATE_DIR;
@@ -462,8 +470,12 @@ describe("update command admission with fresh state", () => {
 
     expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.5" });
     const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
-    if (reader === "incompatible" || reader === "incompatible service") {
-      const version = reader === "incompatible" ? "2026.9.3" : "2026.9.2";
+    if (
+      reader === "incompatible" ||
+      reader === "incompatible service" ||
+      reader === "withdrawn schema"
+    ) {
+      const version = reader === "incompatible service" ? "2026.9.2" : "2026.9.3";
       const message = expect.stringContaining(
         `resident updater ${version} supports state schema ${state - 1}, but this database requires ${state}`,
       );
