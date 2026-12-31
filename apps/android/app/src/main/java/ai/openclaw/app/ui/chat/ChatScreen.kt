@@ -89,6 +89,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -984,6 +985,10 @@ internal fun ChatScreen(
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
+    val hasShareDraft by remember(composerOwner, inputDrafts, attachments) {
+      derivedStateOf { attachments.isNotEmpty() || inputDrafts[composerOwner].isNotBlank() }
+    }
+    val shareReview = shareReviews[composerOwner]?.takeIf { hasShareDraft || it.skipped.isNotEmpty() }
     ChatComposer(
       owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
@@ -1050,20 +1055,19 @@ internal fun ChatScreen(
       onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
       onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
       onRetryAttachment = { id -> viewModel.retryChatComposerAttachment(id) },
-      shareReview = {
-        shareReviews[composerOwner]?.let { review ->
-          ChatShareReviewContent(
-            agentName = viewModel.chatComposerAgentName(composerOwner),
-            chatTitle = activeSessionTitle,
+      shareNotices = { modifier ->
+        shareReview?.let { review ->
+          ChatShareNotices(
             skipped = review.skipped,
             attachments = attachments,
-            hasDraft = attachments.isNotEmpty() || inputDrafts[composerOwner].isNotBlank(),
-            compact = compactHeight && !detailsExpanded,
+            hasDraft = hasShareDraft,
             onRetry = { id -> viewModel.retryChatComposerAttachment(id) },
             onDismiss = { composerState.clearShareReview(composerOwner) },
+            modifier = modifier,
           )
         }
       },
+      shareDestination = shareReview?.let { { ChatShareDestination(viewModel.chatComposerAgentName(composerOwner), activeSessionTitle) } },
       voiceNoteState = voiceNoteState,
       voiceNoteElapsedMs = voiceNoteElapsedMs,
       voiceNoteLevel = voiceNoteLevel,
