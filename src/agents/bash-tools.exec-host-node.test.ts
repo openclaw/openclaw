@@ -832,17 +832,18 @@ describe("executeNodeHostCommand", () => {
     expectNoSystemRun();
   });
 
-  it.each(["allowlist", "headless", "durable"] as const)(
+  it.each(["allowlist", "deferred", "headless", "durable"] as const)(
     "tags %s timeout fallback without fabricating a human grant",
     async (kind) => {
       const headless = kind === "headless";
+      const deferred = kind === "deferred";
+      const allowlist = kind === "allowlist" || deferred;
       const security = headless ? "full" : "allowlist";
-      const command =
-        kind === "allowlist"
-          ? "tool --version"
-          : headless
-            ? "bun ./script.ts"
-            : preparedPlan.commandText;
+      const command = allowlist
+        ? "tool --version"
+        : headless
+          ? "bun ./script.ts"
+          : preparedPlan.commandText;
       setHostPolicy(security, "always", security);
       approvalDecisionMock.mockResolvedValue(null);
       if (headless) {
@@ -862,7 +863,7 @@ describe("executeNodeHostCommand", () => {
             : { pattern: "/trusted/bin/tool" };
         allowlistMock.mockReturnValue(
           buildAllowlistEvalResult({
-            allowlistSatisfied: kind === "allowlist",
+            allowlistSatisfied: allowlist,
             segmentAllowlistEntry: entry,
           }),
         );
@@ -880,10 +881,15 @@ describe("executeNodeHostCommand", () => {
         security,
         ask: "always",
         ...(headless ? { trigger: "cron" } : {}),
+        ...(deferred ? { approvalFollowupMode: "agent" as const } : {}),
       });
-      expect(result.details?.status).toBe("completed");
+      expect(result.details?.status).toBe(deferred ? "approval-pending" : "completed");
+      if (deferred) {
+        await vi.waitFor(() => expect(followupMock).toHaveBeenCalledOnce());
+      }
       const runParams = getRunParams();
       expect(runParams.approvalSource).toBe("ask-fallback");
+      expect(runParams.requireNodeAllowlist).toBe(headless ? undefined : true);
       if (kind !== "durable") {
         expect(runParams.approved).toBeUndefined();
         expect(runParams.approvalDecision).toBeUndefined();

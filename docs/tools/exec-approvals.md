@@ -298,7 +298,7 @@ The Gateway cannot see node `PATH`. Use absolute paths or **Always allow here**.
 Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
 [migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
-Commands OpenClaw cannot analyze never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
+Only successfully analyzed commands match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
@@ -315,7 +315,11 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 }
 ```
 
-Replace unrestricted `python3` rules to allow only `python3 safe.py`.
+Replace unrestricted `python3` rules.
+
+Update nodes, Gateway and macOS companion together, or the executing node first.
+Enforce its allowlist until the sender and forwarding Gateway are current.
+Repeat preparation for pending plans missing launcher identity.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -373,6 +377,9 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
+Upgrades can pause jobs without deleting rules. Approve unverified interpreters separately
+by path, arguments and directory.
+
 PowerShell script rules require verified installations, `-NoProfile` and the approved
 directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
 Renew from job definitions, including no-argument jobs. Never test by dropping arguments.
@@ -385,9 +392,9 @@ Linux login shells can change directories, affecting relative launchers, `PATH`,
 scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
 Even absolute paths can fail preparation.
 
-To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`
-and `cwd: "/work"` directly to `system.run.prepare`. After approval, pass the plan
-to `system.run`. Absolute paths can change `$0`.
+To skip login, verify both paths. Send
+`command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.
+Pass the approved plan to `system.run`. Absolute paths can change `$0`.
 
 `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.
 **Always allow here** saves all arguments. Path-only `npx` rules allow any package.

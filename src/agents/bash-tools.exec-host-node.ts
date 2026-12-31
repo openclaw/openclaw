@@ -582,6 +582,9 @@ async function reviewNodeHostCommand(
                         ? "allow-once"
                         : approvalDecision,
                     approvalSource,
+                    requireNodeAllowlist:
+                      approvalSource === "ask-fallback" &&
+                      currentFallback?.askFallback === "allowlist",
                     runId: approvalId,
                     suppressNotifyOnExit: true,
                   }),
@@ -681,6 +684,34 @@ async function reviewNodeHostCommand(
   }
 
   params.signal?.throwIfAborted();
+  let requireNodeAllowlist =
+    inlineDispatchAuthority === "current-policy"
+      ? hostSecurity === "allowlist"
+      : inlineApprovalSource === "ask-fallback" &&
+        inlineFallbackPolicy?.askFallback === "allowlist";
+  await assertCurrentNodeGatewayPolicyAllowsDispatch({
+    machine: target.machine,
+    request: params,
+    authority: inlineDispatchAuthority,
+    fallbackPolicy: inlineFallbackPolicy,
+    currentPolicyAllows: (current) => {
+      requireNodeAllowlist = current.hostSecurity === "allowlist";
+      return (
+        !requiresExecApproval({
+          ask: current.hostAsk,
+          security: current.hostSecurity,
+          analysisOk,
+          allowlistSatisfied,
+          durableApprovalSatisfied,
+        }) &&
+        (current.hostSecurity !== "allowlist" ||
+          durableApprovalSatisfied ||
+          (analysisOk && allowlistSatisfied)) &&
+        inlineEvalHit === null
+      );
+    },
+  });
+  params.signal?.throwIfAborted();
   const invoke = placed
     ? undefined
     : buildNodeSystemRunInvoke({
@@ -690,27 +721,9 @@ async function reviewNodeHostCommand(
         approved: inlineApprovalSource ? undefined : inlineApprovedByAsk,
         approvalDecision: inlineApprovalSource ? null : inlineApprovalDecision,
         approvalSource: inlineApprovalSource,
+        requireNodeAllowlist,
         runId: inlineApprovalId,
       });
-  await assertCurrentNodeGatewayPolicyAllowsDispatch({
-    machine: target.machine,
-    request: params,
-    authority: inlineDispatchAuthority,
-    fallbackPolicy: inlineFallbackPolicy,
-    currentPolicyAllows: (current) =>
-      !requiresExecApproval({
-        ask: current.hostAsk,
-        security: current.hostSecurity,
-        analysisOk,
-        allowlistSatisfied,
-        durableApprovalSatisfied,
-      }) &&
-      (current.hostSecurity !== "allowlist" ||
-        durableApprovalSatisfied ||
-        (analysisOk && allowlistSatisfied)) &&
-      inlineEvalHit === null,
-  });
-  params.signal?.throwIfAborted();
   if (!invoke) {
     // Reviewed: the caller runs it in the placement sandbox.
     return null;

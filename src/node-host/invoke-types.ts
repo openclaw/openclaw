@@ -28,6 +28,7 @@ export type SystemRunParams = {
   approved?: boolean | null;
   approvalDecision?: string | null;
   approvalSource?: string | null;
+  requireNodeAllowlist?: boolean;
   runId?: string | null;
   suppressNotifyOnExit?: boolean | null;
 };

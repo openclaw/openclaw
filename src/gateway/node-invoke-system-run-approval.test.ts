@@ -496,14 +496,21 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
         const forward = () =>
           sanitizeSystemRunParamsForForwarding({
             nodeId: "node-1",
-            rawParams: fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
+            rawParams: {
+              ...fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
+              requireNodeAllowlist: true,
+            },
             client,
             execApprovalManager: approvalManager,
           });
 
         expect(await forward()).toMatchObject({
           ok: true,
-          params: { command: echoSafeArgv, approvalSource: "ask-fallback" },
+          params: {
+            command: echoSafeArgv,
+            approvalSource: "ask-fallback",
+            requireNodeAllowlist: true,
+          },
         });
         expectRejectedForwardingResult(await forward(), "APPROVAL_REQUIRED");
         clock.mockReturnValue(Date.now() + 15_000);

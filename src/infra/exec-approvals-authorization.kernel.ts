@@ -56,26 +56,13 @@ export function assertCurrentUsageAuthorization(params: {
   const delayedAuthorization =
     params.authorization.source === "explicit-approval" ||
     params.authorization.source === "auto-review";
-  const expectedPolicy = params.authorization.policySnapshot;
-  if (delayedAuthorization || (params.authorization.nodeReceiverKeys && expectedPolicy)) {
-    const activePolicy = (
-      snapshot: NonNullable<ExecApprovalUsageAuthorization["policySnapshot"]>,
-    ) =>
-      delayedAuthorization
-        ? snapshot
-        : {
-            ...snapshot,
-            allowlistRules: snapshot.allowlistRules.filter(
-              (rule) => classifyExecAllowlistScope(rule) !== "inactive",
-            ),
-          };
+  if (delayedAuthorization) {
+    const expectedPolicy = params.authorization.policySnapshot;
     if (
       !expectedPolicy ||
       !isExecApprovalPolicySnapshotCurrent(
-        activePolicy(expectedPolicy),
-        activePolicy(
-          createExecApprovalPolicySnapshot({ file: params.file, agentId: params.agentId }),
-        ),
+        expectedPolicy,
+        createExecApprovalPolicySnapshot({ file: params.file, agentId: params.agentId }),
       )
     ) {
       throw new Error("Exec approval changed before execution");

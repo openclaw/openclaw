@@ -224,6 +224,9 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   const wantsApprovalOverride = approved || requestedDecision !== null || approvalSource !== null;
 
   const next = pickSystemRunParams(p);
+  if (p.requireNodeAllowlist === true) {
+    next.requireNodeAllowlist = true;
+  }
   if (p.pty === true && opts.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY)) {
     next.pty = true;
   }

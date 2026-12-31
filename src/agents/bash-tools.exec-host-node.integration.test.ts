@@ -1280,8 +1280,11 @@ it.skipIf(process.platform === "win32")(
       const withdrawn = await execute({ command, security: "allowlist" });
       expect(withdrawn.details).toMatchObject({
         status: "failed",
-        aggregated: expect.stringContaining("approval state"),
+        aggregated: expect.stringContaining("allowlist miss"),
       });
+      expect(
+        readExecApprovalsSnapshot().file.agents?.main?.allowlist?.[0]?.lastUsedAt,
+      ).toBeUndefined();
     }
     afterPrepare = async () => {};
     saveRules([child]);

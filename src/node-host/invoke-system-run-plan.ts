@@ -77,6 +77,8 @@ import {
   hasPosixShellCodeLoadingOption,
   isAmbiguousShellScriptPath,
 } from "../infra/system-run-shell-file-operand.js";
+import { carriesLoginPath } from "./invoke-run-command.js";
+import { preferMacAppExecHost } from "./runtime-manifest.js";
 
 type SystemRunPrepareEnv =
   | {
@@ -239,6 +241,7 @@ export type SystemRunReceiver = {
   execution: Awaited<ReturnType<typeof resolveExternalLauncher>>;
   argvIndex: number | null;
   changedDirectory?: boolean;
+  loginPath?: "carried" | "unbound";
   dynamicArguments?: boolean;
 };
 
@@ -324,6 +327,11 @@ export async function resolveSystemRunFiles(params: {
         ? plan.inspection
         : candidates.map((candidate) => candidate.sourceSegment);
     const startup = hasPosixShellStartupBeforeInlineCommand(shell);
+    const loginPath = !startup
+      ? undefined
+      : preferMacAppExecHost || !carriesLoginPath(params.argv, params.env)
+        ? "unbound"
+        : "carried";
     const additional = plan.ok
       ? plan.nestedSegments
       : plan.reviewPlan?.ok
@@ -334,24 +342,26 @@ export async function resolveSystemRunFiles(params: {
       launches.push({
         execution: await resolveExternalLauncher(nested.wrapperArgv, payload),
         argvIndex: null,
-        changedDirectory: startup,
+        loginPath,
         dynamicArguments: !hasLiteralShellWords(nested.wrapperSegment),
       });
     }
     const all = additional ? [...segments, ...additional] : segments;
-    const nestedStartup =
+    const nestedLogin =
+      nested?.kind === "shell-wrapper" &&
+      hasPosixShellStartupBeforeInlineCommand(nested.wrapperArgv);
+    const additionalLogin =
       additional && all.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
-    const trustedCount = startup ? 0 : trustedCwdSegmentCount(nestedStartup ? segments : all);
+    const trustedCount = trustedCwdSegmentCount(additionalLogin ? segments : all);
     for (const [index, segment] of all.entries()) {
       const { resolution } = segment;
       const argv = resolution?.effectiveArgv ?? segment.argv;
       const inline = isPosixScriptShell(argv[0] ?? "") && resolveShellWrapperTransportArgv(argv);
-      if (!resolution?.wrapperChain?.length && !inline) {
-        continue;
-      }
-      const context = {
+      const context: Omit<SystemRunReceiver, "execution"> = {
         argvIndex: null,
         changedDirectory: index >= trustedCount,
+        loginPath:
+          nestedLogin || (additionalLogin && index >= segments.length) ? "unbound" : loginPath,
         dynamicArguments: !hasLiteralShellWords(segment),
       };
       const { launchers } = await resolveExternalLaunchers({
@@ -374,7 +384,8 @@ export async function resolveSystemRunFiles(params: {
     if (
       !resolvedPath ||
       !resolvedRealPath ||
-      (launch.changedDirectory &&
+      (launch.loginPath === "unbound" && !path.isAbsolute(rawExecutable)) ||
+      ((launch.loginPath || launch.changedDirectory) &&
         !hasStableExecutableLookup(rawExecutable, execution, params.env)) ||
       (await isAmbiguousShellScriptPath(rawExecutable, params.cwd))
     ) {
@@ -425,20 +436,18 @@ export function matchSystemRunLaunchers(
 ) {
   const matches = [];
   const patterns: { pattern: string; argPattern: string }[] = [];
-  for (const { execution, changedDirectory, dynamicArguments } of receivers) {
+  for (const { execution, changedDirectory, loginPath, dynamicArguments } of receivers) {
     const pattern = execution.resolvedRealPath;
     if (!pattern || path.basename(pattern) !== path.basename(execution.rawExecutable)) {
       continue;
     }
     const argv = dynamicArguments ? undefined : execution.argv;
-    const directory = changedDirectory ? undefined : cwd;
-    const match = matchAllowlist(
-      allowlist.filter((entry) => entry.pattern === pattern),
-      execution,
-      argv,
-      process.platform,
-      directory,
-    );
+    const directory = changedDirectory || loginPath === "unbound" ? undefined : cwd;
+    const rules = allowlist.filter((entry) => entry.pattern === pattern);
+    const match =
+      (loginPath === "carried" && directory
+        ? matchAllowlist(rules, execution, argv, process.platform)
+        : null) ?? matchAllowlist(rules, execution, argv, process.platform, directory);
     if (match) {
       matches.push({ ...match, resolvedPath: pattern });
     }

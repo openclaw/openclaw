@@ -43,6 +43,7 @@ import {
   type ShellLauncher,
   bindSandboxProfile,
   hasLauncherParent,
+  isCwdBoundHashedArgPattern,
   isInstalledGitExecutable,
   installedNodeLauncherName,
   isInstalledPowerShell,
@@ -514,6 +515,19 @@ async function resolveSegmentAllowlistMatch(params: {
             params.context.cwd,
           )
         : null));
+  if (
+    isCwdBoundHashedArgPattern(executableMatch?.argPattern) &&
+    params.context.transportArgv &&
+    hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv)
+  ) {
+    executableMatch =
+      matchAllowlist(
+        invocationRules,
+        candidateResolution,
+        effectiveArgv,
+        params.context.platform,
+      ) ?? executableMatch;
+  }
   const hasBoundArgPattern =
     typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import fs from "node:fs";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
@@ -14,6 +15,10 @@ import { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunResult } from "./invoke-types.js";
 
 const OUTPUT_CAP = 200_000;
+
+export function carriesLoginPath(argv: string[], env?: NodeJS.ProcessEnv): boolean {
+  return argv.length === 3 && argv[0] === "/bin/sh" && argv[1] === "-lc" && Boolean(env?.PATH);
+}
 
 function clarifyNodeExecCwdSpawnError(
   error: NodeJS.ErrnoException,
@@ -50,6 +55,7 @@ export async function runCommand(
   signal?: AbortSignal,
   assertCurrent?: () => void,
   pty = false,
+  requireLoginCwd = false,
 ): Promise<RunResult> {
   assertCurrent?.();
   try {
@@ -59,8 +65,13 @@ export async function runCommand(
     const [shell, flag, script] = argv;
     if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
       const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
-      const carried =
-        servicePath && flag === "-lc" ? prependShellPath(script, shellEnv, servicePath) : script;
+      let carried =
+        servicePath && carriesLoginPath(argv, env)
+          ? prependShellPath(script, shellEnv, servicePath)
+          : script;
+      if (requireLoginCwd && cwd) {
+        carried = `command test . -ef ${quoteCliArg(cwd)} || { command echo 'Login changed the approved directory. Run directly in the approved directory.' >&2; exit 126; }; ${carried}`;
+      }
       launch.argv = [shell, flag, carryShellScript(shell, carried, shellEnv)];
       childEnv = shellEnv;
     }

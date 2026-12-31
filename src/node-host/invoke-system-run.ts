@@ -16,6 +16,7 @@ import {
 } from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { buildAllowlistEntryMatchKey } from "../infra/exec-approvals-allow-always.js";
+import { assertCurrentUsageAuthorization } from "../infra/exec-approvals-authorization.kernel.js";
 import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
@@ -23,6 +24,7 @@ import {
   execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
+  loadExecApprovalsReadOnlyAsync,
   maxAsk,
   minSecurity,
   resolveApprovalAuditTrustPath,
@@ -40,6 +42,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
+import { isCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import {
   requestExecHostViaSocket,
   supportsExecHostApprovalFormat,
@@ -81,7 +84,7 @@ import {
   resolveExecApprovalDecision,
   resolveNodeExecConfigPolicy,
 } from "./exec-policy.js";
-import type { runCommand } from "./invoke-run-command.js";
+import { carriesLoginPath, type runCommand } from "./invoke-run-command.js";
 import {
   applyOutputTruncation,
   evaluateSystemRunAllowlist,
@@ -397,7 +400,10 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny("SYSTEM_RUN_DENIED: exec approval policy changed; request approval again");
   }
   const evaluationPolicySnapshot = parsed.delayedApprovalPolicySnapshot ?? currentPolicySnapshot;
-  const baseSecurity = effectivePolicy.security;
+  const requireNodeAllowlist = opts.params.requireNodeAllowlist === true;
+  const baseSecurity = requireNodeAllowlist
+    ? minSecurity(effectivePolicy.security, "allowlist")
+    : effectivePolicy.security;
   const fallbackRequest = parsed.approvalSource === "ask-fallback";
   const security = fallbackRequest
     ? minSecurity(baseSecurity, approvals.agent.askFallback)
@@ -543,6 +549,7 @@ async function evaluateSystemRunPolicyPhase(
         : undefined;
     const canAutoReviewApprovalMiss =
       !fallbackRequest &&
+      !requireNodeAllowlist &&
       effectivePolicy.autoReview &&
       ask !== "always" &&
       analysisOk &&
@@ -837,6 +844,33 @@ async function executeSystemRunPhase(
     phase.allowlistMatches.push(...launcher.matches);
   }
 
+  const login = hasPosixShellStartupBeforeInlineCommand(execArgv);
+  const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
+  const requireLoginCwd =
+    requiresLocalAllowlist &&
+    phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)) &&
+    login;
+  if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: login can change the approved directory. Run directly in the approved directory.",
+      "allowlist-miss",
+    );
+    return;
+  }
+  const authorization: ExecApprovalUsageAuthorization = {
+    source: phase.approvalSource ?? phase.approvalGrantSource ?? "current-policy",
+    security: phase.security,
+    ask: phase.ask,
+    allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
+    ...(phase.approvalGrantSource ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
+    requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
+    requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
+    ...(requiresLocalAllowlist
+      ? { nodeReceiverKeys: launcher?.matches.map(buildAllowlistEntryMatchKey) ?? [] }
+      : {}),
+    requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
+  };
+
   if (opts.preferMacAppExecHost) {
     const macApprovalSource =
       phase.approvalSource ??
@@ -859,6 +893,21 @@ async function executeSystemRunPhase(
         "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
         "approval-required",
       );
+      return;
+    }
+    if (!(await revalidateSystemRunApprovedPathBindings(phase, files.snapshot))) {
+      return;
+    }
+    try {
+      assertCurrentUsageAuthorization({
+        file: await loadExecApprovalsReadOnlyAsync(),
+        agentId: phase.agentId,
+        command: phase.commandText,
+        matchKeys: new Set(phase.allowlistMatches.map(buildAllowlistEntryMatchKey)),
+        authorization,
+      });
+    } catch {
+      await phase.deny("SYSTEM_RUN_DENIED: exec approval changed before execution");
       return;
     }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
@@ -884,7 +933,7 @@ async function executeSystemRunPhase(
       sessionKey: phase.sessionKey ?? null,
       approvalDecision: macApprovalDecision,
       approvalSource: macApprovalSource,
-      ...(phase.approvalGrantSource ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
+      ...(authorization.policySnapshot ? { policySnapshot: authorization.policySnapshot } : {}),
     };
     const response = await requestExecHostViaSocket({
       socketPath: phase.approvals.socketPath,
@@ -967,31 +1016,10 @@ async function executeSystemRunPhase(
           }
         : { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
-  const authorizationSource: ExecApprovalUsageAuthorization["source"] =
-    phase.approvalSource === "ask-fallback"
-      ? "ask-fallback"
-      : phase.approvalSource === "auto-review"
-        ? "auto-review"
-        : (phase.approvalGrantSource ?? "current-policy");
-  const policySnapshot = phase.approvalGrantSource
-    ? phase.evaluationPolicySnapshot
-    : launcher && phase.security === "full"
-      ? phase.approvalPlan?.policySnapshot
-      : undefined;
-  const authorization: ExecApprovalUsageAuthorization = {
-    source: authorizationSource,
-    security: phase.security,
-    ask: phase.ask,
-    allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
-    ...(policySnapshot ? { policySnapshot } : {}),
-    requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
-    requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
-    ...(requiresLocalAllowlist || (policySnapshot && !phase.approvalGrantSource)
-      ? { nodeReceiverKeys: launcher?.matches.map(buildAllowlistEntryMatchKey) ?? [] }
-      : {}),
-    requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
-  };
-
+  if (login && allowAlwaysDecision && !canGuardLogin) {
+    allowAlwaysDecision = { kind: "one-shot", reasons: ["no-reusable-pattern"] };
+  }
+  const guardSavedCwd = login && allowAlwaysDecision?.kind === "patterns";
   let assertCommittedAuthorization: () => void;
   try {
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
@@ -1038,6 +1066,7 @@ async function executeSystemRunPhase(
       opts.signal,
       assertCurrent,
       opts.params.pty === true,
+      ...(requireLoginCwd || guardSavedCwd ? [true] : []),
     );
     if (authorizationDenied) {
       throw new Error("Exec approval changed before execution");

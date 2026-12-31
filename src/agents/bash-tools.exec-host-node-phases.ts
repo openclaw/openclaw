@@ -425,6 +425,7 @@ export function buildNodeSystemRunInvoke(params: {
   approved?: boolean;
   approvalDecision?: "allow-once" | "allow-always" | null;
   approvalSource?: "ask-fallback";
+  requireNodeAllowlist: boolean;
   runId?: string;
   suppressNotifyOnExit?: boolean;
 }): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
@@ -458,6 +459,7 @@ export function buildNodeSystemRunInvoke(params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
       ...(prepared.plan ? { systemRunPlan: prepared.plan } : {}),
+      ...(params.requireNodeAllowlist ? { requireNodeAllowlist: true } : {}),
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
@@ -1001,7 +1003,9 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewEligibility,
     allowAlwaysPersistence:
       oneShotLauncher ||
-      (launcherSatisfied !== undefined || params.prepared.execHost === "app") &&
+      (launcherSatisfied !== undefined ||
+        params.prepared.execHost === "app" ||
+        hasPosixShellStartupBeforeInlineCommand(params.prepared.argv)) &&
       !params.prepared.unverifiedCompanion &&
       !params.prepared.allowAlwaysCoverage?.complete
         ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }

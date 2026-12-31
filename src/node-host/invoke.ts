@@ -50,6 +50,7 @@ import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
 import {
   extractShellWrapperCommand,
   resolveShellWrapperTransportArgv,
+  hasPosixShellStartupBeforeInlineCommand,
 } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
@@ -79,7 +80,7 @@ import { invokeDeviceApps } from "./invoke-device-apps.js";
 import { boundMcpToolResultPayload } from "./invoke-mcp-result.js";
 import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
-import { runCommand } from "./invoke-run-command.js";
+import { carriesLoginPath, runCommand } from "./invoke-run-command.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import {
   handleSystemRunInvoke,
@@ -152,7 +153,11 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   let segments: ExecCommandSegment[];
   let complete = true;
   if (shellWrapper?.isWrapper) {
-    if (!shellWrapper.command) {
+    if (
+      !shellWrapper.command ||
+      (hasPosixShellStartupBeforeInlineCommand(params.argv) &&
+        (preferMacAppExecHost || !carriesLoginPath(params.argv, params.env)))
+    ) {
       return { complete: false, patterns: [] };
     }
     const windows = process.platform === "win32";
