@@ -35,6 +35,7 @@ import {
 import { normalizeSkillIndexName } from "../discovery/skill-index.js";
 import {
   prepareSkillBundle,
+  readSkillBundleFile,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
   SkillTreeDirectoryError,
@@ -120,23 +121,23 @@ export async function readSkillResourceFiles(
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[] | null> {
-  try {
-    const directory = isDirectorySkillInstruction(skill.filePath);
-    const instructionPath = path.resolve(skill.filePath);
-    const files = await readSkillBundleTree(
-      skill.baseDir,
-      (filePath) =>
-        shouldSyncSkillPath(filePath) && (directory || path.resolve(filePath) === instructionPath),
-      {
-        symlinks: "follow-within-root",
-        allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
-        assertFileAccess: options.assertFileAccess,
-      },
-    );
-    if (!directory && files.length === 0 && options.allowMissingRoot) {
-      return null;
+  const readOptions = {
+    symlinks: "follow-within-root" as const,
+    allowHardlinks: (rootRealPath: string) => allowsShippedSkillHardlinks(skill, rootRealPath),
+    assertFileAccess: options.assertFileAccess,
+  };
+  if (!isDirectorySkillInstruction(skill.filePath)) {
+    try {
+      return [await readSkillBundleFile(skill.baseDir, skill.filePath, readOptions)];
+    } catch (error) {
+      if (options.allowMissingRoot && isMissingPathError(error)) {
+        return null;
+      }
+      throw error;
     }
-    return files;
+  }
+  try {
+    return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, readOptions);
   } catch (error) {
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
