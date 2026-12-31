@@ -227,8 +227,7 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}, release?: () => Prom
       env,
     });
   const requests = () => invoke.mock.calls.map(([request]) => request);
-  const actions = () => requests().map(({ params, command }) => params.action ?? command);
-  return { run, close, requests, actions, stop };
+  return { run, close, requests, stop };
 }
 
 it.each([undefined, 5000, 95000])(
@@ -252,24 +251,38 @@ it.each([undefined, 5000, 95000])(
   },
 );
 
-it("requires a fresh targeted observation per click and key and reads back both characters", async () => {
-  const f = setup();
-  expect(await f.run()).toEqual({ ready: true });
+function inputs(f: ReturnType<typeof setup>) {
+  return f
+    .requests()
+    .filter(({ params }) =>
+      ["left_click", "key", "type", "set_value"].includes(String(params.action)),
+    )
+    .map(({ params }) => params);
+}
+function expectTargetedProof(f: ReturnType<typeof setup>, x11: boolean) {
   const requests = f.requests();
-  expect(f.actions()).toEqual([
-    "list_windows",
-    "get_window_state",
-    "screen.snapshot",
-    "left_click",
-    "get_window_state",
-    "key",
-    "get_window_state",
-    "key",
-    "get_window_state",
-    "__close_execution",
+  const executionId = requests[0]?.params.executionId;
+  const target = (revision: number) => ({
+    executionId,
+    windowRef: "test",
+    elementRef: "entry" + revision,
+    observationId: String(revision),
+  });
+  expect(inputs(f)).toEqual([
+    { ...target(1), action: "left_click", deliveryMode: x11 ? "foreground" : "background" },
+    {
+      ...target(2),
+      deliveryMode: "background",
+      ...(x11 ? { action: "set_value", value: "o" } : { action: "key", keys: "o" }),
+    },
+    {
+      ...target(3),
+      deliveryMode: "background",
+      ...(x11 ? { action: "set_value", value: "ok" } : { action: "key", keys: "k" }),
+    },
   ]);
-  expect(requests[2]?.params).toMatchObject({
-    executionId: requests[0]?.params.executionId,
+  expect(requests.find((r) => r.command === "screen.snapshot")?.params).toMatchObject({
+    executionId,
     screenIndex: 0,
     format: "jpeg",
   });
@@ -278,67 +291,27 @@ it("requires a fresh targeted observation per click and key and reads back both 
       .filter((r) => r.params.action === "get_window_state")
       .map((r) => r.params.includeScreenshot),
   ).toEqual([true, false, false, false]);
-  for (const [index, keys] of [undefined, "o", "k"].entries()) {
-    expect(requests[index * 2 + 3]?.params).toEqual({
-      executionId: requests[0]?.params.executionId,
-      action: keys ? "key" : "left_click",
-      ...(keys ? { keys } : {}),
-      deliveryMode: "background",
-      windowRef: "test",
-      elementRef: "entry" + (index + 1),
-      observationId: String(index + 1),
-    });
-  }
   expect(new Set(requests.map((r) => r.owner)).size).toBe(1);
   expect(new Set(requests.map((r) => r.idempotencyKey)).size).toBe(requests.length);
+  expect(requests.at(-1)?.params.action).toBe("__close_execution");
   expect(f.close).toHaveBeenCalledOnce();
+}
+it("requires a fresh targeted observation per click and key and reads back both characters", async () => {
+  const f = setup();
+  expect(await f.run()).toEqual({ ready: true });
+  expectTargetedProof(f, false);
 });
-
+const x11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":99" };
 it.runIf(process.platform === "linux")(
-  "scopes the X11 click to the armed field and uses background text entry only",
+  "scopes foreground activation to the armed X11 field",
   async () => {
-    const env = { XDG_SESSION_TYPE: "x11", DISPLAY: ":99" };
-    const f = setup(undefined, env);
+    const f = setup(undefined, x11);
     expect(await f.run()).toEqual({ ready: true });
-    const requests = f.requests();
-    const target = { windowRef: "test", executionId: requests[0]?.params.executionId };
-    expect(
-      requests
-        .filter((r) => r.params.action === "left_click" || r.params.action === "set_value")
-        .map((r) => r.params),
-    ).toEqual([
-      {
-        ...target,
-        action: "left_click",
-        deliveryMode: "foreground",
-        elementRef: "entry1",
-        observationId: "1",
-      },
-      {
-        ...target,
-        action: "set_value",
-        value: "o",
-        deliveryMode: "background",
-        elementRef: "entry2",
-        observationId: "2",
-      },
-      {
-        ...target,
-        action: "set_value",
-        value: "ok",
-        deliveryMode: "background",
-        elementRef: "entry3",
-        observationId: "3",
-      },
-    ]);
-    const blurred = setup("blur", env);
+    expectTargetedProof(f, true);
+    const blurred = setup("blur", x11);
     expect(await blurred.run()).toEqual({ ready: false, step: "click" });
-    expect(blurred.actions()).toEqual([
-      "list_windows",
-      "get_window_state",
-      "screen.snapshot",
-      "__close_execution",
-    ]);
+    expect(inputs(blurred)).toEqual([]);
+    expect(blurred.requests().at(-1)?.params.action).toBe("__close_execution");
     expect(blurred.close).toHaveBeenCalledOnce();
   },
 );
@@ -350,26 +323,25 @@ it.runIf(process.platform === "linux").each([
 ] as const)(
   "rejects X11 proof on %s despite successful driver responses",
   async (fault, writes) => {
-    const f = setup(fault, { XDG_SESSION_TYPE: "x11", DISPLAY: ":99" });
+    const f = setup(fault, x11);
     expect(await f.run()).toMatchObject({ ready: false });
     const requests = f.requests();
-    const entries = requests.filter((r) => r.params.action === "set_value");
+    const [click, ...entries] = inputs(f);
+    expect(click?.action).toBe("left_click");
     expect(entries).toHaveLength(writes);
     if (fault === "between-writes") {
       const read = requests.findLast((r) => r.params.action === "get_window_state");
       expect(read?.signal?.aborted).toBe(false);
       expect(() => read?.assertCurrent()).toThrow();
     }
-    for (const request of entries) {
-      expect(request.params).toMatchObject({
+    for (const entry of entries) {
+      expect(entry).toMatchObject({
+        action: "set_value",
         windowRef: "test",
         value: "o",
         deliveryMode: "background",
       });
     }
-    expect(requests.some((r) => r.params.action === "key" || r.params.action === "type")).toBe(
-      false,
-    );
     expect(requests.at(-1)?.params.action).toBe("__close_execution");
     expect(f.close).toHaveBeenCalledOnce();
   },
@@ -382,14 +354,10 @@ it("does not select X11 activation on an XWayland display", async () => {
     DISPLAY: ":99",
   });
   expect(await f.run()).toEqual({ ready: false, step: "unsupported" });
-  expect(f.actions()).toEqual([
-    "list_windows",
-    "get_window_state",
-    "screen.snapshot",
-    "left_click",
-    "__close_execution",
+  expect(inputs(f)).toEqual([
+    expect.objectContaining({ action: "left_click", deliveryMode: "background" }),
   ]);
-  expect(f.requests()[3]?.params.deliveryMode).toBe("background");
+  expect(f.requests().at(-1)?.params.action).toBe("__close_execution");
 });
 
 it.each(["foreground", "no-snapshot"])(
@@ -423,12 +391,10 @@ it.each([
   ["noop", "readback", 2],
   ["cleanup", "cleanup", 3],
   ["revoked", "cancelled", 3],
-] as const)("stops and releases its execution on %s", async (fault, step, inputs) => {
+] as const)("stops and releases its execution on %s", async (fault, step, inputsCount) => {
   const f = setup(fault);
   expect(await f.run()).toEqual({ ready: false, step });
-  expect(
-    f.requests().filter((r) => ["key", "left_click"].includes(String(r.params.action))),
-  ).toHaveLength(inputs);
+  expect(inputs(f)).toHaveLength(inputsCount);
   expect(f.requests().at(-1)?.params.action).toBe("__close_execution");
   expect(f.close).toHaveBeenCalledOnce();
 });
@@ -483,6 +449,7 @@ it("times out waiting for independent focus confirmation without typing", async 
   await vi.waitFor(() => expect(f.requests().at(-1)?.params.action).toBe("left_click"));
   deadline.abort();
   expect(await result).toEqual({ ready: false, step: "timeout" });
+  expect(inputs(f)).toEqual([expect.objectContaining({ action: "left_click" })]);
   expect(f.requests().at(-1)?.params.action).toBe("__close_execution");
   expect(f.close).toHaveBeenCalledOnce();
 });

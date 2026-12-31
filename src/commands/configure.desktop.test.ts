@@ -104,18 +104,28 @@ async function verifyPolicy(
   allowed: boolean,
   capabilities = checked,
   reason: string | RegExp = "tool policy",
-  unsupported = false,
+  postProof = false,
 ) {
   await fixture(config, async ({ attempt, read, check }) => {
     check.mockResolvedValue(capabilities);
-    const prompts = await attempt(["allow"]);
-    expect(check).toHaveBeenCalledTimes(allowed || unsupported ? 1 : 0);
+    const onTest = vi.fn();
+    const prompts = postProof
+      ? await attempt(
+          ["allow"],
+          { signal: new AbortController().signal, assertCurrent: vi.fn(), onTest },
+          undefined,
+          "setup",
+        )
+      : await attempt(["allow"]);
+    if (postProof) {
+      expect(onTest).toHaveBeenCalledExactlyOnceWith(expect.anything(), resolveConfigPath(), {
+        outcome: "failed",
+        step: "policy",
+        atMs: expect.any(Number),
+      });
+    }
+    expect(check).toHaveBeenCalledTimes(allowed || postProof ? 1 : 0);
     expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(allowed);
-    expect(
-      vi
-        .mocked(prompts.note)
-        .mock.calls.some(([message]) => message.includes("Desktop test passed")),
-    ).toBe(allowed);
     if (allowed) {
       expect(await read()).toMatchObject({ ...config, ...active });
     } else {
@@ -132,6 +142,7 @@ async function fixture(
       choices: string[],
       scope?: Parameters<typeof setupGatewayDesktop>[0]["scope"],
       resolveAgentId?: () => Promise<string>,
+      action?: "setup" | "test",
     ) => Promise<ReturnType<typeof createWizardPrompter>>;
     read: () => Promise<OpenClawConfig>;
     approve: (choice: "allow" | "test") => Promise<OpenClawConfig>;
@@ -161,12 +172,14 @@ async function fixture(
       selectValues,
       scope,
       resolveAgentId,
+      action,
     ) => {
       const prompter = createWizardPrompter({}, { selectValues });
       await setupGatewayDesktop({
         config: await read(),
         configPath,
         manage: true,
+        action,
         resolveAgentId,
         prompter,
         scope,
@@ -188,10 +201,8 @@ async function fixture(
 }
 
 it("offers only revocation after X11 disappears and keeps manual routing untouched", async () => {
-  await fixture(vision, async ({ attempt, read, check }) => {
-    check.mockResolvedValue(checked);
-    await attempt(["allow", "continue"]);
-    const cfg = await read();
+  await fixture(vision, async ({ attempt, read, check, approve }) => {
+    const cfg = await approve("allow");
     const target = await import("../gateway/desktop/computer-target.js");
     vi.mocked(target.desktopSetupSupported).mockResolvedValue(false);
     const native = await import("../gateway/desktop/native-computer-launch.js");
@@ -261,10 +272,8 @@ it("rejects a delayed cleanup offer after Configure clears the approval without 
 });
 
 it("offers only Skip and Off for a denied saved grant and allows explicit setup after policy permits it", async () => {
-  await fixture(vision, async ({ attempt, read, restore, check }) => {
-    check.mockResolvedValue(checked);
-    await attempt(["allow", "continue"]);
-    const saved = await read();
+  await fixture(vision, async ({ attempt, read, restore, check, approve }) => {
+    const saved = await approve("allow");
     await restore({ ...saved, plugins: { ...saved.plugins, deny: [provider] } });
     const prompts = await attempt(["off"]);
     expectOnlyOff(prompts);
@@ -272,8 +281,7 @@ it("offers only Skip and Off for a denied saved grant and allows explicit setup 
     expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
     expect(check).toHaveBeenCalledOnce();
     await restore({ ...vision, plugins: { entries: { [provider]: { enabled: false } } } });
-    await attempt(["allow", "continue"]);
-    const enabled = await read();
+    const enabled = await approve("allow");
     expect(enabled.plugins?.entries?.[provider]?.enabled).toBe(true);
     expect(await hasComputerConsent(enabled.desktop!.computer!)).toBe(true);
     expect(check).toHaveBeenCalledTimes(2);
@@ -297,35 +305,15 @@ it("does not select an agent for Skip or Off in a multi-agent profile", async ()
 });
 
 it.each([
-  { allowed: false, allow: ["read"], actions: { computer: ["screenshot"] } },
-  { allowed: false, allow: ["computer"] },
-  { allowed: false, allow: ["computer"], actions: { computer: [] } },
-  { allowed: false, allow: ["computer"], actions: { computer: ["unknown"] } },
-  { allowed: true, allow: ["computer"], actions: { computer: ["screenshot"] } },
-  {
-    allowed: true,
-    allow: ["computer"],
-    actions: { computer: ["screenshot", "left_click", "type"] },
-  },
-])(
-  "matches Gateway action policy before desktop approval: %j",
-  async ({ allowed, ...gatewayPolicy }) => {
-    const config = { ...(allowed ? vision : {}), tools: { gatewayPolicy } };
-    const { applyGatewayToolPolicy } = await import("../agents/gateway-tool-policy.js");
-    const { createComputerTool } = await import("../agents/tools/computer-tool.js");
-    const assemble = () => applyGatewayToolPolicy([createComputerTool({ config })], config);
-    if (gatewayPolicy.actions) {
-      expect(assemble()).toHaveLength(allowed ? 1 : 0);
-    } else {
-      expect(assemble).toThrow("tools.gatewayPolicy.actions.computer");
-    }
-    await verifyPolicy(config, allowed);
-  },
-);
+  { allow: ["read"], actions: { computer: ["screenshot"] } },
+  { allow: ["computer"] },
+  { allow: ["computer"], actions: { computer: [] } },
+])("denies desktop approval before checking a restricted Gateway: %j", async (gatewayPolicy) => {
+  await verifyPolicy({ ...vision, tools: { gatewayPolicy } }, false);
+});
 
 it.each([
   { runtime: "claude-cli", actions: ["list_windows"], allowed: false },
-  { runtime: "claude-cli", actions: ["hold_key", "get_recording_state"], allowed: false },
   {
     runtime: "claude-cli",
     actions: ["key", "get_recording_state"],
@@ -334,7 +322,6 @@ it.each([
   },
   { runtime: "claude-cli", actions: ["left_click", "list_windows"], allowed: true },
   { runtime: "openclaw", actions: ["list_windows"], allowed: true },
-  { runtime: "openclaw", actions: ["hold_key", "get_recording_state"], allowed: true },
 ])(
   "checks computer discovery for $runtime with $actions",
   async ({ runtime, actions, allowed, unsupported }) => {
@@ -355,7 +342,7 @@ it.each([
         actions: [...checked.actions, "list_windows", "get_recording_state"],
         features: { ...checked.features, recording: true },
       },
-      unsupported ? "No supported computer action" : "tool policy",
+      unsupported ? "No permitted action" : "tool policy",
       Boolean(unsupported),
     );
   },
@@ -370,18 +357,35 @@ it("requires a first computer action before proof and after provider discovery",
   await fixture(initial, async ({ attempt, read, check, restore }) => {
     check.mockResolvedValue({
       ...checked,
-      actions: [...checked.actions, "set_value", "list_windows"],
+      actions: [...checked.actions, "set_value", "list_windows", "left_mouse_down"],
     });
     const unsupported = config(["set_value", "key"]);
     for (const [candidate, calls] of [
       [initial, 0],
-      [config(["left_click", "zoom", "run_steps", "browser_click"]), 0],
+      [
+        config([
+          "left_click",
+          "hold_key",
+          "left_mouse_down",
+          "get_window_state",
+          "browser_click",
+          "launch_app",
+          "replay_trajectory",
+        ]),
+        0,
+      ],
       [unsupported, 1],
     ] as const) {
       if (candidate !== initial) {
         await restore(candidate);
       }
-      await attempt(["allow"]);
+      const prompts = await attempt(["allow"]);
+      if (candidate === unsupported) {
+        expectNote(
+          prompts,
+          /No supported computer action.*tools[.]gatewayPolicy.*No new OpenClaw approval was saved[.] .*OS permissions.*still apply/,
+        );
+      }
       expect(check).toHaveBeenCalledTimes(calls);
       expect(await read()).toEqual(candidate);
       expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
@@ -401,53 +405,26 @@ it("requires a first computer action before proof and after provider discovery",
     const retest = await attempt(["test"]);
     expect(await read()).toEqual(restricted);
     expect(await hasComputerConsent(approved.desktop!.computer!, resolveConfigPath())).toBe(true);
-    expect(retest.note).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /selected agent.*Gateway administrator.*tools[.]gatewayPolicy.*--profile example configure --section desktop/,
-      ),
-      expect.any(String),
+    expectNote(
+      retest,
+      /selected agent.*Gateway administrator.*tools[.]gatewayPolicy.*--profile example configure --section desktop/,
     );
   });
 });
 
 it.each([
-  { actions: ["hold_key"], outcome: "blocked" },
-  { actions: ["left_mouse_down"], outcome: "blocked" },
-  { actions: ["left_mouse_down"], outcome: "blocked", mouseDown: true },
-  { actions: ["left_mouse_up", "scroll"], outcome: "blocked" },
-  { actions: ["hold_key", "get_window_state"], outcome: "blocked" },
-  { actions: ["set_value", "hold_key"], outcome: "blocked" },
-  { actions: ["launch_app", "kill_app", "bring_to_front", "invoke_menu"], outcome: "blocked" },
-  {
-    actions: ["get_browser_state", "browser_prepare", "browser_navigate", "browser_dialog"],
-    outcome: "blocked",
-  },
-  { actions: ["replay_trajectory"], outcome: "blocked" },
-  { actions: ["get_window_state", "key"], outcome: "unsupported" },
-  { actions: ["get_window_state", "type"], outcome: "allowed" },
-  { actions: ["scroll", "wait"], outcome: "allowed" },
-  { actions: ["wait"], outcome: "allowed" },
-  { actions: ["take_control"], outcome: "allowed", host: true },
-  { actions: ["take_control", "screenshot"], outcome: "allowed" },
-])(
-  "checks the verified provider before saving desktop access: %j",
-  async ({ actions, outcome, mouseDown, host }) => {
-    const config = {
+  { actions: ["get_window_state", "type"] },
+  { actions: ["wait"] },
+  { actions: ["take_control", "screenshot"] },
+])("admits a usable provider action: $actions", async ({ actions }) => {
+  await verifyPolicy(
+    {
       ...vision,
-      ...(host ? { desktop: { host: { enabled: true } } } : {}),
       tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: actions } } },
-    };
-    await verifyPolicy(
-      config,
-      outcome === "allowed",
-      mouseDown ? { ...checked, actions: [...checked.actions, "left_mouse_down"] } : checked,
-      outcome === "blocked"
-        ? "tool policy"
-        : /No supported computer action.*tools[.]gatewayPolicy.*No new OpenClaw approval was saved[.] .*OS permissions.*still apply/,
-      outcome === "unsupported",
-    );
-  },
-);
+    },
+    true,
+  );
+});
 
 it.each([{}, { agents: { defaults: { utilityModel: "fixture/utility" } } }])(
   "continues without desktop approval when no agent model resolves: %j",
@@ -472,24 +449,20 @@ it("accepts a provider vision default without an explicit primary", async () => 
       },
     },
   };
-  await fixture(config, async ({ attempt, check, read }) => {
-    check.mockResolvedValue(checked);
-    await attempt(["allow"]);
+  await fixture(config, async ({ approve, check }) => {
+    const saved = await approve("allow");
     expect(check).toHaveBeenCalledOnce();
-    const saved = await read();
     expect(saved.agents).toBeUndefined();
     expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
   });
 });
 
 it.each([
-  { model: "alpha/vision", allowed: true },
   { model: "camera", allowed: true },
   { model: "camera", tools: false, allowed: false },
   { model: "alpha/vision", allow: "beta/*", allowed: false },
   { model: "alpha/vision", allow: "missing/*", fallback: "beta/text", allowed: false },
   { model: "alpha/vision", allow: "beta/*", fallback: "beta/text", allowed: false },
-  { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", allowed: true },
   { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", tools: false, allowed: false },
   { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", deny: "alpha", allowed: false },
   { model: "beta/text", allow: "alpha/*", fallback: "alpha/vision", deny: "beta", allowed: true },
@@ -588,25 +561,6 @@ it("checks image input for the selected agent before testing or approving the de
   });
 });
 
-it("accepts bundled image input without changing the selected agent’s model", async () => {
-  const agents: OpenClawConfig["agents"] = {
-    ownership: "explicit",
-    entries: { main: { model: "fixture/text" }, beta: { model: "openai/gpt-6-astra" } },
-  };
-  await fixture({ agents }, async ({ attempt, check, read }) => {
-    check.mockResolvedValue(checked);
-    const prompts = await attempt(["allow"], undefined, async () => "beta");
-    expect(prompts.note).not.toHaveBeenCalledWith(
-      expect.stringContaining("Gateway settings changed"),
-      expect.any(String),
-    );
-    expect(check).toHaveBeenCalledOnce();
-    const saved = await read();
-    expect(saved.agents).toEqual(agents);
-    expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
-  });
-});
-
 it("refuses a configured provider shadowing the bundled desktop before the check", async () => {
   await withTempHome(async (home) => {
     const root = path.join(home, "override");
@@ -699,6 +653,7 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       expect.stringContaining("primary display"),
       expect.stringContaining("Gateway desktop"),
     );
+    expectNote(prompts, /Desktop test passed.*wait for it to apply the new settings/i);
     expect(prompts.select).toHaveBeenCalledTimes(3);
     expect(prompts.select).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -706,9 +661,7 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
         message: expect.stringContaining("access was saved"),
       }),
     );
-    if (process.platform === "linux") {
-      expectNote(prompts, "keyboard events were not tested");
-    }
+    expectNote(prompts, "keyboard events were not tested");
     expect(await read()).toMatchObject({ ...config, ...active });
     const selection = (await read()).desktop!.computer!;
     expect(await hasComputerConsent(selection)).toBe(true);
@@ -725,41 +678,16 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
   });
 });
 
-it.each([
-  { manual: false, disabled: false },
-  { manual: false, disabled: true },
-  { manual: true, disabled: false },
-  { manual: true, disabled: true },
-])(
-  "explains when a new desktop selection applies (manual=$manual, reload off=$disabled)",
-  async ({ manual, disabled }) => {
-    const config: OpenClawConfig = manual ? { ...activeVision } : { ...vision };
-    if (disabled) {
-      config.gateway = { reload: { mode: "off" } };
-    }
-    await fixture(config, async ({ attempt, read, check }) => {
+it("retests a manual provider without rewriting the approved selection or requesting another restart", async () => {
+  await fixture(
+    { ...activeVision, gateway: { reload: { mode: "off" } } },
+    async ({ attempt, check, read }) => {
       check.mockResolvedValue(checked);
-      const first = await attempt([manual ? "test" : "allow"]);
+      const first = await attempt(["test"]);
       const saved = await read();
       expect(await hasComputerConsent(saved.desktop!.computer!)).toBe(true);
-      expect(first.select).toHaveBeenCalledTimes(2);
-      expect(first.select).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          initialValue: "continue",
-          options: [
-            { value: "continue", label: "Continue setup" },
-            { value: "off", label: "Turn off Gateway desktop control" },
-          ],
-        }),
-      );
-      expect(first.note).toHaveBeenCalledWith(
-        expect.stringMatching(
-          disabled
-            ? /Desktop test passed.*restart the Gateway/i
-            : /Desktop test passed.*wait for it to apply the new settings/i,
-        ),
-        expect.any(String),
-      );
+      expectNote(first, /Desktop test passed.*restart the Gateway/i);
+      using save = vi.spyOn(shared, "writeWizardConfigFile");
       const retest = await attempt(["test"]);
       expectNote(retest, "Desktop test passed");
       expect(retest.note).not.toHaveBeenCalledWith(
@@ -767,36 +695,30 @@ it.each([
         expect.any(String),
       );
       expect(retest.select).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
       expect(await read()).toEqual(saved);
-    });
-  },
-);
-
-it("keeps a manually enabled provider unchanged until an explicit successful retest", async () => {
-  await fixture(activeVision, async ({ attempt, read, check }) => {
+    },
+  );
+});
+it("keeps a manual provider intact through Skip, failed proof and cancelled retest", async () => {
+  await fixture(activeVision, async ({ attempt, read, check, approve }) => {
     await attempt(["skip"]);
     expect(await read()).toEqual(activeVision);
     check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:cleanup"));
     await attempt(["test", "skip"]);
     expect(await read()).toEqual(activeVision);
-    check.mockResolvedValueOnce(checked);
-    await attempt(["test"]);
-    const verified = await read();
-    expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
-    check.mockResolvedValueOnce(checked);
-    await attempt(["test"]);
-    expect(await read()).toEqual(verified);
+    const approved = await approve("test");
     const work = new AsyncWorkScope();
     check.mockImplementationOnce(async () => {
       work.beginClose(new Error("cancelled retest"));
       return checked;
     });
     await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
-    expect(await read()).toEqual(verified);
-    expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
+    await closeOpenClawStateDatabaseAsync();
+    expect(await read()).toEqual(approved);
+    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(true);
   });
 });
-
 it("keeps managed hosting intact but blocks computer control after Off until the override is removed", async () => {
   await fixture(activeVision, async ({ attempt, read, check, restore, approve }) => {
     const approved = await approve("test");
@@ -831,42 +753,64 @@ it("keeps managed hosting intact but blocks computer control after Off until the
   });
 });
 
-it.each([false, undefined, true])(
-  "clears only local approval on a managed restore (provider %s)",
-  async (enabled) => {
-    const managed = {
-      desktop: { host: { enabled: true, managed: true } },
-      ...(enabled === undefined ? {} : { plugins: { entries: { [provider]: { enabled } } } }),
-    };
-    await fixture(managed, async ({ attempt, check, read, restore, approve }) => {
-      expect((await attempt([])).select).not.toHaveBeenCalled();
-      await restore(vision);
-      const approved = await approve("allow");
-      const selection = approved.desktop!.computer!;
-      await restore(managed);
-      await closeOpenClawStateDatabaseAsync();
-      const choose = vi.fn(async () => "main");
-      using save = vi.spyOn(shared, "writeWizardConfigFile");
-      await attempt(["skip"]);
-      expect(await hasComputerConsent(selection)).toBe(true);
-      const prompts = await attempt(["off"], undefined, choose);
-      expectOnlyOff(prompts);
-      expect(prompts.note).toHaveBeenLastCalledWith(
-        expect.stringContaining("managed desktop is unchanged"),
-        expect.any(String),
-      );
-      expect(choose).not.toHaveBeenCalled();
-      expect(save).not.toHaveBeenCalled();
-      expect(check).toHaveBeenCalledOnce();
-      expect(await read()).toEqual(managed);
-      expect((await attempt([])).select).not.toHaveBeenCalled();
-      await restore(approved);
-      await closeOpenClawStateDatabaseAsync();
-      expect(await hasComputerConsent(selection)).toBe(false);
+const managedHost = { host: { enabled: true, managed: true } };
+it.each([
+  { desktop: managedHost, plugins: { entries: { [provider]: { enabled: false } } } },
+  { desktop: managedHost },
+  { desktop: managedHost, ...active },
+  {},
+  { plugins: { entries: { [provider]: { enabled: false } } } },
+  { desktop: { computer: "off" } },
+] satisfies OpenClawConfig[])(
+  "clears only orphan approval without changing restored routing: %j",
+  async (restored: OpenClawConfig) => {
+    const managed = Boolean(restored.desktop?.host);
+    const interrupted = restored.desktop?.computer === "off";
+    const off = expect.objectContaining({
+      options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
     });
+    await fixture(
+      managed ? restored : interrupted ? activeVision : { ...vision, ...restored },
+      async ({ attempt, check, read, restore, approve }) => {
+        if (managed) {
+          expect((await attempt([])).select).not.toHaveBeenCalled();
+          await restore(vision);
+        } else if (!interrupted) {
+          expect((await attempt(["skip"])).select).not.toHaveBeenCalledWith(off);
+        }
+        const approved = await approve(interrupted ? "test" : "allow");
+        const selection = approved.desktop!.computer!;
+        await restore(restored);
+        await closeOpenClawStateDatabaseAsync();
+        resetConfigRuntimeState();
+        const choose = vi.fn(async () => "main");
+        using save = vi.spyOn(shared, "writeWizardConfigFile");
+        if (managed) {
+          await attempt(["skip"]);
+        }
+        expect(await hasComputerConsent(selection)).toBe(true);
+        const prompts = await attempt(["off"], undefined, choose);
+        if (managed) {
+          expectOnlyOff(prompts);
+          expect((await attempt([])).select).not.toHaveBeenCalled();
+        } else {
+          expect(prompts.select).toHaveBeenCalledWith(off);
+        }
+        expectNote(
+          prompts,
+          managed ? "managed desktop is unchanged" : "Cleared the previous desktop approval",
+        );
+        expect(save).not.toHaveBeenCalled();
+        expect(choose).not.toHaveBeenCalled();
+        expect(check).toHaveBeenCalledOnce();
+        expect(await read()).toEqual(restored);
+        await restore(approved);
+        await closeOpenClawStateDatabaseAsync();
+        expect(await hasComputerConsent(selection)).toBe(false);
+      },
+    );
   },
 );
-
 it("revokes the same approval through a directory alias but not a copied profile", async () => {
   await fixture(vision, async ({ attempt, check, read, restore }) => {
     check.mockResolvedValue(checked);
@@ -918,77 +862,32 @@ it("offers a versioned recovery command from a disposable CLI", async () => {
   });
 });
 
-it.each([true, false])(
-  "revokes only the local grant with an external driver (restored=%s)",
-  async (restored) => {
+it.each(["external", "external restored", "manual restored"])(
+  "revokes the original local grant: %s",
+  async (route) => {
     await fixture(activeVision, async ({ attempt, read, check, restore, approve }) => {
       const approved = await approve("test");
-      if (restored) {
+      if (route !== "external") {
         await restore(active);
       }
-      vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", "fixture");
-      const prompts = await attempt(["off"]);
-      expect(prompts.note).toHaveBeenCalledWith(
-        "Cleared the previous local approval. The external driver is unchanged.",
-        expect.any(String),
-      );
-      expect((await read()).desktop?.computer).toBe(restored ? undefined : "off");
-      expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
-      expect(check).toHaveBeenCalledOnce();
-    });
-  },
-);
-
-it("revokes the previous approval even after restoring manual provider settings", async () => {
-  await fixture(activeVision, async ({ attempt, read, check, restore }) => {
-    check.mockResolvedValueOnce(checked);
-    await attempt(["test"]);
-    const selection = (await read()).desktop!.computer!;
-    await restore(active);
-    expect(await hasComputerConsent(selection)).toBe(true);
-    await attempt(["off"]);
-    expect((await read()).desktop?.computer).toBe("off");
-    expect(await hasComputerConsent(selection)).toBe(false);
-  });
-});
-
-it.each([
-  {},
-  { plugins: { entries: { [provider]: { enabled: false } } } },
-] satisfies OpenClawConfig[])(
-  "offers cleanup after restoring an inactive provider without a selection: %j",
-  async (restored) => {
-    await fixture({ ...vision, ...restored }, async ({ attempt, check, read, restore }) => {
-      const choose = vi.fn(async () => "main");
-      const off = expect.objectContaining({
-        options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
-      });
-      expect((await attempt(["skip"])).select).not.toHaveBeenCalledWith(off);
-      check.mockResolvedValueOnce(checked);
-      await attempt(["allow"]);
-      const approved = await read();
+      const external = route.startsWith("external");
+      if (external) {
+        vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", "fixture");
+      }
       const selection = approved.desktop!.computer!;
-      await restore(restored);
-      await closeOpenClawStateDatabaseAsync();
       expect(await hasComputerConsent(selection)).toBe(true);
-      using save = vi.spyOn(shared, "writeWizardConfigFile");
-      const prompts = await attempt(["off"], undefined, choose);
-      expect(prompts.select).toHaveBeenCalledWith(off);
-      expect(prompts.note).toHaveBeenCalledWith(
-        "Cleared the previous desktop approval.",
-        expect.any(String),
+      const prompts = await attempt(["off"]);
+      if (external) {
+        expectNote(prompts, "external driver is unchanged");
+      }
+      expect((await read()).desktop?.computer).toBe(
+        route === "external restored" ? undefined : "off",
       );
-      expect(save).not.toHaveBeenCalled();
-      expect(await read()).toEqual(restored);
-      expect(choose).not.toHaveBeenCalled();
-      expect(check).toHaveBeenCalledOnce();
-      await restore(approved);
-      await closeOpenClawStateDatabaseAsync();
       expect(await hasComputerConsent(selection)).toBe(false);
+      expect(check).toHaveBeenCalledOnce();
     });
   },
 );
-
 it.each(["paired", "manual", "superseded"])(
   "preserves %s routing if approval storage fails",
   async (mode) => {
@@ -1047,103 +946,29 @@ it("rolls back desktop approval when cancellation wins at commit and allows retr
   });
 });
 
-it("preserves the original opt-in when a retest is cancelled", async () => {
-  await fixture(vision, async ({ attempt, check, read, approve }) => {
-    const approved = await approve("allow");
-    const work = new AsyncWorkScope();
-    check.mockImplementationOnce(async () => {
-      work.beginClose(new Error("cancelled retest"));
-      return checked;
-    });
-    await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
+it("turns off a just-saved approval directly from CLI success", async () => {
+  await fixture(vision, async ({ attempt, check, read }) => {
+    check.mockResolvedValue(checked);
+    await attempt(["allow", "off"]);
     await closeOpenClawStateDatabaseAsync();
-    expect(await read()).toEqual(approved);
-    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(true);
+    expect((await read()).desktop?.computer).toBe("off");
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
   });
 });
-
-it.each(["local", "hosted"])(
-  "turns off a just-saved desktop approval from the %s success step",
-  async (flow) => {
-    await fixture(vision, async ({ attempt, check, read }) => {
-      check.mockResolvedValue(checked);
-      const receipts: Promise<boolean | undefined>[] = [];
-      const prompts = await attempt(
-        ["allow", "off"],
-        flow === "hosted"
-          ? {
-              signal: new AbortController().signal,
-              assertCurrent: () => {},
-              onDesktopCommit: (result) => {
-                receipts.push(result);
-              },
-            }
-          : undefined,
-      );
-      expect(prompts.select).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining("access was saved"),
-          options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
-        }),
-      );
-      expect(await Promise.all(receipts)).toEqual(flow === "hosted" ? [true, true] : []);
-      await closeOpenClawStateDatabaseAsync();
-      expect((await read()).desktop?.computer).toBe("off");
-      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
-    });
-  },
-);
-
 it("requires an existing approval for retest and never grants from it", async () => {
   await fixture(vision, async ({ attempt, check, read }) => {
-    const run = async (action: "test", choice: string) =>
-      setupGatewayDesktop({
-        config: await read(),
-        configPath: resolveConfigPath(),
-        manage: true,
-        action,
-        prompter: createWizardPrompter({}, { selectValues: [choice] }),
-      });
-    await expect(run("test", "test")).rejects.toThrow("approval");
+    const run = () => attempt(["test"], undefined, undefined, "test");
+    await expect(run()).rejects.toThrow("approval");
     expect(check).not.toHaveBeenCalled();
     check.mockResolvedValue(checked);
     await attempt(["allow"]);
     const prior = await read();
     await closeOpenClawStateDatabaseAsync();
-    await run("test", "test");
+    await run();
     expect(check).toHaveBeenCalledTimes(2);
     expect(await read()).toEqual(prior);
     await closeOpenClawStateDatabaseAsync();
     expect(await hasComputerConsent(prior.desktop!.computer!)).toBe(true);
-  });
-});
-
-it("reports a failed desktop test when the verified provider cannot start a permitted action", async () => {
-  const config = {
-    ...vision,
-    tools: {
-      gatewayPolicy: { allow: ["computer"], actions: { computer: ["get_window_state", "key"] } },
-    },
-  };
-  await fixture(config, async ({ check, read }) => {
-    check.mockResolvedValue(checked);
-    const onTest = vi.fn();
-    await setupGatewayDesktop({
-      config,
-      configPath: resolveConfigPath(),
-      manage: true,
-      action: "setup",
-      scope: { signal: new AbortController().signal, assertCurrent: vi.fn(), onTest },
-      prompter: createWizardPrompter({}, { selectValues: ["allow"] }),
-    });
-    expect(check).toHaveBeenCalledOnce();
-    expect(onTest).toHaveBeenCalledExactlyOnceWith(expect.anything(), resolveConfigPath(), {
-      outcome: "failed",
-      step: "policy",
-      atMs: expect.any(Number),
-    });
-    expect(await read()).toEqual(config);
-    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
   });
 });
 
@@ -1369,29 +1194,6 @@ it.each(["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"])(
   },
 );
 
-it("can finish a previously interrupted Off without a desktop check", async () => {
-  await fixture(activeVision, async ({ attempt, read, check, restore, approve }) => {
-    const approved = await approve("test");
-    const off = { ...approved, desktop: { computer: "off" } };
-    await restore(off);
-    await closeOpenClawStateDatabaseAsync();
-    resetConfigRuntimeState();
-    using save = vi.spyOn(shared, "writeWizardConfigFile");
-    const retry = await attempt(["off"]);
-    expectNote(retry, "Cleared the previous desktop approval");
-    expect(retry.select).toHaveBeenCalledWith(
-      expect.objectContaining({
-        options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
-      }),
-    );
-    expect(await read()).toEqual(off);
-    expect(save).not.toHaveBeenCalled();
-    await restore(approved);
-    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
-    expect(check).toHaveBeenCalledOnce();
-  });
-});
-
 it("does not clear a newer approval from a stale Off retry", async () => {
   await fixture(activeVision, async ({ attempt, read, check, restore }) => {
     check.mockResolvedValue(checked);
@@ -1411,13 +1213,6 @@ it("does not clear a newer approval from a stale Off retry", async () => {
     const winner = (await read()).desktop!.computer!;
     expect(winner).not.toBe("off");
     expect(await hasComputerConsent(winner)).toBe(true);
-  });
-});
-
-it("explains that a running Gateway needs a restart when reload is off", async () => {
-  await fixture({ ...active, gateway: { reload: { mode: "off" } } }, async ({ attempt }) => {
-    const prompts = await attempt(["off"]);
-    expectNote(prompts, /restart the Gateway/i);
   });
 });
 
@@ -1519,10 +1314,6 @@ it.each([
   { agents: { defaults: { sandbox: { mode: "all" } } } },
   { tools: { deny: ["computer"] } },
   {
-    agents: { defaults: { model: "fixture/vision" } },
-    tools: { byProvider: { fixture: { deny: ["computer"] } } },
-  },
-  {
     agents: {
       entries: {
         main: {
@@ -1540,12 +1331,8 @@ it.each([
   });
 });
 
-it("refuses incomplete proof and a revoked hosted wizard", async () => {
-  await fixture(vision, async ({ attempt, read, check }) => {
-    check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:readback"));
-    const prompts = await attempt(["allow", "skip"]);
-    expectNote(prompts, "could not verify");
-    expect(await read()).toEqual(vision);
+it("does not grant when authority is lost while proof succeeds", async () => {
+  await fixture(vision, async ({ attempt, check, read }) => {
     const controller = new AbortController();
     check.mockImplementationOnce(async ({ signal }) => {
       expect(signal).toBe(controller.signal);

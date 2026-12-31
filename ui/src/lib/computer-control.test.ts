@@ -70,19 +70,25 @@ it.each(["saved", "unchanged", "cleared"])(
 );
 
 it.each([
-  ["UNAVAILABLE", "SETUP_ADMISSION_BUSY", "busy"],
-  ["INVALID_REQUEST", "WIZARD_NOT_FOUND", "expired"],
-  ["FORBIDDEN", "MISSING_SCOPE", "unknown"],
-])("refreshes status after %s without replaying setup", async (code, detail, message) => {
+  ["setup", "busy", "UNAVAILABLE", "SETUP_ADMISSION_BUSY"],
+  ["setup", "expired", "INVALID_REQUEST", "WIZARD_NOT_FOUND"],
+  ["setup", "unknown", "FORBIDDEN", "MISSING_SCOPE"],
+  ["setup", "failed"],
+  ["test", "failed"],
+  ["off", "offFailed"],
+] as const)("refreshes %s once without replay after %s", async (action, message, code, detail) => {
   const request = vi.fn(async (method: string) => {
     if (method === "computer.status") {
-      return status;
+      return { desktop: { ...status.desktop, selection: "on", actions: [action] } };
     }
-    throw Object.assign(new Error(), { code, details: { code: detail } });
+    if (code) {
+      throw Object.assign(new Error(), { code, details: { code: detail } });
+    }
+    return { done: true, status: "error" };
   });
   const session = new ComputerControlSession(createTestGatewayClient(request), () => {});
   await session.refresh();
-  await session.start("setup");
+  await session.start(action);
   expect(session.message).toBe(message);
   expect(request.mock.calls.map(([method]) => method)).toEqual([
     "computer.status",
@@ -90,26 +96,6 @@ it.each([
     "computer.status",
   ]);
 });
-
-it.each(["setup", "test", "off"] as const)(
-  "keeps %s failure context on an immediate error",
-  async (action) => {
-    const request = vi.fn(async (method: string) =>
-      method === "computer.status"
-        ? { desktop: { ...status.desktop, selection: "on", actions: [action] } }
-        : { done: true, status: "error" },
-    );
-    const session = new ComputerControlSession(createTestGatewayClient(request), () => {});
-    await session.refresh();
-    await session.start(action);
-    expect(session.message).toBe(action === "off" ? "offFailed" : "failed");
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
-      "computer.status",
-      "wizard.start",
-      "computer.status",
-    ]);
-  },
-);
 
 it("cancels a late start on the original client without presenting its consent", async () => {
   const pending = createDeferred<typeof start>();

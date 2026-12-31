@@ -173,6 +173,14 @@ async function expectJoinedFailure(
   expect(f.child.isCurrent()).toBe(false);
 }
 
+async function stopReadyChild(f: ReturnType<typeof createChildFixture>) {
+  const closing = f.child.close();
+  await f.stopReceived.promise;
+  f.exit();
+  f.extinction.resolve();
+  await closing;
+}
+
 describe("Gateway computer process", () => {
   it.each([undefined, 200, 500_000])(
     "uses separate startup and desktop readiness timers (%s)",
@@ -196,13 +204,8 @@ describe("Gateway computer process", () => {
           expect.any(Function),
           ms === undefined ? 120_000 : ms + 1,
         );
-        for (const f of [worker, check]) {
-          const closing = f.child.close();
-          await f.stopReceived.promise;
-          f.exit();
-          f.extinction.resolve();
-          await closing;
-        }
+        await stopReadyChild(worker);
+        await stopReadyChild(check);
       } finally {
         timers.mockRestore();
         vi.unstubAllEnvs();
@@ -248,11 +251,7 @@ describe("Gateway computer process", () => {
         await expect(f.child.ready).rejects.toThrow("Invalid Gateway computer response");
       } else {
         expect(await f.child.ready).toEqual(computerUse);
-        const closing = f.child.close();
-        await f.stopReceived.promise;
-        f.exit();
-        f.extinction.resolve();
-        await closing;
+        await stopReadyChild(f);
       }
       expect(launch).toHaveBeenCalledOnce();
       expect(f.messages[0]).toEqual({ type: "check" });

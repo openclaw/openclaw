@@ -7,7 +7,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { computerHandlers } from "../server-methods/computer.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import {
@@ -416,7 +415,7 @@ describe("Gateway computer service", () => {
     cleanups.push(async () => {
       capture.mockRestore();
     });
-    await f.service.status();
+    expect((await f.service.status()).available).toBe(true);
     expect(capture).toHaveBeenCalledOnce();
     return { read, capture };
   }
@@ -609,37 +608,30 @@ describe("Gateway computer service", () => {
     f.config.desktop = undefined;
     const path = resolveConfigPath();
     let source = { path, hash: "saved-off", config: { ...f.config, desktop: { computer: "off" } } };
-    const service = createGatewayComputerService({
-      getConfig: () => f.config,
-      getPluginRegistry: () => f.registry,
-      getAcceptedSource: () => source,
-    });
+    const service = acceptedDesktop(() => source);
     using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
     const passive = () => service.status({ probe: false, includeDesktop: true });
-    try {
-      expect((await service.status()).available).toBe(true);
-      expect(await passive()).toMatchObject({
-        available: true,
-        desktop: {
-          target: "manual",
-          selection: "off",
-          availability: "available",
-          actions: ["setup"],
-        },
-      });
-      stored.mockImplementationOnce(async () => {
-        source = { ...source, hash: "next" };
-        return false;
-      });
-      await expect(passive()).rejects.toThrow("settings changed");
-      source = { ...source, path: path + ".other" };
-      await expect(passive()).rejects.toThrow("profile changed");
-      expect(stored).toHaveBeenCalledTimes(2);
-      expect(startHost).toHaveBeenCalledOnce();
-      expect(f.children[0]?.close).not.toHaveBeenCalled();
-    } finally {
-      await service.close();
-    }
+
+    expect((await service.status()).available).toBe(true);
+    expect(await passive()).toMatchObject({
+      available: true,
+      desktop: {
+        target: "manual",
+        selection: "off",
+        availability: "available",
+        actions: ["setup"],
+      },
+    });
+    stored.mockImplementationOnce(async () => {
+      source = { ...source, hash: "next" };
+      return false;
+    });
+    await expect(passive()).rejects.toThrow("settings changed");
+    source = { ...source, path: path + ".other" };
+    await expect(passive()).rejects.toThrow("profile changed");
+    expect(stored).toHaveBeenCalledTimes(2);
+    expect(startHost).toHaveBeenCalledOnce();
+    expect(f.children[0]?.close).not.toHaveBeenCalled();
   });
 
   it("does not offer inert setup over a managed desktop with explicit Off", async () => {
@@ -651,78 +643,80 @@ describe("Gateway computer service", () => {
     expect(startHost).not.toHaveBeenCalled();
   });
 
+  function acceptedDesktop(
+    getAcceptedSource: NonNullable<
+      Parameters<typeof createGatewayComputerService>[0]["getAcceptedSource"]
+    >,
+  ) {
+    const service = createGatewayComputerService({
+      getConfig: () => f.config,
+      getPluginRegistry: () => f.registry,
+      getAcceptedSource,
+    });
+    cleanups.push(() => service.close());
+    return service;
+  }
   it("reports the live worker while a saved provider disablement awaits reload", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();
     f.config.gateway = { reload: { mode: "off" } };
     const saved = { ...f.config, plugins: { entries: { "cua-computer": { enabled: false } } } };
     const source = { path: resolveConfigPath(), hash: null, config: saved };
-    const platform = mockProcessPlatform("linux");
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
-    const service = createGatewayComputerService({
-      getConfig: () => f.config,
-      getAcceptedSource: () => source,
-      getPluginRegistry: () => f.registry,
-    });
+    const service = acceptedDesktop(() => source);
     const passive = async () => await desktopStatus(service);
-    try {
-      const cold = await passive();
-      expect((await service.status()).available).toBe(true);
-      await service.invoke(f.request());
-      const live = await passive();
-      await service.invoke(f.click("still-live"));
-      f.calls({ start: 1, snapshot: 1, act: 1 });
-      expect(live).toMatchObject({
-        availability: "available",
-        approval: "valid",
-        pendingApplication: true,
-        actions: expect.arrayContaining(["off"]),
-      });
-      expect(cold).toMatchObject({ availability: "unknown", pendingApplication: true });
-      f.config.plugins = saved.plugins;
-      await service.reconcileRuntimePolicy();
-      const applied = await passive();
-      expect(applied).toMatchObject({ availability: "unavailable", actions: ["setup", "off"] });
-      expect(applied).not.toHaveProperty("pendingApplication");
-      expect(capture).toHaveBeenCalled();
-    } finally {
-      platform.mockRestore();
-      await service.close();
-    }
+
+    const cold = await passive();
+    expect((await service.status()).available).toBe(true);
+    await service.invoke(f.request());
+    const live = await passive();
+    await service.invoke(f.click("still-live"));
+    f.calls({ start: 1, snapshot: 1, act: 1 });
+    expect(live).toMatchObject({
+      availability: "available",
+      approval: "valid",
+      pendingApplication: true,
+      actions: expect.arrayContaining(["off"]),
+    });
+    expect(cold).toMatchObject({ availability: "unknown", pendingApplication: true });
+    f.config.plugins = saved.plugins;
+    await service.reconcileRuntimePolicy();
+    const applied = await passive();
+    expect(applied).toMatchObject({ availability: "unavailable", actions: ["setup", "off"] });
+    expect(applied).not.toHaveProperty("pendingApplication");
+    expect(capture).toHaveBeenCalled();
   });
 
   it.each([{ enabled: false }, { deny: ["cua-computer"] }, { allow: ["other"] }])(
     "keeps only revocation under plugin policy %j",
     async (policy) => {
-      const platform = mockProcessPlatform("linux");
+      using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
       using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
       using capture = vi
         .spyOn(consent, "captureComputerConsent")
         .mockResolvedValue(async () => true);
       const actions = async () => (await desktopStatus())?.actions;
-      try {
-        f.config.desktop = undefined;
-        f.config.plugins = policy;
-        expect(await actions()).toEqual([]);
-        stored.mockResolvedValueOnce(true);
-        expect(await actions()).toEqual(["off"]);
-        selectInteractive();
-        f.config.plugins = { ...f.config.plugins, ...policy };
-        expect(await actions()).toEqual(["off"]);
-        expect(capture).toHaveBeenCalledOnce();
-        f.config.plugins = { entries: { "cua-computer": { enabled: false } } };
-        expect(await actions()).toEqual(["setup", "off"]);
-        expect(startHost).not.toHaveBeenCalled();
-      } finally {
-        platform.mockRestore();
-      }
+
+      f.config.desktop = undefined;
+      f.config.plugins = policy;
+      expect(await actions()).toEqual([]);
+      stored.mockResolvedValueOnce(true);
+      expect(await actions()).toEqual(["off"]);
+      selectInteractive();
+      f.config.plugins = { ...f.config.plugins, ...policy };
+      expect(await actions()).toEqual(["off"]);
+      expect(capture).toHaveBeenCalledOnce();
+      f.config.plugins = { entries: { "cua-computer": { enabled: false } } };
+      expect(await actions()).toEqual(["setup", "off"]);
+      expect(startHost).not.toHaveBeenCalled();
     },
   );
 
   it("distinguishes a replacement approval from an applied idle desktop", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();
-    const platform = mockProcessPlatform("linux");
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const path = resolveConfigPath();
     const saved = { ...f.config, desktop: { computer: "replacement-selection" } };
     const source: { path: string; hash: string; config: OpenClawConfig } = {
@@ -730,124 +724,87 @@ describe("Gateway computer service", () => {
       hash: "private-hash",
       config: saved,
     };
-    const service = createGatewayComputerService({
-      getConfig: () => f.config,
-      getAcceptedSource: () => source,
-      getPluginRegistry: () => f.registry,
-    });
+    const service = acceptedDesktop(() => source);
     using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
     const status = () => desktopStatus(service);
-    try {
-      service.desktopTests.record(saved, path, { outcome: "passed", atMs: 42 });
-      const interactive = {
-        target: "interactive",
-        approval: "valid",
-        availability: "unknown",
-        lastTest: { outcome: "passed" },
-      };
-      const pending = await status();
-      expect(pending).toMatchObject({
-        ...interactive,
-        pendingApplication: true,
-        actions: ["test", "off"],
-      });
-      expect(capture).toHaveBeenCalledExactlyOnceWith(saved.desktop.computer, path);
-      for (const value of [logicalId, saved.desktop.computer, source.hash]) {
-        expect(JSON.stringify(pending)).not.toContain(value);
-      }
-      await withEnvAsync({ OPENCLAW_CUA_DRIVER_ENDPOINT: "fixture" }, async () => {
-        const manual = await status();
-        expect(manual).toMatchObject({ target: "manual", actions: ["off"] });
-        expect(manual).not.toHaveProperty("pendingApplication");
-      });
-      f.config.desktop = { computer: "off" };
-      expect(await status()).toMatchObject({ target: "none", pendingApplication: true });
-      f.config.desktop = saved.desktop;
-      f.config.plugins = undefined;
-      expect(await status()).toMatchObject({
-        pendingApplication: true,
-        availability: "unavailable",
-      });
-      f.config.plugins = saved.plugins;
-      const idle = await status();
-      expect(idle).toMatchObject(interactive);
-      expect(idle).not.toHaveProperty("pendingApplication");
-      capture.mockResolvedValueOnce(async () => false);
-      expect(await status()).toMatchObject({
-        approval: "missing",
-        availability: "unavailable",
-        actions: ["setup", "off"],
-      });
-      const managed = { host: { enabled: true, managed: true } };
-      f.config.desktop = managed;
-      source.config = { ...saved, desktop: { ...managed, computer: saved.desktop.computer } };
-      const overridden = await status();
-      expect(overridden).toMatchObject({ target: "managed", actions: ["off"] });
-      expect(overridden).not.toHaveProperty("pendingApplication");
-      expect(startHost).not.toHaveBeenCalled();
-    } finally {
-      platform.mockRestore();
-      await service.close();
-    }
-  });
 
-  it("projects desktop evidence only for the tested profile and target without launching", async () => {
-    const { resolveConfigPath } = await import("../../config/paths.js");
-    selectInteractive();
-    const platform = mockProcessPlatform("linux");
-    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
-    const status = desktopStatus;
-    try {
-      expect(await status()).toMatchObject({
-        platform: "linux",
-        target: "interactive",
-        selection: "on",
-        approval: "valid",
-        availability: "unknown",
-        lastTest: null,
-        actions: ["test", "off"],
-      });
-      f.service.desktopTests.record(f.config, resolveConfigPath(), {
-        outcome: "failed",
-        step: "capture",
-        atMs: 42,
-      });
-      const failed = await status();
-      expect(failed?.lastTest).toEqual({ outcome: "failed", step: "capture", atMs: 42 });
-      expect(JSON.stringify(failed)).not.toContain(logicalId);
-      f.config.desktop = { computer: "different-selection" };
-      capture.mockResolvedValue(async () => false);
-      expect(await status()).toMatchObject({
-        approval: "missing",
-        availability: "unavailable",
-        lastTest: null,
-        actions: ["setup", "off"],
-      });
-      expect(startHost).not.toHaveBeenCalled();
-    } finally {
-      platform.mockRestore();
+    expect(await status()).toMatchObject({ platform: "linux", selection: "on", lastTest: null });
+    const failure = { outcome: "failed", step: "capture", atMs: 42 } as const;
+    service.desktopTests.record(f.config, path, failure);
+    expect((await status())?.lastTest).toBeNull();
+    service.desktopTests.record(saved, path, failure);
+    expect((await status())?.lastTest).toEqual(failure);
+    capture.mockClear();
+    service.desktopTests.record(saved, path, { outcome: "passed", atMs: 42 });
+    const interactive = {
+      target: "interactive",
+      approval: "valid",
+      availability: "unknown",
+      lastTest: { outcome: "passed" },
+    };
+    const pending = await status();
+    expect(pending).toMatchObject({
+      ...interactive,
+      pendingApplication: true,
+      actions: ["test", "off"],
+    });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(saved.desktop.computer, path);
+    for (const value of [logicalId, saved.desktop.computer, source.hash]) {
+      expect(JSON.stringify(pending)).not.toContain(value);
     }
+    await withEnvAsync({ OPENCLAW_CUA_DRIVER_ENDPOINT: "fixture" }, async () => {
+      const manual = await status();
+      expect(manual).toMatchObject({ target: "manual", actions: ["off"] });
+      expect(manual).not.toHaveProperty("pendingApplication");
+    });
+    f.config.desktop = { computer: "off" };
+    expect(await status()).toMatchObject({ target: "none", pendingApplication: true });
+    f.config.desktop = saved.desktop;
+    f.config.plugins = undefined;
+    expect(await status()).toMatchObject({
+      pendingApplication: true,
+      availability: "unavailable",
+    });
+    f.config.plugins = saved.plugins;
+    const idle = await status();
+    expect(idle).toMatchObject(interactive);
+    expect(idle).not.toHaveProperty("pendingApplication");
+    capture.mockResolvedValueOnce(async () => false);
+    expect(await status()).toMatchObject({
+      approval: "missing",
+      availability: "unavailable",
+      actions: ["setup", "off"],
+    });
+    source.config = { ...saved, desktop: { computer: "different-selection" } };
+    capture.mockResolvedValueOnce(async () => false);
+    expect(await status()).toMatchObject({
+      lastTest: null,
+      approval: "missing",
+      actions: ["setup", "off"],
+    });
+    const managed = { host: { enabled: true, managed: true } };
+    f.config.desktop = managed;
+    source.config = { ...saved, desktop: { ...managed, computer: saved.desktop.computer } };
+    const overridden = await status();
+    expect(overridden).toMatchObject({ target: "managed", actions: ["off"] });
+    expect(overridden).not.toHaveProperty("pendingApplication");
+    expect(startHost).not.toHaveBeenCalled();
   });
 
   it("keeps a live desktop available after another agent fails policy", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();
-    const platform = mockProcessPlatform("linux");
-    try {
-      using capture = vi
-        .spyOn(consent, "captureComputerConsent")
-        .mockResolvedValue(async () => true);
-      expect((await f.service.status()).available).toBe(true);
-      const failure = { outcome: "failed", step: "policy", atMs: 42 } as const;
-      f.service.desktopTests.record(f.config, resolveConfigPath(), failure);
-      expect(await desktopStatus()).toMatchObject({
-        availability: "available",
-        lastTest: failure,
-      });
-      expect(capture).toHaveBeenCalled();
-    } finally {
-      platform.mockRestore();
-    }
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    expect((await f.service.status()).available).toBe(true);
+    const failure = { outcome: "failed", step: "policy", atMs: 42 } as const;
+    f.service.desktopTests.record(f.config, resolveConfigPath(), failure);
+    expect(await desktopStatus()).toMatchObject({
+      availability: "available",
+      lastTest: failure,
+    });
+    expect(capture).toHaveBeenCalled();
   });
 
   it("keeps the Gateway profile in desktop recovery commands", async () => {
@@ -857,10 +814,7 @@ describe("Gateway computer service", () => {
         const command = "--profile example configure --section desktop";
         f.config.desktop = { computer: "off" };
         expect.soft((await f.declared()).error).toContain(command);
-        selectInteractive();
-        const read = vi.fn(async () => true);
-        using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
-        expect((await f.service.status()).available).toBe(true);
+        const { read, capture } = await prepareInteractive();
         read.mockResolvedValue(false);
         await expect(f.invoke()).rejects.toThrow(command);
         expect(capture).toHaveBeenCalledOnce();
@@ -1107,11 +1061,8 @@ describe("Gateway computer service", () => {
   ] as const)(
     "passes only the unspent invocation budget (%i, %s)",
     async (configured, override, expected) => {
-      selectInteractive();
+      const { read, capture } = await prepareInteractive();
       const gate = createDeferredCore<boolean>();
-      const read = vi.fn(async () => true);
-      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
-      await f.service.status();
       read.mockReturnValueOnce(gate.promise);
       using child = vi.spyOn(f.children[0]!, "invoke");
       vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.invoke": configured }));
@@ -1132,76 +1083,49 @@ describe("Gateway computer service", () => {
     },
   );
 
-  it("charges queued clicks and fresh consent to the invocation timeout", async () => {
-    const { read } = await prepareInteractive();
-    const gate = createDeferredCore<boolean>();
-    read.mockClear().mockReturnValueOnce(gate.promise);
-    using child = vi.spyOn(f.children[0]!, "invoke");
-    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-    try {
-      const send = (key: string, timeoutMs: number) =>
-        f.service.invoke({ ...f.click(key), timeoutMs });
-      const expired = Promise.allSettled([send("checking", 20), send("queued", 10)]);
-      const observed = observeSettlement(expired);
-      const live = send("live", 100);
-      await vi.advanceTimersByTimeAsync(19);
-      expect(read).toHaveBeenCalledOnce();
-      expect(child).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(observed.settled).toHaveBeenCalledOnce();
-      expect(read).toHaveBeenCalledTimes(2);
-      expect(child.mock.calls.map(([request]) => request.timeoutMs)).toEqual([80]);
-      gate.resolve(true);
-      await live;
-      expect(child).toHaveBeenCalledOnce();
-      expect(await expired).toMatchObject([
-        {
+  it.each(["default", "explicit"])(
+    "charges queued input and fresh consent to the %s deadline",
+    async (mode) => {
+      const { read, capture } = await prepareInteractive();
+      const gate = createDeferredCore<boolean>();
+      read.mockClear().mockReturnValueOnce(gate.promise);
+      using child = vi.spyOn(f.children[0]!, "invoke");
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      try {
+        const explicit = mode === "explicit";
+        const click = (id: string, timeoutMs?: number) =>
+          f.service.invoke({ ...f.click(id), timeoutMs });
+        const expired = Promise.allSettled(
+          explicit ? [click("checking", 20), click("queued", 10)] : [f.invoke(), click("queued")],
+        );
+        const observed = observeSettlement(expired);
+        const live = explicit ? click("live", 100) : undefined;
+        await vi.advanceTimersByTimeAsync(explicit ? 19 : 59_000);
+        expect(observed.settled).not.toHaveBeenCalled();
+        expect(read).toHaveBeenCalledOnce();
+        expect(child).not.toHaveBeenCalled();
+        const survivor = live ?? f.invoke({ idempotencyKey: "live" });
+        await vi.advanceTimersByTimeAsync(explicit ? 1 : 1_000);
+        expect(observed.settled).toHaveBeenCalledOnce();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(child.mock.calls.map(([request]) => [request.command, request.timeoutMs])).toEqual([
+          explicit ? ["computer.act", 80] : ["screen.snapshot", 59_000],
+        ]);
+        gate.resolve(true);
+        await survivor;
+        expect(child).toHaveBeenCalledOnce();
+        expect(capture).toHaveBeenCalledOnce();
+        const timeout = {
           status: "rejected",
           reason: expect.objectContaining({ message: "Gateway computer invocation timed out" }),
-        },
-        {
-          status: "rejected",
-          reason: expect.objectContaining({ message: "Gateway computer invocation timed out" }),
-        },
-      ]);
-    } finally {
-      gate.resolve(true);
-      vi.useRealTimers();
-    }
-  });
-
-  it("bounds consent and queued input by the default invocation timeout", async () => {
-    const { read, capture } = await prepareInteractive();
-    const gate = createDeferredCore<boolean>();
-    read.mockClear().mockReturnValueOnce(gate.promise);
-    using child = vi.spyOn(f.children[0]!, "invoke");
-    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-    try {
-      const expired = Promise.allSettled([f.invoke(), f.service.invoke(f.click("queued"))]);
-      const observed = observeSettlement(expired);
-      await vi.advanceTimersByTimeAsync(59_000);
-      expect(observed.settled).not.toHaveBeenCalled();
-      const live = f.invoke({ idempotencyKey: "live" });
-      await vi.advanceTimersByTimeAsync(1_000);
-      const settledAtDeadline = observed.settled.mock.calls.length;
-      gate.resolve(true);
-      await live;
-      expect(child.mock.calls.map(([request]) => [request.command, request.timeoutMs])).toEqual([
-        ["screen.snapshot", 59_000],
-      ]);
-      expect(settledAtDeadline).toBe(1);
-      expect(capture).toHaveBeenCalledOnce();
-      expect(read).toHaveBeenCalledTimes(2);
-      const timeout = {
-        status: "rejected",
-        reason: expect.objectContaining({ message: "Gateway computer invocation timed out" }),
-      };
-      expect(await expired).toMatchObject([timeout, timeout]);
-    } finally {
-      gate.resolve(true);
-      vi.useRealTimers();
-    }
-  });
+        };
+        expect(await expired).toMatchObject([timeout, timeout]);
+      } finally {
+        gate.resolve(true);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("cancels queued input without bypassing consent or blocking the worker after handoff", async () => {
     const { read } = await prepareInteractive();
@@ -1269,13 +1193,9 @@ describe("Gateway computer service", () => {
     "takeover",
     "failed close",
   ])("orders the first interactive request with %s during consent", async (mode) => {
-    selectInteractive();
+    const { read } = await prepareInteractive();
     const entered = createDeferredCore();
     const gate = createDeferredCore();
-    const read = vi.fn(async () => true);
-    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
-    await f.service.status();
-    expect(capture).toHaveBeenCalledOnce();
     read.mockImplementationOnce(async () => {
       entered.resolve();
       await gate.promise;
@@ -1358,25 +1278,25 @@ describe("Gateway computer service", () => {
     f.calls({ act: 0, close: 1 });
   });
 
-  it("declares a warm login-bound desktop without probing the seat during tool preparation", async () => {
-    selectInteractive();
-    const read = vi.fn(async () => true);
-    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
-    const login = bindLogin();
-    expect((await f.service.status()).available).toBe(true);
-    expect(capture).toHaveBeenCalledOnce();
-    login.mockClear();
+  function toolDiscovery() {
     const context = createContext();
     context.gatewayComputerService = f.service;
-    const prepare = () =>
+    return (modelHasVision?: boolean) =>
       withGatewayToolCallerIdentity(
         {
           agentId: "main",
           sessionKey: "agent:main:discovery",
           gatewayContextResolver: () => context,
         },
-        () => loadPairedComputerUseAvailabilityForSurface({ computerAllowed: true }),
+        () =>
+          loadPairedComputerUseAvailabilityForSurface({ computerAllowed: true, modelHasVision }),
       );
+  }
+  it("declares a warm login-bound desktop without probing the seat during tool preparation", async () => {
+    const login = bindLogin();
+    const { read } = await prepareInteractive();
+    login.mockClear();
+    const prepare = toolDiscovery();
     const prepared = (await prepare())?.prepared;
     expect(login).not.toHaveBeenCalled();
     expect(prepared?.gateway).toMatchObject({ configured: true, available: false });
@@ -1391,18 +1311,7 @@ describe("Gateway computer service", () => {
     "returns passive tool availability before interactive cleanup: %s",
     async (mode) => {
       const { read } = await prepareInteractive();
-      const context = createContext();
-      context.gatewayComputerService = f.service;
-      const prepare = (modelHasVision: boolean) =>
-        withGatewayToolCallerIdentity(
-          {
-            agentId: "main",
-            sessionKey: "agent:main:discovery",
-            gatewayContextResolver: () => context,
-          },
-          () =>
-            loadPairedComputerUseAvailabilityForSurface({ computerAllowed: true, modelHasVision }),
-        );
+      const prepare = toolDiscovery();
       expect((await prepare(true))?.prepared?.gateway?.available).toBe(true);
       const cleanup = createDeferredCore();
       const entered = createDeferredCore();

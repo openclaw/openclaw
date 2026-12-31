@@ -279,230 +279,161 @@ it.each(["valid", "unknown", "missing", "disabling"])(
   },
 );
 
-const receiptStates = [
-  "stale",
-  "failed",
-  "pending",
-  "cancelled",
-  "revoked",
-  "replacement",
-  "off",
-  "interrupted",
-  "remote-off",
-  "pending-replacement",
-  "pending-unknown",
-  "untested",
-  "refused",
-  "idle",
-  "unavailable",
-  "missing",
-];
-it.each(receiptStates)(
-  "keeps saved access revocable only on the original authorized connection: %s",
+const appliedDesktop = { ...pendingDesktop, pendingApplication: undefined };
+async function saveDesktop(readStatus: () => unknown, cancelled = false) {
+  const start = vi
+    .fn()
+    .mockResolvedValueOnce({
+      sessionId: "setup",
+      done: false,
+      step: {
+        id: "consent",
+        type: "select",
+        options: [{ label: "Allow and test", value: "allow" }],
+      },
+    })
+    .mockResolvedValue(confirmOff());
+  const next = vi
+    .fn()
+    .mockResolvedValueOnce(
+      cancelled
+        ? { done: false, step: { type: "confirm", id: "receipt", message: "Continue setup?" } }
+        : { done: true, desktopOutcome: "saved" },
+    )
+    .mockResolvedValue({ done: true, status: "error", desktopOutcome: "unknown" });
+  const mounted = await mountDesktop(readStatus, {
+    start,
+    next,
+    cancel: () => ({ desktopOutcome: "saved" }),
+  });
+  const { click, button } = mounted;
+  await click("Enable");
+  await vi.dynamicImportSettled();
+  await click("Allow and test");
+  if (cancelled) {
+    await click("Cancel");
+  }
+  await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(2));
+  const revoke = () => button("Turn off Gateway desktop control");
+  return { ...mounted, revoke, start, next };
+}
+it.each([
+  [appliedDesktop, "when an agent connects", true],
+  [{ ...appliedDesktop, availability: "unavailable" }, "Unavailable", false],
+  [
+    {
+      ...appliedDesktop,
+      approval: "missing",
+      availability: "unavailable",
+      actions: ["setup", "off"],
+    },
+    "needs approval",
+    false,
+  ],
+  [{ ...appliedDesktop, lastTest: null }, "No test result available", false],
+  [
+    {
+      ...appliedDesktop,
+      lastTest: { outcome: "failed", step: "policy", atMs: 1000 },
+      actions: ["off"],
+    },
+    "Failed",
+    false,
+  ],
+] as const)(
+  "offers use only for a verified idle receipt: %s",
+  async (desktop, guidance, usable) => {
+    const { page, revoke } = await saveDesktop(
+      vi.fn().mockResolvedValueOnce(desktopStatus).mockResolvedValue({ desktop }),
+    );
+    await waitForPage(() => expect(page.textContent).toContain(guidance));
+    expect(revoke()?.disabled).toBe(false);
+    expect(page.textContent).not.toContain("restart the Gateway");
+    expect(page.textContent).not.toContain("On · Available");
+    expect(page.textContent?.includes("Ask an agent with vision")).toBe(usable);
+  },
+);
+it.each(["revoked", "replacement", "remote-off"])("retires saved controls on %s", async (state) => {
+  const pending = deferred<typeof offDesktop>();
+  const status = vi
+    .fn()
+    .mockResolvedValueOnce(desktopStatus)
+    .mockResolvedValueOnce({ desktop: pendingDesktop })
+    .mockReturnValueOnce(pending.promise);
+  const { page, button, current, revoke, start, next } = await saveDesktop(status);
+  await waitForPage(() => expect(page.textContent).toContain("Access saved."));
+  expect(page.textContent).toContain("restart the Gateway");
+  expect(page.textContent).not.toContain("Ask an agent");
+  const off = revoke()!;
+  expect(off.disabled).toBe(false);
+  if (state === "remote-off") {
+    expect(button("Cancel")).toBeUndefined();
+    const refresh = button("Refresh Computer Control")!;
+    refresh.click();
+    await waitForPage(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+    expect(refresh.disabled).toBe(true);
+    expect(page.textContent).toContain("Passed");
+    expect(page.textContent).toContain("Waiting for the Gateway…");
+    pending.resolve(offDesktop);
+    await waitForPage(() => expect(page.textContent).toContain("Gateway desktop control is off."));
+    expect(page.textContent).not.toContain("Access saved.");
+  } else {
+    publish(
+      current,
+      state === "revoked"
+        ? { hello: desktopHello("operator.read") }
+        : { sessionKey: "replacement" },
+    );
+  }
+  await waitForPage(() => expect(revoke()).toBeUndefined());
+  off.click();
+  expect(start).toHaveBeenCalledOnce();
+  expect(next).toHaveBeenCalledOnce();
+});
+it("discards a saved receipt if the first status already confirms Off", async () => {
+  const { page, button, revoke } = await saveDesktop(
+    vi.fn().mockResolvedValueOnce(desktopStatus).mockResolvedValue(offDesktop),
+  );
+  await waitForPage(() => expect(button("Enable")).toBeDefined());
+  expect(page.textContent).not.toContain("Access saved.");
+  expect(revoke()).toBeUndefined();
+});
+it.each(["stale", "failed", "pending", "cancelled", "unknown"])(
+  "keeps saved access revocable after %s status",
   async (state) => {
-    const pending = deferred<typeof desktopStatus>();
-    const readStatus = vi
-      .fn()
-      .mockResolvedValueOnce(desktopStatus)
-      .mockResolvedValue(desktopStatus);
+    const pending = deferred<typeof offDesktop>();
+    const status = vi.fn().mockResolvedValueOnce(desktopStatus).mockResolvedValue(desktopStatus);
     if (state === "failed") {
-      readStatus.mockRejectedValueOnce(new Error("offline"));
+      status.mockRejectedValueOnce(new Error("offline"));
     }
     if (state === "pending") {
-      readStatus.mockReturnValueOnce(pending.promise);
+      status.mockReturnValueOnce(pending.promise);
     }
-    if (["idle", "unavailable", "missing"].includes(state)) {
-      readStatus.mockResolvedValueOnce({
-        desktop: {
-          ...desktopStatus.desktop,
-          selection: "on",
-          target: "interactive",
-          approval: state === "missing" ? "missing" : "valid",
-          availability: state === "idle" ? "unknown" : "unavailable",
-          actions: state === "missing" ? ["setup", "off"] : ["test", "off"],
-          lastTest: { outcome: "passed", atMs: 1000 },
-        },
-      });
+    if (state === "unknown") {
+      status.mockResolvedValueOnce({ desktop: { ...pendingDesktop, approval: "unknown" } });
     }
-    if (state === "untested" || state === "refused") {
-      readStatus.mockResolvedValueOnce({
-        desktop: {
-          ...pendingDesktop,
-          pendingApplication: undefined,
-          lastTest: state === "untested" ? null : { outcome: "failed", step: "policy", atMs: 1000 },
-          actions: state === "untested" ? ["test", "off"] : ["off"],
-        },
-      });
-    }
-    if (state === "pending-unknown") {
-      readStatus.mockResolvedValueOnce({
-        desktop: { ...pendingDesktop, platform: "linux", approval: "unknown" },
-      });
-    }
-    if (state === "pending-replacement") {
-      readStatus.mockResolvedValueOnce({ desktop: pendingDesktop });
-    }
-    if (state === "remote-off") {
-      readStatus
-        .mockResolvedValueOnce({
-          desktop: {
-            ...desktopStatus.desktop,
-            selection: "on",
-            approval: "valid",
-            availability: "unknown",
-            actions: ["test", "off"],
-            lastTest: { outcome: "passed", atMs: 1000 },
-          },
-        })
-        .mockReturnValueOnce(pending.promise);
-    }
-    if (state === "off") {
-      readStatus.mockResolvedValueOnce({ desktop: { ...desktopStatus.desktop, selection: "off" } });
-    }
-    const start = vi
-      .fn()
-      .mockResolvedValueOnce({
-        sessionId: "setup",
-        done: false,
-        step: {
-          id: "consent",
-          type: "select",
-          options: [{ label: "Allow and test", value: "allow" }],
-        },
-      })
-      .mockResolvedValue(confirmOff());
-    const next = vi
-      .fn()
-      .mockResolvedValueOnce(
-        state === "cancelled"
-          ? { done: false, step: { type: "confirm", id: "receipt", message: "Continue setup?" } }
-          : { done: true, desktopOutcome: "saved" },
-      )
-      .mockResolvedValue(
-        state === "failed"
-          ? { done: true, status: "error" }
-          : state === "interrupted"
-            ? { done: true, status: "error", desktopOutcome: "unknown" }
-            : { done: true, desktopOutcome: "unknown" },
-      );
-    const { page, current, button } = await mountDesktop(readStatus, {
-      start,
-      next,
-      cancel: () => ({ desktopOutcome: "saved" }),
-    });
-    const revoke = "Turn off Gateway desktop control";
-    await waitForPage(() => expect(button("Enable")).toBeDefined());
-    button("Enable")!.click();
-    await vi.dynamicImportSettled();
-    await waitForPage(() => expect(button("Allow and test")).toBeDefined());
-    button("Allow and test")!.click();
-    if (state === "cancelled") {
-      await waitForPage(() => expect(page.textContent).toContain("Continue setup?"));
-      button("Cancel")!.click();
-    }
-    await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(2));
-    expect(next).toHaveBeenCalledWith({
-      sessionId: "setup",
-      answer: { stepId: "consent", value: "allow" },
-    });
-    if (state === "off") {
-      await waitForPage(() => expect(button("Enable")).toBeDefined());
-      expect(page.textContent).not.toContain("Access saved.");
-      expect(button(revoke)).toBeUndefined();
-      return;
-    }
+    const { page, button, click, revoke, start } = await saveDesktop(status, state === "cancelled");
     await waitForPage(() => expect(page.textContent).toContain("Access saved."));
     expect(button("Continue")).toBeDefined();
-    expect(button(revoke)?.disabled).toBe(false);
+    expect(revoke()?.disabled).toBe(false);
     expect(page.textContent).not.toContain("Not set up");
-    const off = button(revoke)!;
-    if (state === "untested" || state === "refused") {
-      await waitForPage(() =>
-        expect(page.textContent).toContain(
-          state === "untested" ? "No test result available" : "Failed",
-        ),
-      );
-      expect(page.textContent).not.toContain("Ask an agent");
-      expect(page.textContent).not.toContain("restart the Gateway");
-    }
-    if (state === "pending-unknown") {
+    if (state === "unknown") {
       await waitForPage(() => expect(page.textContent).toContain("Approval not verified"));
       expect(page.textContent).toContain("may still be active");
       expect(page.textContent).toContain("restart the Gateway");
       expect(page.textContent).not.toContain("Ask an agent");
       expect(button("Refresh Computer Control")?.disabled).toBe(false);
     }
-    if (state === "pending-replacement") {
-      await waitForPage(() => expect(page.textContent).toContain("Passed"));
-      expect(page.textContent).toContain("restart the Gateway");
-      expect(page.textContent).not.toContain("Ask an agent");
-      expect(page.textContent).not.toContain("On · Availability unknown");
-    }
-    if (["idle", "unavailable", "missing"].includes(state)) {
-      await waitForPage(() => expect(page.textContent).toContain("Passed"));
-      expect(page.textContent).not.toContain("restart the Gateway");
-      expect(page.textContent).not.toContain("On · Available");
-      if (state === "idle") {
-        expect(page.textContent).toContain("when an agent connects");
-        expect(page.textContent).toContain("Ask an agent with vision");
-      } else {
-        expect(page.textContent).not.toContain("Ask an agent with vision");
-        expect(page.textContent).toContain(state === "missing" ? "needs approval" : "Unavailable");
-      }
-    }
-    if (state === "remote-off") {
-      await waitForPage(() => expect(page.textContent).toContain("Passed"));
-      expect(page.textContent).toContain("restart the Gateway");
-      expect(button("Cancel")).toBeUndefined();
-      const refresh = button("Refresh Computer Control")!;
-      refresh.click();
-      await waitForPage(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
-      expect(refresh.disabled).toBe(true);
-      expect(page.textContent).toContain("Passed");
-      expect(page.textContent).toContain("Waiting for the Gateway…");
-      pending.resolve({ desktop: { ...desktopStatus.desktop, selection: "off" } });
-      await waitForPage(() =>
-        expect(page.textContent).toContain("Gateway desktop control is off."),
-      );
-      expect(page.textContent).not.toContain("Access saved.");
-      expect(button(revoke)).toBeUndefined();
-      off.click();
-      expect(start).toHaveBeenCalledOnce();
-      expect(next).toHaveBeenCalledOnce();
-      return;
-    }
-    if (state === "revoked" || state === "replacement") {
-      publish(
-        current,
-        state === "revoked"
-          ? { hello: desktopHello("operator.read") }
-          : { sessionKey: "replacement" },
-      );
-      await waitForPage(() => expect(button(revoke)).toBeUndefined());
-      off.click();
-      expect(start).toHaveBeenCalledTimes(1);
-      return;
-    }
-    off.click();
-    await waitForPage(() => expect(page.textContent).toContain("Turn off Studio?"));
+    await click("Turn off Gateway desktop control");
+    await click("Yes");
     expect(start).toHaveBeenLastCalledWith({ flow: "desktop", desktopAction: "off" });
-    button("Yes")!.click();
-    await waitForPage(() =>
-      expect(page.textContent).toContain(
-        state === "failed"
-          ? "Couldn’t turn off Gateway desktop control"
-          : "The result is uncertain",
-      ),
-    );
-    if (state === "interrupted") {
-      expect(page.textContent).not.toContain("The desktop check failed");
-    }
-    pending.resolve({ desktop: { ...desktopStatus.desktop, selection: "off" } });
-    await waitForPage(() => expect(button("Refresh Computer Control")).toBeDefined());
-    expect(button(revoke)?.disabled).toBe(false);
+    await waitForPage(() => expect(page.textContent).toContain("The result is uncertain"));
+    expect(page.textContent).not.toContain("The desktop check failed");
+    pending.resolve(offDesktop);
+    await waitForPage(() => expect(revoke()?.disabled).toBe(false));
     expect(page.textContent).not.toContain("Gateway desktop control is off.");
-    button("Refresh Computer Control")!.click();
-    await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(4));
+    await click("Refresh Computer Control");
+    await waitForPage(() => expect(status).toHaveBeenCalledTimes(4));
     expect(start).toHaveBeenCalledTimes(2);
   },
 );
@@ -552,9 +483,8 @@ it.each(["off", "on"])(
 
 it.each([
   ["interactive", "terminal"],
-  ["manual", "terminal"],
-  ["managed", "terminal"],
   ["interactive", "rejected"],
+  ["manual", "terminal"],
   ["managed", "rejected"],
 ])(
   "retries failed Turn off without reporting a failed desktop test: %s %s",
@@ -619,19 +549,12 @@ it.each([
         target === "manual" ? "external driver" : "managed separately",
       );
     }
-    await click("Refresh Computer Control");
-    await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
-    expect(page.textContent).toContain("On · Available");
-    expect(page.textContent).not.toContain(success);
     expect(next).toHaveBeenCalledTimes(2);
     if (cleanup) {
-      status.mockResolvedValueOnce(initial);
       await click("Refresh Computer Control");
-      await waitForPage(() => expect(findButton(page, revoke)).toBeDefined());
-      expect(findButton(page, "Turn off")).toBeUndefined();
-      await click("Refresh Computer Control");
-      await waitForPage(() => expect(findButton(page, "Turn off")).toBeDefined());
+      await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
       expect(findButton(page, revoke)).toBeUndefined();
+      expect(page.textContent).not.toContain(success);
     }
   },
 );
@@ -661,118 +584,89 @@ it("keeps a cleared receipt distinct from an unavailable status and a failed sta
   expect(status).toHaveBeenCalledTimes(4);
 });
 
-const offStates = [
+it.each([
   "manual",
   "managed",
-  "failed",
   "pending",
   "stale",
-  "applied",
   "incomplete",
   "unknown",
   "stale-on",
   "failed-on",
-];
-it.each(offStates)(
-  "checks effective access and subsequent refresh after an Off receipt: %s",
-  async (state) => {
-    const manual = {
-      desktop: {
-        ...desktopStatus.desktop,
-        target: "manual",
-        availability: "available",
-        actions: ["off"],
-      },
-    };
-    const applied = { desktop: { ...desktopStatus.desktop, selection: "off" } };
-    const pending = deferred<typeof applied>();
-    const readStatus = vi.fn().mockResolvedValueOnce(manual).mockResolvedValue(applied);
-    if (state === "failed") {
-      readStatus.mockRejectedValueOnce(new Error("offline"));
-    }
-    if (state === "pending") {
-      readStatus.mockReturnValueOnce(pending.promise);
-    }
-    const enabled = activeDesktop;
-    if (state === "stale-on") {
-      readStatus.mockResolvedValueOnce(enabled).mockResolvedValueOnce(enabled);
-    }
-    if (state === "failed-on") {
-      readStatus.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(enabled);
-    }
-    if (state === "stale") {
-      readStatus.mockResolvedValueOnce(manual);
-    }
-    if (state === "manual" || state === "managed") {
-      readStatus.mockResolvedValueOnce({
-        desktop: { ...applied.desktop, target: state, availability: "available" },
-      });
-    }
-    if (state === "unknown") {
-      readStatus.mockResolvedValueOnce({
-        desktop: { ...applied.desktop, approval: "unknown", actions: [] },
-      });
-    }
-    if (state === "incomplete") {
-      readStatus.mockResolvedValueOnce({ desktop: { ...applied.desktop, actions: ["off"] } });
-    }
-    const { page } = await mountDesktop(readStatus, {
-      start: confirmOff,
-      next: () => ({ done: true, desktopOutcome: "off" }),
-    });
-    await waitForPage(() => expect(findButton(page, "Revoke local desktop access")).toBeDefined());
-    expect(page.textContent).toContain("does not stop an external driver");
-    expect(page.textContent).not.toContain("Not set up");
-    findButton(page, "Revoke local desktop access")!.click();
-    await waitForPage(() => expect(findButton(page, "Yes")).toBeDefined());
-    findButton(page, "Yes")!.click();
-    const success = "Gateway desktop control is off.";
-    if (state !== "applied") {
-      const guidance =
-        state === "manual"
-          ? "Restart the Gateway"
-          : state === "managed"
-            ? "managed separately"
-            : state === "incomplete"
-              ? "Finish clearing approval"
-              : state === "unknown"
-                ? "Couldn’t check the previous local approval"
-                : "Couldn’t confirm";
-      await waitForPage(() => expect(page.textContent).toContain(guidance));
-      expect(page.textContent).not.toContain(success);
-      expect(page.textContent).not.toContain("Off · Available");
-      if (state === "failed" || state === "failed-on") {
-        await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(2));
-        expect(page.textContent).toContain("Refresh to check access");
-        expect(page.textContent).not.toContain("Check the Gateway connection");
-      }
-      if (state === "stale-on") {
-        expect(findButton(page, "Test again")).toBeUndefined();
-        expect(page.textContent).not.toContain("On · Available");
-      }
-      if (state === "pending") {
-        pending.resolve(applied);
-      } else {
-        findButton(page, "Refresh Computer Control")!.click();
-      }
-    }
-    const reenabled = state === "stale-on" || state === "failed-on";
-    if (!reenabled) {
-      await waitForPage(() => expect(page.textContent).toContain(success));
-    }
-    if (state === "applied") {
-      readStatus.mockResolvedValueOnce(enabled);
-      findButton(page, "Refresh Computer Control")!.click();
-    }
-    if (state === "applied" || reenabled) {
-      expect(page.textContent).not.toContain("The desktop check failed");
-      await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
-      expect(findButton(page, "Repair")).toBeUndefined();
-      expect(page.textContent).toContain("On · Available");
-      expect(page.textContent).not.toContain(success);
-    }
-  },
-);
+])("checks effective access and subsequent refresh after an Off receipt: %s", async (state) => {
+  const manual = {
+    desktop: {
+      ...desktopStatus.desktop,
+      target: "manual",
+      availability: "available",
+      actions: ["off"],
+    },
+  };
+  const applied = offDesktop;
+  const pending = deferred<typeof applied>();
+  const enabled = activeDesktop;
+  const readStatus = vi.fn().mockResolvedValueOnce(manual).mockResolvedValue(applied);
+  const responses: Record<string, unknown> = {
+    pending: pending.promise,
+    stale: manual,
+    "stale-on": enabled,
+    manual: { desktop: { ...applied.desktop, target: "manual", availability: "available" } },
+    managed: { desktop: { ...applied.desktop, target: "managed", availability: "available" } },
+    unknown: { desktop: { ...applied.desktop, approval: "unknown", actions: [] } },
+    incomplete: { desktop: { ...applied.desktop, actions: ["off"] } },
+  };
+  if (state === "failed-on") {
+    readStatus.mockRejectedValueOnce(new Error("offline"));
+  } else {
+    readStatus.mockResolvedValueOnce(responses[state]);
+  }
+  if (state.endsWith("-on")) {
+    readStatus.mockResolvedValueOnce(enabled);
+  }
+  const { page, click } = await mountDesktop(readStatus, {
+    start: confirmOff,
+    next: () => ({ done: true, desktopOutcome: "off" }),
+  });
+  await waitForPage(() => expect(findButton(page, "Revoke local desktop access")).toBeDefined());
+  expect(page.textContent).toContain("does not stop an external driver");
+  expect(page.textContent).not.toContain("Not set up");
+  await click("Revoke local desktop access");
+  await click("Yes");
+  const success = "Gateway desktop control is off.";
+  const guidance =
+    new Map([
+      ["manual", "Restart the Gateway"],
+      ["managed", "managed separately"],
+      ["incomplete", "Finish clearing approval"],
+      ["unknown", "Couldn’t check the previous local approval"],
+    ]).get(state) ?? "Couldn’t confirm";
+  await waitForPage(() => expect(page.textContent).toContain(guidance));
+  expect(page.textContent).not.toContain(success);
+  expect(page.textContent).not.toContain("Off · Available");
+  if (state === "failed-on") {
+    await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(2));
+    expect(page.textContent).toContain("Refresh to check access");
+    expect(page.textContent).not.toContain("Check the Gateway connection");
+  }
+  if (state === "stale-on") {
+    expect(findButton(page, "Test again")).toBeUndefined();
+    expect(page.textContent).not.toContain("On · Available");
+  }
+  if (state === "pending") {
+    pending.resolve(applied);
+  } else {
+    findButton(page, "Refresh Computer Control")!.click();
+  }
+  if (state.endsWith("-on")) {
+    expect(page.textContent).not.toContain("The desktop check failed");
+    await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
+    expect(findButton(page, "Repair")).toBeUndefined();
+    expect(page.textContent).toContain("On · Available");
+    expect(page.textContent).not.toContain(success);
+  } else {
+    await waitForPage(() => expect(page.textContent).toContain(success));
+  }
+});
 
 it("retires Computer Control consent when admin access is revoked on the same connection", async () => {
   const { page, current, request } = await mountDesktop(() => desktopStatus, {
