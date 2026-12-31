@@ -69,19 +69,19 @@ internal fun ConfiguredModelsScreen(
       ) {
         when {
           !isConnected -> {
-            item { CatalogDisconnected(gatewayName, connection, viewModel::refreshGatewayConnection, onOpenConnection = { onOpenRoute(SettingsRoute.Gateway) }) }
+            item { CatalogColumn(Modifier) { CatalogDisconnected(gatewayName, connection, viewModel::refreshGatewayConnection, onOpenConnection = { onOpenRoute(SettingsRoute.Gateway) }) } }
           }
 
           entries.isEmpty() && errorText != null -> {
-            item { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load models"), nativeString("Try again"), onAction = refresh) }
+            item { CatalogColumn(Modifier) { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load models"), nativeString("Try again"), onAction = refresh) } }
           }
 
           entries.isEmpty() && refreshing -> {
-            item { CatalogBlank(icon = null, title = nativeString("Loading models")) }
+            item { CatalogColumn(Modifier) { CatalogBlank(icon = null, title = nativeString("Loading models")) } }
           }
 
           entries.isEmpty() -> {
-            item { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("No configured models"), nativeString("Refresh"), onAction = refresh) }
+            item { CatalogColumn(Modifier) { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("No configured models"), nativeString("Refresh"), onAction = refresh) } }
           }
 
           else -> {
@@ -96,18 +96,20 @@ internal fun ConfiguredModelsScreen(
                 )
               }
             }
-            item(key = "search") { CatalogSearchField(query, { query = it }, nativeString("Search models")) }
+            item(key = "search") {
+              CatalogColumn(Modifier) {
+                CatalogSearchField(query, { query = it }, nativeString("Search models"))
+                if (matches.isEmpty()) {
+                  CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_search_off), nativeString("No models found"), nativeString("Clear search"), onAction = { query = "" })
+                }
+              }
+            }
             items(matches, key = { it.key }) { entry ->
               ConfiguredModelRow(
                 entry = entry,
                 expanded = entry.key in expanded,
                 onToggle = { expanded = if (entry.key in expanded) expanded - entry.key else expanded + entry.key },
               )
-            }
-            if (matches.isEmpty()) {
-              item(key = "no-matches") {
-                CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_search_off), nativeString("No models found"), nativeString("Clear search"), onAction = { query = "" })
-              }
             }
           }
         }

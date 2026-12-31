@@ -276,7 +276,7 @@ private fun ChatContextCategoryRow(
     horizontalPadding = 16.dp,
     leading = { Box(Modifier.padding(horizontal = 6.dp).size(12.dp).background(contextColor(category.kind), CircleShape)) },
     trailing = {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         ClawRowValue(contextTokens(category.tokens))
         if (expandable) {
           Icon(
