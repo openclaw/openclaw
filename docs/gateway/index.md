@@ -316,7 +316,7 @@ systemctl daemon-reload &&
 
 **Repair and updates: root-owned global npm installs only**
 
-If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, recheck ownership and permissions on the verified paths above. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. For routine updates, run only the last command, including the selector:
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, repeat the ownership and permission checks above for Node, npm and `openclaw.mjs`. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. For routine updates, run only the last command, including the selector:
 
 ```bash
 systemctl daemon-reload &&
