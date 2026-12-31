@@ -478,4 +478,43 @@ describe("models cli", () => {
       process.exitCode = previousExitCode;
     }
   });
+
+  it.each([
+    ["fallbacks", ""],
+    ["fallbacks", "help"],
+    ["image-fallbacks", ""],
+    ["image-fallbacks", "help"],
+  ] as const)("prints help for models %s %s", async (group, subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerModelsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["models", group, subcommand] : ["models", group],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain(`Usage: openclaw models ${group} [options] [command]`);
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(mocks.changeFallbacksCommand).not.toHaveBeenCalled();
+      expect(mocks.clearFallbacksCommand).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
 });
