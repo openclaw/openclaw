@@ -3,6 +3,7 @@ import type { CompactionSettings } from "../../../../packages/agent-core/src/har
 
 export type CompactionRequestBudget = Readonly<{
   contextWindow: number;
+  /** Limit the retained history, not the checkpoint request, when the model window is known. */
   replacementOnly?: true;
   replyTokens?: number;
   reserveTokens: number;
