@@ -474,6 +474,8 @@ describe("modelsStatusCommand auth overview", () => {
     const before = await jsonStatus({ check: true });
     expect(before.payload.auth.missingProvidersInUse).toEqual(["anthropic"]);
     expect(before.runtime.exit).toHaveBeenCalledWith(1);
+    mocks.loadConfig.mockClear();
+    mocks.loadModelCatalog.mockClear();
     mocks.runAuthProbes.mockImplementationOnce(async ({ options }) => {
       mocks.store.usageStats = {};
       return { startedAt: 0, finishedAt: 0, durationMs: 0, totalTargets: 0, options, results: [] };
@@ -482,6 +484,8 @@ describe("modelsStatusCommand auth overview", () => {
     expect(after.payload.auth).toMatchObject({ missingProvidersInUse: [], unusableProfiles: [] });
     expect(after.runtime.exit).toHaveBeenCalledWith(0);
     expect(mocks.runAuthProbes).toHaveBeenCalledOnce();
+    expect(mocks.loadConfig).toHaveBeenCalledOnce();
+    expect(mocks.loadModelCatalog).toHaveBeenCalledOnce();
   });
 
   it("keeps status metadata scoped while another operation publishes metadata", async () => {

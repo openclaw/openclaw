@@ -190,7 +190,13 @@ export function runAuthModelCommand<T extends object>(
                 const { activateSavedSignInOnGateway } =
                   await import("../commands/models/auth-activate.js");
                 await activateSavedSignInOnGateway(
-                  { profileId: command.args[0] ?? "", agent },
+                  {
+                    profileId:
+                      "profileId" in opts && typeof opts.profileId === "string"
+                        ? opts.profileId
+                        : "",
+                    agent,
+                  },
                   defaultRuntime,
                   requestOwner,
                 );

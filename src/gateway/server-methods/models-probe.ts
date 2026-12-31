@@ -19,7 +19,11 @@ import { resolveChatModelRefs } from "../../commands/models/list.probe.models.js
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
-import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+} from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -105,13 +109,48 @@ function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
   );
 }
 
-function broadcastSetupKeyRecovered(context: GatewayRequestContext, agentId: string): void {
-  broadcastChatMetadataChanged(context, {
-    agentId,
-    authChanged: true,
-    modelCatalogChanged: true,
-    commandsChanged: false,
-  });
+async function withGatewayProbeScope(
+  context: GatewayRequestContext,
+  respond: GatewayRequestHandlerOptions["respond"],
+  requestedAgentId: string | undefined,
+  logFields: Record<string, unknown>,
+  failureMessage: string,
+  run: (scope: {
+    cfg: ReturnType<GatewayRequestContext["getRuntimeConfig"]>;
+    agentId: string;
+    agentDir: string;
+    workspaceDir: string;
+    onSetupKeyRecovered: () => void;
+  }) => Promise<void>,
+): Promise<void> {
+  try {
+    const cfg = context.getRuntimeConfig();
+    const scope = resolveModelAuthAgentScope(cfg, requestedAgentId);
+    if (!scope.ok) {
+      respond(false, undefined, scope.error);
+      return;
+    }
+    await run({
+      cfg,
+      agentId: scope.agentId,
+      agentDir: scope.agentDir,
+      workspaceDir: resolveAgentWorkspaceDir(cfg, scope.agentId),
+      onSetupKeyRecovered: () =>
+        broadcastChatMetadataChanged(context, {
+          agentId: scope.agentId,
+          authChanged: true,
+          modelCatalogChanged: true,
+          commandsChanged: false,
+        }),
+    });
+  } catch (error) {
+    context.logGateway.warn("Model connection check failed.", {
+      event: "models_probe_failed",
+      ...logFields,
+      error: redactAuthProbeError(formatForLog(error)),
+    });
+    respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, failureMessage));
+  }
 }
 
 function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsProbeResult {
@@ -154,53 +193,31 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
       return;
     }
     const { agentId: requestedAgentId, agentDir, providers, modelCandidates, ...options } = params;
-    try {
-      const cfg = context.getRuntimeConfig();
-      const scope = resolveModelAuthAgentScope(cfg, requestedAgentId);
-      if (!scope.ok) {
-        respond(false, undefined, scope.error);
-        return;
-      }
-      if (path.resolve(agentDir) !== path.resolve(scope.agentDir)) {
-        const details = { agentDir: scope.agentDir };
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.INVALID_REQUEST, "The Gateway uses another sign-in folder.", {
-            details,
-          }),
-        );
-        return;
-      }
-      const summary = await runAuthProbes({
-        cfg,
-        agentId: scope.agentId,
-        agentDir: scope.agentDir,
-        workspaceDir: resolveAgentWorkspaceDir(cfg, scope.agentId),
-        providers,
-        modelCandidates,
-        onSetupKeyRecovered: () => broadcastSetupKeyRecovered(context, scope.agentId),
-        options,
-      });
-      const results = summary.results.map((result) => ({
-        ...result,
-        error: safeProbeTargetError(result),
-      }));
-      respond(true, { ...summary, results }, undefined);
-    } catch (error) {
-      context.logGateway.warn("Model connection check failed.", {
-        event: "models_probe_failed",
-        error: redactAuthProbeError(formatForLog(error)),
-      });
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.UNAVAILABLE,
-          "The Gateway could not run the check. Run openclaw logs to see why, then retry.",
-        ),
-      );
-    }
+    await withGatewayProbeScope(
+      context,
+      respond,
+      requestedAgentId,
+      {},
+      "The Gateway could not run the check. Run openclaw logs to see why, then retry.",
+      async (scope) => {
+        if (path.resolve(agentDir) !== path.resolve(scope.agentDir)) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.INVALID_REQUEST, "The Gateway uses another sign-in folder.", {
+              details: { agentDir: scope.agentDir },
+            }),
+          );
+          return;
+        }
+        const summary = await runAuthProbes({ ...scope, providers, modelCandidates, options });
+        const results = summary.results.map((result) => ({
+          ...result,
+          error: safeProbeTargetError(result),
+        }));
+        respond(true, { ...summary, results }, undefined);
+      },
+    );
   },
   "models.probe": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateModelsProbeParams, "models.probe", respond)) {
@@ -220,45 +237,33 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
       MAX_TIMEOUT_MS,
       Math.max(MIN_TIMEOUT_MS, params.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     );
-    try {
-      const cfg = context.getRuntimeConfig();
-      const scope = resolveModelAuthAgentScope(cfg, params.agentId);
-      if (!scope.ok) {
-        respond(false, undefined, scope.error);
-        return;
-      }
-      const workspaceDir = resolveAgentWorkspaceDir(cfg, scope.agentId);
-      const summary = await runAuthProbes({
-        cfg,
-        agentId: scope.agentId,
-        agentDir: scope.agentDir,
-        workspaceDir,
-        providers: [provider],
-        modelCandidates: resolveChatModelRefs(cfg, scope.agentId),
-        onSetupKeyRecovered: () => broadcastSetupKeyRecovered(context, scope.agentId),
-        options: {
-          provider,
-          ...(profileId ? { profileIds: [profileId] } : {}),
-          ...(!profileId ? { includeDirectKeys: true } : {}),
-          selectedProfileApi:
-            profileId && provider === "anthropic" ? "anthropic-messages" : undefined,
-          timeoutMs,
-          concurrency: PROBE_CONCURRENCY,
-        },
-      });
-      const result = mapProbeResult(provider, summary.results);
-      if (result.results.length === 0) {
-        result.error = "No check targets are available for this provider.";
-      }
-      respond(true, result, undefined);
-    } catch (error) {
-      context.logGateway.warn("Model connection check failed.", {
-        event: "models_probe_failed",
-        provider,
-        timeoutMs,
-        error: redactAuthProbeError(formatForLog(error)),
-      });
-      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "Connection check failed."));
-    }
+    await withGatewayProbeScope(
+      context,
+      respond,
+      params.agentId,
+      { provider, timeoutMs },
+      "Connection check failed.",
+      async (scope) => {
+        const summary = await runAuthProbes({
+          ...scope,
+          providers: [provider],
+          modelCandidates: resolveChatModelRefs(scope.cfg, scope.agentId),
+          options: {
+            provider,
+            ...(profileId ? { profileIds: [profileId] } : {}),
+            ...(!profileId ? { includeDirectKeys: true } : {}),
+            selectedProfileApi:
+              profileId && provider === "anthropic" ? "anthropic-messages" : undefined,
+            timeoutMs,
+            concurrency: PROBE_CONCURRENCY,
+          },
+        });
+        const result = mapProbeResult(provider, summary.results);
+        if (result.results.length === 0) {
+          result.error = "No check targets are available for this provider.";
+        }
+        respond(true, result, undefined);
+      },
+    );
   },
 };

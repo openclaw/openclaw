@@ -24,9 +24,12 @@ it("asks the running Gateway to activate the exact saved sign-in for one agent",
   const state = await createOpenClawTestState({ label: "activate-online" });
   try {
     const workspace = state.workspaceDir;
-    await state.writeConfig({
-      agents: { ownership: "explicit", entries: { main: { workspace }, writer: { workspace } } },
-    });
+    const write = (reloadMode?: "off") =>
+      state.writeConfig({
+        agents: { ownership: "explicit", entries: { main: { workspace }, writer: { workspace } } },
+        ...(reloadMode ? { gateway: { reload: { mode: reloadMode } } } : {}),
+      });
+    await write();
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
     const request = vi.fn(
       async (_method: string, _params: Record<string, unknown>): Promise<unknown> => ({
@@ -59,6 +62,10 @@ it("asks the running Gateway to activate the exact saved sign-in for one agent",
     await expect(activate()).rejects.toThrow("The account was rejected.");
 
     request.mockClear();
+    await write("off");
+    await expect(activate()).rejects.toThrow("gateway.reload.mode=off");
+    expect(request).not.toHaveBeenCalled();
+
     ownerConfigPath = state.path("another.json");
     await expect(activate()).rejects.toThrow("Nothing was sent");
     expect(request).not.toHaveBeenCalled();

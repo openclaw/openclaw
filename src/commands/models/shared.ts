@@ -54,8 +54,10 @@ export const formatMs = (value?: number | null) => {
   return `${Math.round(value / 100) / 10}s`;
 };
 
-export async function loadValidConfigSnapshotOrThrow(): Promise<ConfigFileSnapshot> {
-  const snapshot = await readConfigFileSnapshot();
+export async function loadValidConfigSnapshotOrThrow(
+  options?: Parameters<typeof readConfigFileSnapshot>[0],
+): Promise<ConfigFileSnapshot> {
+  const snapshot = await readConfigFileSnapshot(options);
   if (!snapshot.valid) {
     const issues = formatConfigIssueLines(snapshot.issues, "-").join("\n");
     throw new Error(`Invalid config at ${snapshot.path}\n${issues}`);

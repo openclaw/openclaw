@@ -101,7 +101,7 @@ import {
   formatProviderAuthProfileCounts,
 } from "./list.auth-overview.js";
 import { groupByProvider, isRich } from "./list.format.js";
-import type { AuthProbeSummary } from "./list.probe.js";
+import type { runAuthProbes } from "./list.probe.js";
 import { formatStatusUtilityModel, resolveStatusUtilityModel } from "./list.status-utility.js";
 import type {
   ModelsStatusOptions,
@@ -229,8 +229,7 @@ async function runModelsStatusCommand(
   opts: ModelsStatusOptions,
   runtime: RuntimeEnv,
   signal?: AbortSignal,
-  probeSummary?: AuthProbeSummary,
-): Promise<void> {
+) {
   ensureFlagCompatibility(opts);
   if (opts.plain && opts.probe) {
     throwExpectedCliError("--probe cannot be used with --plain output.");
@@ -239,6 +238,17 @@ async function runModelsStatusCommand(
     throwExpectedCliError("--probe-provider requires a provider id.");
   }
   const probeProfileIds = parseProbeProfileIds(opts.probeProfile);
+  const probeTimeoutMs = parseProbeOption(opts.probeTimeout, "--probe-timeout", 8000);
+  const probeConcurrency = parseProbeOption(
+    opts.probeConcurrency,
+    "--probe-concurrency",
+    2,
+    "integer",
+  );
+  const probeMaxTokens =
+    opts.probeMaxTokens === undefined || opts.probeMaxTokens === null
+      ? undefined
+      : parseProbeOption(opts.probeMaxTokens, "--probe-max-tokens", 1, "integer");
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
     commandName: "models status",
@@ -253,7 +263,7 @@ async function runModelsStatusCommand(
     kind: "read",
   });
   const gatewayCatalog = await readModelCatalog(cfg, workspaceAgentId, signal);
-  for (const warning of probeSummary ? [] : getModelCatalogWarnings(gatewayCatalog)) {
+  for (const warning of getModelCatalogWarnings(gatewayCatalog)) {
     runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
   }
   const agentId = explicitAgentId ? workspaceAgentId : undefined;
@@ -390,21 +400,23 @@ async function runModelsStatusCommand(
         (raw) =>
           normalizeProviderId(resolveStatusModelRef(raw)?.provider ?? "") === OPENAI_PROVIDER_ID,
       );
-      const store = textUsesOpenAI
-        ? await ensureAuthProfileStoreAsync(agentDir, {
-            allowKeychainPrompt: false,
-            config: cfg,
-            externalCliProviderIds: [OPENAI_PROVIDER_ID],
-            readOnly: true,
-          })
-        : await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
-      const runtimeAuthStore = getRuntimeAuthProfileStoreSnapshot(agentDir);
-      const healthStore = runtimeAuthStore
-        ? {
-            ...store,
-            profiles: { ...store.profiles, ...runtimeAuthStore.profiles },
-          }
-        : store;
+      const loadStatusAuthStore = () =>
+        textUsesOpenAI
+          ? ensureAuthProfileStoreAsync(agentDir, {
+              allowKeychainPrompt: false,
+              config: cfg,
+              externalCliProviderIds: [OPENAI_PROVIDER_ID],
+              readOnly: true,
+            })
+          : ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+      let store = await loadStatusAuthStore();
+      const buildHealthStore = (authStore: typeof store) => {
+        const runtimeAuthStore = getRuntimeAuthProfileStoreSnapshot(agentDir);
+        return runtimeAuthStore
+          ? { ...authStore, profiles: { ...authStore.profiles, ...runtimeAuthStore.profiles } }
+          : authStore;
+      };
+      let healthStore = buildHealthStore(store);
       const oauthRefreshConfigured = await prepareOAuthRefreshConfigured(
         Object.entries(healthStore.profiles),
         cfg,
@@ -662,6 +674,38 @@ async function runModelsStatusCommand(
         .map((p) => normalizeOptionalString(p) ?? "")
         .filter(Boolean)
         .toSorted((a, b) => a.localeCompare(b));
+      let probeSummary: Awaited<ReturnType<typeof runAuthProbes>> | undefined;
+      if (opts.probe) {
+        const [{ withProgressTotals }, { runAuthProbes }] = await Promise.all([
+          import("../../cli/progress.js"),
+          listProbeRuntimeLoader.load(),
+        ]);
+        probeSummary = await withProgressTotals(
+          { label: "Checking auth profiles…", total: 1 },
+          async (update) =>
+            await runAuthProbes({
+              cfg,
+              agentId: workspaceAgentId,
+              agentDir,
+              workspaceDir,
+              providers,
+              modelCandidates,
+              options: {
+                provider: opts.probeProvider,
+                profileIds: probeProfileIds,
+                timeoutMs: probeTimeoutMs,
+                concurrency: probeConcurrency,
+                maxTokens: probeMaxTokens,
+              },
+              stateOwnership: { mode: "exclusive" },
+              onProgress: update,
+            }),
+        );
+        store = await loadStatusAuthStore();
+        healthStore = buildHealthStore(store);
+        authResolver = createStatusAuthResolver(store);
+        providerUses = await resolveProviderUses(authResolver);
+      }
       const syntheticProvidersToProbe = new Set(
         providers.map((provider) => normalizeProviderId(provider)),
       );
@@ -964,48 +1008,6 @@ async function runModelsStatusCommand(
             cliRuntimeAuthUsages.some((usage) => usage.runtime === provider),
         )
         .toSorted((a, b) => a.localeCompare(b));
-
-      const probeTimeoutMs = parseProbeOption(opts.probeTimeout, "--probe-timeout", 8000);
-      const probeConcurrency = parseProbeOption(
-        opts.probeConcurrency,
-        "--probe-concurrency",
-        2,
-        "integer",
-      );
-      const probeMaxTokens =
-        opts.probeMaxTokens === undefined || opts.probeMaxTokens === null
-          ? undefined
-          : parseProbeOption(opts.probeMaxTokens, "--probe-max-tokens", 1, "integer");
-
-      if (opts.probe && !probeSummary) {
-        const [{ withProgressTotals }, { runAuthProbes }] = await Promise.all([
-          import("../../cli/progress.js"),
-          listProbeRuntimeLoader.load(),
-        ]);
-        const summary = await withProgressTotals(
-          { label: "Checking auth profiles…", total: 1 },
-          async (update) => {
-            return await runAuthProbes({
-              cfg,
-              agentId: workspaceAgentId,
-              agentDir,
-              workspaceDir,
-              providers,
-              modelCandidates,
-              options: {
-                provider: opts.probeProvider,
-                profileIds: probeProfileIds,
-                timeoutMs: probeTimeoutMs,
-                concurrency: probeConcurrency,
-                maxTokens: probeMaxTokens,
-              },
-              stateOwnership: { mode: "exclusive" },
-              onProgress: update,
-            });
-          },
-        );
-        return await runModelsStatusCommand(opts, runtime, signal, summary);
-      }
 
       const providersWithOauth = providerAuth.flatMap((entry) => {
         const count =

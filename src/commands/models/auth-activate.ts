@@ -6,11 +6,6 @@ import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { requireSelectedConfigOwner } from "../../cli/config-cli-owner-patch.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import type { OwnerRequest } from "../../cli/local-state-owner.js";
-import { readConfigFileSnapshot } from "../../config/config.js";
-import {
-  createInvalidConfigError,
-  formatInvalidConfigDetails,
-} from "../../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -25,18 +20,15 @@ export async function activateSavedSignInOnGateway(
   requestOwner: OwnerRequest,
 ): Promise<void> {
   await requireSelectedConfigOwner(requestOwner, process.env);
-  const snapshot = await readConfigFileSnapshot({
+  const { runtimeConfig } = await loadValidConfigSnapshotOrThrow({
     observe: false,
     isolateEnv: true,
     skipPluginValidation: true,
   });
-  if (!snapshot.valid) {
-    throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
-  }
-  const { agentId } = resolveModelsTargetAgent(snapshot.runtimeConfig, opts.agent, {
+  const { agentId } = resolveModelsTargetAgent(runtimeConfig, opts.agent, {
     kind: "mutation",
   });
-  if (snapshot.runtimeConfig.gateway?.reload?.mode === "off") {
+  if (runtimeConfig.gateway?.reload?.mode === "off") {
     throwExpectedCliError(
       `Automatic reload is off (gateway.reload.mode=off), so the running Gateway cannot apply this sign-in. Nothing was changed. Run ${formatRecoveryCommand("openclaw gateway stop")}, activate the sign-in again, then run ${formatRecoveryCommand("openclaw gateway start")}.`,
     );

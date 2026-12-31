@@ -88,9 +88,8 @@ it("preserves computed defaults from cold startup through a live config reload",
     const litellm = () =>
       getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "litellm")?.status;
     expect(litellm()).not.toBe("loaded");
-    const requireImmediateApplication = true;
     const application = createRuntimeConfigWriteApplication(undefined, {
-      requireImmediateApplication,
+      requireImmediateApplication: true,
     });
     await writeConfigFile(
       {
@@ -101,7 +100,7 @@ it("preserves computed defaults from cold startup through a live config reload",
         },
       },
       attachRuntimeConfigWriteApplication(
-        { runtimeRefresh: { requireImmediateApplication } },
+        { runtimeRefresh: { requireImmediateApplication: true } },
         application,
       ),
     );

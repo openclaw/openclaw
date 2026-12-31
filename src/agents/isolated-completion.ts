@@ -75,12 +75,8 @@ export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
 export async function runIsolatedCompletion(
   params: RunIsolatedCompletionParams,
 ): Promise<IsolatedCompletionResult> {
-  const { accountProbe } = params;
-  return accountProbe
-    ? withTargetedRateLimitProbe(
-        accountProbe.api ? accountProbe : { ...accountProbe, matchesBearer: undefined },
-        () => complete(params),
-      )
+  return params.accountProbe
+    ? withTargetedRateLimitProbe(params.accountProbe, () => complete(params))
     : complete(params);
 }
 

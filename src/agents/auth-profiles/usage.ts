@@ -171,23 +171,28 @@ export function prepareAuthProfileModelProbe(params: {
   profileId: string;
   modelId: string;
   agentDir?: string;
+  verifyBearer?: boolean;
 }) {
-  const { store, profileId, modelId, agentDir } = params;
+  const { store, profileId, modelId, agentDir, verifyBearer = true } = params;
   const stats = store.usageStats?.[profileId];
   const preparedAt = Date.now();
   const recovered = projectVerifiedModelCooldownRecovery(stats, modelId, preparedAt);
   const profile = store.profiles[profileId];
   const fingerprint = (apiKey?: string) =>
     fingerprintResolvedProviderAuth({ mode: "token", source: profileId, apiKey });
-  const saved = fingerprint(
-    profile?.type === "oauth"
-      ? profile.access
-      : profile?.type === "token"
-        ? profile.token
-        : undefined,
-  );
+  const saved = verifyBearer
+    ? fingerprint(
+        profile?.type === "oauth"
+          ? profile.access
+          : profile?.type === "token"
+            ? profile.token
+            : undefined,
+      )
+    : undefined;
   const binding = {
-    matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved,
+    ...(verifyBearer
+      ? { matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved }
+      : {}),
     async recordSharedLimit({ message, retryAfterMs }: FailoverSignal) {
       if (retryAfterMs && hasSharedRateLimitEvidence(message)) {
         await markAuthProfileFailure({ ...params, reason: "rate_limit", message, retryAfterMs });

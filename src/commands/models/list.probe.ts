@@ -544,18 +544,21 @@ export async function buildProbeTargets(params: {
         store.runtimePersistedProfileIds?.includes(profileId) &&
         !store.runtimeExternalProfileIds?.includes(profileId)
       ) {
+        const strictBearer =
+          selectedProfileApi &&
+          profile.provider === providerKey &&
+          (profile.type === "oauth" || profile.type === "token")
+            ? selectedProfileApi
+            : undefined;
         const recovery = prepareAuthProfileModelProbe({
           store,
           profileId,
           modelId: profileModel.model,
           agentDir,
+          verifyBearer: Boolean(strictBearer),
         });
-        if (
-          selectedProfileApi &&
-          profile.provider === providerKey &&
-          (profile.type === "oauth" || profile.type === "token")
-        ) {
-          target.recovery = { ...recovery, api: selectedProfileApi };
+        if (strictBearer) {
+          target.recovery = { ...recovery, api: strictBearer };
         } else if ("settle" in recovery) {
           target.recovery = recovery;
         }
@@ -774,7 +777,7 @@ async function runEmbeddingCheck(params: {
   }
 }
 
-export type AuthProbeSummary = {
+type AuthProbeSummary = {
   startedAt: number;
   finishedAt: number;
   durationMs: number;
@@ -828,7 +831,7 @@ async function requestGatewayAuthProbes(
 export async function withAuthProbeStateOwnership<T>(
   ownership: AuthProbeStateOwnership | undefined,
   run: (signal?: AbortSignal) => Promise<T>,
-  runOnline: (requestOwner: OwnerRequest) => Promise<T>,
+  runOnline?: (requestOwner: OwnerRequest) => Promise<T>,
 ): Promise<T> {
   if (!ownership) {
     return await run();
@@ -838,8 +841,8 @@ export async function withAuthProbeStateOwnership<T>(
     method: "models status --probe",
     params: {},
     target: "model credentials",
-    requireLocalBackendSharedAuth: true,
-    onForeignOwner: ({ requestOwner }) => runOnline(requestOwner),
+    requireLocalBackendSharedAuth: Boolean(runOnline),
+    onForeignOwner: runOnline ? ({ requestOwner }) => runOnline(requestOwner) : "refuse",
     runLocal: async ({ signal }) => {
       const work = await createAuthProbeWork(signal);
       try {

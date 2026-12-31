@@ -128,8 +128,9 @@ it("sends a requested check for a rate-limited key and clears only that model's 
     [{ reason: "format", code: "no_visible_text" }, "format"],
   ] as const) {
     mocks.runner.mockRejectedValueOnce({ name: "FailoverError", ...failure });
-    const failed = await probe.runAuthProbes(probeInput({}, {}));
-    expect(failed.results).toMatchObject([{ profileId, status }]);
+    expect((await probe.runAuthProbes(probeInput({}, {}))).results).toMatchObject([
+      { profileId, status },
+    ]);
     expect(await cooling("gpt-5.5")).toBe(true);
   }
 
@@ -140,8 +141,9 @@ it("sends a requested check for a rate-limited key and clears only that model's 
     await (accountProbe as { settle: () => Promise<void> }).settle();
     return { text: "OK" };
   });
-  const recovered = await probe.runAuthProbes(probeInput({}, {}));
-  expect(recovered.results).toMatchObject([{ profileId, status: "ok" }]);
+  expect((await probe.runAuthProbes(probeInput({}, {}))).results).toMatchObject([
+    { profileId, status: "ok" },
+  ]);
   expect([await cooling("gpt-5.5"), await cooling("gpt-5.4")]).toEqual([false, true]);
 });
 
