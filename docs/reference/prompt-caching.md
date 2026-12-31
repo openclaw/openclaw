@@ -80,14 +80,16 @@ Idle summaries are on by default. Turn them off in the Control UI under **Settin
 }
 ```
 
-When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush).
+When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush). In direct chats with a memory plugin that has its own provider, such as Knowledge, the flush waits until you return: it runs after the reply and reads the summary and recent messages.
 
 At your next message:
 
 - **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`. The Control UI marks that turn `Idle compacted` with the size before and after.
 - **The cache is still warm:** OpenClaw keeps the summary and uses the full history. The summary is used later if the session reaches its compaction limit.
 
-If no summary can be used, a session of that size returns after its cache expired with a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. A history that is already short enough, or that shortening would barely reduce, is still sent whole. How the last reply ended does not matter: a stopped, failed, or silent reply, or a session waiting on subagents, gets the same view. The full transcript is kept, and the model can still look up earlier messages.
+If no summary is ready after the cache expired, the [utility model](/gateway/config-agents/models#utility-model) writes one before the reply, so the first reply takes longer. This needs a utility model, or one of its fallbacks, on the session's own provider and account, other than the session's model and with room for the history. The history never goes to another provider for this.
+
+If that is not possible or fails, a session of that size returns with a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. A history that is already short enough, or that shortening would barely reduce, is still sent whole. How the last reply ended does not matter: a stopped, failed, or silent reply, or a session waiting on subagents, gets the same view. The full transcript is kept, and the model can still look up earlier messages.
 
 Automations and subagents get this view too when they can use `sessions_history`. Subagents without it, and subagents started with a copy of their parent's history, send their full history. Claude CLI, Codex, and ACP agents manage the history of a session they resume themselves.
 
@@ -106,7 +108,7 @@ The same routes and minimum prompt size as keep-warm apply, and the same setting
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
+Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine).
 
 <a id="worker-turns" />
 

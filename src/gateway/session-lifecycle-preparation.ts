@@ -98,6 +98,7 @@ export function prepareGatewaySessionLifecycleTargets(params: {
     preparedDatabase = prepared;
     return prepared;
   });
+  void databasePreparation?.catch(() => {});
   const databaseSource = databaseCustody?.sources[0];
   const databaseReadiness =
     databaseSource && databasePreparation

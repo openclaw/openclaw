@@ -2956,9 +2956,11 @@ private fun ToolActivityDisclosure(
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
-  val summary = completedToolGroupSummary(tools)
+  val labels = (LocalContext.current.applicationContext as NodeApp).toolActivityLabels
+  val summary = completedToolGroupSummary(item, labels, waitingForApproval)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
+  val hasSkipped = tools.any { it.activity?.status == "skipped" }
 
   fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val running = item.liveTools.values.any { it.isRunning() }
@@ -2996,13 +2998,15 @@ private fun ToolActivityDisclosure(
           tint = if (hasError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
         )
         Text(text = nativeString("Tool activity"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        if (hasError || hasBlocked || running) {
+        if (hasError || hasBlocked || hasSkipped || running) {
           Text(
             text =
               if (hasError) {
                 nativeString("Tool error")
               } else if (hasBlocked) {
                 nativeString("Blocked")
+              } else if (hasSkipped) {
+                nativeString("Skipped")
               } else {
                 nativeString("OpenClaw is working")
               },
