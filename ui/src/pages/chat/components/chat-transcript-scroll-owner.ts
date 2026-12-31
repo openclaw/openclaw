@@ -109,7 +109,7 @@ export class TranscriptScrollOwner {
   #written: number | null = null;
   #seen: number | null = null;
   #restPublished = false;
-  #wheel: number | null = null;
+  #wheel: { up: number; down: number } | null = null;
   #grown = 0;
   #frame = 0;
   #glide: { frame: number; toEnd: boolean } | null = null;
@@ -204,12 +204,11 @@ export class TranscriptScrollOwner {
 
   readerInput(event?: Event): void {
     this.#moved();
-    if (event) {
-      const pending = this.#wheel ?? 0;
-      this.#wheel =
-        event instanceof WheelEvent && event.deltaMode === WheelEvent.DOM_DELTA_PIXEL
-          ? (event.deltaY > 0 ? Math.min(0, pending) : Math.max(0, pending)) - event.deltaY
-          : null;
+    if (event instanceof WheelEvent && event.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+      const wheel = (this.#wheel ??= { up: 0, down: 0 });
+      wheel[event.deltaY < 0 ? "up" : "down"] += Math.abs(event.deltaY);
+    } else if (event) {
+      this.#wheel = null;
     }
     this.#control = null;
     this.#releaseGrowth();
@@ -269,8 +268,8 @@ export class TranscriptScrollOwner {
       grown > 0 &&
       !this.touching &&
       !this.gliding &&
-      up >= grown + Math.min(0, asked) - 1 &&
-      up - Math.max(0, asked) > grown / 2;
+      up >= grown - asked.down - 1 &&
+      up - asked.up > grown / 2;
     if (landsTooFar) {
       nativeScrollTop?.set?.call(element, top + grown);
     }
@@ -381,9 +380,8 @@ export class TranscriptScrollOwner {
     const asked = this.#wheel;
     if (asked) {
       const moved = this.#top - this.#read(element);
-      if (Math.sign(moved) === Math.sign(asked)) {
-        this.#wheel = Math.abs(moved) < Math.abs(asked) ? asked - moved : 0;
-      }
+      const direction = moved > 0 ? "up" : "down";
+      asked[direction] = Math.max(0, asked[direction] - Math.abs(moved));
     }
     if (this.gliding) {
       this.#top = this.#read(element);
@@ -739,7 +737,9 @@ export class TranscriptScrollOwner {
     }
     const room = element.scrollTop;
     this.#grown = this.moving && missing > 0 ? this.#grown + missing : 0;
-    this.#wheel = this.#wheel === null ? null : Math.min(this.#wheel, room);
+    if (this.#wheel) {
+      this.#wheel.up = Math.min(this.#wheel.up, room);
+    }
     this.#previousStart = this.#read(element) - room;
     this.#setBoxHeight(box, bounds.height + missing);
     this.#hold();
