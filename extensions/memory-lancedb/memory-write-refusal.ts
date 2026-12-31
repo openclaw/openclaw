@@ -1,8 +1,7 @@
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 
-export const PRIVATE_SESSION_REFUSAL =
-  "Memory saving is off in this private session (/private off)";
+const PRIVATE_SESSION_REFUSAL = "Memory saving is off in this private session (/private off)";
 
 export function isMemoryWriteBlocked(ctx: { sessionKey?: string; privateSession?: boolean }) {
   return ctx.privateSession === true || isIncognitoSessionKey(ctx.sessionKey);

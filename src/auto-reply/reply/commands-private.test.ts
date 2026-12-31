@@ -48,7 +48,8 @@ const resetMock = vi.hoisted(() =>
     return { ok: true as const, key: request.key };
   }),
 );
-vi.mock("../../gateway/session-reset-service.js", () => ({
+vi.mock("../../gateway/session-reset-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../gateway/session-reset-service.js")>()),
   performGatewaySessionReset: resetMock,
 }));
 

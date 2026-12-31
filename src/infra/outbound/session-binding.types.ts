@@ -31,7 +31,7 @@ export type SessionBindingInspection =
   | { status: "available"; binding: SessionBindingRecord | null }
   | { status: "unavailable" };
 
-export type SessionBindingLifetime = {
+type SessionBindingLifetime = {
   idleTimeoutMs?: number;
   maxAgeMs?: number;
 };
