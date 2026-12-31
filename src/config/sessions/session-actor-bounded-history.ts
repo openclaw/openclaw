@@ -14,6 +14,7 @@ import type {
   PreparedSessionTranscriptHydration,
   SessionTranscriptContextSelection,
 } from "./session-history-read.types.js";
+import { projectSessionModelContextNavigation } from "./session-model-context-navigation.js";
 import {
   shouldProjectActiveEvent,
   transcriptEventContextEligibility,
@@ -43,12 +44,11 @@ export function readSessionActorBoundedHistory(
         node,
         activePosition,
         serialized_bytes: row.serializedBytes,
-        prompt_checkpoint: Number(
+        prompt_checkpoint:
           isRecord(event) &&
-            event.type === "custom" &&
-            event.customType === "openclaw.system-prompt" &&
-            !(isRecord(event.data) && event.data.restart === true),
-        ),
+          event.type === "custom" &&
+          event.customType === "openclaw.system-prompt" &&
+          !(isRecord(event.data) && event.data.restart === true),
       };
     });
   const header = state.events.find((row) => isRecord(row.event) && row.event.type === "session");
@@ -94,7 +94,7 @@ export function readSessionActorBoundedHistory(
     boundedLimits,
     boundary && { serialized_bytes: boundary.serialized_bytes, matches: (row) => row === boundary },
   );
-  const { selectedRows, boundaryReserved } = selection;
+  const { selectedRows, skippedRows, boundaryReserved } = selection;
   let { truncated } = selection;
   const rows = selectedRows.toSorted((left, right) => left.rawSeq - right.rawSeq);
   let injected: typeof boundary;
@@ -133,15 +133,14 @@ export function readSessionActorBoundedHistory(
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
   const serializedBytes = fitted.serializedBytes;
-  const retainedRows = fitted.truncated ? new Set(rows) : undefined;
-  const omittedAfterBoundary =
-    boundary &&
-    ((selection.omittedRow !== undefined &&
-      selection.omittedRow.activePosition > boundary.activePosition) ||
-      (retainedRows &&
-        selectedRows.some(
-          (row) => row.activePosition > boundary.activePosition && !retainedRows.has(row),
-        )));
+  const retainedRows = new Set(rows);
+  const omittedPosition = selectedRows.reduce(
+    (newest, row) => (retainedRows.has(row) ? newest : Math.max(newest, row.activePosition)),
+    selection.omittedRow === undefined
+      ? -1
+      : selection.omittedRow.activePosition - Number(retainedRows.has(selection.omittedRow)),
+  );
+  const omittedAfterBoundary = boundary && omittedPosition > boundary.activePosition;
   truncated ||= fitted.truncated;
   if (injected && !rows.includes(injected)) {
     injected = undefined;
@@ -194,6 +193,7 @@ export function readSessionActorBoundedHistory(
     firstKeptRanges.set(row.node.id, {
       startIndex: startIndex + headerOffset,
       endIndex: endIndex + headerOffset,
+      ...(omittedPosition >= first.activePosition ? { truncated: true as const } : {}),
     });
   }
   const firstSelected = selectedRows.findLast((row) => rows.includes(row));
@@ -230,7 +230,18 @@ export function readSessionActorBoundedHistory(
       transcriptMutationAt: version.updatedAt,
       truncated,
       ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
-      ...(!truncated && selectedRows.length === active.length ? { completeActivePath: true } : {}),
+      ...(!truncated && selectedRows.length + skippedRows.length === active.length
+        ? { completeActivePath: true }
+        : {}),
+      ...(skippedRows.length > 0
+        ? {
+            skippedPromptCheckpoints: skippedRows.flatMap(({ rawSeq, event }) =>
+              isIndexedSessionEntry(event)
+                ? [{ rawSeq, event: projectSessionModelContextNavigation(event) }]
+                : [],
+            ),
+          }
+        : {}),
     },
   };
 }

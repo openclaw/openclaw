@@ -25,7 +25,12 @@ async function sampleAnchor(page: Page, anchorKey: string | null) {
       .toSorted(
         (left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top,
       );
-    const row = key === null ? rows[0] : rows.find((item) => item.dataset.virtualRowKey === key);
+    const readingLine = viewport.top + viewport.height / 3;
+    const row = rows.find((item) =>
+      key === null
+        ? item.getBoundingClientRect().bottom > readingLine
+        : item.dataset.virtualRowKey === key,
+    );
     return {
       key: row?.dataset.virtualRowKey ?? null,
       topDelta: row ? row.getBoundingClientRect().top - viewport.top : Number.NaN,
@@ -114,7 +119,7 @@ suite.define(() => {
       expect(
         Math.abs(sample.topDelta - before.topDelta),
         `anchor drift at width ${width}`,
-      ).toBeLessThanOrEqual(120);
+      ).toBeLessThanOrEqual(2);
     }
   }, 120_000);
 });

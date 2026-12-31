@@ -29,6 +29,7 @@ import {
   type GatewayConnectionDetails,
 } from "../gateway/call.js";
 import { projectGatewayConnectionDetailsForDiagnostics } from "../gateway/connection-details.js";
+import { resolveExplicitGatewayAuth } from "../gateway/credentials.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { computeBackoff } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -44,7 +45,11 @@ import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
 import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
-import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
+import {
+  parseLogsTimeoutMs,
+  requestLogsTail,
+  type LogsFollowConnection,
+} from "./logs-cli.gateway.js";
 import { parseLogsPositiveInt } from "./logs-cli.options.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
@@ -291,7 +296,11 @@ export function registerLogsCli(program: Command) {
 
   logs.action(async (rawOpts: LogsCliOptions) => {
     const signal = getAsyncWorkSignal();
+    if (rawOpts.url !== undefined && !rawOpts.url.trim()) {
+      throwExpectedCliError("--url must not be blank. Omit it to use the configured Gateway.");
+    }
     const localPortOverride = resolveGatewayLocalPortOverride(rawOpts);
+    parseLogsTimeoutMs(rawOpts.timeout);
     let config: OpenClawConfig;
     let configUnavailable = false;
     try {
@@ -305,12 +314,17 @@ export function registerLogsCli(program: Command) {
       url: rawOpts.url,
       localPortOverride,
     });
+    const { token, password } = resolveExplicitGatewayAuth(rawOpts);
+    const hasExplicitLocalTarget = localPortOverride !== undefined && Boolean(token || password);
     const opts: LogsRequestOptions = {
       ...rawOpts,
       localPortOverride,
       connection,
       ...(configUnavailable ? { config } : {}),
-      localConfigUnavailable: configUnavailable && isImplicitLoopbackGatewayConnection(connection),
+      localConfigUnavailable:
+        configUnavailable &&
+        !hasExplicitLocalTarget &&
+        isImplicitLoopbackGatewayConnection(connection),
     };
     const follow: LogsFollowConnection | undefined = opts.follow ? {} : undefined;
     let gatewayRecovery: GatewayRecoveryState = { kind: "idle" };

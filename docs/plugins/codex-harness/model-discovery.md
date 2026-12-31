@@ -42,7 +42,7 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
 
 - **The model needs a newer Codex.** GPT-6.3 Astra needs Codex `0.177.0` or newer. [Install a newer Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex), or use the OpenClaw harness, which has no Codex version requirement.
 - **Discovery is unavailable.** The subscription route shows the offline list below. It doesn't prove account access. A successful response always replaces it, even an empty one, and HTTP `401` or `403` gives an empty list.
-- **The ChatGPT subscription list is separate.** OpenAI's list is requested with your OpenClaw version, not the Codex version. Versions that aren't calendar releases from 2026 or later are sent as `99.0.0`. If OpenAI returns an empty list, OpenClaw keeps the last one.
+- **The ChatGPT subscription list is separate.** If OpenAI returns an empty list, OpenClaw keeps the last one.
 
 | Offline model | Display name | Reasoning efforts             |
 | ------------- | ------------ | ----------------------------- |

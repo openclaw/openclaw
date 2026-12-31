@@ -10,11 +10,8 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
-import {
-  bindSandboxInputStager,
-  createSandboxInputStager,
-  getSandboxInputStager,
-} from "./input-staging.js";
+import { createSandboxInputStager } from "./input-stager.js";
+import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
 import { bindLocalSandboxWorkspace } from "./local-workspace.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 

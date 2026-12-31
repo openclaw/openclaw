@@ -16,7 +16,7 @@ On this page you can:
 - See each server's transport, sign-in, tool filter, and timeouts.
 - Turn a server off without deleting it.
 - Edit the `mcp` config, for example to add a server, headers, or TLS settings.
-  **Save** only writes the config. **Save & Publish** also applies it.
+  Edits are saved and applied automatically.
 - Sign in to a server that uses a shared OAuth account. This needs an administrator.
 
 The page does not connect to servers. **Signed in** means that a sign-in is saved, not

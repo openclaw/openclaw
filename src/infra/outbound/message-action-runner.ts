@@ -4,7 +4,11 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import {
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
+  resolveSessionAgentId,
+} from "../../agents/agent-scope.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import {
   readStringArrayParam,
@@ -298,6 +302,34 @@ async function handleBroadcastAction(
   };
 }
 
+async function resolveClawHubReply(
+  input: MessageActionInput,
+  request: unknown,
+  delivery: "cards" | "links",
+  dryRun: boolean,
+) {
+  if (dryRun) {
+    const assertCurrent = captureMessageDeliveryAuthority(input);
+    assertCurrent();
+    await input.messageActionAuthorization?.deliveryAttempt?.prepare?.();
+    assertCurrent();
+  }
+  const { resolveClawHubRecommendations } = await loadClawHubRecommendations();
+  const agentId = input.agentId ?? resolveDefaultAgentId(input.cfg);
+  const found = await resolveClawHubRecommendations({
+    request,
+    config: input.cfg,
+    delivery,
+    agentId,
+    workspaceDir:
+      delivery === "cards"
+        ? (input.workspaceDir ?? resolveAgentWorkspaceDir(input.cfg, agentId))
+        : undefined,
+  });
+  throwIfAborted(input.abortSignal);
+  return found;
+}
+
 async function handleInternalSourceReplySendAction(
   input: MessageActionInput,
   params: Record<string, unknown>,
@@ -311,29 +343,18 @@ async function handleInternalSourceReplySendAction(
       >
     | undefined;
   if (params.clawhub !== undefined) {
-    if (
-      normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
-      INTERNAL_MESSAGE_CHANNEL
-    ) {
-      throw new Error("ClawHub recommendation cards require the current Control UI conversation.");
+    if (!dryRun) {
+      await beforeMessageDeliveryAttempt(input, "lookup");
     }
-    const { resolveClawHubRecommendations } = await loadClawHubRecommendations();
-    recommendations = await resolveClawHubRecommendations({
-      request: params.clawhub,
-      config: input.cfg,
-      agentId,
-      workspaceDir:
-        input.workspaceDir ?? (agentId ? resolveAgentWorkspaceDir(input.cfg, agentId) : undefined),
-    });
-    throwIfAborted(input.abortSignal);
-    if (
-      !recommendations.appReplyText &&
-      recommendations.cards.length === 0 &&
-      !normalizeOptionalString(params.message) &&
-      !normalizeOptionalString(params.caption)
-    ) {
-      params.message = recommendations.text;
-    }
+    recommendations = await resolveClawHubReply(
+      input,
+      params.clawhub,
+      normalizeMessageChannel(input.toolContext?.currentChannelProvider) ===
+        INTERNAL_MESSAGE_CHANNEL
+        ? "cards"
+        : "links",
+      dryRun,
+    );
   }
   const mediaSources = collectActionMediaSourceHints(params, [], { structuredAttachments: "all" });
   await waitForLocalMessageMedia({
@@ -372,7 +393,7 @@ async function handleInternalSourceReplySendAction(
     actionParams: params,
     input,
     agentId,
-    appendedReplyText: recommendations?.appReplyText,
+    appendedReplyText: recommendations?.notice ?? recommendations?.text,
     resolvedChannelData: recommendations?.cards.length
       ? {
           ...asOptionalRecord(params.channelData),
@@ -428,7 +449,7 @@ async function handleInternalSourceReplySendAction(
   const idempotencyKey = normalizeOptionalString(params.idempotencyKey);
   let persistedTranscriptOwner = false;
   if (!dryRun) {
-    await beforeMessageDeliveryAttempt(input);
+    await beforeMessageDeliveryAttempt(input, recommendations ? "after-lookup" : "send");
   }
   if (!dryRun && input.sessionId) {
     const sessionKey = input.sourceReplySessionKey;
@@ -557,11 +578,8 @@ export async function runMessageAction(
   ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
-  if (params.clawhub !== undefined) {
-    throw new Error(
-      'ClawHub recommendation cards require action="send" to the current Control UI conversation; omit channel and target.',
-    );
-  }
+  const offer = params.clawhub;
+  delete params.clawhub;
 
   const source = input.messageActionAuthorization?.channelReadSource;
   const requestedChannel = normalizeOptionalLowercaseString(params.channel);
@@ -721,7 +739,7 @@ export async function runMessageAction(
         input.abortSignal,
       );
       if (!context.dryRun && !isFencedProviderReadAction(action)) {
-        await beforeMessageDeliveryAttempt(context.input);
+        await beforeMessageDeliveryAttempt(context.input, offer === undefined ? "send" : "lookup");
         if (
           context.input.messageActionAuthorization?.scheduled ||
           context.input.messageActionAuthorization?.deliveryAttempt
@@ -734,7 +752,19 @@ export async function runMessageAction(
         }
       }
       if (action === "send") {
-        return executeMessageSend(context);
+        const recommendations =
+          offer === undefined
+            ? undefined
+            : await resolveClawHubReply(
+                { ...context.input, agentId: resolvedAgentId },
+                offer,
+                "links",
+                context.dryRun,
+              );
+        if (recommendations && !context.dryRun) {
+          await beforeMessageDeliveryAttempt(context.input, "after-lookup");
+        }
+        return executeMessageSend(context, recommendations?.notice ?? recommendations?.text);
       }
       if (action === "poll") {
         return executeMessagePoll(context);

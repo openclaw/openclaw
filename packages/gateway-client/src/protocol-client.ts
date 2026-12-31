@@ -149,10 +149,13 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
+    if (this.#connectFailure) {
+      return Promise.reject(this.#connectFailure.error);
+    }
     let defer: boolean | "cursor" = this.#handshake !== Handshake.Ready;
     if (
       this.#handshake === Handshake.ConnectSent &&
-      !this.#connectFailure &&
+      this.#requests.helloAt === undefined &&
       method === "sessions.messages.subscribe" &&
       this.#challenge?.capabilities.includes(CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
       typeof asRecord(asRecord(params).initialHistory).cursor === "string"
@@ -419,7 +422,6 @@ export class GatewayProtocolClient<TPlan> {
           return;
         }
         this.#handshake = Handshake.Hello;
-        this.#requests.settleCursor?.();
         this.#requests.maxPayloadBytes = hello.policy?.maxPayload;
         this.#requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.#clearHandshakeTimer();
@@ -462,6 +464,9 @@ export class GatewayProtocolClient<TPlan> {
         if (decision.keepOpen) {
           this.#clearHandshakeTimer();
           this.#requests.settleCursor?.(requestError);
+          if (this.#isActive(socket, generation)) {
+            this.#requests.flush(requestError);
+          }
           return;
         }
         if (decision.stop) {
@@ -483,6 +488,7 @@ export class GatewayProtocolClient<TPlan> {
     if (!this.#canDeliver(socket, generation)) {
       return;
     }
+    const receivedAt = this.#requests.deadlineNow();
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -543,8 +549,14 @@ export class GatewayProtocolClient<TPlan> {
     if (!isGatewayResponseFrame(parsed)) {
       return;
     }
+    if (this.#requests.helloAt === undefined && socket.isOpen()) {
+      this.#requests.receiveHello(parsed, receivedAt);
+      if (!this.#canDeliver(socket, generation)) {
+        return;
+      }
+    }
     this.opts.onActivity?.(parsed.id);
-    this.#requests.handleResponse(parsed);
+    this.#requests.handleResponse(parsed, receivedAt);
   }
 
   #dispatchEvent(socket: GatewayProtocolSocket, generation: number, event: EventFrame): void {

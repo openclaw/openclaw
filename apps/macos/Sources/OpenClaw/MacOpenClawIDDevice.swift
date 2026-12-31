@@ -76,6 +76,7 @@ final class MacOpenClawIDDeviceStore {
     private let sessionStorage: any OpenClawIDSessionStorage
     private let renewal: OpenClawIDSessionRenewal?
     let http: any OpenClawIDNodeEnrollmentHTTP
+    let reconnect: MacOpenClawIDReconnectState
 
     init(
         defaults: UserDefaults,
@@ -89,6 +90,7 @@ final class MacOpenClawIDDeviceStore {
         self.databaseURL = databaseURL
         self.sessionStorage = sessionStorage
         self.http = http
+        self.reconnect = MacOpenClawIDReconnectState(defaults: defaults)
         self.renewal = configuration.map {
             OpenClawIDSessionRenewal(
                 storage: sessionStorage,
@@ -120,12 +122,14 @@ final class MacOpenClawIDDeviceStore {
             else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         }
         self.writeDevice(device, key: self.pendingRecoveryKey)
+        self.reconnect.requestClosed(answered: true)
         if let previousID { OpenClawIDV2Credential.forget(enrollmentID: previousID) }
     }
 
     func clearPendingRecovery(_ id: UUID) {
         guard self.readDevice(self.pendingRecoveryKey)?.deviceEnrollmentID == id else { return }
         self.defaults.removeObject(forKey: self.pendingRecoveryKey)
+        self.reconnect.changed()
         if self.load()?.deviceEnrollmentID != id { OpenClawIDV2Credential.forget(enrollmentID: id) }
     }
 
@@ -149,11 +153,44 @@ final class MacOpenClawIDDeviceStore {
     }
 
     func requiresV2(hostname: String, clawID: String) -> Bool {
-        self.v2Devices.contains { $0.hostname == hostname || $0.clawID == clawID }
+        self.v2Devices.contains { $0.hostname == hostname || $0.clawID == clawID } ||
+            self.upgradedDevice?.hostname == hostname
     }
 
     var holdsV2: Bool {
-        !self.v2Devices.isEmpty
+        !self.v2Devices.isEmpty || self.upgradedDevice != nil
+    }
+
+    /// The saved v1 pairing whose claw handed its address to a v2 claw.
+    var upgradedDevice: MacOpenClawIDDevice? {
+        self.load().flatMap { self.reconnect.retirement(of: $0)?.successorClawID == nil ? nil : $0 }
+    }
+
+    func retirement() -> MacOpenClawIDRetirement? {
+        self.load().flatMap { self.reconnect.retirement(of: $0) }
+    }
+
+    /// Records a retirement the claw's pinned key signed. The pairing and its keys stay saved.
+    func recordRetirement(_ kind: OpenClawIDRetirement, of device: MacOpenClawIDDevice) async {
+        guard self.load()?.deviceEnrollmentID == device.deviceEnrollmentID else { return }
+        self.reconnect.save(.init(enrollmentID: device.deviceEnrollmentID, kind: kind))
+        await self.refreshAddressProtocol()
+    }
+
+    /// Asks Discovery which protocol serves an upgraded claw's address. The answer is unsigned: it
+    /// only decides whether to ask for an app update.
+    func refreshAddressProtocol() async {
+        guard let device = self.upgradedDevice else { return }
+        let discovery = OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin, http: self.http)
+        guard let answer = try? await discovery.hostnameProtocol(device.hostname),
+              let current = self.load(), current.deviceEnrollmentID == device.deviceEnrollmentID,
+              var retirement = self.reconnect.retirement(of: current) else { return }
+        if case let .unsupported(name) = answer {
+            retirement.unsupportedProtocol = name
+        } else {
+            retirement.unsupportedProtocol = nil
+        }
+        self.reconnect.save(retirement)
     }
 
     private var v2Devices: [MacOpenClawIDDevice] {
@@ -163,10 +200,21 @@ final class MacOpenClawIDDeviceStore {
     func save(_ device: MacOpenClawIDDevice?) {
         guard let device else {
             self.defaults.removeObject(forKey: self.key)
+            self.reconnect.clearRetirement()
+            self.reconnect.setToolsOffer(hostname: nil)
             return
         }
+        if let replaced = self.upgradedDevice, replaced.deviceEnrollmentID != device.deviceEnrollmentID {
+            let resumesTools = replaced.nodeEnrollmentID != nil && replaced.hostname == device.hostname
+            self.reconnect.setToolsOffer(hostname: resumesTools ? device.hostname : nil)
+        }
+        if let previous = self.load(), previous.deviceEnrollmentID != device.deviceEnrollmentID {
+            self.reconnect.clearRetirement()
+        }
+        if device.nodeEnrollmentID != nil { self.reconnect.setToolsOffer(hostname: nil) }
         self.writeDevice(device, key: self.key)
         self.clearRemoval()
+        self.reconnect.changed()
     }
 
     private func writeDevice(_ device: MacOpenClawIDDevice, key: String) {
@@ -204,6 +252,7 @@ final class MacOpenClawIDDeviceStore {
     }
 
     func savePendingJoin(_ join: MacOpenClawIDPendingJoin?) {
+        defer { self.reconnect.changed() }
         guard let join else {
             self.defaults.removeObject(forKey: self.pendingKey)
             return
@@ -294,7 +343,7 @@ final class MacOpenClawIDDeviceStore {
         stopRoute: () -> Void = { MacOpenClawIDOperatorRoute.shared.stop() },
         deselectNode: (() -> Void)? = nil,
         forgetKeys: ((MacOpenClawIDDevice) async -> Void)? = nil,
-        clearPrimary: () -> Void = { try? AppStateStore.shared.setPrimaryGateway(.clear) }) async
+        clearPrimary: (() -> Void)? = nil) async
     {
         guard let current = self.load(), current.deviceEnrollmentID == device.deviceEnrollmentID else { return }
         let device = current
@@ -318,13 +367,24 @@ final class MacOpenClawIDDeviceStore {
             self.clearPendingNode(pending.id, owner: device.deviceEnrollmentID)
         }
         self.save(nil)
-        clearPrimary()
+        if let clearPrimary {
+            clearPrimary()
+        } else {
+            try? MacOpenClawIDJoinCompletion.deselectPrimary(device.hostname)
+        }
         if let forgetKeys {
             await forgetKeys(device)
         } else {
             await self.signOut()
             await self.forgetKeys(device)
         }
+    }
+
+    /// Removes a pairing whose claw signed its own retirement. No claw is left to tell, so this is local.
+    func removeRetired(_ device: MacOpenClawIDDevice) async {
+        guard let current = self.load(), current.deviceEnrollmentID == device.deviceEnrollmentID,
+              self.reconnect.retirement(of: current) != nil else { return }
+        await self.remove(current, origin: .here)
     }
 
     /// The node coordinator's selection for this device's W_node, if it runs tools.
@@ -370,7 +430,16 @@ final class MacOpenClawIDDeviceStore {
                     identity: enrolled.identity,
                     verifiedTarget: { (enrolled.serverKey, enrolled.relayURL) },
                     close: {},
-                    verifiedChannel: { try await route.resolve() },
+                    verifiedChannel: {
+                        do {
+                            let channel = try await route.resolve()
+                            await self.recordRouteCheck(nil, of: route.device)
+                            return channel
+                        } catch {
+                            await self.recordRouteCheck(error, of: route.device)
+                            throw error
+                        }
+                    },
                     signMembership: { statement in
                         try route.requireSelected()
                         return try enrolled.channel.dashboardMembershipProof(statement)
@@ -384,35 +453,69 @@ final class MacOpenClawIDDeviceStore {
                 identity: peer,
                 verifiedTarget: {
                     let nodeID = await MainActor.run { self.load()?.nodeEnrollmentID }
-                    let node = try await nodeID.asyncMap {
-                        try await OpenClawIDNodeIdentity.loadOrCreate(
-                            store: OpenClawIDNodeIdentityKeychainStore(enrollmentID: $0, purpose: .node))
-                    }
-                    var used: OpenClawIDDiscoverySession?
-                    do {
-                        let target = try await OpenClawIDDeviceRoute.refresh(
-                            hostname: device.hostname,
-                            discoveryOrigin: device.discoveryOrigin,
-                            peer: peer,
-                            admission: device.admission,
-                            node: node,
-                            session: {
-                                used = try await self.renewedSession(for: device)
-                                return used
-                            },
-                            store: store)
-                        return (target.serverKey, target.relayURL)
-                    } catch let error as OpenClawIDNodeEnrollmentError
-                        where error == .notAdmitted || error == .ownerReset
-                    {
-                        await self.remove(device, origin: .elsewhere)
-                        throw error
-                    } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
-                        if let used { _ = await self.renewal?.refused(used) }
-                        throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
+                    return try await self.checkPairing(device, peer: peer, store: store) {
+                        try await nodeID.asyncMap {
+                            try await OpenClawIDNodeIdentity.loadOrCreate(
+                                store: OpenClawIDNodeIdentityKeychainStore(enrollmentID: $0, purpose: .node))
+                        }
                     }
                 },
                 close: { await store.close() })
+        }
+    }
+
+    /// Re-verifies a v1 pairing with Discovery. One whose claw signed its retirement is never asked again.
+    nonisolated func checkPairing(
+        _ device: MacOpenClawIDDevice,
+        peer: OpenClawIDNodeIdentity,
+        store: any OpenClawIDNodeTrustStore,
+        node: @Sendable () async throws -> OpenClawIDNodeIdentity?) async throws -> (serverKey: String, relayURL: URL)
+    {
+        if let retirement = await self.retirement(), retirement.enrollmentID == device.deviceEnrollmentID {
+            throw OpenClawIDRetirementError.retired(retirement.kind)
+        }
+        var used: OpenClawIDDiscoverySession?
+        do {
+            let target = try await OpenClawIDDeviceRoute.refresh(
+                hostname: device.hostname,
+                discoveryOrigin: device.discoveryOrigin,
+                peer: peer,
+                admission: device.admission,
+                node: node(),
+                session: {
+                    used = try await self.renewedSession(for: device)
+                    return used
+                },
+                store: store,
+                http: self.http)
+            await self.recordRouteCheck(nil, of: device)
+            return (target.serverKey, target.relayURL)
+        } catch let error as OpenClawIDRetirementError {
+            await self.recordRouteCheck(error, of: device)
+            throw error
+        } catch let error as OpenClawIDNodeEnrollmentError where error == .notAdmitted || error == .ownerReset {
+            await self.remove(device, origin: .elsewhere)
+            throw error
+        } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
+            if let used { _ = await self.renewal?.refused(used) }
+            throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
+        }
+    }
+
+    /// Keeps what a route check learned about the saved pairing. Nothing here removes it.
+    func recordRouteCheck(_ error: Error?, of device: MacOpenClawIDDevice) async {
+        // A check of a pairing that was replaced meanwhile says nothing about the one saved now.
+        guard self.load()?.deviceEnrollmentID == device.deviceEnrollmentID else { return }
+        switch error {
+        case let OpenClawIDRetirementError.retired(kind)?:
+            await self.recordRetirement(kind, of: device)
+        case OpenClawIDRetirementError.unverified?:
+            self.reconnect.routeIssue = .unverified(claw: device.hostname)
+        case OpenClawIDRetirementError.updateRequired?:
+            self.reconnect.routeIssue = .updateRequired(claw: device.hostname)
+        case nil:
+            self.reconnect.routeIssue = nil
+        default: break
         }
     }
 
@@ -559,7 +662,8 @@ final class MacOpenClawIDDeviceStore {
 @MainActor
 final class MacOpenClawIDV2Route {
     private let store: MacOpenClawIDDeviceStore
-    private var device: MacOpenClawIDDevice
+    /// Follows the enrollment through signed route updates, which give it a new ID.
+    private(set) var device: MacOpenClawIDDevice
     private let route: OpenClawIDV2DialRoute
     private let retire: @MainActor (MacOpenClawIDDevice) async -> Void
 
@@ -603,6 +707,12 @@ final class MacOpenClawIDV2Route {
             try Task.checkCancellation()
             channel = try await self.route.resolve(session: nil, discovery: discovery, persist: persist)
         } catch let error as OpenClawIDNodeEnrollmentError where error == .notAdmitted || error == .ownerReset {
+            // A claw that moved to a protocol this app can't read also leaves this account's v2 list.
+            // Removing the pairing needs that answer; a failed lookup keeps it for the next check.
+            if case .unsupported? = try await discovery.hostnameProtocol(self.device.hostname) {
+                throw OpenClawIDRetirementError.updateRequired
+            }
+            try self.requireSelected()
             await self.retire(self.device)
             throw error
         }

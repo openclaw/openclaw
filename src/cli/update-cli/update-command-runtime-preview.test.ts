@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
 import { emitNodeSecurityWarning, formatNodeSecurityWarning } from "../../../node-version.mjs";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
@@ -7,13 +8,20 @@ import * as daemonService from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import * as gatewaySupervision from "../../infra/gateway-supervision.js";
 import * as activationPaths from "../../infra/package-update-activation-paths.js";
+import * as ports from "../../infra/ports-probe.js";
 import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateGlobal from "../../infra/update-global.js";
+import * as ledger from "../../infra/update-run-ledger.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import * as shared from "./shared.js";
 import * as databaseContext from "./update-command-database-context.js";
 import { runtimeFixture } from "./update-command-fixtures.test-support.js";
-import { installFreshUpdateFixture, targetMetadata } from "./update-command-fresh.test-support.js";
+import {
+  installFreshUpdateFixture,
+  targetMetadata,
+  writeFreshJson,
+} from "./update-command-fresh.test-support.js";
 import * as runtimeRecovery from "./update-command-node-runtime-resolution.js";
 import * as packageUpdate from "./update-command-package.js";
 import * as commandRun from "./update-command-run.js";
@@ -63,12 +71,51 @@ it("does not repeat the startup certificate warning during update preparation", 
   }
 });
 
+const noGateway = "Run Doctor checks; skip the local Gateway restart (no service or listener)";
 it.each([
-  ["24.16.0", true],
-  ["26.1.0", false],
+  ["2026.9.1", "free", true, noGateway],
+  [targetMetadata.version, "free", true, noGateway],
+  [targetMetadata.version, "free", false, "Skip restart (because --no-restart is set)"],
+  [
+    targetMetadata.version,
+    "unknown",
+    true,
+    "Run Doctor checks; restart the local Gateway only if this installation can manage it",
+  ],
 ] as const)(
-  "warns without refusing an update preview under compatible service Node %s",
-  async (version, json) => {
+  "previews a node-only package update from %s (Gateway port %s, restart %s)",
+  async (version, port, restart, action) => {
+    writeFreshJson(path.join(fixture.root, "package.json"), { name: "openclaw", version });
+    vi.mocked(databaseContext.inspectUpdateDatabaseContexts).mockRestore();
+    vi.spyOn(gatewaySupervision, "assertGatewayServiceMutationAllowed").mockReturnValue();
+    vi.spyOn(daemonService, "resolveGatewayService").mockImplementation((kind) =>
+      createMockGatewayService({
+        hasInstalledDefinition: async () => kind === "node",
+        isAbsent: async () => kind !== "node",
+      }),
+    );
+    vi.spyOn(ports, "probePortUsage").mockResolvedValue(port);
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    const opts = { tag: targetMetadata.version, dryRun: true, restart };
+    await updateCommand({ ...opts, json: true });
+    await updateCommand(opts);
+
+    expect(lastJson()).toMatchObject({
+      mode: "npm",
+      restart,
+      actions: expect.arrayContaining([action]),
+    });
+    expect(log).toHaveBeenCalledWith(`  - ${action}`);
+    expectUnstaged();
+  },
+);
+
+it.each([
+  ["24.16.0", "24.16.0", true],
+  ["26.1.0", "26.13.1", false],
+] as const)(
+  "shows each advisory once in a preview with service Node %s and CLI Node %s",
+  async (version, cliVersion, json) => {
     stubNodeRuntime();
     fixture.managedServiceNodeRunner = process.execPath;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue(
@@ -78,18 +125,35 @@ it.each([
       ...targetMetadata,
       nodeEngine: ">=24.16.0 <25 || >=26.1.0",
     });
+    const cliWarning = expectDefined(formatNodeSecurityWarning(cliVersion), "CLI advisory");
     const prepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
     vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (opts) => ({
       ...(await prepare(opts)),
-      ...(json ? { nodeSecurityWarning: formatNodeSecurityWarning(version) ?? undefined } : {}),
+      nodeSecurityWarning: cliWarning,
     }));
+    if (!json) {
+      vi.spyOn(ledger, "getUpdateRun").mockImplementation((runId) =>
+        createUpdateRunRecordFixture(runId, {
+          status: "skipped",
+          reason: "dry-run",
+          steps: [
+            { step: "warning:node-security-patch", status: "completed", detail: cliWarning },
+            { step: "warning:cleanup", status: "completed", detail: "Cleanup pending" },
+          ],
+        }),
+      );
+    }
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
 
     await updateCommand({ tag: targetMetadata.version, yes: true, dryRun: true, json });
 
     const output = json ? JSON.stringify(lastJson()) : log.mock.calls.flat().join("\n");
-    expect(output.split("SECURITY WARNING").length - 1).toBe(1);
-    expect(output).toContain(`Node.js ${version}`);
+    expect(output).toContain(`SECURITY WARNING: ${cliWarning}`);
+    expect(output.split(cliWarning).length - 1).toBe(1);
+    if (!json) {
+      expect(output).toContain(`SECURITY WARNING: ${formatNodeSecurityWarning(version)}`);
+      expect(output).toContain("Warning: Cleanup pending");
+    }
     expect(output).not.toContain("Would refuse update");
     expectUnstaged();
   },
@@ -240,6 +304,7 @@ it.each([
         expect(log).toHaveBeenCalledWith(expect.stringContaining(message));
       }
     } else if (replacement) {
+      expect(notes).toContain("Restart gateway service and run doctor checks");
       expect(notes).toContain("/service/node");
       expect(notes).toContain("/current/node");
       expect(notes).toContain("Would replace");

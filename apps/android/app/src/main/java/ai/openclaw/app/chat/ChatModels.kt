@@ -64,6 +64,7 @@ data class ChatMessage(
   /** Display phase supplied by the Gateway, including signed text blocks. */
   val phase: String? = null,
   val isError: Boolean = false,
+  val interrupted: Boolean = false,
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
@@ -93,6 +94,7 @@ private val openClawDeliveryMirrorKinds =
     "channel-final-suppressed",
     "message-tool-source-reply",
     "cron-direct-delivery-context",
+    "model-fallback",
   )
 
 internal fun ChatMessage.isTranscriptOnlyOpenClawAssistant(): Boolean =

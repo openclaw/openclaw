@@ -141,9 +141,22 @@ Keys under `models.providers.<id>.models[]`:
 | `contextWindow`           | The model's context size.                                                                                              |
 | `contextTokens`           | A lower limit, if you want to use less.                                                                                |
 | `maxTokens`               | Output limit.                                                                                                          |
+| `cost`                    | Token prices in USD per million. See [Model prices](/gateway/config-tools/custom-providers#model-prices).              |
 | `responseModelEquivalent` | Set `true` if the endpoint is a router that picks the real model itself. OpenClaw then does not report a model change. |
 
 Listing a model does not hide the others from that provider. To restrict models, use `agents.defaults.modelPolicy.allow`, or `models.mode: "replace"`.
+
+### Model prices
+
+`cost` sets `input`, `output`, `cacheRead`, and `cacheWrite` prices in USD per million tokens. A price of `0` means free. If you do not know a price, list its name in `unpriced`:
+
+```json5
+cost: { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0, unpriced: ["cacheWrite"] }
+```
+
+Tokens with an unknown price are still counted, but usage reports mark the total as partial or unpriced.
+
+When you override a model from a provider's catalog, each price you set, including `0`, replaces the catalog's unknown price. Prices you leave out stay unknown. `tieredPricing` sets all four prices, so it replaces every unknown price from the catalog.
 
 ### Custom provider capability declarations
 
@@ -160,7 +173,7 @@ Use `compat` on a model entry when your endpoint needs a different request forma
 | `supportsTemperature`                         | Accepts `temperature`.                                                                                                                                                                          |
 | `supportsUsageInStreaming`                    | Reports token usage while streaming. Off by default for remote `openai-completions` endpoints.                                                                                                  |
 | `supportsInstructions`                        | Responses API: accepts the system prompt in `instructions`. On by default only for OpenAI and xAI.                                                                                              |
-| `cachesInstructions`                          | Responses API: caches `instructions`. `false` sends the system prompt as input.                                                                                                                 |
+| `cachesInstructions`                          | `false` sends the prompt as input for caching. ChatGPT keeps `instructions` if reasoning is off or `supportsDeveloperRole` is `false`, because it rejects `system` input.                       |
 | `supportsTools`                               | `false` turns off tools.                                                                                                                                                                        |
 | `supportsStrictMode`                          | Accepts `strict` on tools. Set `false` if the endpoint rejects it.                                                                                                                              |
 | `requiresStringContent`                       | Needs message content as plain text.                                                                                                                                                            |

@@ -306,8 +306,11 @@ describe("backup commands", () => {
       });
       expect(entries.some((entry) => entry.endsWith("/sessions/s.jsonl"))).toBe(false);
       expect(result.skippedVolatileCount).toBe(1);
-      expect(runtime.log).toHaveBeenCalledTimes(1);
-      const [payload] = expectDefined(vi.mocked(runtime.log).mock.calls[0], "runtime log call");
+      const output = vi
+        .mocked(runtime.log)
+        .mock.calls.filter(([message]) => !String(message).startsWith("Backup progress:"));
+      expect(output).toHaveLength(1);
+      const [payload] = expectDefined(output[0], "runtime log JSON call");
       if (typeof payload !== "string") {
         throw new Error("backup test expected JSON string output");
       }
