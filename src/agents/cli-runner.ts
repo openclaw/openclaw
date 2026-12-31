@@ -535,6 +535,7 @@ async function runPreparedCliAgentOwned(
       if (
         !turnSideEffectsDisabled &&
         output.terminalInterruption &&
+        !isAgentRunDirectAbortReason(error) &&
         readAgentRunAbortCause(error) === "restart"
       ) {
         await persistCliAssistantTranscript({

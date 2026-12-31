@@ -58,12 +58,12 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       noRecord: true,
       expected: [tail],
     },
-    {
-      name: "an ordinary Stop handled by the Gateway buffer",
-      reason: createAgentRunDirectAbortError("rpc"),
+    ...(["rpc", "restart"] as const).map((cause) => ({
+      name: `a direct ${cause} abort handled by the Gateway buffer`,
+      reason: createAgentRunDirectAbortError(cause),
       pendingNativeText: tail,
       expected: [],
-    },
+    })),
   ])(
     "saves only restart output for $name",
     async ({ reason, pendingNativeText, noRecord, expected }) => {
