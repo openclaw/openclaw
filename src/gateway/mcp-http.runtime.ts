@@ -425,7 +425,7 @@ async function constructMcpLoopbackTools(
       : [...allowedTools.values()];
   // Gateway assembly prepared the workspace tools before the loopback grant
   // could remove or gate a tool that another tool recommends.
-  finalizeAgentToolAvailability(tools);
+  finalizeAgentToolAvailability(tools, { toolExecutionAllow: context.toolExecutionAllow });
   const toolSchema = buildMcpToolSchema(tools);
   const schemaNames = new Set(toolSchema.map((tool) => tool.name));
   scoped.captureFinalToolAllowlists?.(

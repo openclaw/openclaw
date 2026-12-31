@@ -88,8 +88,6 @@ export async function prepareImageCompressionPolicy(params: {
         provider,
       )?.models?.find((entry) => entry.id === model);
       const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
-      // A loopback viewer can run without a prepared model catalog. Use
-      // the same manifest limits as execution without starting provider hooks.
       const defaults =
         prepared?.mediaInput?.image ??
         resolveBundledStaticCatalogModel({

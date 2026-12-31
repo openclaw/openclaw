@@ -200,13 +200,15 @@ it("checks the bundled image model side limit without a prepared catalog", async
     "anthropic/claude-haiku-4-5",
   );
   finalizeAgentToolAvailability(withViewer);
-  // A one-pixel frame on a larger GIF logical screen.
-  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
-  gif.writeUInt16LE(1000, 8);
-  gif.writeUInt16LE(1568, 6);
-  await fs.writeFile(path.join(root, "fits.gif"), gif);
-  gif.writeUInt16LE(1600, 6);
-  await fs.writeFile(path.join(root, "wide.gif"), gif);
+  const onePixelFrameOnLogicalScreen = Buffer.from(
+    "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+    "base64",
+  );
+  onePixelFrameOnLogicalScreen.writeUInt16LE(1000, 8);
+  onePixelFrameOnLogicalScreen.writeUInt16LE(1568, 6);
+  await fs.writeFile(path.join(root, "fits.gif"), onePixelFrameOnLogicalScreen);
+  onePixelFrameOnLogicalScreen.writeUInt16LE(1600, 6);
+  await fs.writeFile(path.join(root, "wide.gif"), onePixelFrameOnLogicalScreen);
   const runtime = await import("./embedded-agent-runner/model.js");
   using resolve = vi.spyOn(runtime, "resolveModelAsync");
   expect(await notice("fits.gif")).toContain('view_image with {"path":"./fits.gif"}');

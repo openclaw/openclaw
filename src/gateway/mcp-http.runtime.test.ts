@@ -108,8 +108,11 @@ describe("resolveMcpLoopbackScopedTools", () => {
     resolveGatewayScopedTools.mockReturnValue(scoped);
     expect(toolNames(await resolveExact(scopeParams({ toolsAllow: ["read"] })))).toEqual(["read"]);
     expect(viewer).toBe(false);
-    await resolveExact(scopeParams({ toolsAllow: ["read", "view_image"] }));
+    const toolsAllow = ["read", "view_image"];
+    await resolveExact(scopeParams({ toolsAllow }));
     expect(viewer).toBe(true);
+    await resolveExact(scopeParams({ toolsAllow, toolExecutionAllow: ["read"] }));
+    expect(viewer).toBe(false);
   });
 
   it("skips plugin setup when a runtime policy intersection includes an empty list", async () => {
