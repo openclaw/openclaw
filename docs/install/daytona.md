@@ -324,8 +324,21 @@ bills CPU and memory only while the sandbox runs.
 Avoid `daytona sandbox pause`. After a resume, model requests can fail with
 `SELF_SIGNED_CERT_IN_CHAIN` until you restart the Gateway.
 
-Deleting the sandbox removes all its data. [Back up](/install/backups) what you want to keep, then
-delete it:
+Deleting the sandbox removes all its data, including backups stored in it. To keep your data, first
+create a [backup](/install/backups) in the sandbox SSH session:
+
+```bash
+openclaw backup create --output ~/openclaw-backup.tar.gz --verify
+```
+
+Then copy it from your local terminal to your computer. Store it safely, because it contains
+credentials:
+
+```bash
+daytona sandbox cp openclaw:/root/openclaw-backup.tar.gz .
+```
+
+Delete the sandbox:
 
 ```bash
 daytona sandbox delete openclaw
