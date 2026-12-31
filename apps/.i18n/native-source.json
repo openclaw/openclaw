@@ -6801,7 +6801,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatQuestionCard.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.f76897fd7b3fc030","source":"Other answer"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatQuestionCard.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.506ab6171af7e799","source":"Question summary"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatQuestionCard.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.eb87a5d402f5de88","source":"Secret value"},
-    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatDesktopHandoff.kt","kind":"ui-call","surface":"android","id":"native.android.d10a9401523592eb","source":"Desktop"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatComposerLayout.kt","kind":"ui-call","surface":"android","id":"native.android.1eaa7677b2a0eae6","source":"$selectedLabel, $fastModeLabel: $fastModeState"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatComposerLayout.kt","kind":"ui-call","surface":"android","id":"native.android.bbae7fcc545070ea","source":"AI review, with human fallback, for additional access."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatComposerLayout.kt","kind":"ui-call","surface":"android","id":"native.android.28e1dcd489f67784","source":"Adaptive"},

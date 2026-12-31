@@ -165,7 +165,7 @@ internal fun ControlUiWebView(
     var load by remember { mutableStateOf(ControlUiLoad.Opening) }
     val covered = pageName != null && load != ControlUiLoad.Shown
     if (onUnhandledBack != null) {
-      BackHandler {
+      BackHandler(enabled = interactive) {
         val view = activeView ?: return@BackHandler onUnhandledBack()
         view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
           if (result != "false" && view.isAttachedToWindow) onUnhandledBack()
