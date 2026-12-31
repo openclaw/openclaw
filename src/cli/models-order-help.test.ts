@@ -1,15 +1,25 @@
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const startupMocks = vi.hoisted(() => ({
-  ensureCliExecutionBootstrap: vi.fn(async () => {}),
-  applyCliExecutionStartupPresentation: vi.fn(async () => {}),
+const configReadyMock = vi.fn(async () => {});
+vi.mock("../program/config-guard.js", () => ({
+  ensureConfigReady: configReadyMock,
 }));
-
-vi.mock("../command-execution-startup.js", () => startupMocks);
 vi.mock("../state-dir-gateway-check.js", () => ({
   checkCliGatewayStateDir: vi.fn(async () => ({ kind: "allow" })),
 }));
+vi.mock("../command-execution-startup.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../command-execution-startup.js")>();
+  return {
+    ...actual,
+    ensureCliExecutionBootstrap: vi.fn(
+      async (opts: { startupPolicy?: { skipConfigGuard?: boolean } }) => {
+        if (opts.startupPolicy?.skipConfigGuard) return;
+        await configReadyMock();
+      },
+    ),
+  };
+});
 
 import { registerModelsCli } from "./models-cli.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
@@ -56,7 +66,7 @@ describe("models auth order help", () => {
     }
   });
 
-  it("skips startup bootstrap for bare models auth order with a parent --agent and keeps leaf guards", async () => {
+  it("skips startup config guard for bare models auth order with a parent --agent but not leaf calls", async () => {
     const parser = new Command().name("openclaw").enablePositionalOptions();
     const models = parser.command("models").option("--agent <id>");
     const auth = models.command("auth").option("--agent <id>");
@@ -84,27 +94,20 @@ describe("models auth order help", () => {
         ["models", "auth", "order"],
         ["models", "--agent", "worker", "auth", "order"],
       ]) {
-        startupMocks.ensureCliExecutionBootstrap.mockClear();
-        startupMocks.applyCliExecutionStartupPresentation.mockClear();
+        configReadyMock.mockClear();
         process.argv = ["node", "openclaw", ...args];
         await hook(order, order);
-        expect(startupMocks.applyCliExecutionStartupPresentation).not.toHaveBeenCalled();
-        expect(startupMocks.ensureCliExecutionBootstrap).not.toHaveBeenCalled();
+        expect(configReadyMock).not.toHaveBeenCalled();
       }
 
       for (const args of [
         ["models", "auth", "order", "get", "--provider", "openai"],
         ["models", "auth", "order", "extra-operand"],
       ]) {
-        startupMocks.applyCliExecutionStartupPresentation.mockClear();
-        startupMocks.ensureCliExecutionBootstrap.mockClear();
+        configReadyMock.mockClear();
         process.argv = ["node", "openclaw", ...args];
-        try {
-          await hook(getLeaf, getLeaf);
-        } catch {
-          // Downstream config/plugin guards are outside this test's mocks.
-        }
-        expect(startupMocks.applyCliExecutionStartupPresentation).toHaveBeenCalled();
+        await hook(getLeaf, getLeaf);
+        expect(configReadyMock).toHaveBeenCalled();
       }
     } finally {
       process.argv = previousArgv;
