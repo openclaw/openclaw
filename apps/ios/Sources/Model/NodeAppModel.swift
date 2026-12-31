@@ -15,7 +15,7 @@ private let clientDatabaseLogger = Logger(
     category: "ClientDatabases")
 
 private struct WatchChatPreview {
-    var items: [OpenClawWatchChatItem]
+    var items: [OpenClawWatchChatItem]?
     var status: OpenClawWatchAppStatus?
     var statusText: String?
 }
@@ -7028,7 +7028,7 @@ extension NodeAppModel {
             } else {
                 guard self.isOperatorGatewayConnected else {
                     return WatchChatPreview(
-                        items: [],
+                        items: nil,
                         status: OpenClawWatchAppStatus(code: .chatConnectIPhone),
                         statusText: "Connect iPhone chat to read messages")
                 }
@@ -7046,7 +7046,7 @@ extension NodeAppModel {
         } catch {
             GatewayDiagnostics.log("watch app snapshot: chat preview failed error=\(error.localizedDescription)")
             return WatchChatPreview(
-                items: [],
+                items: nil,
                 status: OpenClawWatchAppStatus(code: .chatUnavailable),
                 statusText: "Chat unavailable")
         }
