@@ -652,7 +652,6 @@ describe("native app i18n inventory", () => {
         "Open ${row.title}",
         "Preview · $domain",
         "Approval command copied",
-        "Save Profile",
         "Permission required",
         "Needs setup",
         "Talk failed: Realtime provider closed unexpectedly.",
