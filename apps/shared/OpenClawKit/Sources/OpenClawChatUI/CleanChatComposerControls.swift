@@ -95,7 +95,7 @@ enum CleanChatComposerMetrics {
     }
 
     static func sendInk(enabled: Bool) -> Color {
-        enabled ? .white : .white.opacity(0.7)
+        OpenClawChatTheme.composerActionInk.opacity(enabled ? 1 : 0.7)
     }
     #endif
 
@@ -1091,7 +1091,7 @@ struct OpenClawChatMicButton: View {
         let idleTint = Color.secondary
         #endif
         return self.glyph(showsStop: showsStop)
-            .foregroundStyle(showsStop ? OpenClawChatTheme.composerAction : idleTint)
+            .foregroundStyle(showsStop ? OpenClawChatTheme.accent : idleTint)
             .frame(width: self.controlWidth ?? self.controlSize, height: self.controlSize)
             // A full-size target in its own slot: the extra width sits on the leading side, so the glyph
             // keeps its place next to the primary button.

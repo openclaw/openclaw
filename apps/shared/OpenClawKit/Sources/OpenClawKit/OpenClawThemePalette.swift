@@ -49,11 +49,26 @@ public struct OpenClawThemeColors: Equatable, Sendable, Codable {
         self.switchOn = switchOn
     }
 
-    /// `accentFillForeground`, or black or white when the theme's ink is under 4.5:1 on the fill.
-    public var readableAccentFillForeground: UInt32 {
+    /// `accentFillForeground`, or black or white when the theme's ink is under `contrast` on the fill:
+    /// 4.5:1 for text, 3:1 for icons.
+    public func accentFillInk(contrast: Double) -> UInt32 {
         let fill = Self.luminance(self.accentFill)
-        if Self.contrast(Self.luminance(self.accentFillForeground), fill) >= 4.5 { return self.accentFillForeground }
+        if Self.contrast(Self.luminance(self.accentFillForeground), fill) >= contrast {
+            return self.accentFillForeground
+        }
         return Self.contrast(1, fill) >= Self.contrast(0, fill) ? 0xFFFFFF : 0x000000
+    }
+
+    /// The accent for a glyph on a 14% wash of itself, moved toward the text color until it reads at 3:1.
+    public var accentGlyph: UInt32 {
+        let text = OpenClawCSSColor(rgb: self.text)
+        let surface = OpenClawCSSColor(rgb: self.raisedSurface)
+        for share in stride(from: 0.0, to: 1, by: 0.1) {
+            let glyph = text.mixed(with: OpenClawCSSColor(rgb: self.accent), weight: share)
+            let wash = glyph.mixed(with: surface, weight: 0.14)
+            if Self.contrast(Self.luminance(glyph.hex), Self.luminance(wash.hex)) >= 3 { return glyph.hex }
+        }
+        return self.text
     }
 
     static func luminance(_ hex: UInt32) -> Double {
@@ -88,6 +103,17 @@ public struct OpenClawThemePalette: Equatable, Sendable, Codable {
 
     public func colors(dark isDark: Bool) -> OpenClawThemeColors {
         isDark ? self.dark : self.light
+    }
+
+    /// The palette with the person's accent in place of the theme's.
+    func accented(_ accent: UInt32) -> OpenClawThemePalette {
+        var palette = self
+        for mode in [\OpenClawThemePalette.light, \.dark] {
+            palette[keyPath: mode].accent = accent
+            palette[keyPath: mode].accentFill = accent
+            palette[keyPath: mode].switchOn = accent
+        }
+        return palette
     }
 
     /// The iOS app's own palette: warm neutral surfaces with the brand red, for Claw and when no theme applies.
@@ -189,6 +215,13 @@ struct OpenClawCSSColor: Equatable {
         self.green = green
         self.blue = blue
         self.alpha = alpha
+    }
+
+    init(rgb: UInt32) {
+        self.init(
+            red: Double(rgb >> 16 & 0xFF) / 255,
+            green: Double(rgb >> 8 & 0xFF) / 255,
+            blue: Double(rgb & 0xFF) / 255)
     }
 
     var hex: UInt32 {

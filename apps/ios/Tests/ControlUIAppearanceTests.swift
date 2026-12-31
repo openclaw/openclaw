@@ -26,6 +26,20 @@ struct ControlUIAppearanceTests {
         #expect(selection.appearance.typography.uiBody == OpenClawTypeface.ibmPlexSans.face)
     }
 
+    /// The Control UI's order: the person's accent, the Gateway's, then the theme's. Choosing a theme saves "theme".
+    @Test(arguments: [
+        (##"{"status":"ok","entries":{"ui.accent":"#445566"}}"##, "#445566"),
+        (#"{"status":"ok","entries":{"ui.accent":"theme"}}"#, nil),
+        (#"{"status":"ok","entries":{}}"#, "#123456"),
+        (#"{"status":"no_durable_identity"}"#, "#123456"),
+    ])
+    func `accent precedence matches the Control UI`(preferences: String, accent: String?) {
+        let current = ControlUIAppearanceSelection(themeID: "tide", accent: "#ffffff")
+        let selection = ControlUIAppearanceSelection.decode(
+            theme: nil, preferences: Data(preferences.utf8), gatewayAccent: "#123456", current: current)
+        #expect(selection == ControlUIAppearanceSelection(themeID: "tide", accent: accent))
+    }
+
     @Test func `rejects an unreadable theme result`() {
         #expect(ControlUIAppearanceSelection.decode(theme: Data("{}".utf8), preferences: nil) == nil)
     }
@@ -41,7 +55,7 @@ struct ControlUIAppearanceTests {
         ("ui.fontUi", true),
         ("ui.fontChat", true),
         ("ui.themeDefinition.ocean", true),
-        ("ui.accent", false),
+        ("ui.accent", true),
         ("ui.themeMode", false),
         ("ui.background", false),
     ])

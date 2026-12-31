@@ -12,9 +12,26 @@ public struct OpenClawAppearance: Equatable, Sendable {
 
     public static let native = OpenClawAppearance(palette: .native, typography: .native)
 
-    /// The appearance for a Control UI theme selection (`themes.get`) and the person's typeface overrides.
+    /// The appearance for a Control UI theme selection (`themes.get`), the accent chosen over it (`#rrggbb`, nil
+    /// for the theme's own) and the person's typeface overrides.
     /// Claw keeps the app's native palette and faces; a custom theme whose colors cannot be read does too.
     public static func resolve(
+        themeID: String,
+        definition: [String: Any]?,
+        accent: String? = nil,
+        fontUI: String?,
+        fontChat: String?) -> OpenClawAppearance
+    {
+        var appearance = self.themed(themeID: themeID, definition: definition, fontUI: fontUI, fontChat: fontChat)
+        if let hex = GatewayUserPreferences.normalizedAccentHex(accent),
+           let value = UInt32(hex.dropFirst(), radix: 16)
+        {
+            appearance.palette = appearance.palette.accented(value)
+        }
+        return appearance
+    }
+
+    private static func themed(
         themeID: String,
         definition: [String: Any]?,
         fontUI: String?,
@@ -44,9 +61,6 @@ import UIKit
 
 /// Dynamic colors for the current palette; each resolves to its light or dark value from the trait collection.
 public struct OpenClawThemeUIColors: Sendable {
-    /// The native palette, for surfaces that keep the brand look in every theme.
-    public static let native = OpenClawThemeUIColors(.native)
-
     public let canvas: UIColor
     public let sidebarSurface: UIColor
     public let raisedSurface: UIColor
@@ -60,6 +74,10 @@ public struct OpenClawThemeUIColors: Sendable {
     public let accent: UIColor
     public let accentFill: UIColor
     public let accentFillForeground: UIColor
+    /// Icons on `accentFill`.
+    public let accentFillGlyph: UIColor
+    /// The composer's Stop square.
+    public let stopGlyph: UIColor
     public let switchOn: UIColor
     /// Ink fill for primary buttons, and the label drawn on it.
     public let prominentFill: UIColor
@@ -83,7 +101,10 @@ public struct OpenClawThemeUIColors: Sendable {
         self.tertiaryText = dynamic { $0.tertiaryText }
         self.accent = dynamic { $0.accent }
         self.accentFill = dynamic { $0.accentFill }
-        self.accentFillForeground = dynamic { $0.readableAccentFillForeground }
+        self.accentFillForeground = dynamic { $0.accentFillInk(contrast: 4.5) }
+        self.accentFillGlyph = dynamic { $0.accentFillInk(contrast: 3) }
+        // The app's own look keeps its red Stop.
+        self.stopGlyph = palette == .native ? OpenClawIOSBrand.danger : dynamic { $0.accentGlyph }
         self.switchOn = dynamic { $0.switchOn }
         self.prominentFill = dynamic { $0.strongText }
         // The lightest surface in light mode and the darkest in dark mode, for the most contrast on ink.

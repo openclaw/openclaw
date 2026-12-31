@@ -33,11 +33,11 @@ struct OpenClawAppearanceStoreTests {
         #expect(store.colors.canvas === before)
     }
 
-    @Test func `filled accent ink falls back to black or white below 4.5 to 1`() throws {
+    @Test func `filled accent ink falls back to black or white below its contrast`() throws {
         let absolutely = try #require(OpenClawThemePalette.builtins["absolutely"])
-        #expect(absolutely.dark.accentFillForeground == 0xFFFFFF)
-        #expect(absolutely.dark.readableAccentFillForeground == 0x000000)
-        #expect(absolutely.light.readableAccentFillForeground == absolutely.light.accentFillForeground)
+        #expect(absolutely.dark.accentFillInk(contrast: 4.5) == 0x000000)
+        #expect(absolutely.dark.accentFillInk(contrast: 3) == 0xFFFFFF)
+        #expect(absolutely.light.accentFillInk(contrast: 4.5) == absolutely.light.accentFillForeground)
     }
 
     private static func hex(_ color: UIColor, _ traits: UITraitCollection) -> UInt32 {

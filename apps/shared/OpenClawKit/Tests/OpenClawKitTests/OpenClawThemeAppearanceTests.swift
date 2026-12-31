@@ -40,13 +40,30 @@ struct OpenClawThemeAppearanceTests {
         #expect(Set(OpenClawThemeTypography.builtinDefaults.keys) == Set(ids))
     }
 
-    @Test func `send ink stays readable on every built-in fill`() {
-        for (id, palette) in OpenClawThemePalette.builtins {
+    @Test func `a chosen accent replaces the theme accent and leaves the rest of the theme`() throws {
+        let tide = try #require(OpenClawThemePalette.builtins["tide"])
+        let accented = OpenClawAppearance.resolve(
+            themeID: "tide", definition: nil, accent: "#f5b942", fontUI: nil, fontChat: nil)
+        for (colors, theme) in [(accented.palette.light, tide.light), (accented.palette.dark, tide.dark)] {
+            #expect([colors.accent, colors.accentFill, colors.switchOn] == [0xF5B942, 0xF5B942, 0xF5B942])
+            #expect(colors.canvas == theme.canvas)
+            #expect(colors.text == theme.text)
+        }
+        #expect(accented.palette.light.accentFillInk(contrast: 3) == 0x000000)
+    }
+
+    @Test(arguments: [nil, "#f5b942", "#ffffff", "#000000", "#5b9cf6"])
+    func `Send, Talk and Stop stay readable in every theme`(accent: String?) {
+        for id in OpenClawThemePalette.builtins.keys {
+            let palette = OpenClawAppearance.resolve(
+                themeID: id, definition: nil, accent: accent, fontUI: nil, fontChat: nil).palette
             for colors in [palette.light, palette.dark] {
-                let ratio = OpenClawThemeColors.contrast(
-                    OpenClawThemeColors.luminance(colors.readableAccentFillForeground),
-                    OpenClawThemeColors.luminance(colors.accentFill))
-                #expect(ratio >= 4.5, "\(id)")
+                for minimum in [3, 4.5] {
+                    #expect(Self.contrast(colors.accentFillInk(contrast: minimum), colors.accentFill) >= minimum)
+                }
+                let glyph = OpenClawCSSColor(rgb: colors.accentGlyph)
+                let wash = glyph.mixed(with: OpenClawCSSColor(rgb: colors.raisedSurface), weight: 0.14)
+                #expect(Self.contrast(glyph.hex, wash.hex) >= 3, "\(id)")
             }
         }
     }
@@ -127,6 +144,10 @@ struct OpenClawThemeAppearanceTests {
     ])
     func `rejects unsupported colors`(css: String) {
         #expect(OpenClawCSSColor(css: css) == nil)
+    }
+
+    private static func contrast(_ first: UInt32, _ second: UInt32) -> Double {
+        OpenClawThemeColors.contrast(OpenClawThemeColors.luminance(first), OpenClawThemeColors.luminance(second))
     }
 
     private static func tokens(background: String, card: String, primary: String) -> [String: Any] {

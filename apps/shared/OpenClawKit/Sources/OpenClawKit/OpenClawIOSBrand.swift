@@ -8,6 +8,11 @@ public enum OpenClawIOSBrand {
         OpenClawAppearanceStore.shared.colors
     }
 
+    /// True in the app's own look: Claw without a chosen accent.
+    public static var isNative: Bool {
+        OpenClawAppearanceStore.shared.appearance.palette == .native
+    }
+
     public static var canvas: UIColor {
         self.colors.canvas
     }
@@ -59,6 +64,14 @@ public enum OpenClawIOSBrand {
 
     public static var accentFillForeground: UIColor {
         self.colors.accentFillForeground
+    }
+
+    public static var accentFillGlyph: UIColor {
+        self.colors.accentFillGlyph
+    }
+
+    public static var stopGlyph: UIColor {
+        self.colors.stopGlyph
     }
 
     public static var switchOn: UIColor {

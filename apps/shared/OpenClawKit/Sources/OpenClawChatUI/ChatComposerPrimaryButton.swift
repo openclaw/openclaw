@@ -110,7 +110,7 @@ extension OpenClawChatComposer {
             stop: .init(
                 canStop: self.viewModel.hasAbortableRun,
                 isAborting: self.viewModel.isAborting,
-                ink: Color(uiColor: OpenClawIOSBrand.danger),
+                ink: Color(uiColor: OpenClawIOSBrand.stopGlyph),
                 action: { self.viewModel.abort() }),
             talkControl: self.talkControl,
             sessionKey: self.viewModel.sessionKey,
@@ -388,7 +388,7 @@ struct ChatComposerPrimaryButton: View {
 
     private func ink(for role: ChatComposerPrimaryRole) -> Color {
         switch role {
-        case .talk: .white
+        case .talk: OpenClawChatTheme.composerActionInk
         case .send: self.send.ink
         case .stop: self.stop.ink
         }

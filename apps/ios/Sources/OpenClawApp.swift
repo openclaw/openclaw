@@ -710,7 +710,7 @@ struct OpenClawApp: App {
         #endif
         let launchRestore = appModel.beginChatLaunchRestore()
         OpenClawPullRequestPillFilter.migrateLegacySwitch()
-        ControlUIAppearance.restore()
+        ControlUIAppearance.shared.restore()
         OpenClawType.installUIKitAppearance()
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()

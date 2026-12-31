@@ -94,8 +94,8 @@ enum OpenClawBrand {
     }
 
     /// The app's default tint is primary ink, so a system button, toolbar item, alert action, link, list label or
-    /// selection mark that names no color stays neutral. Red is opt-in: Send, approved brand moments, switches
-    /// (`switchOn`), unread marks and destructive or failed states ask for it by name.
+    /// selection mark that names no color stays neutral. The accent is opt-in: Talk, Send, Stop, switches
+    /// (`switchOn`) and unread marks ask for it by name, and destructive or failed states ask for `danger`.
     static let uiDefaultTint = UIColor.label
     static let defaultTint = Color(uiColor: Self.uiDefaultTint)
     /// Filled primary buttons (glass prominent, bordered prominent, the onboarding primary action) use ink.
@@ -195,16 +195,23 @@ enum OpenClawBrand {
         accentFill
     }
 
-    /// Glyphs on the fixed `activationPrimaryGradient` artwork.
-    static let activationPrimaryActionText = Color.white
+    /// Glyphs on `activationPrimaryGradient`.
+    static var activationPrimaryActionText: Color {
+        Color(uiColor: OpenClawIOSBrand.accentFillGlyph)
+    }
 
     static var activationHairline: Color {
         border
     }
 
-    static let activationGlow = Color(uiColor: adaptiveUIColor(light: (228, 78, 67), dark: (255, 111, 96)))
+    static var activationGlow: Color {
+        OpenClawIOSBrand.isNative ? self.nativeActivationGlow : self.accent
+    }
 
-    /// Keep the authored waveform and onboarding artwork colors independent of UI tint.
+    /// The authored waveform and onboarding colors of the app's own look; themes and chosen accents replace them.
+    private static let nativeActivationGlow = Color(uiColor: adaptiveUIColor(
+        light: (228, 78, 67),
+        dark: (255, 111, 96)))
     fileprivate static let voiceWaveformAccent = Color(uiColor: adaptiveUIColor(
         light: (183, 56, 51),
         dark: (255, 107, 102)))
@@ -249,12 +256,12 @@ enum OpenClawBrand {
 
     static var activationPrimaryGradient: LinearGradient {
         LinearGradient(
-            colors: [
+            colors: OpenClawIOSBrand.isNative ? [
                 Color(red: 1.0, green: 0.42, blue: 0.34),
-                activationGlow,
+                nativeActivationGlow,
                 activationGradientAccent,
                 Color(red: 0.66, green: 0.12, blue: 0.12),
-            ],
+            ] : [accentFill],
             startPoint: .topLeading,
             endPoint: .bottomTrailing)
     }
@@ -277,17 +284,22 @@ enum OpenClawBrand {
 extension TalkWaveformPalette {
     /// iOS app branding for shared voice contours. This lives with the palette
     /// owner so removing a presentation surface cannot remove the app theme.
-    static let openClawBrand = TalkWaveformPalette(
-        active: [
-            OpenClawBrand.carapaceCoral,
-            OpenClawBrand.carapaceSea,
-            OpenClawBrand.voiceWaveformAccent,
-        ],
-        inactive: [
-            Color(uiColor: .systemGray2),
-            Color(uiColor: .systemGray3),
-            Color(uiColor: .systemGray4),
-        ])
+    static var openClawBrand: TalkWaveformPalette {
+        TalkWaveformPalette(
+            active: OpenClawIOSBrand.isNative ? [
+                OpenClawBrand.carapaceCoral,
+                OpenClawBrand.carapaceSea,
+                OpenClawBrand.voiceWaveformAccent,
+            ] : [
+                OpenClawBrand.accent,
+                OpenClawBrand.accent.mix(with: OpenClawBrand.text, by: 0.4, in: .device),
+            ],
+            inactive: [
+                Color(uiColor: .systemGray2),
+                Color(uiColor: .systemGray3),
+                Color(uiColor: .systemGray4),
+            ])
+    }
 }
 
 struct OpenClawActivationGlyph: View {

@@ -606,7 +606,8 @@ final class NodeAppModel {
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
-    var gatewayAccentColorHex: String?
+    /// The Gateway's own accent (`ui.prefs.accent`, `ui.seamColor`), for people who have not chosen one.
+    private(set) var gatewayAccentHex: String?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
@@ -2326,14 +2327,15 @@ final class NodeAppModel {
             let session = config["session"] as? [String: Any]
             let mainKey = SessionKey.normalizeMainKey(session?["mainKey"] as? String)
             let scope = (session?["scope"] as? String) ?? "per-sender"
-            let accentHex = ColorHexSupport.gatewayUserAccentHex(configUI: config["ui"] as? [String: Any])
-            let profileAccentHex = await self.fetchProfileAccentHex(ifCurrentRoute: sourceRoute)
+            let ui = config["ui"] as? [String: Any]
             guard shouldApply(),
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
             else { return }
             self.mainSessionBaseKey = mainKey
             self.gatewaySessionScope = scope
-            self.gatewayAccentColorHex = profileAccentHex ?? accentHex
+            self.gatewayAccentHex = GatewayUserPreferences.gatewayAccentHex(
+                preference: (ui?["prefs"] as? [String: Any])?["accent"] as? String,
+                seamColor: ui?["seamColor"] as? String)
             if !self.isBackgrounded { self.isBrandingStale = false }
             self.synchronizeTalkSessionKey()
         } catch {
@@ -2341,44 +2343,36 @@ final class NodeAppModel {
         }
     }
 
-    /// The Control UI theme and the caller's typeface overrides (themes.get, users.prefs.get). Gateways without
-    /// themes.get leave the current appearance in place; a profile-less connection gets the Gateway's theme.
-    private func refreshControlUIAppearance(shouldApply: () -> Bool = { true }) async {
+    /// The Control UI theme with the caller's accent and typeface overrides (themes.get, users.prefs.get). Gateways
+    /// without themes.get leave the current theme in place; a profile-less connection gets the Gateway's theme.
+    /// Call it after `refreshBrandingFromGateway` when the Gateway's own accent may have changed.
+    func refreshControlUIAppearance(shouldApply: () -> Bool = { true }) async {
         guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
-              let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID),
-              let theme = try? await operatorGateway.request(
-                  method: "themes.get",
-                  paramsJSON: "{}",
-                  timeoutSeconds: 8,
-                  ifCurrentRoute: sourceRoute)
+              let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
         else { return }
-        let preferences = try? await operatorGateway.request(
-            method: "users.prefs.get",
-            paramsJSON: #"{"keys":["ui.fontUi","ui.fontChat"]}"#,
+        let theme = try? await operatorGateway.request(
+            method: "themes.get",
+            paramsJSON: "{}",
             timeoutSeconds: 8,
             ifCurrentRoute: sourceRoute)
+        let preferences = try? await operatorGateway.request(
+            method: "users.prefs.get",
+            paramsJSON: #"{"keys":["ui.accent","ui.fontUi","ui.fontChat"]}"#,
+            timeoutSeconds: 8,
+            ifCurrentRoute: sourceRoute)
+        // A failed read is not a cleared choice; only a Gateway without the method has no preferences to read.
+        if preferences == nil,
+           await self.operatorGateway.supportsServerMethod("users.prefs.get", ifCurrentRoute: sourceRoute) != false
+        { return }
         guard shouldApply(),
               GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
-              let selection = ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences)
+              let selection = ControlUIAppearanceSelection.decode(
+                  theme: theme,
+                  preferences: preferences,
+                  gatewayAccent: self.gatewayAccentHex,
+                  current: ControlUIAppearance.shared.selection)
         else { return }
-        ControlUIAppearance.apply(selection)
-    }
-
-    /// Caller's per-profile accent (users.prefs.get). nil covers every
-    /// non-authoritative outcome — profile-less connections
-    /// (no_durable_identity), older gateways without the method, and malformed
-    /// stored values — so the gateway accent stays the fallback.
-    private func fetchProfileAccentHex(ifCurrentRoute sourceRoute: GatewayNodeSessionRoute) async -> String? {
-        do {
-            let res = try await operatorGateway.request(
-                method: "users.prefs.get",
-                paramsJSON: #"{"keys":["ui.accent"]}"#,
-                timeoutSeconds: 8,
-                ifCurrentRoute: sourceRoute)
-            return try GatewayUserPreferences.decodeProfileAccentHex(res)
-        } catch {
-            return nil
-        }
+        ControlUIAppearance.shared.apply(selection)
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
@@ -2597,9 +2591,6 @@ final class NodeAppModel {
                 await self.refreshPersonalSidebarPins()
             }
             // An event without readable keys does not tell us which preference changed.
-            if keys?.contains("ui.accent") != false {
-                await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
-            }
             if keys?.contains(where: ControlUIAppearanceSelection.affects(preferenceKey:)) != false {
                 await self.refreshControlUIAppearance(shouldApply: shouldContinue)
             }
@@ -4465,7 +4456,7 @@ extension NodeAppModel {
             self.gatewayDefaultAgentId = nil
             self.chatSessionRoutingGatewayKey = nil
         }
-        self.gatewayAccentColorHex = nil
+        self.gatewayAccentHex = nil
         self.gatewayAgents = []
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -5935,7 +5926,7 @@ extension NodeAppModel {
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = "per-sender"
         self.chatSessionRoutingGatewayKey = nil
-        self.gatewayAccentColorHex = nil
+        self.gatewayAccentHex = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID
         self.gatewayAgents = fixture.agents

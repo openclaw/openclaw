@@ -191,7 +191,7 @@ public enum OpenClawChatTheme {
     }
 
     #if os(iOS)
-    /// Filled primary buttons use ink, not the brand red; Send keeps its own red.
+    /// Filled primary buttons use ink, not the accent; Talk and Send keep the accent.
     static var prominentFill: Color {
         Color(uiColor: OpenClawIOSBrand.prominentFill)
     }
@@ -202,16 +202,25 @@ public enum OpenClawChatTheme {
 
     #endif
 
-    /// Talk, Send and Stop: on iOS the brand red with white ink in every Control UI theme.
+    /// The Talk and Send disc: the person's accent on iOS, or the theme's.
     static var composerAction: Color {
         #if os(iOS)
-        Color(uiColor: OpenClawThemeUIColors.native.accent)
+        Color(uiColor: OpenClawIOSBrand.accentFill)
         #else
         self.accent
         #endif
     }
 
-    /// Unread marks keep the brand red on iOS, where the app's default tint is neutral ink; elsewhere they
+    /// Icons on `composerAction`: light or dark, whichever reads on that accent.
+    static var composerActionInk: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawIOSBrand.accentFillGlyph)
+        #else
+        .white
+        #endif
+    }
+
+    /// Unread marks use the accent on iOS, where the app's default tint is neutral ink; elsewhere they
     /// follow the tint.
     static var unreadMark: AnyShapeStyle {
         #if os(iOS)
