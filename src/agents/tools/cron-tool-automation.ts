@@ -117,6 +117,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
       ? createAutomationRunGuard(opts.runId, selfJobId)
       : undefined;
   const nextCheckEnabled = Boolean(activeRun && automationRun?.nextCheckEnabled);
+  const executionAvailable = Boolean(activeRun && automationRun?.execution);
   const recordResult =
     opts?.runId && selfJobId && activeRun
       ? createAutomationResultRecorder(opts.runId, selfJobId)
@@ -124,6 +125,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
   return {
     activeRun,
     nextCheckEnabled,
+    executionAvailable,
     assertCurrent: assertCurrentRun,
     execute: async (
       action: string,
@@ -172,7 +174,6 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           );
         }
         case "current_run": {
-          // The occurrence identity is path-free; the receipt it digests never leaves the scheduler.
           const execution = activeRun ? automationRun?.execution : undefined;
           if (!execution) {
             throw new Error(

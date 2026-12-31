@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { makeCronJob } from "./delivery.test-helpers.js";
 import {
   createCronExecutionId,
   createCronSelfExecution,
@@ -7,9 +9,9 @@ import {
   digestCronReceiptId,
 } from "./run-id.js";
 import { createCronRunHandle } from "./service/run-history.js";
-import type { CronServiceState } from "./service/state.js";
+import { createCronServiceState } from "./service/state.js";
+import type { CronRunReceiptHandle } from "./store/run-receipt.types.js";
 import { createCronScheduledRunId } from "./store/run-request-id.js";
-import type { CronJob } from "./types.js";
 
 const storeKey = "/srv/openclaw/cron/jobs.json";
 const jobId = "5f1c2b9e-0d4a-4c1e-9a77-2f0c6b1d8e33";
@@ -46,11 +48,28 @@ describe("createCronSelfExecution", () => {
   it("is recomputable from the run id the run history records", () => {
     const receiptId = createCronScheduledRunId(storeKey, jobId, startedAtMs);
     const execution = createCronSelfExecution(runningJob(receiptId));
+    const runReceipt: CronRunReceiptHandle = {
+      agentId: "main",
+      configRevision: "revision-1",
+      jobId,
+      ownerPid: 4242,
+      ownerStartTime: null,
+      receiptId,
+      startedAtMs,
+      storeKey,
+    };
     const { runId } = createCronRunHandle({
-      state: {} as CronServiceState,
-      job: { id: jobId } as CronJob,
+      state: createCronServiceState({
+        scheduler: createTestGatewayScheduler(),
+        cronEnabled: true,
+        storePath: "unused-cron-run-id.json",
+        log: { debug() {}, info() {}, warn() {}, error() {} },
+        enqueueSystemEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+      }),
+      job: makeCronJob({ id: jobId }),
       startedAt: startedAtMs,
-      runReceipt: { receiptId } as never,
+      runReceipt,
     });
     const prefix = `${createCronExecutionId(jobId, startedAtMs)}:`;
     expect(runId.startsWith(prefix)).toBe(true);

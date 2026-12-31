@@ -30,8 +30,16 @@ let ownedClaim: string | undefined;
 type Invocation =
   NonNullable<AgentRunContext["cronRunsByJobId"]> extends Map<string, infer T> ? T : never;
 
-function createInvocation(nextCheckEnabled = false, getToolResultMaxBytes?: () => number) {
-  const invocation: Invocation = { nextCheckEnabled, assertCurrent: () => {} };
+function createInvocation(
+  nextCheckEnabled = false,
+  getToolResultMaxBytes?: () => number,
+  execution?: Invocation["execution"],
+) {
+  const invocation: Invocation = {
+    nextCheckEnabled,
+    assertCurrent: () => {},
+    ...(execution ? { execution } : {}),
+  };
   ownedClaim = claimAgentRunContext(
     runId,
     {
@@ -451,19 +459,25 @@ describe("automation current run", () => {
   };
 
   it("returns the running occurrence without calling the gateway", async () => {
-    const { invocation, tool } = createInvocation();
-    invocation.execution = execution;
+    const { tool } = createInvocation(false, undefined, execution);
     const result = await tool.execute("self", { action: "current_run" });
     expect(result.details).toEqual(execution);
     expect(JSON.stringify(result.details)).not.toContain("cron-slot");
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
-  it("is listed only for a run in progress", () => {
-    const active = createInvocation().tool;
+  it("is listed only for a run in progress with a recorded occurrence", () => {
+    const active = createInvocation(false, undefined, execution).tool;
+    expect(JSON.stringify(active.parameters)).toContain("current_run");
+    expect(active.description).toContain("current_run returns");
+    releaseAgentRunContext(runId, ownedClaim);
+    clearAgentRunContext(runId);
+    const unrecorded = createInvocation().tool;
+    expect(JSON.stringify(unrecorded.parameters)).toContain("record_result");
+    expect(JSON.stringify(unrecorded.parameters)).not.toContain("current_run");
+    expect(unrecorded.description).not.toContain("current_run");
     const inactive = createTestCronTool({ runId: "unregistered-run", selfRemoveOnlyJobId: jobId });
     expect(JSON.stringify(inactive.parameters)).not.toContain("record_result");
-    expect(JSON.stringify(active.parameters)).toContain("current_run");
     expect(JSON.stringify(inactive.parameters)).not.toContain("current_run");
   });
 

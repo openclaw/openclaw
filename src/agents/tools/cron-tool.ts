@@ -154,7 +154,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
   const creationPlans = createCronCreationPlans(opts?.requireCreationPlan, opts?.runId);
-  const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
+  const {
+    activeRun,
+    nextCheckEnabled,
+    executionAvailable,
+    assertCurrent: assertCurrentRun,
+  } = automation;
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
   const tool: AnyAgentTool = {
@@ -167,6 +172,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
+      executionAvailable,
       allowCommandJobs,
       defaultDestinationConfigured:
         resolveCronDefaultDeliveryDestination({
@@ -182,6 +188,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
+      executionAvailable,
       management: !callerScoped,
     }),
     prepareArguments: prepareCronToolArguments,
