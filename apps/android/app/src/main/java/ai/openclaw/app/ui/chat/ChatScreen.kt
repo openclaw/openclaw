@@ -53,6 +53,8 @@ import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
+import ai.openclaw.app.chat.visibleNarration
+import ai.openclaw.app.chat.withStreamingNotes
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -1992,7 +1994,9 @@ private fun ChatMessageList(
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
-  val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
+  val notes = visibleNarration(streamingAssistant, refreshingReplies, fullMessageOwner)
+  val transcript = remember(messages, notes) { withStreamingNotes(messages, notes) }
+  val history = remember(transcript, sessionKey, mainSessionKey) { prepareChatHistory(transcript, sessionKey, mainSessionKey) }
   val anchors = rememberChatReaderAnchors(readerKey)
   val reply =
     key(fullMessageOwner, selectionGeneration) {
@@ -2078,7 +2082,7 @@ private fun ChatMessageList(
     transcript = {
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
         ChatMessageDisclosure(
-          messages = messages,
+          messages = transcript,
           owner = fullMessageOwner,
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
@@ -2086,7 +2090,7 @@ private fun ChatMessageList(
         ) { visibleContent, disclosure ->
           val codeReaderFor =
             key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
+              rememberChatCodeReaderForRow(transcript, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(

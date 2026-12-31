@@ -82,6 +82,34 @@ class ChatControllerStreamReplayTest {
   ) {
     suspend fun send(id: String): Boolean = controller.sendMessageAwaitAcceptance(id, "off", emptyList(), owner, idempotencyKey = id)
 
+    val live get() = checkNotNull(controller.streamingAssistant.value)
+    val noteId get() =
+      live.visibleNotes
+        .single()
+        .message.id
+    val savedId get() =
+      controller.messages.value
+        .first { it.role == "assistant" }
+        .id
+    val pendingNotes get() =
+      controller.refreshingReplies.value
+        .single()
+        .notes
+
+    fun visibleRows(): List<ChatMessage> {
+      val notes = visibleNarration(controller.streamingAssistant.value, controller.refreshingReplies.value, owner)
+      return withStreamingNotes(controller.messages.value, notes)
+    }
+
+    fun emit(
+      id: String,
+      text: String,
+      replace: Boolean = false,
+    ) = controller.handleGatewayEvent(
+      "agent",
+      """{"sessionKey":"${owner.sessionKey}","runId":"$id","stream":"assistant","data":{"itemId":"cli-assistant:$id","replace":$replace,"text":${JsonPrimitive(text)}}}""",
+    )
+
     fun text(id: String) {
       controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, id, 1, null, "Original output"))
     }
@@ -121,12 +149,13 @@ class ChatControllerStreamReplayTest {
     fun terminal(
       id: String,
       kind: String,
+      otherRun: String? = null,
     ) {
       if (kind.startsWith("chat-")) {
         controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, id, 2, state = kind.removePrefix("chat-")))
         return
       }
-      val event = if (kind == "session-end") "sessions.changed" else "agent"
+      val event = if (kind.startsWith("session-")) "sessions.changed" else "agent"
       controller.handleGatewayEvent(
         event,
         buildJsonObject {
@@ -134,15 +163,15 @@ class ChatControllerStreamReplayTest {
           put("agentId", JsonPrimitive(owner.agentId))
           put("runId", JsonPrimitive(id))
           put("seq", JsonPrimitive(2))
-          if (kind == "session-end") {
-            put("phase", JsonPrimitive("end"))
+          if (event == "sessions.changed") {
+            put("phase", JsonPrimitive(kind.removePrefix("session-")))
             put(
               "session",
               buildJsonObject {
                 put("key", JsonPrimitive(owner.sessionKey))
                 put("agentId", JsonPrimitive(owner.agentId))
-                put("hasActiveRun", JsonPrimitive(true))
-                put("activeRunIds", JsonArray(listOf(JsonPrimitive(if (id == "z-original") "a-followup" else "z-original"))))
+                put("hasActiveRun", JsonPrimitive(otherRun != null))
+                put("activeRunIds", JsonArray(listOfNotNull(otherRun?.let { JsonPrimitive(it) })))
               },
             )
           } else {
@@ -155,12 +184,23 @@ class ChatControllerStreamReplayTest {
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
-  private suspend fun TestScope.withPendingRunReplay(block: suspend PendingRunReplay.() -> Unit) {
+  private suspend fun TestScope.withPendingRunReplay(
+    provider: String? = null,
+    runtime: String? = null,
+    cacheScope: () -> ChatCacheScope? = { ChatCacheScope("gateway-test", 1L) },
+    block: suspend PendingRunReplay.() -> Unit,
+  ) {
     val gateway = ScriptedGateway(json)
-    gateway.respondWith("chat.history", historyResponse("session-concurrent", emptyList()))
+    val initial = historyResponse("session-concurrent", emptyList())
+    gateway.respondWith("chat.history", if (provider == null) initial else """{"sessionId":"session-concurrent","defaults":{"modelProvider":"$provider","model":"test","agentRuntime":{"id":${JsonPrimitive(runtime)}}},"messages":[]}""")
     gateway.respondWith("chat.abort", "{}")
     gateway.respondChatSend("started")
-    val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+    val controller =
+      backgroundScope.createChatController(
+        cacheScope = cacheScope,
+        gatewayAdvertisesMethod = { if (it == "chat.message.get") true else null },
+        requestGateway = gateway::request,
+      )
     val owner = ChatComposerOwner("gateway-test", "main", "agent:main:node-test")
     controller.prepareMainSessionKey(owner.sessionKey)
     controller.load(owner.sessionKey)
@@ -178,6 +218,915 @@ class ChatControllerStreamReplayTest {
       historyGate.cancel()
     }
   }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun textBeforeAToolStaysAboveAMessageSentLater() =
+    runTest {
+      withPendingRunReplay("anthropic", "claude-cli") {
+        fun assistant(
+          text: String,
+          replace: Boolean = false,
+        ) = emit("first", "[[reply_to_current]] $text", replace)
+
+        fun visible(includeTools: Boolean = false): List<String> {
+          val live = controller.streamingAssistant.value
+          return prepareChatHistory(visibleRows(), owner.sessionKey, owner.sessionKey)
+            .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, live?.text)
+            .items
+            .asReversed()
+            .mapNotNull {
+              when (it) {
+                is ChatTimelineItem.Message -> {
+                  it.message.content.firstNotNullOfOrNull { block -> block.text }
+                }
+
+                is ChatTimelineItem.StreamingAssistant -> {
+                  it.text
+                }
+
+                is ChatTimelineItem.ToolActivity -> {
+                  if (includeTools) {
+                    it.tools
+                      .first()
+                      .activity.toolCallId
+                  } else {
+                    null
+                  }
+                }
+
+                else -> {
+                  null
+                }
+              }
+            }
+        }
+
+        assertTrue(send("first"))
+        val full = "Starting." + "x".repeat(8991)
+        assistant("[[tts:text]]Spoken only.[[/tts:text]]Starting")
+        assertEquals(listOf("first"), visible())
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, "Starting"))
+        tool("first", "edit-1", "input_delta")
+        assistant("[[tts:text]]Spoken only.[[/tts:text]]$full")
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"item","data":{"itemId":"edit-1","kind":"tool","title":"Edit","phase":"start","toolCallId":"edit-1"}}""",
+        )
+        assertEquals(listOf("first", "Starting"), visible())
+        assertTrue(
+          live.notes
+            .isEmpty(),
+        )
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 2, null, " $full"))
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"tool","data":{"phase":"start","name":"edit","toolCallId":"edit-1"}}""",
+        )
+        assertTrue(send("followup"))
+        text("followup")
+        assertEquals(listOf("first", full, "followup", "Original output"), visible())
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 3, null, " $full"))
+        assistant("$full\n\nHalfway.")
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+
+        val preview = full.take(8000) + CHAT_HISTORY_TRUNCATION_SUFFIX
+
+        fun refresh(
+          saved: String,
+          tail: String,
+          source: Int? = 2,
+        ) {
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","olderCursor":"older","inFlightRun":{"runId":"first","textFromMessage":$source,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+              {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
+              {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002},
+              {"role":"assistant","runId":"first","timestamp":1003,"__openclaw":{"truncated":${saved == preview}},"content":[
+                {"type":"text","text":${JsonPrimitive(saved)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
+              ]}
+            ]}""",
+          )
+          controller.refresh()
+          runCurrent()
+        }
+
+        val originalId = noteId
+
+        fun reconnect(
+          id: String,
+          text: String,
+          early: String? = null,
+        ) {
+          controller.onDisconnected("link lost")
+          val sealed = listOf("first", full, "followup")
+          assertEquals(sealed, visible())
+          assertTrue(controller.pendingToolCalls.value.isEmpty())
+          val gate = CompletableDeferred<Unit>()
+          gateway.respond("chat.history") {
+            gate.await()
+            """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"$id","text":${JsonPrimitive(text)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+              {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
+              {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
+            ]}"""
+          }
+          controller.onGatewayConnected()
+          runCurrent()
+          assertEquals(sealed, visible())
+          assertEquals(originalId, noteId)
+          if (early != null) assistant(early)
+          gate.complete(Unit)
+          runCurrent()
+        }
+        reconnect("followup", "Other run.", "$full\n\nUpdated.")
+        assertEquals(originalId, noteId)
+        reconnect("first", "$full\n\nUp", "$full\n\nUpdated.")
+        assertEquals(listOf("first", full, "followup", "Updated."), visible())
+        assertEquals(originalId, noteId)
+        reconnect("followup", "Other run.")
+        assertEquals(listOf("first", full, "followup", "Other run."), visible())
+        assistant("$full\n\nHalfway.")
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+        reconnect("first", "$full\n\nHalfway.")
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+        assertEquals(originalId, noteId)
+        refresh(full, "$full\n\nHalfway.", source = null)
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+        assertEquals(listOf("first", full, "followup", "edit-1", "Halfway."), visible(includeTools = true))
+        refresh(preview, "\n\nHalfway.")
+        assertEquals(originalId, savedId)
+        val expected = listOf("first", preview, "followup", "Halfway.")
+        assertEquals(expected, visible())
+        assistant("$full\n\nHalfway. More.")
+        assertEquals(expected.dropLast(1) + "Halfway. More.", visible())
+        assistant("[[tts:text]]Spoken only.[[/tts:text]]$full", replace = true)
+        val replaced = chatDeltaPayload(owner.sessionKey, "first", 4, null, full).dropLast(1) + ""","replace":true}"""
+        controller.handleGatewayEvent("chat", replaced)
+        assertEquals(expected.dropLast(1), visible())
+        assistant("$full\n\nHalfway.")
+        tool("first", "edit-2")
+        assistant("$full\n\nHalfway.\n\n$full")
+        assertEquals(expected + full, visible())
+        refresh(full, "\n\nHalfway. Finishing.")
+        assertEquals(listOf("first", full, "followup", "Halfway.", "Finishing."), visible())
+        gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","messages":[{"role":"user","content":"older","timestamp":1}]}""")
+        controller.loadHistoryPage(older = true)
+        runCurrent()
+        assertEquals(
+          "older",
+          controller.messages.value
+            .first()
+            .content
+            .first()
+            .text,
+        )
+        assertEquals(originalId, savedId)
+        gateway.respond("chat.history") { kotlinx.coroutines.awaitCancellation() }
+        terminal("first", "chat-final")
+        runCurrent()
+        assertEquals(originalId, savedId)
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun completionKeepsEarlierTextAboveTheFollowupAndEditBelowIt() =
+    runTest {
+      for (end in listOf("offline", "chat-aborted", "lifecycle-end", "session-end", "session-error", "stream-error")) {
+        withPendingRunReplay("claude-cli") {
+          assertTrue(send("a"))
+          emit("a", "Starting.")
+          tool("a", "one")
+          assertTrue(send("b"))
+          text("b")
+          val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
+          val saved = """,{"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}"""
+          val history = CompletableDeferred<Unit>()
+          var available = end == "lifecycle-end"
+          gateway.respond("chat.history") {
+            history.await()
+            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"b","text":"Original output"},"messages":[$users${if (available) saved else ""}]}"""
+          }
+          val id = noteId
+
+          fun checkPending() {
+            val rows = visibleRows()
+            assertEquals(end, listOf("a", "Starting.", "b"), rows.map { it.content.first().text })
+            assertEquals(end, id, rows[1].id)
+            assertEquals(end, "Original output", live.text)
+          }
+          if (end == "offline") {
+            controller.onDisconnected("offline")
+            controller.onGatewayConnected()
+          } else {
+            terminal("a", end, otherRun = "b")
+            runCurrent()
+            checkPending()
+            if (end.startsWith("session-")) {
+              val state = if (end == "session-end") "final" else "error"
+              controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, state, assistantText = "Done.".takeIf { state == "final" }))
+              runCurrent()
+              checkPending()
+              assertEquals(id, pendingNotes.single().message.id)
+            }
+          }
+          history.complete(Unit)
+          runCurrent()
+          if (!available) {
+            checkPending()
+            assertEquals(id, pendingNotes.single().message.id)
+            available = true
+            controller.refresh()
+            runCurrent()
+          }
+          assertTrue(controller.refreshingReplies.value.isEmpty())
+          assertEquals("Original output", live.text)
+          val rows = visibleRows()
+          assertEquals(id, rows[1].id)
+          assertEquals(listOf("a", "Starting.", "b", "one"), rows.map { it.content.first().let { part -> part.text ?: part.toolActivity?.toolCallId } })
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun oneFinalRowKeepsTheEarlierTextAboveTheFollowupAndOnlyTheAnswerBelowIt() =
+    runTest {
+      for (identity in listOf("key", "run", "repeated", "exact")) {
+        withPendingRunReplay("claude-cli") {
+          assertTrue(send("a"))
+          emit("a", "Starting.")
+          tool("a", "one")
+          assertTrue(send("b"))
+          val repeated = identity == "repeated"
+          val start = if (repeated) "Starting.\n\nStarting." else "Starting."
+          if (repeated) {
+            emit("a", start)
+            tool("a", "two")
+          }
+          val before = visibleRows()
+          val answer = if (identity == "exact") start else "$start\n\nDone."
+          emit("a", answer)
+          val finalRow =
+            buildJsonObject {
+              put("role", JsonPrimitive("assistant"))
+              put("content", JsonPrimitive(answer))
+              if (identity == "run") {
+                put("runId", JsonPrimitive("a"))
+                put("phase", JsonPrimitive("final_answer"))
+              } else {
+                put("idempotencyKey", JsonPrimitive("cli-assistant:a"))
+                put("__openclaw", buildJsonObject { put("id", JsonPrimitive("final")) })
+              }
+            }
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","messages":[
+              {"role":"user","content":"a","idempotencyKey":"a:user"},
+              {"role":"user","content":"b","idempotencyKey":"b:user"},
+              $finalRow
+            ]}""",
+          )
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, assistantText = answer))
+          runCurrent()
+
+          fun checkAnswer() {
+            val saved = controller.messages.value.single { it.role == "assistant" }
+            assertEquals(answer, saved.content.single().text)
+            val rows = visibleRows()
+            val expected = before.map { it.content.single().text } + listOfNotNull("Done.".takeUnless { identity == "exact" })
+            assertEquals(identity, expected, rows.map { it.content.single().text })
+            assertEquals(before.map { it.id }, rows.take(before.size).map { it.id })
+            if (identity != "run") assertEquals("final", rows.last { it.role == "assistant" }.entryId)
+            assertTrue(controller.refreshingReplies.value.isEmpty())
+          }
+          checkAnswer()
+          advanceTimeBy(120_001)
+          controller.refresh()
+          runCurrent()
+          checkAnswer()
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun viewAllShowsOnlyTheAnswerWhenHistoryCutsOffInsideThePreToolText() =
+    runTest {
+      for (keyed in listOf(true, false)) {
+        withPendingRunReplay("claude-cli") {
+          val start = "Starting.".padEnd(9_000, 'x')
+          val clipped = start.take(8_000) + CHAT_HISTORY_TRUNCATION_SUFFIX
+          val answer = "$start\n\nDone."
+          assertTrue(send("a"))
+          emit("a", start)
+          tool("a", "one")
+          val note = noteId
+          assertTrue(send("b"))
+          emit("a", answer)
+
+          fun row(text: String) =
+            buildJsonObject {
+              put("role", JsonPrimitive("assistant"))
+              put("content", JsonPrimitive(text))
+              if (keyed) put("idempotencyKey", JsonPrimitive("cli-assistant:a")) else put("runId", JsonPrimitive("a"))
+              put("phase", JsonPrimitive("final_answer"))
+              put(
+                "__openclaw",
+                buildJsonObject {
+                  put("id", JsonPrimitive("final"))
+                  put("truncated", JsonPrimitive(text == clipped))
+                },
+              )
+            }
+          val cappedHistory = CompletableDeferred<String>()
+          val initialReads = gateway.callCount("chat.history")
+          gateway.respond("chat.history") { cappedHistory.await() }
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, assistantText = answer))
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "b", 1))
+          runCurrent()
+          assertEquals(2, gateway.callCount("chat.history") - initialReads)
+          cappedHistory.complete(
+            """{"sessionId":"session-concurrent","messages":[
+              {"role":"user","content":"a","idempotencyKey":"a:user","__openclaw":{"id":"user-a"}},
+              {"role":"user","content":"b","idempotencyKey":"b:user","__openclaw":{"id":"user-b"}},
+              ${row(clipped)}
+            ]}""",
+          )
+          runCurrent()
+
+          fun checkPreview(): ChatMessage {
+            val rows = visibleRows()
+            val texts = rows.map { it.content.single().text }
+            assertEquals(1, texts.count { it?.startsWith("Starting.") == true })
+            assertEquals(listOf("a", start, "b", CHAT_HISTORY_TRUNCATION_SUFFIX.trimStart()), texts)
+            assertEquals(note, rows[1].id)
+            assertTrue(controller.refreshingReplies.value.isEmpty())
+            val saved = controller.messages.value.single { it.role == "assistant" }
+            assertEquals(clipped, saved.content.single().text)
+            return rows.last().also { assertTrue(it.canReadFullMessage) }
+          }
+          val preview = checkPreview()
+          gateway.respondWith("chat.message.get", """{"ok":true,"message":${row(answer)}}""")
+          val stale = preview.copy(narrationPrefix = emptyList())
+          assertNull(controller.prepareFullMessageRead(owner, controller.selectionGeneration.value, 0L, stale))
+          val read = checkNotNull(controller.prepareFullMessageRead(owner, controller.selectionGeneration.value, 0L, preview))
+          read.execute()
+          assertEquals("Done.", (read.state.value as ChatFullMessageState.Loaded).content.single().text)
+          advanceTimeBy(120_001)
+          runCurrent()
+          assertNull(controller.errorText.value)
+          assertEquals(preview.id, checkPreview().id)
+          controller.refresh()
+          runCurrent()
+          assertEquals(preview.id, checkPreview().id)
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun anEarlierCliAnswerDoesNotConfirmTheFollowup() =
+    runTest {
+      for ((field, value) in listOf("idempotencyKey" to "cli-assistant:a", "runId" to "a")) {
+        withPendingRunReplay("claude-cli") {
+          assertTrue(send("b"))
+          val rows = """
+            {"role":"user","content":"a","idempotencyKey":"a:user"},
+            {"role":"user","content":"b","idempotencyKey":"b:user"},
+            {"role":"assistant","content":"First answer","$field":"$value"}
+          """
+          gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","messages":[$rows]}""")
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "b", 1, assistantText = "Second answer"))
+          runCurrent()
+          assertEquals(listOf("a", "b", "First answer"), visibleRows().map { it.content.single().text })
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","messages":[$rows,{"role":"assistant","content":"Second answer","runId":"b"}]}""",
+          )
+          advanceTimeBy(120_001)
+          runCurrent()
+          assertEquals(listOf("a", "b", "First answer", "Second answer"), visibleRows().map { it.content.single().text })
+          assertNull(controller.errorText.value)
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun expandingAndUpdatingTheFinalRowDoesNotRepeatTheTextAboveTheFollowup() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+        emit("a", "Starting.")
+        tool("a", "one")
+        val note = noteId
+        assertTrue(send("b"))
+        val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
+        gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","deltaCursor":"page","messages":[$users]}""")
+        terminal("a", "lifecycle-end")
+        terminal("b", "lifecycle-end")
+        runCurrent()
+
+        fun saved(
+          text: String,
+          truncated: Boolean,
+        ) = """{"role":"assistant","idempotencyKey":"cli-assistant:a","__openclaw":{"id":"final","truncated":$truncated},"content":${JsonPrimitive("Starting.\n\n$text")}}"""
+
+        fun event(row: String) = """{"sessionKey":"${owner.sessionKey}","agentId":"main","message":$row}"""
+        val delta = CompletableDeferred<String>()
+        gateway.respond("chat.history") { delta.await() }
+        controller.handleGatewayEvent("session.message", event(saved("Almost" + CHAT_HISTORY_TRUNCATION_SUFFIX, true)))
+        runCurrent()
+        val preview = visibleRows().last()
+        assertEquals("Almost" + CHAT_HISTORY_TRUNCATION_SUFFIX, preview.content.single().text)
+        assertTrue(controller.refreshingReplies.value.isEmpty())
+        val full = saved("Almost done.", false)
+        gateway.respondWith("chat.message.get", """{"ok":true,"message":$full}""")
+        val read = checkNotNull(controller.prepareFullMessageRead(owner, controller.selectionGeneration.value, 0L, preview))
+        read.execute()
+        val loaded = read.state.value as ChatFullMessageState.Loaded
+        assertEquals("Almost done.", loaded.content.single().text)
+        delta.complete("""{"kind":"delta","sessionId":"session-concurrent","deltaCursor":"next","messages":[${event(full)}]}""")
+        runCurrent()
+        val rows = visibleRows()
+        assertEquals(listOf("a", "Starting.", "b", "Almost done."), rows.map { it.content.single().text })
+        assertEquals(note, rows[1].id)
+        assertEquals(preview.id, rows.last().id)
+        val other = full.replace("cli-assistant:a", "cli-assistant:b")
+        gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","messages":[$users,$other]}""")
+        controller.refresh()
+        runCurrent()
+        assertEquals(listOf("a", "b", "Starting.\n\nAlmost done."), visibleRows().map { it.content.single().text })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun savedRowKeepsItsPlaceThroughPagingAndLiveDeliveryAfterTheHoldExpires() =
+    runTest {
+      for (cursor in listOf("newerCursor", "olderCursor", "deltaCursor")) {
+        withPendingRunReplay("claude-cli") {
+          assertTrue(send("a"))
+          emit("a", "Starting.")
+          tool("a", "one")
+          val id = noteId
+          assertTrue(send("b"))
+          val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
+          val saved = """{"role":"assistant","runId":"a","content":"Starting.","__openclaw":{"id":"saved"}}"""
+          gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","$cursor":"page","messages":[$users]}""")
+          terminal("a", "lifecycle-end")
+          terminal("b", "lifecycle-end")
+          runCurrent()
+
+          fun checkOrder() {
+            val rows = visibleRows()
+            assertEquals(listOf("a", "Starting.", "b"), rows.map { it.content.first().text })
+            assertEquals(id, rows[1].id)
+          }
+          checkOrder()
+          assertEquals(id, pendingNotes.single().message.id)
+          val event = """{"sessionKey":"${owner.sessionKey}","agentId":"main","message":$saved}"""
+          val delta = CompletableDeferred<String>()
+          if (cursor == "deltaCursor") {
+            gateway.respond("chat.history") { delta.await() }
+            controller.handleGatewayEvent("session.message", event)
+          } else {
+            gateway.respond("chat.history") { params ->
+              val page = json.parseToJsonElement(checkNotNull(params)).jsonObject["cursor"] == JsonPrimitive("page")
+              val rows = if (page) saved else "$users,$saved"
+              """{"sessionId":"session-concurrent","messages":[$rows]}"""
+            }
+            controller.loadHistoryPage(older = cursor == "olderCursor")
+          }
+          runCurrent()
+          checkOrder()
+          val row = controller.messages.value.single { it.entryId == "saved" }
+          assertEquals(cursor, id, row.id)
+          assertTrue(controller.refreshingReplies.value.isEmpty())
+          advanceTimeBy(120_001)
+          runCurrent()
+          checkOrder()
+          if (cursor == "deltaCursor") {
+            delta.complete("""{"kind":"delta","sessionId":"session-concurrent","deltaCursor":"next","messages":[$event]}""")
+            runCurrent()
+            checkOrder()
+          }
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun livePromptKeepsItsEchoIdAndTheTextAboveTheFollowupAsHistoryCatchesUp() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","deltaCursor":"page","defaults":{"modelProvider":"claude-cli","model":"test"},"messages":[]}""")
+        controller.refresh()
+        runCurrent()
+        assertTrue(send("a"))
+        emit("a", "Starting.")
+        tool("a", "one")
+        assertTrue(send("b"))
+        val original = visibleRows().map { it.id }
+        val delta = CompletableDeferred<String>()
+        gateway.respond("chat.history") { delta.await() }
+        val events =
+          listOf(
+            """{"role":"user","content":"a","idempotencyKey":"a:user","timestamp":1000}""",
+            """{"role":"user","content":"b","idempotencyKey":"b:user","timestamp":1002}""",
+            """{"role":"assistant","content":"Starting.","runId":"a","timestamp":1003}""",
+          ).mapIndexed { index, row -> """{"sessionKey":"${owner.sessionKey}","agentId":"main","messageId":"entry-$index","message":$row}""" }
+        controller.handleGatewayEvent("session.message", events.first())
+        runCurrent()
+        val savedPrompt = controller.messages.value.single { it.entryId == "entry-0" }
+        assertEquals(original, visibleRows().map { it.id })
+        terminal("a", "lifecycle-end")
+        terminal("b", "lifecycle-end")
+        runCurrent()
+        delta.complete("""{"kind":"delta","sessionId":"session-concurrent","deltaCursor":"next","messages":[${events.joinToString()}]}""")
+        runCurrent()
+        advanceTimeBy(120_001)
+        runCurrent()
+        val rows = visibleRows()
+        assertEquals(listOf("a", "Starting.", "b"), rows.map { it.content.first().text })
+        assertEquals(original.first(), savedPrompt.id)
+        assertEquals(original, rows.map { it.id })
+        assertEquals(listOf("entry-0", "entry-2", "entry-1"), rows.map { it.entryId })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun startingAnotherConnectionKeepsNotesOnlyForTheSameGatewayAndChat() =
+    runTest {
+      for (change in listOf("same", "finished", "gateway", "agent", "chat", "retired", "transcript")) {
+        val sameChat = change == "same" || change == "finished"
+        var connection = ChatCacheScope("gateway-test", 1L)
+        withPendingRunReplay("claude-cli", cacheScope = { connection }) {
+          assertTrue(send("a"))
+          emit("a", "Starting.")
+          tool("a", "one")
+          assertTrue(send("b"))
+          val original = visibleRows().map { it.id }
+          val id = noteId
+          val history = CompletableDeferred<String>()
+          gateway.respond("chat.history") { history.await() }
+          if (change == "finished") {
+            terminal("a", "lifecycle-end")
+            runCurrent()
+            assertEquals(id, pendingNotes.single().message.id)
+          }
+          controller.onDisconnected("offline")
+          connection = ChatCacheScope(if (change == "gateway") "other" else "gateway-test", 2L)
+          controller.onGatewayScopeChanging(retireRunState = change == "retired")
+          controller.restoreSelectedGatewayOfflineState()
+          if (sameChat) assertEquals(change, original, visibleRows().map { it.id })
+          controller.prepareMainSessionKey(if (change == "agent") "agent:other:node-test" else owner.sessionKey)
+          if (change == "chat") controller.switchSession("agent:main:another")
+          controller.onGatewayConnected()
+          runCurrent()
+          if (sameChat || change == "transcript") {
+            assertEquals(change, original, visibleRows().map { it.id })
+          } else {
+            assertFalse(change, visibleRows().any { it.id == id })
+          }
+          val transcript = if (change == "transcript") "replacement" else "session-concurrent"
+          val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
+          history.complete("""{"sessionId":"$transcript","messages":[$users]}""")
+          runCurrent()
+          if (!sameChat) {
+            assertFalse(change, visibleRows().any { it.id == id })
+          } else {
+            assertEquals(original, visibleRows().map { it.id })
+            gateway.respondWith("chat.history", """{"sessionId":"$transcript","messages":[$users,{"role":"assistant","content":"Starting.","runId":"a"}]}""")
+            controller.refresh()
+            runCurrent()
+            assertTrue(controller.refreshingReplies.value.isEmpty())
+            assertEquals(id, savedId)
+            assertEquals(original, visibleRows().map { it.id })
+          }
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun reconnectRetiresOldTextWhenTheTranscriptChanges() =
+    runTest {
+      for (ended in listOf(false, true)) {
+        withPendingRunReplay("claude-cli") {
+          assertTrue(send("a"))
+          emit("a", "Starting.")
+          tool("a", "one")
+          val id = noteId
+          val replacement = CompletableDeferred<String>()
+          gateway.respond("chat.history") { replacement.await() }
+          controller.onDisconnected("offline")
+          controller.onGatewayConnected()
+          runCurrent()
+          if (ended) {
+            terminal("a", "session-end")
+            runCurrent()
+          }
+          assertEquals(id, visibleRows().last().id)
+          replacement.complete(historyResponse("replacement", listOf(ReplayHistoryMessage("assistant", "New transcript.", 1_000))))
+          runCurrent()
+          assertEquals("replacement", controller.sessionId.value)
+          assertFalse(visibleRows().any { it.id == id })
+          assertTrue(controller.refreshingReplies.value.isEmpty())
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun nextToolFollowsTheNoteStillWaitingForHistory() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+        assertTrue(send("b"))
+        emit("a", "Checking.")
+        tool("a", "one")
+        terminal("a", "lifecycle-end")
+        runCurrent()
+        emit("b", "Editing.")
+        tool("b", "two")
+        val rows = visibleRows()
+        assertEquals(pendingNotes.single().message.id, live.visibleNotes.single().afterId)
+        assertEquals(listOf("a", "b", "Checking.", "Editing."), rows.map { it.content.first().text })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun secondToolDuringRecoveryOnlySealsTheNewSuffix() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+        emit("a", "Starting.")
+        tool("a", "first")
+        val id = noteId
+        assertTrue(send("b"))
+        emit("a", "Starting.\n\nUnconfirmed.")
+        val gate = CompletableDeferred<Unit>()
+        gateway.respond("chat.history") {
+          gate.await()
+          historyResponse("session-concurrent", emptyList(), inFlightRun = "a" to "Starting.")
+        }
+
+        fun checkRows(expected: List<String>) {
+          val rows = visibleRows()
+          assertEquals(expected, rows.map { it.content.first().text })
+          assertEquals(id, rows[1].id)
+          assertEquals("", live.text)
+        }
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        val before = listOf("a", "Starting.", "b")
+        checkRows(before)
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+        emit("a", "Starting.\n\nHalfway.")
+        tool("a", "second")
+        checkRows(before + "Halfway.")
+        gate.complete(Unit)
+        runCurrent()
+        checkRows(before + "Halfway.")
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun overlappingNotesKeepTheirOrderAcrossTwoGapsAndOutOfOrderHistory() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        for (id in listOf("a", "b")) assertTrue(send(id))
+        for (id in listOf("a", "b")) {
+          emit(id, "Note $id")
+          tool(id, id)
+        }
+        val notes = live.visibleNotes
+        assertTrue(send("c"))
+        val users = controller.messages.value
+        val expected = listOf("a", "b", "Note a", "Note b", "c")
+        val (first, second) = notes.map { it.message.copy(id = "saved-${it.toolCallId}", idempotencyKey = "cli-assistant:${it.message.runId}:narration:0") }
+        for (saved in listOf(emptyList(), listOf(first), listOf(second), listOf(first, second), listOf(second, first))) {
+          val partial = withStreamingNotes(users + saved, notes, includePending = false)
+          val remaining = notes.filterNot { note -> partial.any { it.id == note.message.id } }
+          val visible = withStreamingNotes(partial, remaining)
+          assertEquals(expected, visible.map { it.content.first().text })
+        }
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        assertEquals(expected, visibleRows().map { it.content.first().text })
+        emit("a", "Note a\n\nMore.")
+        assertEquals(expected, visibleRows().map { it.content.first().text })
+        gateway.respondWith("chat.history", historyResponse("session-concurrent", emptyList(), inFlightRun = "a" to "Note a", activeRunIds = listOf("a", "b")))
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        assertEquals(notes.map { it.message.id }, live.visibleNotes.sortedBy { it.order }.map { it.message.id })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun cumulativeReplyAfterReconnectSkipsBothSavedParts() =
+    runTest {
+      withPendingRunReplay {
+        val history =
+          """{"sessionId":"session-concurrent","defaults":{"modelProvider":"claude-cli","model":"test"},"inFlightRun":{"runId":"first","textFromMessage":[0,2],"text":""},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first"]},"messages":[
+            {"role":"assistant","runId":"first","content":"Starting."},
+            {"role":"user","content":"followup"},
+            {"role":"assistant","runId":"first","content":"Halfway."}
+          ]}"""
+        gateway.respondWith("chat.history", history)
+        controller.refresh()
+        runCurrent()
+
+        fun checkReply() {
+          val rows = visibleRows().map { it.content.first().text }
+          assertEquals(listOf("Starting.", "followup", "Halfway.", "Finishing."), rows + live.text.trim())
+        }
+        val reply = "[[reply_to_current]] Starting.\n\nHalfway.\n\nFinishing."
+        emit("first", reply)
+        checkReply()
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        gateway.respond("chat.history") {
+          gate.await()
+          history
+        }
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        val interrupted = controller.streamingAssistant.value
+        assertTrue(interrupted?.text.isNullOrEmpty())
+        emit("first", reply)
+        checkReply()
+        gate.complete(Unit)
+        runCurrent()
+        checkReply()
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun sessionToolSealsRestoredTailBeforeAnotherAssistantUpdate() =
+    runTest {
+      withPendingRunReplay {
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"first","text":"Starting."},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first"]},"messages":[{"role":"user","content":"first","timestamp":1000}]}""",
+        )
+        controller.refresh()
+        runCurrent()
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"tool","data":{"phase":"start","name":"edit","toolCallId":"edit-1"}}""",
+        )
+        assertTrue(send("followup"))
+        val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
+        assertEquals(listOf("first", "Starting.", "followup"), rows.map { it.content.first().text })
+        val note = rows[1]
+        val saved = note.copy(id = "saved", runId = null, idempotencyKey = "cli-assistant:first:narration:0")
+        val other = saved.copy(id = "other", idempotencyKey = "cli-assistant:other:narration:0")
+        assertEquals(listOf("other", note.id), withStreamingNotes(listOf(other, saved), live.visibleNotes).map { it.id })
+        assertEquals("", live.text)
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun partialHistoryDoesNotMoveRepeatedNotesAndResetRetiresThem() =
+    runTest {
+      withPendingRunReplay("anthropic", "claude-cli") {
+        assertTrue(send("a"))
+
+        emit("a", "Checking.")
+        tool("a", "one")
+        assertTrue(send("b"))
+        emit("a", "Checking.\n\nChecking.")
+        tool("a", "two")
+        val notes = live.visibleNotes
+        val ids = notes.map { it.message.id }
+        val later = notes.last().message.copy(id = "later", idempotencyKey = "cli-assistant:a:interim:s:later")
+        val earlier = later.copy(id = "earlier", idempotencyKey = "cli-assistant:a:interim:s:earlier")
+        assertEquals(listOf(later), withStreamingNotes(listOf(later), notes, includePending = false))
+        assertEquals(ids, withStreamingNotes(listOf(later), notes).map { it.id })
+        val users = controller.messages.value.filter { it.role == "user" }
+        val full = withStreamingNotes(listOf(users.first(), earlier, users.last(), later), notes, includePending = false)
+        assertEquals(listOf(users.first().id, ids.first(), users.last().id, ids.last()), full.map { it.id })
+        val narrower = reconcileMessageIds(full, users + later)
+        assertEquals(ids.last(), narrower.last().id)
+        assertEquals(full.map { it.id }, withStreamingNotes(narrower, notes).map { it.id })
+        val second = later.copy(idempotencyKey = "cli-assistant:a:narration:11")
+        val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("foreign", "edit", null, null, false))
+        val tool = later.copy(id = "tool", runId = "b", idempotencyKey = null, content = listOf(call))
+        assertEquals(listOf(ids[1], "tool"), withStreamingNotes(listOf(second, tool), notes, includePending = false).map { it.id })
+        terminal("a", "lifecycle-end")
+        runCurrent()
+        assertEquals(notes, pendingNotes)
+        emit("b", "Editing.")
+        tool("b", "three")
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        assertEquals(listOf("a", "Checking.", "b", "Checking.", "Editing."), visibleRows().map { it.content.first().text })
+        controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"${owner.sessionKey}","agentId":"main","reason":"reset"}""")
+        runCurrent()
+        assertTrue(controller.refreshingReplies.value.isEmpty())
+        assertEquals(users, visibleRows())
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun firstSavedToolKeepsTheNextNoteBelowIt() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+
+        emit("a", "Starting the check.")
+        tool("a", "one")
+        emit("a", "Starting the check.\n\nHalfway.")
+        tool("a", "two")
+        val notes = live.visibleNotes
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"a","text":"Starting the check.\n\nHalfway."},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["a"]},"messages":[
+            {"role":"user","content":"a","idempotencyKey":"a:user"},
+            {"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting "},{"type":"text","text":"the check."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}
+          ]}""",
+        )
+        controller.refresh()
+        runCurrent()
+        val saved = controller.messages.value
+        assertEquals(notes.first().message.id, saved.single { it.role == "assistant" }.id)
+        val rows = withStreamingNotes(saved, checkNotNull(controller.streamingAssistant.value).visibleNotes)
+        assertEquals(listOf("a", "Starting the check.", "Halfway."), rows.map { row -> row.content.mapNotNull { it.text }.joinToString("") })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun toolBoundariesAreSpecificToClaudeAndKeepTheirOrderUntilHistoryArrives() =
+    runTest {
+      for (provider in listOf("gemini-cli", "claude-cli", "anthropic")) {
+        withPendingRunReplay(provider, if (provider == "anthropic") "claude-cli" else null) {
+          assertTrue(send("a"))
+          assertTrue(send("b"))
+          emit("a", "Checking tools. ")
+          tool("a", "one")
+          if (provider == "gemini-cli") {
+            emit("a", "Checking tools. Done.")
+            assertEquals("Checking tools. Done.", controller.streamingAssistant.value?.text)
+            assertTrue(
+              live.notes
+                .isEmpty(),
+            )
+            return@withPendingRunReplay
+          }
+          emit("b", "Other.")
+          tool("b", "two")
+          for (id in listOf("a", "b")) {
+            emit(id, if (id == "a") "Checking tools. Done." else "Other. Done.")
+            val notes = live.visibleNotes
+            val rows = withStreamingNotes(controller.messages.value, notes)
+            assertEquals(listOf("a", "b"), rows.filter { it.role == "assistant" }.map { it.runId })
+          }
+          val id =
+            live.notes
+              .getValue("two")
+              .message.id
+          val gate = CompletableDeferred<Unit>()
+          var missingReads = if (provider == "anthropic") 2 else 0
+          gateway.respond("chat.history") {
+            if (missingReads-- > 0) {
+              return@respond """{"sessionId":"session-concurrent","messages":[{"role":"user","content":"refresh-$missingReads"}]}"""
+            }
+            gate.await()
+            if (provider == "anthropic") {
+              return@respond """{"sessionId":"session-concurrent","messages":[{"role":"assistant","idempotencyKey":"cli-assistant:b:interim:session:reply","content":"Other."}]}"""
+            }
+            """{"sessionId":"session-concurrent","messages":[{"role":"assistant","runId":"b","content":[{"type":"text","text":"Other."},{"type":"toolCall","id":"two","name":"edit","arguments":{}}]}]}"""
+          }
+          if (provider == "anthropic") {
+            terminal("b", "lifecycle-end")
+            runCurrent()
+            controller.refresh()
+            runCurrent()
+            assertEquals(0, missingReads)
+            assertEquals(id, pendingNotes.single().message.id)
+          }
+          terminal("b", "chat-final")
+          runCurrent()
+          assertEquals(id, pendingNotes.single().message.id)
+          gate.complete(Unit)
+          runCurrent()
+          assertTrue(controller.refreshingReplies.value.isEmpty())
+          assertEquals(id, savedId)
+        }
+      }
+    }
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
@@ -299,7 +1248,7 @@ class ChatControllerStreamReplayTest {
           tool("a-followup", "tool-followup")
           assertEquals("Original output", controller.streamingAssistant.value?.text)
           assertEquals(2, controller.pendingToolCalls.value.size)
-          terminal("a-followup", kind)
+          terminal("a-followup", kind, otherRun = "z-original")
           assertEquals(kind, 1, controller.pendingRunCount.value)
           assertEquals(kind, "Original output", controller.streamingAssistant.value?.text)
           assertEquals(kind, originalTools, controller.pendingToolCalls.value)
@@ -319,7 +1268,7 @@ class ChatControllerStreamReplayTest {
           val remainingTools = controller.pendingToolCalls.value
           text("z-original")
           tool("z-original", "tool-original")
-          terminal("z-original", kind)
+          terminal("z-original", kind, otherRun = "a-followup")
           assertEquals(kind, 1, controller.pendingRunCount.value)
           assertNull(kind, controller.streamingAssistant.value?.text)
           assertEquals(kind, remainingTools, controller.pendingToolCalls.value)

@@ -4,6 +4,8 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.withStreamingNotes
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.ClipData
@@ -94,7 +96,7 @@ class ChatCodeBlockLayoutTest {
     val code = (0..260).joinToString("\n") { "line $it" }
     val fence = "```text\n$code\n```"
     val twoFences = "$fence\n\n$fence"
-    val text = "Live result.\n\n$twoFences"
+    val text = "  $twoFences"
 
     fun message(
       id: String,
@@ -110,10 +112,18 @@ class ChatCodeBlockLayoutTest {
     val history = mutableStateOf(listOf(older))
     val row = mutableStateOf<ChatTimelineItem?>(live)
     val concurrentHistory = mutableStateOf<ChatTimelineItem.Message?>(null)
+    val sealed = mutableStateOf<List<ChatMessage>>(emptyList())
     show(height = 2400.dp) {
       val rows = listOfNotNull(row.value, concurrentHistory.value)
       val owner = ChatComposerOwner("gateway", "main", session.value)
-      val stream = if (live in rows) ChatController.StreamingAssistant(ChatController.ChatRunOwner(owner, run.value), text) else null
+      val identity = ChatController.ChatRunOwner(owner, run.value)
+      val notes = sealed.value.associate { it.id to ChatController.StreamingNote(null, it, it.id) }
+      val stream =
+        if (live in rows || notes.isNotEmpty()) {
+          ChatController.StreamingAssistant(identity, if (live in rows) text else "", notes = notes, cli = run.value.startsWith("cli"))
+        } else {
+          null
+        }
       val forRow = key(session.value) { rememberChatCodeReaderForRow(history.value, stream, owner, if (stream == null) 0 else 2, ChatMessage::content) }
       LazyColumn {
         rows.forEach { item ->
@@ -234,6 +244,53 @@ class ChatCodeBlockLayoutTest {
       row.value = ChatTimelineItem.Message(refreshed)
     }
     assertEquals("Refreshing must keep the user's newer position", afterReading, offsets())
+
+    composeRule.runOnIdle {
+      run.value = "cli"
+      row.value = live
+    }
+    read(1, 420f)
+    composeRule.runOnIdle {
+      val part = message("cli-note", text.trim()).copy(runId = "cli", phase = "commentary", entryId = null)
+      history.value += part
+      sealed.value = listOf(part)
+      row.value = ChatTimelineItem.Message(part)
+    }
+    assertEquals("Tool start keeps the second fence scrolled", listOf(0f, 420f), offsets())
+    read(1, 120f)
+    val position = offsets()
+    composeRule.runOnIdle {
+      val note = sealed.value.single()
+      val saved = note.copy(id = "saved", entryId = "entry")
+      val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call", "edit", null, null, false))
+      val tool = saved.copy(id = "tool", entryId = "tool", content = listOf(call))
+      history.value = withStreamingNotes(listOf(saved, tool), listOf(ChatController.StreamingNote(null, note, "call")), includePending = false)
+      row.value = ChatTimelineItem.Message(history.value.first())
+    }
+    assertEquals("Saved history keeps the newer position in only the second fence", position, offsets())
+    composeRule.runOnIdle {
+      sealed.value = emptyList()
+      row.value = ChatTimelineItem.Message(withStreamingNotes(history.value, emptyList()).first())
+    }
+    assertEquals("Run completion retains the saved fence position", position, offsets())
+
+    val first = message("first", text.trim()).copy(runId = "cli-repeat", phase = "commentary", entryId = null)
+    composeRule.runOnIdle {
+      run.value = "cli-repeat"
+      history.value = listOf(first)
+      sealed.value = history.value
+      row.value = live
+    }
+    read(1, 320f)
+    composeRule.runOnIdle { history.value = listOf(first.copy(entryId = "saved-first")) }
+    assertEquals(listOf(0f, 320f), offsets())
+    composeRule.runOnIdle {
+      val second = first.copy(id = "second")
+      history.value += second
+      sealed.value += second
+      row.value = ChatTimelineItem.Message(second)
+    }
+    assertEquals("Only the second note inherits the live scroll", listOf(0f, 320f), offsets())
   }
 
   @Test

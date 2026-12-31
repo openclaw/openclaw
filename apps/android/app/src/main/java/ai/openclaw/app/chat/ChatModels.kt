@@ -69,6 +69,8 @@ data class ChatMessage(
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
+  @kotlinx.serialization.Transient val narrationAfterId: String? = null,
+  @kotlinx.serialization.Transient val narrationPrefix: List<ChatMessage> = emptyList(),
   /** Canonical content for cache writes and connection retirement. */
   @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
 ) {
@@ -79,7 +81,7 @@ data class ChatMessage(
   internal val canReadFullMessage: Boolean
     get() = role == "assistant" && truncated && !isSyntheticDisplay && !entryId.isNullOrBlank()
 
-  internal fun matchesFullRead(other: ChatMessage): Boolean = canReadFullMessage && other.canReadFullMessage && entryId == other.entryId && content == other.content
+  internal fun matchesFullRead(other: ChatMessage): Boolean = canReadFullMessage && other.canReadFullMessage && entryId == other.entryId && content == other.content && narrationPrefix == other.narrationPrefix
 }
 
 @Serializable
@@ -274,6 +276,7 @@ data class ChatPendingToolCall(
   val runId: String? = null,
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
+  val awaitingStart: Boolean = false,
 )
 
 data class ChatDiffStat(
@@ -616,6 +619,7 @@ data class ChatCommandEntry(
 data class ChatInFlightRun(
   val runId: String,
   val text: String,
+  val persistedParts: List<String> = emptyList(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */
@@ -645,6 +649,7 @@ data class ChatHistory(
   internal val stoppedInputIds: Set<String> = emptySet(),
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
+  val defaultRuntimeId: String? = null,
   val deltaCursor: String? = null,
   val olderCursor: String? = null,
   val newerCursor: String? = null,

@@ -87,7 +87,17 @@ internal class ChatReaderAnchors(
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
     val live = stream?.takeIf { it.owner?.owner == owner && it.text.isNotBlank() }
     val last = held
-    if (last == null || (live != null && live.readerKey == last.readerKey)) {
+    val refresh =
+      last?.let { heldReply ->
+        refreshingReplies.firstOrNull { it.run == heldReply.owner || (it.run.owner == owner && it.readerKey == heldReply.readerKey) }
+      }
+    val sealedNote =
+      last?.let { heldReply ->
+        (stream?.visibleNotes.orEmpty() + refresh?.notes.orEmpty())
+          .firstOrNull { it.readerKey == heldReply.readerKey && it.toolCallId !in heldReply.notes }
+          ?.message
+      }
+    if (last == null || (sealedNote == null && live != null && live.readerKey == last.readerKey)) {
       SideEffect { held = live }
       return stream
     }
@@ -96,11 +106,11 @@ internal class ChatReaderAnchors(
       SideEffect { held = live }
       return stream
     }
-    val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
     val run = refresh?.run ?: stream?.takeIf { it.readerKey == last.readerKey }?.owner ?: checkNotNull(last.owner)
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
+        if (sealedNote != null) return@firstNotNullOfOrNull item.takeIf { message.id == sealedNote.id }
         item.takeIf { message.role == "assistant" && message.runId == run.runId && !message.isSyntheticDisplay && message.phase != "commentary" }
       }
     if (saved != null) {
@@ -112,6 +122,10 @@ internal class ChatReaderAnchors(
           pendingReply = position
         }
       }
+      return stream
+    }
+    if (sealedNote != null) {
+      SideEffect { held = live }
       return stream
     }
     if (refresh == null) {
@@ -363,7 +377,7 @@ internal class ChatCodeReaderHandoff(
   private fun ChatMessage.belongsToRun() = role == "assistant" && !isSyntheticDisplay && runId == this@ChatCodeReaderHandoff.runId
 
   var liveText: String? = null
-  private val earlier by lazy(LazyThreadSafetyMode.NONE) { messages.mapTo(mutableSetOf()) { it.entryId ?: it.id } }
+  private val earlier by lazy(LazyThreadSafetyMode.NONE) { messages.flatMapTo(mutableSetOf()) { listOfNotNull(it.id, it.entryId) } }
   var destination: String? = null
     private set
 
@@ -385,7 +399,7 @@ internal class ChatCodeReaderHandoff(
     // A run can deliver commentary before its answer, including the very same fences.
     val message =
       messages.singleOrNull { candidate ->
-        candidate.belongsToRun() && (candidate.entryId ?: candidate.id) !in earlier &&
+        candidate.belongsToRun() && candidate.id !in earlier && candidate.entryId !in earlier &&
           visibleContent(candidate).firstOrNull { it.type == "text" && it.toolActivity == null && !it.text.isNullOrBlank() }?.text?.startsWith(text) == true
       }
     return message?.let { it.entryId ?: it.id }
@@ -446,7 +460,7 @@ internal fun rememberChatCodeReaderForRow(
 ): (ChatTimelineItem) -> ChatCodeReaderRow? {
   val runs = remember(owner) { linkedMapOf<String, ChatCodeReaderHandoff>() }
   val identity = stream?.owner?.takeIf { it.owner == owner }
-  val readerKey = stream?.readerKey?.takeIf { identity != null }
+  val readerKey = stream?.readerKey?.takeIf { identity != null }?.let { "${stream.notes.size}:$it" }
   val live =
     remember(runs, readerKey) {
       readerKey?.let { runs[it] ?: ChatCodeReaderHandoff(owner, it, checkNotNull(identity).runId, messages) }
@@ -469,7 +483,7 @@ internal fun rememberChatCodeReaderForRow(
     runs.values.removeAll(expired)
     if (live != null && identity != null) {
       live.runId = identity.runId
-      live.liveText = stream.text
+      live.liveText = if (stream.cli) stream.text.trim() else stream.text
       if (runs.values.lastOrNull() !== live) {
         runs.remove(live.key)
         runs[live.key] = live
