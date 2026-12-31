@@ -67,7 +67,7 @@ async function configureChannels(cfg: OpenClawConfig) {
   });
 }
 
-it("keeps a disabled shared policy disabled during an account-local wizard edit", async () => {
+it.each([true, false])("keeps sibling access disabled (local policy: %s)", async (ownsPolicy) => {
   const result = await configureChannels({
     channels: {
       slack: {
@@ -79,7 +79,7 @@ it("keeps a disabled shared policy disabled during an account-local wizard edit"
           default: {
             botToken: "xoxb-test",
             appToken: "xapp-test",
-            groupPolicy: "allowlist",
+            ...(ownsPolicy ? { groupPolicy: "allowlist" as const } : {}),
             channels: { "#staff": { enabled: true, systemPrompt: "Account A only." } },
           },
           sibling: { botToken: "xoxb-sibling", appToken: "xapp-sibling" },

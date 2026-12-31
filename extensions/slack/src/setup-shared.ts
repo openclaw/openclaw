@@ -189,7 +189,8 @@ export function patchSlackChannelAccess(
       normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
       accountKey &&
       account &&
-      Object.keys(patch).every((field) => Object.hasOwn(account, field))
+      (Object.hasOwn(account, "channels") ||
+        Object.keys(patch).every((field) => Object.hasOwn(account, field)))
         ? { accounts: { ...accounts, [accountKey]: { ...account, ...patch } } }
         : patch,
   });
