@@ -97,6 +97,7 @@ export type GeneratedPublisherOptions = {
   generatedPaths?: string;
   invalidationPaths?: string;
   malformedAutoMergeRecord?: boolean;
+  unknownMergeability?: boolean;
   unknownMergeabilityOnce?: boolean;
   mergeGeneratedPush?: boolean;
   noGeneratedChange?: boolean;
@@ -262,7 +263,9 @@ export function prepareGeneratedPublisherFixture(
     '    [[ -f "$FAKE_PR_STATE" ]]',
     '    read_head "$FAKE_STALE_PR_VIEW_HEAD_ONCE"',
     '    state="CLEAN"',
+    '    if [[ "$FAKE_UNKNOWN_MERGEABILITY" == "true" ]]; then state="UNKNOWN"; fi',
     '    if [[ "$FAKE_UNKNOWN_MERGEABILITY_ONCE" == "true" && ! -f "$FAKE_PR_STATE.known" ]]; then state="UNKNOWN"; : > "$FAKE_PR_STATE.known"; fi',
+    '    if [[ " $* " == *" --json autoMergeRequest,headRefOid "* ]]; then state=""; fi',
     '    if [[ "$FAKE_MALFORMED_AUTO_MERGE_RECORD" == "true" ]]; then printf "%s\\n" "$head"; else printf "%s\\t%s\\t%s\\n" "$head" "$FAKE_AUTO_MERGE_METHOD" "$state"; fi',
     '    if [[ -n "$FAKE_RACE" && ! -f "$FAKE_PR_STATE.raced" ]]; then',
     '      : > "$FAKE_PR_STATE.raced"',
@@ -301,6 +304,7 @@ export function prepareGeneratedPublisherFixture(
       COMMIT_MESSAGE: "chore(test): refresh generated output",
       AUTO_MERGE: String(options.autoMerge ?? false),
       FAKE_AUTO_MERGE_METHOD: options.existingAutoMergeMethod ?? "",
+      FAKE_UNKNOWN_MERGEABILITY: String(options.unknownMergeability ?? false),
       FAKE_UNKNOWN_MERGEABILITY_ONCE: String(options.unknownMergeabilityOnce ?? false),
       FAKE_MALFORMED_AUTO_MERGE_RECORD: String(options.malformedAutoMergeRecord ?? false),
       FAKE_ORIGIN: origin,

@@ -247,6 +247,8 @@ export type RealtimeVoiceBrowserSession = SchemaContract<
 export type RealtimeVoiceBridge = {
   setAudioOutputPort?(output: RealtimeVoiceAudioOutputPort): void;
   outputAudioMode?: "response" | "continuous";
+  /** A continuous provider may ask playout sinks to compact digital silence beyond this lead. */
+  outputAudioTargetMs?: number;
   announcesResponseStart?: boolean;
   pacesInputAudio?: boolean;
   supportsToolResultContinuation?: boolean;

@@ -140,7 +140,7 @@ export function createPlacementSessionRetirement(deps: PlacementSessionRetiremen
 
     signal?.throwIfAborted();
     const environmentId = current.environmentId;
-    if (!environmentId) {
+    if (!environmentId || current.turnClaim) {
       return false;
     }
     try {

@@ -28,7 +28,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 ## Installation + updates
 
 - [Install overview](/install)
-- [Installer internals](/install/installer)
+- [Installer](/install/installer)
 - [Docker](/install/docker)
 - [Nix](/install/nix)
 - [Updating / rollback](/install/updating)
@@ -115,7 +115,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 - [Agent send CLI](/tools/agent-send)
 - [Terminal UI](/web/tui)
 - [Browser control](/tools/browser)
-- [Browser (Linux troubleshooting)](/tools/browser-linux-troubleshooting)
+- [Browser (Linux troubleshooting)](/tools/browser/troubleshooting#linux)
 - [Polls](/cli/message)
 
 ## Nodes, media, voice
@@ -173,15 +173,12 @@ Use these hubs to discover more of the documentation, including deep dives and r
 ## Workspace + templates
 
 - [Skills](/tools/skills)
-- [ClawHub](/clawhub)
 - [Skills config](/tools/skills-config)
 - [Default AGENTS](/reference/AGENTS.default)
 - [Templates: AGENTS](/reference/templates/AGENTS)
 - [Templates: BOOTSTRAP](/reference/templates/BOOTSTRAP)
-- [Retired HEARTBEAT.md workspace file](/reference/templates/HEARTBEAT)
 - [Templates: IDENTITY](/reference/templates/IDENTITY)
 - [Templates: SOUL](/reference/templates/SOUL)
-- [Templates: AGENTS](/reference/templates/AGENTS)
 - [Templates: USER](/reference/templates/USER)
 
 ## Project

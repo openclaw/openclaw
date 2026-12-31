@@ -8,7 +8,6 @@ import { inspectSharedAuthStoreOwnership } from "../agents/auth-profiles/path-re
 import {
   hasPendingSharedAuthCleanup,
   inspectSharedAuthLegacySourceFile,
-  inspectSharedAuthLegacyRowsReadOnlyAsync,
 } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
@@ -61,7 +60,10 @@ import {
 } from "../infra/state-migrations.retired-files.js";
 import { listRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
 import { resolveLegacyConfigHealthPath } from "../infra/state-migrations.runtime-state.js";
-import { resolveSharedAuthMigrationSources } from "../infra/state-migrations.shared-auth-store.js";
+import {
+  readSharedAuthSourceRows,
+  resolveSharedAuthMigrationSources,
+} from "../infra/state-migrations.shared-auth-store.js";
 import { detectLegacyTuiLastSessions } from "../infra/state-migrations.tui-last-session.js";
 import { detectLegacyWebPush } from "../infra/state-migrations.web-push.js";
 import { detectLegacyWorkspaceState } from "../infra/state-migrations.workspace-setup.js";
@@ -174,6 +176,7 @@ export async function discoverDatabases(
       return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
         ...readVersion(db, kind),
+        owner: kind === "agent" ? readExistingAgentSchemaMeta(db)?.agentId : undefined,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -264,22 +267,24 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
+    const isOwner = registeredAgents.some(
+      (it) => it.path === pathname && it.agentId === image.owner,
+    );
+    const id = (isOwner && image.owner) || agentId;
+    if (id && retainedAgentIds.has(id)) {
+      return;
+    }
+    targets.push({ kind, agentId: id, path: pathname, version, minReader, engine: anchor.engine });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
   } catch {}
-  for (const agentId of agents) {
-    if (retainedAgentIds.has(agentId)) {
-      continue;
+  for (const name of agents) {
+    if (!retainedAgentIds.has(name)) {
+      await add("agent", path.join(stateDir, "agents", name, "agent/openclaw-agent.sqlite"), name);
     }
-    await add(
-      "agent",
-      path.join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
-      agentId,
-    );
   }
   const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
     env,
@@ -408,16 +413,21 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
-            ...(skipCorruptAgentStores && { agentId: ownerId ?? "main" }),
-          }).catch((error: unknown) => {
+          const rows = await readSharedAuthSourceRows(
+            { sourcePath, ownerId },
+            {
+              config,
+              env,
+              skipCorruptAgentStores,
+              artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+            },
+          ).catch((error: unknown) => {
             if (skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
               return { store: null, state: null };
             }
             throw error;
           });
-          if (rows.store || rows.state) {
+          if (rows?.store || rows?.state) {
             hasLegacySource = true;
             break;
           }

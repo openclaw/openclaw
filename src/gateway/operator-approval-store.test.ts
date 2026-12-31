@@ -20,6 +20,7 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import {
   consumeOperatorApprovalAllowOnce,
   forceDenyOperatorApproval,
@@ -131,13 +132,9 @@ describe("operator approval store", () => {
       ["plugin-new", 3_000],
     ] as const) {
       expect(
-        await resolveOperatorApproval({
-          id,
-          decision: "deny",
-          resolver: { kind: "device", id: "reviewer-device" },
-          nowMs,
-          databaseOptions,
-        }),
+        await resolveOperatorApproval(
+          deviceDecision(id, "deny", "reviewer-device", nowMs, databaseOptions),
+        ),
       ).toMatchObject({ outcome: "resolved" });
     }
 
@@ -471,13 +468,9 @@ describe("operator approval store", () => {
       expect(result).toMatchObject({ record: { id: "first-wins", status: "pending" } });
     }
 
-    const winnerPending = resolveOperatorApproval({
-      id: "first-wins",
-      decision: "allow-once",
-      resolver: { kind: "device", id: "winner-device" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
+    const winnerPending = resolveOperatorApproval(
+      deviceDecision("first-wins", "allow-once", "winner-device", 2_000, databaseOptions),
+    );
     const sameRetryPending = resolveOperatorApproval({
       id: "first-wins",
       decision: "allow-once",
@@ -538,20 +531,12 @@ describe("operator approval store", () => {
       databaseOptions,
     });
 
-    const deadlineResult = await resolveOperatorApproval({
-      id: "deadline",
-      decision: "allow-always",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
-    const lateResult = await resolveOperatorApproval({
-      id: "deadline",
-      decision: "allow-always",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_001,
-      databaseOptions,
-    });
+    const deadlineResult = await resolveOperatorApproval(
+      deviceDecision("deadline", "allow-always", "reviewer", 2_000, databaseOptions),
+    );
+    const lateResult = await resolveOperatorApproval(
+      deviceDecision("deadline", "allow-always", "reviewer", 2_001, databaseOptions),
+    );
 
     expect(deadlineResult).toMatchObject({
       outcome: "expired",
@@ -804,20 +789,12 @@ describe("operator approval store", () => {
     const databaseOptions = createDatabaseOptions();
     await insertOperatorApproval({ approval: approval("forged-allowed"), databaseOptions });
     await insertOperatorApproval({ approval: approval("forged-denied"), databaseOptions });
-    await resolveOperatorApproval({
-      id: "forged-allowed",
-      decision: "allow-once",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
-    await resolveOperatorApproval({
-      id: "forged-denied",
-      decision: "deny",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
+    await resolveOperatorApproval(
+      deviceDecision("forged-allowed", "allow-once", "reviewer", 2_000, databaseOptions),
+    );
+    await resolveOperatorApproval(
+      deviceDecision("forged-denied", "deny", "reviewer", 2_000, databaseOptions),
+    );
     const database = openOpenClawStateDatabase(databaseOptions);
     const stateDb = getNodeSqliteKysely<OperatorApprovalDatabase>(database.db);
     database.db.exec("PRAGMA ignore_check_constraints = ON");

@@ -13,6 +13,7 @@ const fixture = vi.hoisted(() => ({
   renew: vi.fn<() => number | undefined>(),
   readExpiry: vi.fn<() => number | undefined>(),
   assertAccess: vi.fn<() => void>(),
+  openDatabase: vi.fn((_path: string, _options?: { synchronous?: string }) => ({ exec() {} })),
   ports: new Set<MessagePort>(),
 }));
 
@@ -54,7 +55,7 @@ vi.mock("../infra/sqlite-transaction.js", () => ({
 }));
 vi.mock("./openclaw-state-db-handle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openclaw-state-db-handle.js")>()),
-  openTrackedStateDatabase: () => ({ exec() {} }),
+  openTrackedStateDatabase: fixture.openDatabase,
   readTrackedStateDatabaseIdentity: () => ({ key: "file:12:34", birthtime: "0" }),
   closeTrackedStateDatabase() {},
 }));
@@ -81,6 +82,7 @@ beforeEach(() => {
   fixture.renew.mockReset().mockReturnValue(acquiredAt + 60_000);
   fixture.readExpiry.mockReset().mockReturnValue(acquiredAt + 60_000);
   fixture.assertAccess.mockReset();
+  fixture.openDatabase.mockClear();
 });
 afterEach(async () => {
   await Promise.all(
@@ -148,6 +150,11 @@ it.each([
     );
     await import("./openclaw-state-lease-heartbeat.worker.js");
     await ready.promise;
+    // Renew COMMITs must not fsync while holding the state write lock.
+    expect(fixture.openDatabase).toHaveBeenCalledWith(
+      "/synthetic-state/lease.sqlite",
+      expect.objectContaining({ synchronous: "NORMAL" }),
+    );
     if (reason === "admission-failed") {
       fixture.assertAccess.mockImplementation(() => {
         throw new Error("synthetic operation failure");

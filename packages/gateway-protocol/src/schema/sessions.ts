@@ -7,7 +7,11 @@ import {
 import { closedObject } from "./closed-object.js";
 import { ErrorShapeSchema } from "./error-shape.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
-import { ChatAttachmentsSchema, ChatHistoryParamsSchema } from "./logs-chat.js";
+import {
+  ChatAttachmentSchema,
+  ChatAttachmentsSchema,
+  ChatHistoryParamsSchema,
+} from "./logs-chat.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
 import { SessionOwnerSchema } from "./sessions-row.js";
@@ -474,6 +478,17 @@ export const SessionsCompactParamsSchema = closedObject({
   maxLines: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
+export const SandboxRecreateParamsSchema = Type.Union([
+  closedObject({ sessionKey: NonEmptyString }),
+  closedObject({ agent: Type.String({ pattern: "^[a-z0-9][a-z0-9_-]{0,63}$" }) }),
+  closedObject({ all: Type.Literal(true) }),
+]);
+
+export const SessionsForceKillParamsSchema = closedObject({
+  key: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+});
+
 export const SessionsRewindParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -483,6 +498,9 @@ export const SessionsRewindParamsSchema = closedObject({
 export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.properties);
 
 const SessionEditorAttachmentSchema = closedObject({
+  origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+  type: Type.Optional(Type.Literal("native-audio")),
+  recordingRevision: ChatAttachmentSchema.properties.recordingRevision,
   mimeType: Type.String(),
   data: Type.String(),
   fileName: Type.Optional(Type.String()),
@@ -620,6 +638,8 @@ export type SessionsGroupsUpdateResult = Static<typeof SessionsGroupsUpdateResul
 export type SessionsGroupsDeleteParams = Static<typeof SessionsGroupsDeleteParamsSchema>;
 export type SessionsGroupsMutationResult = Static<typeof SessionsGroupsMutationResultSchema>;
 export type SessionsCompactParams = Static<typeof SessionsCompactParamsSchema>;
+export type SandboxRecreateParams = Static<typeof SandboxRecreateParamsSchema>;
+export type SessionsForceKillParams = Static<typeof SessionsForceKillParamsSchema>;
 export type SessionsUsageParams = Static<typeof SessionsUsageParamsSchema>;
 export type SessionDiffFileStatus = Static<typeof SessionDiffFileStatusSchema>;
 export type SessionDiffFile = Static<typeof SessionDiffFileSchema>;

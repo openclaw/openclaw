@@ -317,7 +317,7 @@ suite.define(() => {
 
         const failed = timeline.locator(`[data-run-id="${runs[1]!.runId}"]`);
         expect(await failed.locator(".updates-event__body").textContent()).toBe(
-          "The update stopped before it finished. Nothing changed, and your chats kept running.",
+          "The update stopped while preparing the installation. OpenClaw couldn’t download the update.",
         );
         await failed.getByText("Show details", { exact: true }).click();
         expect((await steps(failed))[0]).toBe("prepare:failed:Failed after 1m 9s");
@@ -385,7 +385,10 @@ suite.define(() => {
       expect(await retry.isEnabled()).toBe(true);
       await current.getByText("Show details", { exact: true }).click();
       expect((await steps(current))[0]).toBe("prepare:failed:Failed after 1m 9s");
-      expect(await current.textContent()).not.toMatch(/prepare:install|install-failed/u);
+      expect(await current.locator(".updates-event__body").textContent()).not.toMatch(
+        /prepare:install|install-failed/u,
+      );
+      expect(await current.locator(".updates-output pre").textContent()).toContain("ECONNRESET");
       await shot(page, "updates-failed-1280");
     });
     const pluginRun = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e06", {

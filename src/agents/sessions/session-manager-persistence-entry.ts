@@ -6,6 +6,7 @@ import type {
 } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionActorAppendCommitted } from "../../config/sessions/session-actor-contract.js";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
+import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
 import { isIndexedSessionEntry } from "./session-manager-codec.js";
 import type {
   AppendPersistenceOptions,
@@ -39,16 +40,6 @@ export type PersistWorkerRecordResult = {
 export type PersistRecordOptions = AppendPersistenceOptions & {
   expectedMutationAt?: number | null;
 };
-
-export function transcriptAppendNeedsReload(
-  before: SessionTranscriptContextVersion,
-  loaded: SessionTranscriptContextVersion | undefined,
-): boolean {
-  return (
-    loaded !== undefined &&
-    (before.generation !== loaded.generation || before.rawSeq !== loaded.rawSeq)
-  );
-}
 
 export function adoptCommittedMessagePayload(
   entry: SessionMessageEntry,
@@ -99,20 +90,15 @@ export function adoptPersistedMessage(
     throw new Error(`Session transcript message was not persisted: ${entry.id}`);
   }
   const effectiveParentId = adoptCommittedMessagePayload(entry, result, idempotencyLookup);
-  if (result.messageId !== entry.id) {
-    if (!result.anchor) {
-      throw new Error(`Session transcript anchor was not returned: ${result.messageId}`);
-    }
-    return {
-      adoptedMessageId: result.messageId,
-      anchor: result.anchor,
-      appended: result.appended,
-      effectiveParentId,
-    };
+  const adoptedMessageId = result.messageId === entry.id ? undefined : result.messageId;
+  if (adoptedMessageId && !result.anchor) {
+    throw new Error(`Session transcript anchor was not returned: ${adoptedMessageId}`);
   }
   const reloadAfterAppend =
-    result.appended && transcriptAppendNeedsReload(snapshot.before, loadedVersion);
+    result.appended &&
+    transcriptAppendNeedsReload(snapshot.before, loadedVersion, adoptedMessageId !== undefined);
   return {
+    ...(adoptedMessageId ? { adoptedMessageId } : {}),
     ...(result.anchor ? { anchor: result.anchor } : {}),
     lifecycleRevision: snapshot.lifecycleRevision,
     appended: result.appended,

@@ -53,9 +53,10 @@ and live-authority gates.
 
 ## Release cadence
 
-Normally publish beta, validate, then promote stable. Core and every published
-official npm plugin must have `beta` at least as new as `latest`; preserve a newer
-beta. Prereleases precede their same-base final. Final versions normally require stable
+Normally publish beta, validate, then promote stable. After stable publication, manually raise
+missing or older core and official plugin `beta` tags to each package's `latest`;
+preserve newer betas. This follow-up does not gate stable verification or closeout.
+Prereleases precede their same-base final. Final versions normally require stable
 validation even when first published to beta.
 
 ## Release validation
@@ -122,6 +123,12 @@ command only if GitHub says the caller may approve; otherwise use an eligible
 reviewer. Unreadable approval status is **unknown**, not none, and monitoring
 continues. Anonymous rate-limit fallback applies only to public evidence, not
 caller-specific approval reads.
+
+The npm, Docker, and ClawHub approval environments require a release manager,
+who may approve a deployment they initiate. The signed APK and desktop signing
+environments allow jobs based on the deployment ref alone. Administrator bypass
+is disabled for these environments. Store staging continues from `main` on its
+existing schedule, with public promotion in the store consoles.
 
 ### Resume activation while ClawHub recovery is independent
 
@@ -452,7 +459,7 @@ so later export-budget reductions cannot authorize their removal.
 
 <a id="package" />
 
-[Package Acceptance](https://docs.openclaw.ai/ci/release-validation/package-acceptance).
+[Package Acceptance](../ci/release-validation/package-acceptance.md).
 
 <a id="regular-release-publish-automation" />
 <a id="check-publication-gates" />

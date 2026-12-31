@@ -22,6 +22,7 @@ import {
   resolveAgentRuntimePluginLoadPlan,
   resolveAgentRuntimePluginSelections,
 } from "./harness/runtime-plugin-load-plan.js";
+import { configuredOwnersAreRequestVisible } from "./prepared-model-runtime-materializations.js";
 import {
   collectPreparedModelRuntimeConfiguredRefs,
   customContextProviderIds,
@@ -47,6 +48,7 @@ import {
   collectConfiguredRefreshOwners,
   isPreparedModelRuntimeOwnerInRefreshScope,
   listConfiguredRefreshInputs,
+  refreshCommittedProviderCatalogs,
   shouldDeferPreparedModelCatalogInventory,
   updateOwnersForScopedRefresh,
 } from "./prepared-model-runtime.refresh-scope.js";
@@ -74,7 +76,33 @@ export function createRemoteCatalogPublication(host: PreparedModelRuntimeCatalog
   return {
     applyRemoteModelCatalogUpdate: applyRemoteModelCatalogUpdateNow.bind(null, host),
     advancePreparedModelRuntimeConfig: advancePreparedModelRuntimeConfigNow.bind(null, host),
+    replaceOwnersAfterOAuthRenewal: replaceOwnersAfterOAuthRenewalNow.bind(null, host),
   };
+}
+
+async function replaceOwnersAfterOAuthRenewalNow(
+  host: PreparedModelRuntimeCatalogPublicationHost,
+  affected: ReadonlySet<PreparedModelRuntimeOwner>,
+): Promise<boolean> {
+  if (
+    host.getPendingReplacement() ||
+    [...affected].some(
+      ({ pending, provenance }) =>
+        pending !== undefined || provenance === "explicit" || provenance === "standalone",
+    )
+  ) {
+    return false;
+  }
+  const replaced = await runOutsideRemoteModelCatalogSnapshot(() =>
+    publishPreparedModelRuntimeReplacement(host, { affected }),
+  );
+  if (replaced && configuredOwnersAreRequestVisible(host.owners)) {
+    notifyPreparedModelRuntimePublication({ phase: "published", modelFactsChanged: false });
+    refreshCommittedProviderCatalogs(
+      [...affected].flatMap(({ input }) => host.owners.get(ownerKey(input)) ?? []),
+    );
+  }
+  return replaced;
 }
 
 function advancePreparedModelRuntimeConfigNow(
@@ -125,7 +153,7 @@ function applyRemoteModelCatalogUpdateNow(
       try {
         if (
           !(await withRemoteModelCatalogSnapshot(catalog, () =>
-            publishPreparedModelRuntimeCatalogReplacement(host, catalog, previous),
+            publishPreparedModelRuntimeReplacement(host, { remote: { catalog, previous } }),
           ))
         ) {
           return "superseded";
@@ -339,13 +367,66 @@ function createCatalogReplacementCallbacks(
   };
 }
 
-async function publishPreparedModelRuntimeCatalogReplacement(
+function inheritCatalogInventory(
+  replacement: PreparedModelRuntimeOwner,
+  { catalogInventory, catalogAttempt, catalogStale }: PreparedModelRuntimeOwner,
+): void {
+  Object.assign(replacement, { catalogInventory, catalogAttempt, catalogStale });
+}
+
+async function prepareReplacementCatalogs(
+  claims: readonly { owner: PreparedModelRuntimeOwner }[],
+  candidates: readonly PreparedModelRuntimeOwner[],
+  signal: AbortSignal,
+  buildTimeoutMs: number,
+): Promise<void> {
+  const pricingDeadline = new AbortController();
+  const pricingTimer = setTimeout(
+    () =>
+      pricingDeadline.abort(
+        new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      ),
+    buildTimeoutMs,
+  );
+  pricingTimer.unref();
+  try {
+    const pricingSignal = AbortSignal.any([signal, pricingDeadline.signal]);
+    for (const config of new Set(candidates.map((owner) => owner.input.config))) {
+      await racePromiseWithAbortSignal(() => prepareModelPricingContext(config), pricingSignal);
+    }
+  } finally {
+    clearTimeout(pricingTimer);
+  }
+  await racePromiseWithAbortSignal(
+    Promise.allSettled(
+      candidates.map(async (owner, index) => {
+        if (shouldDeferPreparedModelCatalogInventory(claims[index]!.owner)) {
+          return;
+        }
+        await owner.snapshot?.loadFullModelCatalog?.({
+          refresh: true,
+          changedOnly: true,
+          wait: true,
+        });
+      }),
+    ),
+    signal,
+  );
+}
+
+async function publishPreparedModelRuntimeReplacement(
   host: PreparedModelRuntimeCatalogPublicationHost,
-  catalog: ActiveRemoteModelCatalog,
-  previous: ActiveRemoteModelCatalog | null,
+  {
+    remote,
+    affected,
+  }: {
+    remote?: { catalog: ActiveRemoteModelCatalog; previous: ActiveRemoteModelCatalog | null };
+    affected?: ReadonlySet<PreparedModelRuntimeOwner>;
+  },
 ): Promise<boolean> {
+  const includesOwner = (owner: PreparedModelRuntimeOwner) => affected?.has(owner) ?? true;
   const claims = [...host.owners.values()]
-    .filter((owner) => owner.provenance === "configured")
+    .filter((owner) => owner.provenance === "configured" && includesOwner(owner))
     .map((owner) => ({ owner, generation: owner.generation, input: owner.input }));
   if (
     !claims.length ||
@@ -361,9 +442,16 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     host.onPluginGenerationRetired,
   );
   const candidates = claims.map(({ owner, input, generation }) => {
-    const candidate = prepareModelRuntimeOwner(input, "configured", "static");
+    const candidate = prepareModelRuntimeOwner(
+      input,
+      "configured",
+      remote ? "static" : owner.catalogMode,
+    );
     const inventory = owner.catalogInventory;
-    if (inventory) {
+    if (!remote) {
+      candidate.pluginGeneration = owner.pluginGeneration;
+      inheritCatalogInventory(candidate, owner);
+    } else if (inventory) {
       const custom = customContextProviderIds(
         input.config,
         owner.pluginGeneration?.pluginMetadataSnapshot,
@@ -396,39 +484,11 @@ async function publishPreparedModelRuntimeCatalogReplacement(
       acquisitionSignal: signal,
       isPublicationCurrent: publication.isPublicationCurrent,
       isOwnerRegistered: publication.isOwnerRegistered,
+      selectPluginGeneration: (candidate) => candidate.pluginGeneration,
     });
-    const pricingDeadline = new AbortController();
-    const pricingTimer = setTimeout(
-      () =>
-        pricingDeadline.abort(
-          new DOMException("The operation was aborted due to timeout", "TimeoutError"),
-        ),
-      buildTimeoutMs,
-    );
-    pricingTimer.unref();
-    try {
-      const pricingSignal = AbortSignal.any([signal, pricingDeadline.signal]);
-      for (const config of new Set(candidates.map((owner) => owner.input.config))) {
-        await racePromiseWithAbortSignal(() => prepareModelPricingContext(config), pricingSignal);
-      }
-    } finally {
-      clearTimeout(pricingTimer);
+    if (remote) {
+      await prepareReplacementCatalogs(claims, candidates, signal, buildTimeoutMs);
     }
-    await racePromiseWithAbortSignal(
-      Promise.allSettled(
-        candidates.map(async (owner, index) => {
-          if (shouldDeferPreparedModelCatalogInventory(claims[index]!.owner)) {
-            return;
-          }
-          await owner.snapshot?.loadFullModelCatalog?.({
-            refresh: true,
-            changedOnly: true,
-            wait: true,
-          });
-        }),
-      ),
-      signal,
-    );
     await host.publicationQueue.enqueue(async () => {
       signal.throwIfAborted();
       if (
@@ -442,14 +502,19 @@ async function publishPreparedModelRuntimeCatalogReplacement(
         candidates.some((owner) => owner.needsRefresh || !owner.pluginGeneration)
       ) {
         throw new PreparedModelRuntimePublicationSupersededError(
-          "A remote catalog owner retired before publication",
+          "A replaced model runtime owner retired before publication",
         );
       }
       for (const [index, candidate] of candidates.entries()) {
         advancePreparedModelRuntimeOwnerConfig(candidate, claims[index]!.owner.input.config);
+        if (!remote) {
+          inheritCatalogInventory(candidate, claims[index]!.owner);
+        }
       }
-      const commitDispatch = host.replyDispatchPublication.stage(candidates);
-      if (!publishRemoteModelCatalogSnapshot(catalog, previous)) {
+      const commitDispatch = remote
+        ? host.replyDispatchPublication.stage(candidates)
+        : () => host.replyDispatchPublication.replace(candidates);
+      if (remote && !publishRemoteModelCatalogSnapshot(remote.catalog, remote.previous)) {
         throw new PreparedModelRuntimePublicationSupersededError(
           "Remote catalog publication lost its accepted predecessor",
         );
@@ -461,7 +526,7 @@ async function publishPreparedModelRuntimeCatalogReplacement(
       publication.state.committed = true;
       signal.removeEventListener("abort", retireCandidates);
       for (const owner of host.owners.values()) {
-        if (owner.provenance !== "configured") {
+        if (owner.provenance !== "configured" && includesOwner(owner)) {
           owner.needsRefresh = true;
         }
       }

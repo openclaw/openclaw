@@ -11,7 +11,6 @@ import type {
   PreparedModelRuntimeLease,
   PreparedReplyDispatchRuntime,
 } from "../../agents/prepared-model-runtime.types.js";
-import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { normalizeExplicitSessionKey } from "../../config/sessions/explicit-session-key-normalization.js";
 import {
   deriveInboundMessageHookContext,
@@ -47,6 +46,7 @@ import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
 import { normalizeVerboseLevel } from "../thinking.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import {
   resolveBoundAcpDispatchRuntimeOwner,
   resolveBoundAcpDispatchSessionKey,
@@ -68,6 +68,7 @@ import type {
 import { noteDispatchProcessedOutcome } from "./dispatch-processed-outcome.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { ReplySessionBinding } from "./get-reply.types.js";
+import { admitGroupSender } from "./group-sender-allowlist.js";
 import { finalizeInboundContext, isFinalizedInboundContext } from "./inbound-context.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { bindReplyDispatcherConversationContext } from "./reply-dispatcher.js";
@@ -91,6 +92,15 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
+  if (!(await admitGroupSender(params.cfg, ctx))) {
+    const reason = "group-sender-not-allowed";
+    noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+    messageAuditTerminal?.note("skipped", { reason });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal: false, counts: params.dispatcher.getQueuedCounts() },
+    };
+  }
   const turnAdoptionLifecycle = params.replyOptions?.turnAdoptionLifecycle;
   prepareChannelParticipantObservation(ctx);
   const turnAdoptionState = { adopted: false };
@@ -188,7 +198,7 @@ export async function gatherDispatchRequest(
     const reason = aborted ? "reply_operation_aborted" : refusal.code;
     noteDispatchProcessedOutcome({ outcome, reason });
     messageAuditTerminal?.note(outcome, { reason });
-    throwAgentRunRestartAbortReason(params.replyOptions?.abortSignal?.reason);
+    throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
@@ -305,7 +315,7 @@ export async function gatherDispatchRequest(
   };
   const finishReplyOperationAborted = () => {
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
-    throwAgentRunRestartAbortReason(params.replyOptions?.abortSignal?.reason);
+    throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: {
@@ -622,6 +632,7 @@ export async function gatherDispatchRequest(
     markProcessing: () => messageLifecycle.markProcessing(),
     markIdle: (reason: string) => messageLifecycle.markIdle(reason),
     markInboundDedupeReplayUnsafe,
+    boundAcpDispatchSessionKey,
     acpDispatchSessionKey,
     dispatchKind,
     markProgress,

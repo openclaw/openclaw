@@ -7,6 +7,7 @@ import {
   CONTROL_UI_TOKEN_SESSION_KEY_PREFIX,
   DEVICE_AUTH_STORAGE_KEY_PREFIX,
 } from "../shared/control-ui-storage.js";
+import { CONTROL_UI_THEME_BOOT } from "../shared/control-ui-theme-boot.js";
 import { escapeHtml } from "../shared/html-escape.js";
 import { openClawMascotStyles, renderOpenClawMascot } from "../shared/openclaw-mascot.js";
 import { openClawWordmarkSvg, openClawWordmarkTextSvg } from "../shared/openclaw-wordmark.js";
@@ -18,6 +19,10 @@ import {
 } from "./control-ui-public-session-attachments.js";
 import { publicSessionTitle } from "./control-ui-public-session-card-input.js";
 import { PUBLIC_SESSION_LOCALES } from "./control-ui-public-session-locales.js";
+import {
+  PUBLIC_SESSION_PREVIEW_START_SCRIPT,
+  publicSessionPreviewPath,
+} from "./control-ui-public-session-preview.js";
 import {
   projectPublicSessionItems,
   publicSessionLinkHref,
@@ -70,6 +75,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     }
   }
   localize(document);syncTitle();
+  ${PUBLIC_SESSION_PREVIEW_START_SCRIPT}
   const link=document.getElementById("session-login");
   function hasClientCredential(){
     if(link?.dataset.gatewayPath===undefined)return false;
@@ -184,11 +190,15 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     if(!previous||!incoming)return false;
     const oldRows=[...previous.children],newRows=[...incoming.children];
     const keyed=rows=>rows.every(row=>row.dataset.publicItem&&row.dataset.publicRevision)&&new Set(rows.map(row=>row.dataset.publicItem)).size===rows.length;
-    if(!keyed(oldRows)||!keyed(newRows))return false;
     const oldByKey=new Map(oldRows.map(row=>[row.dataset.publicItem,row]));
     const kept=new Map(newRows.filter(row=>oldByKey.get(row.dataset.publicItem)?.dataset.publicRevision===row.dataset.publicRevision).map(row=>[row.dataset.publicItem,oldByKey.get(row.dataset.publicItem)]));
     const keptOrder=oldRows.filter(row=>kept.has(row.dataset.publicItem));
-    if([...kept.values()].some((row,index)=>row!==keptOrder[index]))return false;
+    if(!keyed(oldRows)||!keyed(newRows)||[...kept.values()].some((row,index)=>row!==keptOrder[index])){
+      // An empty or ambiguous transcript can be rebuilt without interrupting its unchanged preview.
+      const preview=kept.get("preview");
+      if(!preview)return false;
+      kept.clear();kept.set("preview",preview);
+    }
     // Never detach a retained row: moving an iframe destroys its browsing context.
     for(const node of [...previous.childNodes])if(kept.get(node.dataset?.publicItem)!==node)node.remove();
     let cursor=previous.firstChild;
@@ -256,7 +266,8 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
 })();`;
 
 const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIPT).digest("base64");
-export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+const THEME_SCRIPT_HASH = createHash("sha256").update(CONTROL_UI_THEME_BOOT).digest("base64");
+export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}' 'sha256-${THEME_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
 const MAX_ITEMS = 51;
 const MAX_MESSAGE_CHARS = 32_768;
@@ -305,6 +316,7 @@ const PUBLIC_SESSION_PITCH_HTML = `<section class="colophon" aria-labelledby="op
 
 const PUBLIC_SESSION_STYLES = `:root{color-scheme:dark;--bg:#0e1015;--bg-muted:#1f2330;--bg-elevated:#191c24;--hover:#1f2330;--panel:#191c24;--text:#bcbcc0;--text-strong:#f4f4f5;--muted:#8b8b94;--border:#1e2028;--border-strong:#2e3040;--accent:#ff5c5c;--bubble:rgba(255,92,92,.1);--bubble-ink:var(--text);--primary:#d13c3c;--primary-hover:#c22e2e;--link:color-mix(in srgb,#ff7070 85%,#bcbcc0);--ok:#69bf8a;--shell-light:#ff6d5a;--shell-dark:#c2372b;--eye:#050810;--mascot-ground:radial-gradient(closest-side,rgb(0 0 0/.42),rgb(0 0 0/.16) 60%,transparent);--app-content:#0e1015;--app-active-ink:#f4f4f5;--entry-ink:#bcbcc0;--entry-muted:#8e8e97;--entry-wordmark:#f4f4f5;--tile:#1c1e23;--tile-edge:#23252a;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-family:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-synthesis:none;-webkit-font-smoothing:antialiased}
 @media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#faf9f7;--bg-muted:#efebe4;--bg-elevated:#fff;--hover:#efebe4;--panel:#f4f1ec;--text:#403c35;--text-strong:#211e1a;--muted:#6e6960;--border:#e8e4dc;--border-strong:#d6d0c5;--accent:#bd4531;--bubble:color-mix(in srgb,#bd4531 15%,#faf9f7);--bubble-ink:var(--text-strong);--primary:#bd4531;--primary-hover:#a83c29;--link:color-mix(in srgb,#a83c29 85%,#403c35);--ok:#2f9b5a;--shell-light:#ff4d4d;--shell-dark:#991b1b;--app-content:#f8f8f8;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);--app-active-ink:#202020;--entry-ink:#353535;--entry-muted:#5e5e5e;--entry-wordmark:#202020;--tile:#fbfbfb;--tile-edge:#eaeaea}}
+:root[data-theme-id]{--app-content:var(--bg-content,var(--bg));--app-active-ink:var(--text-strong);--entry-ink:var(--text);--entry-muted:var(--muted);--entry-wordmark:var(--text-strong);--tile:var(--bg-elevated);--tile-edge:var(--border)}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg)}a{color:var(--link);text-underline-offset:3px}a:hover{color:var(--text-strong)}a:focus-visible,.button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .defs{position:absolute;width:0;height:0;overflow:hidden}.mark .shell{fill:url(#openclaw-shell)}.mark .feeler{fill:none;stroke:var(--shell-light);stroke-width:3;stroke-linecap:round}.mark .eye{fill:var(--eye)}.mark .pupil{fill:#00e5cc}.shell-light{stop-color:var(--shell-light)}.shell-dark{stop-color:var(--shell-dark)}
 `;
@@ -355,10 +367,10 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 .reader-main{margin-inline-start:336px}.reader .page{width:min(720px,calc(100% - 40px));margin:0 auto;padding:28px 0 104px}.reader .article-head{display:none;margin-bottom:36px;padding:0;border:0}.reader .article-head h1{margin:0 0 8px;color:var(--text-strong);font-size:26px;font-weight:600;line-height:1.18;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}
 
 .session-indicator{flex:none;width:18px;height:18px;display:grid;place-items:center}.session-indicator::before{box-sizing:border-box;content:"";width:18px;height:18px;border-radius:50%;background:var(--reader-ghost)}.reader[data-public-refresh=true]:not([data-public-delayed]) .session-indicator::before{width:13px;height:13px;background:transparent;border:2px solid color-mix(in srgb,var(--accent) 22%,transparent);border-top-color:var(--accent);animation:reader-spin .9s linear infinite}@keyframes reader-spin{to{rotate:360deg}}@media(prefers-reduced-motion:reduce){.reader .session-indicator::before{animation:none!important}}
-.transcript{display:flex;flex-direction:column;gap:22px}.user{display:flex;justify-content:flex-end}.user .content{max-width:min(80%,560px);padding:10px 15px;border-radius:calc(20px * var(--reader-radius));background:var(--bubble);color:var(--text-strong);font-size:15px}.assistant{position:relative}.avatar{position:absolute;top:0;inset-inline-start:-42px;width:28px;height:28px}.avatar .mark{display:block;width:100%;height:100%}
+.transcript{display:flex;flex-direction:column;gap:22px}.transcript>video{display:block;width:100%;height:auto;max-height:45svh;object-fit:contain;background:#000;border-radius:calc(12px * var(--reader-radius))}.user{display:flex;justify-content:flex-end}.user .content{max-width:min(80%,560px);padding:10px 15px;border-radius:calc(20px * var(--reader-radius));background:var(--bubble);color:var(--text-strong);font-size:15px}.assistant{position:relative}.avatar{position:absolute;top:0;inset-inline-start:-42px;width:28px;height:28px}.avatar .mark{display:block;width:100%;height:100%}
 .content{min-width:0;font-size:15.5px;line-height:1.65;overflow-wrap:anywhere;color:var(--text);-webkit-font-smoothing:auto}.content>:first-child{margin-top:0}.content>:last-child{margin-bottom:0}.content p,.content ul,.content ol,.content .code,.content table,.content blockquote{margin:0 0 .8em}.content strong{color:var(--text-strong);font-weight:600}.content h1,.content h2,.content h3,.content h4{margin:1.4em 0 .5em;color:var(--text-strong);font-size:1.05em;line-height:1.4}.content ul,.content ol{padding-inline-start:1.3em}.content li{margin:.25em 0}.content li::marker{color:var(--muted)}.content blockquote{position:relative;padding:4px 12px;color:var(--muted)}.content blockquote::before{content:"";position:absolute;top:4px;bottom:4px;inset-inline-start:0;width:3px;border-radius:9999px;background:var(--border-strong)}.content hr{margin:1.5em 0;border:0;border-top:1px solid var(--border)}
-.content code{font-family:var(--mono);font-size:.86em}.content :not(pre)>code{padding:.12em .36em;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text-strong)}.code{position:relative;direction:ltr;text-align:left}.content pre{margin:0;overflow:auto;padding:12px 46px 12px 14px;border-radius:calc(14px * var(--reader-radius));background:var(--reader-soft);font-size:13px;line-height:1.65;scrollbar-width:none}.content pre code{font-size:1em}
-.copy{font:inherit;position:absolute;top:7px;right:7px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:calc(8px * var(--reader-radius));background:none;color:var(--muted);cursor:pointer;opacity:0;transition:opacity .12s ease-out}.copy svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.copy .done{display:none}.copy[data-copied] svg{display:none}.copy[data-copied] .done{display:block;color:var(--ok)}.copy:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}.code:hover .copy,.copy:focus-visible,.copy[data-copied]{opacity:1}@media(hover:none){.copy{opacity:1}}
+.content code{font-family:var(--mono);font-size:.86em}.content :not(pre)>code{padding:.12em .36em;border-radius:6px;background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text-strong)}.code{display:flex;align-items:flex-start;direction:ltr;text-align:left;border-radius:calc(14px * var(--reader-radius));background:var(--reader-soft)}.content pre{flex:1;margin:0;overflow:auto;padding:12px 4px 12px 14px;font-size:13px;line-height:1.65;scrollbar-width:none}.content pre code{font-size:1em}
+.copy{font:inherit;flex:none;margin:7px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:calc(8px * var(--reader-radius));background:none;color:var(--muted);cursor:pointer;opacity:0;transition:opacity .12s ease-out}.copy svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.copy .done{display:none}.copy[data-copied] svg{display:none}.copy[data-copied] .done{display:block;color:var(--ok)}.copy:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}.code:hover .copy,.copy:focus-visible,.copy[data-copied]{opacity:1}@media(hover:none){.copy{opacity:1}}
 /* Let tables scroll before they split ordinary words; wrap oversized identifiers within their own cell. */
 .content table{display:block;width:max-content;max-width:100%;overflow:auto;overflow-wrap:break-word;border-collapse:collapse;font-size:14px}.content th,.content td{max-width:min(60vw,60ch);padding:6px 18px 6px 0;text-align:start}.content th{color:var(--muted);font-weight:500;font-size:13px}.image{display:block;margin-top:10px}.image img{display:block;max-width:100%;height:auto;border-radius:calc(12px * var(--reader-radius))}.widget{display:block;width:100%;border:0;background:transparent;margin-top:12px;border-radius:8px}.attachment{display:inline-flex;align-items:center;max-width:100%;min-height:26px;margin:8px 6px 0 0;padding:0 10px;border-radius:calc(8px * var(--reader-radius));background:var(--reader-ghost);font-size:13px;overflow-wrap:anywhere}
 .omitted,.reader-fine,.empty,.reader .notice{color:var(--muted);font-size:13px;line-height:1.55}.empty{margin:0;font-size:14px}.reader-fine{margin:0;max-width:560px;text-wrap:pretty}.reader-end{margin-top:44px}.reader .notice{margin:0 0 10px;max-width:560px;text-wrap:pretty}
@@ -375,6 +387,10 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 @media(max-width:560px){.reader .page{width:calc(100% - 32px);padding-top:20px}.user .content{max-width:88%}}
 
 `;
+
+function publicItemFingerprint(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 24);
+}
 
 export function renderPublicSessionDocument(params: {
   messages: unknown[];
@@ -479,10 +495,7 @@ export function renderPublicSessionDocument(params: {
     });
   }
   const rows = entries.toReversed().map((entry, index, ordered) => {
-    const key = createHash("sha256")
-      .update(entry.key ?? `${entry.role}:${entry.html}`)
-      .digest("hex")
-      .slice(0, 24);
+    const key = publicItemFingerprint(entry.key ?? `${entry.role}:${entry.html}`);
     const continued = ordered[index - 1]?.role === entry.role;
     const html =
       entry.role === "tools"
@@ -491,7 +504,7 @@ export function renderPublicSessionDocument(params: {
             `<details class="tools" data-public-item="${key}"`,
           )
         : `<article class="message ${entry.role}${continued ? " continued" : ""}" data-public-item="${key}" ${copyLabel(entry.role === "user" ? "userMessage" : "assistantMessage")}><h2 class="speaker">${entry.role === "user" ? copyMarkup("user") : "OpenClaw"}</h2>${entry.role === "assistant" && !continued ? `<span class="avatar" aria-hidden="true">${LOBSTER_MARK}</span>` : ""}<div class="content" dir="auto">${entry.html}</div></article>`;
-    const revision = createHash("sha256").update(html).digest("hex").slice(0, 24);
+    const revision = publicItemFingerprint(html);
     return html.replace(
       `data-public-item="${key}"`,
       `data-public-item="${key}" data-public-revision="${revision}"`,
@@ -502,6 +515,11 @@ export function renderPublicSessionDocument(params: {
     : "A public, read-only OpenClaw conversation. No login required.";
   const player = params.player;
   const cardUrl = escapeHtml(player?.posterUrl ?? params.cardUrl);
+  // A new publication may reuse the same clip. Its pinned asset path includes both the grant and the media revision.
+  const previewPath = player ? publicSessionPreviewPath(player.videoUrl) : "";
+  const preview = player
+    ? `<video controls playsinline muted preload="none" data-public-preview data-public-item="preview" data-public-revision="${publicItemFingerprint(previewPath)}" aria-labelledby="public-session-heading" width="${player.width}" height="${player.height}" poster="${publicSessionPreviewPath(player.posterUrl)}" src="${previewPath}"></video>`
+    : "";
   const videoMetadata = player
     ? `<meta property="og:video" content="${escapeHtml(player.videoUrl)}">
 <meta property="og:video:secure_url" content="${escapeHtml(player.videoUrl)}"><meta property="og:video:type" content="video/mp4">
@@ -527,6 +545,7 @@ ${player.site ? `<meta name="twitter:site" content="${escapeHtml(player.site)}">
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex, nofollow">
+${params.entryUrl ? `<script data-cfasync="false" data-base="${escapeHtml(params.assetBasePath)}">${CONTROL_UI_THEME_BOOT}</script>` : ""}
 ${isLatest ? '<noscript><meta http-equiv="refresh" content="15"></noscript>' : ""}
 <title>${entryPending ? "OpenClaw" : `${title} · OpenClaw`}</title>${canonicalMetadata}
 <meta property="og:type" content="website"><meta property="og:site_name" content="OpenClaw">
@@ -557,9 +576,9 @@ ${entryPending ? `<div class="entry-status"><h1>${copyMarkup("loadingConversatio
 ${truncated ? '<aside class="notice">' + copyMarkup("omittedHistory") + "</aside>" : ""}${navigation}${navigation}</div>`
     : `${renderGhostFrame(heading)}
 <header class="reader-topbar"><a class="brand" href="https://openclaw.ai" rel="noreferrer noopener">${openClawWordmarkSvg}</a><div class="reader-title"><b data-public-title dir="auto">${heading}</b>${badge}${state}</div><div class="reader-actions"><a class="reader-link reader-why" href="https://docs.openclaw.ai/start/why-openclaw" rel="noreferrer noopener">${copyMarkup("whyOpenClaw")}</a>${entryLink}<a class="button primary" href="https://docs.openclaw.ai/start/getting-started" rel="noreferrer noopener">${copyMarkup("getStarted")}</a></div></header>
-<div class="reader-main"><div class="page"><header class="article-head"><h1 dir="auto">${heading}</h1>${state}${badge}</header>
+<div class="reader-main"><div class="page"><header class="article-head"><h1 id="public-session-heading" dir="auto">${heading}</h1>${state}${badge}</header>
 ${truncated ? '<aside class="notice">' + copyMarkup("omittedHistory") + "</aside>" : ""}${navigation}
-<section class="transcript" ${copyLabel("conversation")}>${rows.length ? rows.join("\n") : `<p class="empty">${copyMarkup(isLatest ? "emptyLive" : "emptyPage")}</p>`}</section>
+<section class="transcript" ${copyLabel("conversation")}>${preview}${rows.length ? rows.join("\n") : `<p class="empty">${copyMarkup(isLatest ? "emptyLive" : "emptyPage")}</p>`}</section>
 <p class="reader-fine reader-end">${copyMarkup(isLatest ? "liveDescription" : "pageDescription")} ${copyMarkup("revocationNotice")}</p>${PUBLIC_SESSION_PITCH_HTML}</div></div>`
 }
 </main>${params.unavailable ? "" : `<button class="reader-jump" type="button" data-public-latest ${copyLabel(isLatest ? "goToLatest" : "goToEnd")} hidden>${railIcon('<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>')}</button>`}<script>${PUBLIC_SESSION_ENTRY_SCRIPT}</script></body></html>`;

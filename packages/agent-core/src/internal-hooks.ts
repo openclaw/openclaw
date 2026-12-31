@@ -106,6 +106,7 @@ type SteeringPreparation = (
   signal: AbortSignal,
   batchStartedAt: number,
 ) => Promise<((accepted: boolean) => void) | undefined>;
+export const separateRequestInputs = new WeakSet<AgentMessage>();
 const steeringPreparations = new WeakMap<AgentMessage, SteeringPreparation>();
 
 export function setInternalSteeringPreparation(
@@ -143,8 +144,9 @@ const syncSteeringGetterByCallback = new WeakMap<
 export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
   hasPendingInput?: () => boolean;
+  interruptsStep?: () => boolean;
   drainContext?: () => AgentMessage[];
-  reserve: (messages: readonly AgentMessage[]) => () => void;
+  reserve: (messages: readonly AgentMessage[], claimed?: boolean) => () => void;
   onChange?: () => void;
   subscribe?: (listener: () => void) => () => void;
 };

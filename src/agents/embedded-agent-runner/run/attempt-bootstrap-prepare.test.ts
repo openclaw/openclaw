@@ -52,6 +52,8 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
     options: {
       contextInjection?: "always" | "continuation-skip" | "never";
       effectiveWorkspace?: string;
+      hasReadTool?: boolean;
+      sessionWorktreePath?: string;
       isRawModelRun?: boolean;
       attempt?: Partial<EmbeddedRunAttemptParams>;
     } = {},
@@ -74,8 +76,9 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       setup: createAttemptSetupFixture({
         effectiveWorkspace: options.effectiveWorkspace ?? sessionWorkspace,
         resolvedWorkspace: sessionWorkspace,
+        sessionWorktreePath: options.sessionWorktreePath,
       }),
-      hasReadTool: true,
+      hasReadTool: options.hasReadTool ?? true,
       isRawModelRun: options.isRawModelRun ?? false,
     });
   }
@@ -263,6 +266,7 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
 
       const result = await prepare(workspace, workspace, {
         contextInjection: "continuation-skip",
+        sessionWorktreePath: workspace,
         attempt: {
           sessionId: sessionTarget.sessionId,
           sessionKey: sessionTarget.sessionKey,
@@ -275,6 +279,7 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
         bootstrapMode: "limited",
         shouldRecordCompletedBootstrapTurn: false,
       });
+      expect(result.workspaceNotes.join("\n")).toContain("sibling worktrees");
       expect(result.contextFiles).toEqual(
         expect.arrayContaining([instructions(workspace, "Already delivered instructions")]),
       );
@@ -295,6 +300,30 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       expect(result).toMatchObject(noInjection);
     },
   );
+
+  it("scopes instruction searches to the session's prepared worktree", async () => {
+    const workspace = await makeWorkspace("agent");
+    const checkout = await makeWorkspace("checkout", { "AGENTS.md": "Local project rules" });
+    const worktreeRoot = await makeWorkspace("other-root");
+    const options = { sessionWorktreePath: checkout, attempt: { config: { worktreeRoot } } };
+    const active = await prepare(workspace, checkout, options);
+    expect(active.contextFiles).toContainEqual(instructions(checkout, "Local project rules"));
+    expect(active.workspaceNotes).toContainEqual(expect.stringContaining("sibling worktrees"));
+
+    const unrelated = path.join(worktreeRoot, "0123456789abcdef", "other");
+    await fs.mkdir(unrelated, { recursive: true });
+    const ordinary = await prepare(workspace, unrelated, { attempt: options.attempt });
+    const mismatch = await prepare(workspace, unrelated, options);
+    const raw = await prepare(workspace, checkout, { ...options, isRawModelRun: true });
+    const noRead = await prepare(workspace, checkout, { ...options, hasReadTool: false });
+    const disabled = await prepare(workspace, checkout, {
+      contextInjection: "never",
+      sessionWorktreePath: checkout,
+    });
+    for (const result of [ordinary, mismatch, raw, noRead, disabled]) {
+      expect(result.workspaceNotes.join("\n")).not.toContain("sibling worktrees");
+    }
+  });
 
   it.each(["unrooted", "project worktree", "workspaceOnly"] as const)(
     "layers execution project instructions after agent bootstrap files (%s)",

@@ -123,6 +123,7 @@ describe("OpenAI conversational turn detection", () => {
 
   it.each([
     ["profile", undefined, undefined, "cedar"],
+    ["unsupported configured voice", "nova", undefined, "cedar"],
     ["configured voice", " Ash ", undefined, "ash"],
     ["invalid request", "ash", "unknown", "ash"],
     ["request", "ash", " Verse ", "verse"],
@@ -310,9 +311,17 @@ describe("OpenAI conversation input defaults", () => {
 
   beforeAll(async () => {
     vi.resetModules();
-    vi.doMock("./model-profiles/azure-realtime-conversation.generated.js", () => ({
-      OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS: { inputTranscriptionModel: "azure-transcribe" },
-    }));
+    vi.doMock(
+      "./model-profiles/azure-realtime-conversation.generated.js",
+      async (importOriginal) => ({
+        ...(await importOriginal<
+          typeof import("./model-profiles/azure-realtime-conversation.generated.js")
+        >()),
+        OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS: {
+          inputTranscriptionModel: "azure-transcribe",
+        },
+      }),
+    );
     vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
       const actual =
         await importOriginal<

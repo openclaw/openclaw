@@ -34,7 +34,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   modelProfile: PreparedModelProfile | undefined;
   setup: Pick<
     EmbeddedAttemptSetup,
-    "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
+    "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId" | "sessionWorktreePath"
   > & {
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
   };
@@ -163,6 +163,15 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     previousSignature: attempt.bootstrapPromptWarningSignature,
   });
   const workspaceNotes: string[] = [];
+  if (
+    params.hasReadTool &&
+    effectiveContextInjectionMode !== "never" &&
+    params.setup.sessionWorktreePath === executionWorkspaceDir
+  ) {
+    workspaceNotes.push(
+      "Read AGENTS.md from the checkout root down to each target file. Avoid recursive searches across sibling worktrees.",
+    );
+  }
   if (isEmbeddedMode()) {
     workspaceNotes.push(
       "Running in local embedded mode (no gateway). Most tools work locally. Gateway-dependent tools (canvas, nodes, cron, message, sessions_send, sessions_spawn, gateway) are unavailable. Subagent kill/steer require a gateway. Do not attempt to read gateway-specific files such as sessions.json, gateway.log, or gateway.pid.",

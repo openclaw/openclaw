@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
@@ -135,6 +136,50 @@ it("checks complete child membership in one pass on a parent update", () => {
   expect(canApply([first, null, "main"])).toBe(false);
   expect(canApply([first, keys[1], " "])).toBe(false);
   expect(canApply([...keys, "main"])).toBe(false);
+});
+
+it("separates global requester windows from worker filters and rechecks cross-agent events", async () => {
+  const base = { spawnedBy: "global", subagentView: "working", limit: 5 } as const;
+  const requester = { ...base, subagentRequesterAgentId: "research" };
+  const local = { ...base, agentId: "research" };
+  const worker = { ...base, agentId: "worker" };
+  const delegated = sessionRow("agent:worker:subagent:review", {
+    agentId: "worker",
+    spawnedBy: "global",
+    childOwnerSessionKeys: ["global"],
+  });
+  const other = sessionRow("agent:worker:subagent:other", {
+    agentId: "worker",
+    spawnedBy: "global",
+  });
+  const { sessions, watch, listRows, request } = rosterReadFixture((params) => {
+    const rows =
+      params.agentId === "worker"
+        ? [other, delegated]
+        : params.subagentRequesterAgentId === "research"
+          ? [delegated]
+          : [];
+    return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+  });
+  for (const query of [local, worker, requester]) {
+    watch(query);
+    await sessions.refreshList(query);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(listRows(local)).toEqual([]);
+  expect(listRows(worker)).toEqual([other, delegated]);
+  expect(listRows(requester)).toEqual([delegated]);
+  const event = {
+    reason: "run-end",
+    sessionKey: delegated.key,
+    session: delegated,
+    ancestorSessions: [],
+  };
+  const matches = sessionListEventMatcher(event);
+  expect(matches(local)).toBe(false);
+  expect(matches(worker)).toBe(true);
+  expect(matches(requester)).toBe(true);
+  expect(canApplySessionListSnapshot(sessionsResult([delegated]), event, requester)).toBe(false);
 });
 
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {
@@ -328,11 +373,7 @@ it("replaces the retained filtered window when a remote personal pin enters or l
     };
   }, "viewer-alias");
   const notify = (key: string) =>
-    emitEvent({
-      type: "event",
-      event: "users.prefs.changed",
-      payload: { profileId: "viewer", keys: [key] },
-    });
+    emitEvent(gatewayEventFrame("users.prefs.changed", { profileId: "viewer", keys: [key] }));
   watch(query);
   await sessions.refreshList(query);
   await sessions.refreshList({ ...query, append: true, offset: 2 });

@@ -1,4 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { resolveEventSessionRoutingPolicy } from "../../../infra/event-session-routing.js";
+import { captureExecRequestProcessOwnership } from "../../../infra/exec-request-context.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
@@ -20,6 +22,9 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
+import { isGatewayToolAllowedWithoutAction } from "../../gateway-tool-policy.js";
+import { resolveExecToolConfig } from "../../lazy-exec-tool.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -32,6 +37,9 @@ import {
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool-name.js";
+import { hasMobileUiNodeCapabilities } from "../../tools/mobile-ui-tool.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -45,6 +53,15 @@ import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
+
+async function readLocalOfferNodes() {
+  const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
+  if (!context || context.localEmbedded) {
+    return undefined;
+  }
+  const { readKnownNodeCatalog } = await import("../../../gateway/node-catalog-read.js");
+  return (await readKnownNodeCatalog(context.nodeRegistry).catch(() => undefined))?.nodes;
+}
 
 export async function prepareEmbeddedAttemptBundleTools(params: {
   agentDir: string;
@@ -95,6 +112,20 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const tools = await withRuntimeToolSchemaQuarantine((record) =>
     normalizeTools(toolsEnabled ? toolsRaw : [], record),
   );
+  const replaysToolListing =
+    params.attempt.memoryFlushPin ||
+    params.attempt.sessionForkRequest?.pin ||
+    params.attempt.sessionForkRequest?.preparedRequest;
+  const offerNodes =
+    !replaysToolListing &&
+    tools.some((tool) => isBuiltInMobileUiTool(tool) || getPluginToolMeta(tool)?.nodeToolOffer)
+      ? await readLocalOfferNodes()
+      : undefined;
+  const absentMobileUiRoute =
+    offerNodes && tools.some(isBuiltInMobileUiTool) && !offerNodes.some(hasMobileUiNodeCapabilities)
+      ? { otherwiseCallable: false }
+      : undefined;
+  const absentPluginNodeOffers = new Map<string, boolean>();
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
     toolsEnabled &&
@@ -182,6 +213,40 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       })
     : undefined;
   phases.mark("attempt.bundle-tools.mcp-materialize");
+  const { attempt } = params;
+  const execConfig = resolveExecToolConfig({
+    cfg: attempt.config,
+    agentId: params.setup.sessionAgentId,
+  });
+  const taskSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
+  const taskDefaults = {
+    config: attempt.config,
+    agentId: params.setup.sessionAgentId,
+    runId: attempt.runId,
+    sessionId: attempt.sessionId,
+    sessionKey: taskSessionKey,
+    scopeKey: resolveProcessToolScopeKey({ sessionKey: taskSessionKey }),
+    allowBackground:
+      !attempt.oneShotCliRun &&
+      attempt.trigger !== "cron" &&
+      !participationCeiling &&
+      tools.some((tool) => tool.name === "process"),
+    sessionsYieldAvailabilityRef: { value: tools.some((tool) => tool.name === "sessions_yield") },
+    backgroundMs: execConfig.backgroundMs,
+    cleanupMs: execConfig.cleanupMs,
+    eventRouting: resolveEventSessionRoutingPolicy({
+      cfg: attempt.config,
+      sessionKey: taskSessionKey,
+      channel: attempt.messageProvider ?? attempt.messageChannel,
+      accountId: attempt.agentAccountId,
+    }),
+    messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+    currentChannelId: attempt.currentChannelId,
+    currentMessagingTarget: attempt.currentMessagingTarget,
+    currentThreadTs: attempt.currentThreadTs,
+    accountId: attempt.agentAccountId,
+    requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
+  };
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
@@ -204,9 +269,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               questionDelivery: {
                 onBlockReply: params.attempt.onBlockReply,
                 onPartialReply: params.attempt.onPartialReply,
+                onToolResult: params.attempt.onToolResult,
               },
             }
           : {}),
+        followTask: async (...task) => {
+          const { followMcpTask } = await import("../../mcp-task-background.js");
+          return await followMcpTask(taskDefaults, ...task);
+        },
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),
@@ -290,6 +360,28 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
+      if (absentMobileUiRoute) {
+        absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
+      }
+      absentPluginNodeOffers.clear();
+      if (offerNodes) {
+        for (const tool of schemaProjection.tools) {
+          const requirement = getPluginToolMeta(tool)?.nodeToolOffer;
+          if (
+            requirement &&
+            !offerNodes.some((node) => {
+              const platform = node.platform?.toLowerCase().split(/\s/u, 1)[0];
+              return (
+                (!requirement.platform || !platform || platform === requirement.platform) &&
+                (!node.commands ||
+                  requirement.commands.every((command) => node.commands?.includes(command)))
+              );
+            })
+          ) {
+            absentPluginNodeOffers.set(tool.name, isAgentToolExecutionAvailable(tool));
+          }
+        }
+      }
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -300,7 +392,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         const finalTools = [
           ...executable,
           ...applyEmbeddedToolGrant(
-            toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
+            toolsEnabled
+              ? [
+                  ...additionalInheritedToolNamesRef.map((name) => ({ name })),
+                  ...(params.preparedToolBase.hasNativeWebSearch &&
+                  isGatewayToolAllowedWithoutAction("web_search", params.attempt.config)
+                    ? [{ name: "web_search" }]
+                    : []),
+                ]
+              : [],
             effectiveToolsAllow,
           ),
         ];
@@ -318,9 +418,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      return params.preparedToolBase.messageToolAvailable
+      return params.preparedToolBase.messageToolAvailable &&
+        !absentMobileUiRoute &&
+        absentPluginNodeOffers.size === 0
         ? schemaProjection.tools
-        : schemaProjection.tools.filter((tool) => tool.name !== "message");
+        : schemaProjection.tools.filter(
+            (tool) =>
+              (params.preparedToolBase.messageToolAvailable || tool.name !== "message") &&
+              (!absentMobileUiRoute || !isBuiltInMobileUiTool(tool)) &&
+              !absentPluginNodeOffers.has(tool.name),
+          );
     };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>
@@ -329,6 +436,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
+      ...(absentMobileUiRoute ? { absentMobileUiRoute } : {}),
+      ...(offerNodes ? { absentPluginNodeOffers } : {}),
       requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,

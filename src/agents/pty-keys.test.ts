@@ -10,6 +10,12 @@ test("encodeKeySequence maps common keys and modifiers", () => {
   const ctrlC = encodeKeySequence({ keys: ["C-c"] });
   expect(ctrlC.data).toEqual(Buffer.from("\x03"));
 
+  const ctrlDigits = encodeKeySequence({ keys: ["C-3", "C-4", "C-5", "C-6", "C-7"] });
+  expect(ctrlDigits.data).toEqual(Buffer.from("\x1b\x1c\x1d\x1e\x1f"));
+
+  const ctrlTmuxAliases = encodeKeySequence({ keys: ["C--", "C-2", "C-8", "-", "2", "8"] });
+  expect(ctrlTmuxAliases).toEqual({ data: Buffer.from("\x1f\x00\x7f-28"), warnings: [] });
+
   const altX = encodeKeySequence({ keys: ["M-x"] });
   expect(altX.data).toEqual(Buffer.from("\x1bx"));
 

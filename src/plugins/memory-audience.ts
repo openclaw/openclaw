@@ -21,7 +21,6 @@ const SESSION_ID_PATTERN = /^[a-f0-9-]{36}$/;
 type GenerationLease = TranscriptLease;
 
 type AudienceRecord = {
-  assertRequesterCurrent?: () => void;
   parent?: AudienceRecord;
   leases: GenerationLease[];
   state: "current" | "stale" | "released";
@@ -121,7 +120,6 @@ function assertRecordCurrent(record: AudienceRecord): void {
     if (current.state === "stale") {
       throw new Error("memory audience is no longer current");
     }
-    current.assertRequesterCurrent?.();
     for (const lease of current.leases) {
       try {
         lease.assertCurrent();
@@ -173,7 +171,6 @@ type MemoryAudienceResolutionParams = {
   storePath: string;
   resolveAgentStorePath?: (agentId: string) => string;
   scheduledParent?: ScheduledMemoryParent;
-  requester?: { profileId: string; requesterBound?: true; signal?: AbortSignal };
   assertCallerCurrent?: () => void;
 };
 
@@ -247,7 +244,7 @@ export async function resolveMemoryAudienceFromEntry(
       const parent = depth === 0 ? params.scheduledParent : undefined;
       if (parent?.sessionKey === sessionKey) {
         senderIsOwner = parent.senderIsOwner;
-      } else if (parent && entry.spawnedBy === undefined) {
+      } else if (parent && entry.spawnedBy === undefined && !entry.$creatorSession) {
         sessionKey = parent.sessionKey;
         senderIsOwner = parent.senderIsOwner;
         continue;
@@ -258,23 +255,34 @@ export async function resolveMemoryAudienceFromEntry(
         sessionKey = receipt.sessionKey;
         continue;
       }
-      if (entry.spawnedBy !== undefined) {
-        if (typeof entry.spawnedBySenderIsOwner !== "boolean") {
+      const source =
+        entry.spawnedBy === undefined
+          ? entry.$creatorSession && {
+              ...entry.$creatorSession,
+              senderIsOwner: entry.$creatorSession.requesterSenderIsOwner,
+            }
+          : {
+              sessionKey: entry.spawnedBy,
+              sessionId: entry.spawnedBySessionId,
+              senderIsOwner: entry.spawnedBySenderIsOwner,
+            };
+      if (source) {
+        if (typeof source.senderIsOwner !== "boolean") {
           return deny(
             "stale-lineage",
             `spawned session ${sessionKey} predates memory lineage receipts (spawnedBySenderIsOwner), so it has no inherited memory audience. Respawn it from its parent session to restore memory access.`,
           );
         }
         if (
-          !entry.spawnedBy ||
-          (entry.parentSessionKey !== undefined && entry.parentSessionKey !== entry.spawnedBy) ||
-          !isSessionId(entry.spawnedBySessionId)
+          !source.sessionKey ||
+          (entry.parentSessionKey !== undefined && entry.parentSessionKey !== source.sessionKey) ||
+          !isSessionId(source.sessionId)
         ) {
           return deny("ineligible", `spawned session ${sessionKey} has malformed lineage receipts`);
         }
-        const parentAgentId = parseAgentSessionKey(entry.spawnedBy)?.agentId;
+        const parentAgentId = parseAgentSessionKey(source.sessionKey)?.agentId;
         if (parentAgentId && parentAgentId !== hopAgentId) {
-          if (!params.resolveAgentStorePath || !entry.spawnedBySenderIsOwner) {
+          if (!params.resolveAgentStorePath || !source.senderIsOwner) {
             return deny(
               "ineligible",
               `session lineage at ${sessionKey} crosses agents without an owner spawn`,
@@ -283,35 +291,17 @@ export async function resolveMemoryAudienceFromEntry(
           crossedAgents = true;
           hopAgentId = parentAgentId;
         }
-        sessionKey = entry.spawnedBy;
-        senderIsOwner = entry.spawnedBySenderIsOwner;
+        sessionKey = source.sessionKey;
+        senderIsOwner = source.senderIsOwner;
         continue;
       }
 
       assertCallerCurrent();
       assertRecordCurrent(record);
-      // A group audience cannot carry a sender's private partition. Keep the
-      // original request live through every delegated audience.
-      const requester =
-        entry.chatType === "direct" && params.requester?.requesterBound
-          ? params.requester
-          : undefined;
-      if (requester) {
-        requester.signal?.throwIfAborted();
-        record.assertRequesterCurrent = () => {
-          assertCallerCurrent();
-          requester.signal?.throwIfAborted();
-        };
-      }
-      const person = requester ? { requesterProfileId: requester.profileId } : {};
       if (entry.chatType === "direct" && senderIsOwner === true && scheduledOwnerCap !== false) {
         return {
           status: "granted",
-          ...mintMemoryAudience(
-            { kind: "owner-private", agentId, ...person },
-            params.sessionKey,
-            record,
-          ),
+          ...mintMemoryAudience({ kind: "owner-private", agentId }, params.sessionKey, record),
         };
       }
       if (crossedAgents) {
@@ -328,7 +318,7 @@ export async function resolveMemoryAudienceFromEntry(
         return {
           status: "granted",
           ...mintMemoryAudience(
-            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId, ...person },
+            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId },
             params.sessionKey,
             record,
           ),

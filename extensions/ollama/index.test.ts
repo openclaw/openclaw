@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import plugin from "./index.js";
@@ -146,6 +147,19 @@ describe("Ollama unknown-model hints", () => {
     expect(
       cloud.buildUnknownModelHint({ ...hosted, env: { OLLAMA_API_KEY: "fixture-cloud-key" } }),
     ).toBeUndefined();
+  });
+});
+
+describe("Ollama keyless discovery hint", () => {
+  it("keeps the environment value readable after log redaction", () => {
+    const hint = registerProvider().buildUnknownModelHint({
+      provider: "ollama",
+      modelId: "typo",
+      env: {},
+    });
+    expect(redactSensitiveText(hint ?? "")).toContain(
+      "set the OLLAMA_API_KEY environment variable to ollama-local",
+    );
   });
 });
 
@@ -495,6 +509,16 @@ describe("ollama plugin", () => {
     expect(ctx.runtime.exit).not.toHaveBeenCalled();
     expect(nonInteractiveMock).not.toHaveBeenCalled();
     expect(pullMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards reset to non-interactive setup", async () => {
+    const ctx = resetContext({ reset: true });
+    await registerProvider().auth[0].runNonInteractive(ctx);
+    expect(nonInteractiveMock).toHaveBeenCalledExactlyOnceWith({
+      nextConfig: ctx.config,
+      opts: { customBaseUrl: undefined, customModelId: undefined, reset: true },
+      runtime: ctx.runtime,
+    });
   });
 
   it("rejects an ollama.com base URL before destructive reset", async () => {

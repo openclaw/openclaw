@@ -1,15 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   createLinkFaviconReader,
   retainLinkFaviconCache,
   type LinkFaviconFetcher,
 } from "./link-favicon-cache.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 describe("link favicon readers", () => {
   it("reuses a favicon across row remounts until its transcript is disposed", async () => {

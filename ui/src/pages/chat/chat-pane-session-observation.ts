@@ -1,4 +1,7 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -30,6 +33,7 @@ import {
 import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
 import { readChatSessionCommands } from "./chat-session-commands.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import {
@@ -142,10 +146,17 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   protected displayedParentSession(row: GatewaySessionRow | undefined) {
     const parent = this.observedParentSessionRow();
     const current = resolveChatPaneParentSession(row, parent ? [parent] : []);
-    if (current || this.parentSessionObservation?.observation?.hasObserved) {
+    if (
+      current ||
+      this.parentSessionObservation?.observation?.hasObserved ||
+      (this.subagentReader?.globalParentAgentId &&
+        resolveUiSessionPlacementParentKey(row) === "global")
+    ) {
       return current;
     }
-    const cached = this.cachedSessionState()?.parentSession;
+    const cached =
+      resolveChatPaneParentSession(row, this.state?.sessionsResult?.sessions ?? []) ??
+      this.cachedSessionState()?.parentSession;
     if (
       cached &&
       this.context.sessions.deletionState(
@@ -245,6 +256,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     }
     this.refreshSwarmRoster();
     const selectedSession = selectedChatSessionRow(state);
+    if (state.client && pendingReconnectReply(state.client)) {
+      this.synchronizeForegroundTranscript();
+    }
     if (
       (!stateValue.resultCached || this.resourceSessionObservation()?.hasObserved) &&
       selectedSession?.sessionId &&
@@ -357,6 +371,57 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       : null;
   }
 
+  private modelParentRevision?: string;
+
+  private parentAgentId(key: string, state: ChatPageHost) {
+    return key === "global" && this.subagentReader?.globalParentAgentId
+      ? this.subagentReader.globalParentAgentId
+      : (parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state));
+  }
+
+  protected refreshInheritedModel(payload: unknown) {
+    const state = this.state;
+    const selected = this.resourceSessionObservation()?.row;
+    const key = selected?.parentSessionKey;
+    if (
+      !state?.connected ||
+      !state.client ||
+      !key ||
+      (selected.modelOverrideSource != null && selected.modelOverrideSource !== "inherited")
+    ) {
+      return;
+    }
+    const changed = readSessionChangedEvent(payload);
+    if (
+      !changed ||
+      !uiConversationMatches(
+        state,
+        key,
+        changed.key,
+        changed.agentId,
+        this.parentAgentId(key, state),
+      )
+    ) {
+      return;
+    }
+    const session = asNullableRecord(asNullableRecord(payload)?.session);
+    const revision =
+      typeof session?.sessionModelRevision === "string"
+        ? JSON.stringify([state.sessionKey, key, session.sessionModelRevision])
+        : undefined;
+    if (revision && revision === this.modelParentRevision) {
+      return;
+    }
+    this.modelParentRevision = revision;
+    invalidateChatMetadataStore(
+      state.client,
+      { sessionKey: state.sessionKey, agentId: resolveChatAgentId(state) ?? undefined },
+      undefined,
+      "refresh",
+      { commandsChanged: false, refreshSessionFacts: true },
+    );
+  }
+
   private retireParentSessionObservation() {
     const previous = this.parentSessionObservation;
     this.parentSessionObservation = null;
@@ -390,7 +455,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!client) {
       return;
     }
-    const agentId = parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state);
+    const agentId = this.parentAgentId(key, state);
     const binding: NonNullable<ChatPaneSessionObservation["parentSessionObservation"]> = {
       retryFailedRead: () => refresh.retryFailedRead(),
       matchesPane: () =>
@@ -398,6 +463,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
+        this.parentAgentId(key, state) === agentId &&
         resolveUiSessionPlacementParentKey(selected.row) === key,
       observation: null,
     };
@@ -451,6 +517,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   }
 
   protected retireSessionObservation() {
+    this.modelParentRevision = undefined;
     this.retireParentSessionObservation();
     const previous = this.sessionObservation;
     this.sessionObservation = null;
@@ -459,6 +526,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   protected synchronizeSessionObservation(options: { eventSessionId?: string | null } = {}) {
     const state = this.state;
+    if (state) {
+      syncChatSending(state);
+    }
     const sessions = this.context.sessions;
     if (!state?.connected || !state.sessionKey.trim() || parseCatalogSessionKey(state.sessionKey)) {
       this.retireSessionObservation();
@@ -578,7 +648,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               incoming.sessionId === previousSessionId ||
               incoming.sessionId !== replacement.observation.sessionId ||
               incoming.sessionId !== replacement.observation.row?.sessionId ||
-              !visibleSessionMatches(state, incoming.key, incoming.agentId ?? undefined)
+              !uiConversationMatches(
+                state,
+                state.sessionKey,
+                incoming.key,
+                incoming.agentId ?? undefined,
+              )
             ) {
               void resumeStoredChatOutboxes(state, event);
               return;
@@ -592,7 +667,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             observation?.isCurrent() &&
             incoming.sessionId === observation.sessionId &&
             incoming.sessionId === observation.row?.sessionId &&
-            visibleSessionMatches(state, incoming.key, incoming.agentId ?? undefined) &&
+            uiConversationMatches(
+              state,
+              state.sessionKey,
+              incoming.key,
+              incoming.agentId ?? undefined,
+            ) &&
             transcriptSessionId &&
             transcriptSessionId !== incoming.sessionId &&
             (state.currentSessionId ||
@@ -629,15 +709,21 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         parseAgentSessionKey(key) &&
         !isUiSelectedGlobalSessionKey(state, key)
       ) {
-        const reconcile = observation.captureReconcile();
-        void sessions.describe({ key }, { client: scope.client }).then(
-          ({ session }) => {
-            if (session && ownsPane() && !observation.hasObserved) {
-              reconcile(session);
-            }
-          },
-          () => {},
-        );
+        const describe = async () => {
+          const reply = !options.eventSessionId && pendingReconnectReply(scope.client);
+          if (
+            reply &&
+            (!(await reply) || !ownsPane() || !observation.isCurrent() || observation.hasObserved)
+          ) {
+            return;
+          }
+          const reconcile = observation.captureReconcile();
+          const { session } = await sessions.describe({ key }, { client: scope.client });
+          if (session && ownsPane() && !observation.hasObserved) {
+            reconcile(session);
+          }
+        };
+        void describe().catch(() => {});
       }
       const transcriptSessionId = state.currentSessionId ?? retainedTranscriptSessionId;
       if (

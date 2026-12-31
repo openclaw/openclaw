@@ -6,7 +6,6 @@ import { SYSTEM_AGENT_ID } from "../system-agent/agent-id.js";
 import type { SystemAgentWorkerSession } from "../system-agent/worker-session.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { deleteIncognitoSession } from "./session-incognito-lifetime.js";
-import { workerInferencePlacement } from "./worker-environments/inference-placement.js";
 
 export function createSystemAgentWorkerSession(
   context: GatewayRequestContext,
@@ -26,15 +25,9 @@ export function createSystemAgentWorkerSession(
           throw new Error("This Ask OpenClaw session has ended.");
         }
       };
-      if (
-        !profileConfig ||
-        workerInferencePlacement({
-          providerId: profileConfig.provider,
-          profileSnapshot: profileConfig,
-        }) !== "worker"
-      ) {
+      if (!profileConfig) {
         throw new Error(
-          "Ask OpenClaw needs a required device worker with worker-local inference to answer setup questions.",
+          "Ask OpenClaw needs the required worker profile to be configured to answer setup questions.",
         );
       }
       const preparing = (target ??= (async () => {

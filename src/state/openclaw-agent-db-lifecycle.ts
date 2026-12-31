@@ -112,9 +112,12 @@ registerAgentDatabaseResourceReleaseHandler((resource) => {
 });
 
 const closeHandle = createAgentDatabaseHandleCloser(cache);
-export function closeCachedOpenClawAgentDatabase(database: OpenClawAgentDatabase) {
+export function closeCachedOpenClawAgentDatabase(
+  database: OpenClawAgentDatabase,
+  options?: { skipCheckpoint?: boolean },
+) {
   discardAgentShutdownCheckpoint({ path: database.path });
-  return closeHandle(database);
+  return closeHandle(database, options);
 }
 
 export function registerAgentDatabaseHandle(
@@ -373,6 +376,7 @@ export function readOpenClawAgentDatabaseWorkerLeaseReceipt(
 
 export async function settleOpenClawAgentDatabaseWorkerClose(
   pathname: string,
+  options?: { skipCheckpoint?: boolean },
 ): Promise<OpenClawAgentDatabaseWorkerCloseResult> {
   const resolvedPath = path.resolve(pathname);
   const errors: Error[] = [];
@@ -380,7 +384,7 @@ export async function settleOpenClawAgentDatabaseWorkerClose(
   if (database) {
     try {
       await stopAgentDatabaseWalMaintenance(database);
-      closeCachedOpenClawAgentDatabase(database);
+      closeCachedOpenClawAgentDatabase(database, options);
     } catch (error) {
       errors.push(error instanceof Error ? error : new Error(String(error)));
     }

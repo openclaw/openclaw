@@ -264,6 +264,7 @@ it.each([
         installSpec,
         recordSpec: spec,
         ...(fallback ? { fallbackSpec: spec } : {}),
+        ...(expected === "beta" ? { channelSelectedTag: "beta" } : {}),
       });
     }
   },
@@ -284,6 +285,7 @@ it.each([
             installSpec: clawSpec + "@beta",
             recordSpec: spec,
             fallbackSpec: spec,
+            channelSelectedTag: "beta",
           }
         : { installSpec: spec, recordSpec: spec },
     );

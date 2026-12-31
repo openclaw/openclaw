@@ -168,3 +168,47 @@ it("gives leftover space back to unfiled claims when every page fits", () => {
   expect(text.match(/^- fact:/gmu)).toHaveLength(12);
   expect(text).toContain("All pages are listed.");
 });
+
+it("uses spare space for the rest of a claim without dropping the next source", () => {
+  const title = "A".repeat(108) + "😀 is now assigned to the afternoon shift";
+  const first = rec("claim", { title, meta: { claim_kind: "decision" } });
+  const second = rec("claim", {
+    title: "Delivery moved to Friday",
+    meta: { claim_kind: "preference", attribution: "Alex" },
+  });
+  const records = [first, second];
+  const full = buildMemoryIndex(records, AS_OF, 700);
+  expect(full).toContain(title);
+  expect(full).toContain("[Attribution: Alex] - preference: Delivery moved to Friday");
+  expect(buildMemoryIndex(records.toReversed(), AS_OF, full.length)).toBe(full);
+  const tight = buildMemoryIndex(records, AS_OF, full.length - 1);
+  expect(tight).toBe(full.replace(title, "A".repeat(108) + "…"));
+});
+
+it("keeps page headlines indented, bounded and screened when expanding titles", () => {
+  const page = rec("page", { title: "Workshop" });
+  const headline = (title: string) =>
+    rec("claim", { title, meta: { claim_kind: "decision", entities: [page.id] } });
+  const title = "B".repeat(185);
+  const hidden = headline(title + "<b>label</b>");
+  const records = [page, headline(title), hidden];
+  const text = buildMemoryIndex(records, AS_OF);
+  expect(text).toContain("  - decision: " + title);
+  expect(text).toContain("  - decision: (id " + hidden.id + ")");
+  expect(text).not.toContain("BODY TEXT");
+  expect(buildMemoryIndex(records, AS_OF, text.length)).toBe(text);
+});
+
+it("keeps later claims eligible when an earlier title cannot fit", () => {
+  const first = "C".repeat(200);
+  const second = "D".repeat(117);
+  const records = [
+    rec("claim", { title: first, meta: { claim_kind: "decision" } }),
+    rec("claim", { title: second, meta: { claim_kind: "fact" } }),
+  ];
+  const full = buildMemoryIndex(records, AS_OF, 700);
+  expect(full).toContain(first);
+  const expected = full.replace(first, promptLabel(first, 110)!);
+  expect(buildMemoryIndex(records, AS_OF, expected.length)).toBe(expected);
+  expect(expected).toContain(second);
+});

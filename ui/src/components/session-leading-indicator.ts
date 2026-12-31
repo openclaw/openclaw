@@ -1,5 +1,9 @@
 import { t } from "../i18n/index.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import {
+  rowDemandsVisibility,
+  RowVisibilityReason,
+  type SidebarRecentSession,
+} from "./app-sidebar-session-types.ts";
 
 export function resolveSessionYieldWaitLabel(reasons: SidebarRecentSession["yieldWaitReasons"]) {
   return reasons?.includes("children")
@@ -7,6 +11,15 @@ export function resolveSessionYieldWaitLabel(reasons: SidebarRecentSession["yiel
     : reasons?.includes("background-command")
       ? "sessionsView.waitingForBackgroundProcess"
       : undefined;
+}
+
+export function showsSessionActivity(row: SidebarRecentSession): boolean {
+  return Boolean(
+    row.isRunVisuallyActive ||
+    rowDemandsVisibility(row, RowVisibilityReason.ActiveRun) ||
+    resolveSessionYieldWaitLabel(row.yieldWaitReasons) ||
+    row.children.some(showsSessionActivity),
+  );
 }
 
 export function describeSessionState(session: SidebarRecentSession) {

@@ -106,7 +106,9 @@ function assertCronScriptSyntax(
 }
 
 export function assertSupportedJobSpec(
-  job: Pick<CronJob, "sessionTarget"> & { payload: Pick<CronJob["payload"], "kind"> },
+  job: Pick<CronJob, "sessionTarget"> & {
+    payload: Pick<CronJob["payload"], "kind"> & { tokenBudget?: number };
+  },
 ) {
   if (typeof job.sessionTarget !== "string") {
     throw new Error(
@@ -140,6 +142,11 @@ export function assertSupportedJobSpec(
   if (isConversationTarget && job.payload.kind !== "agentTurn" && job.payload.kind !== "command") {
     throw new Error(
       `cron sessionTarget "${job.sessionTarget}" cannot run ${job.payload.kind}: systemEvent only runs in the main session; for sessionTarget "${job.sessionTarget}" use payload {kind:"agentTurn",message}`,
+    );
+  }
+  if (job.payload.tokenBudget !== undefined && job.sessionTarget !== "isolated") {
+    throw new Error(
+      `cron sessionTarget "${job.sessionTarget}" cannot use tokenBudget: token budgets apply only to agent tasks that run in their own session (sessionTarget "isolated"); remove tokenBudget or use sessionTarget "isolated"`,
     );
   }
   if (
@@ -210,7 +217,7 @@ export function assertTriggerSupport(
   if (job.schedule.kind === "every" && job.schedule.everyMs < minIntervalMs) {
     throw new Error(`cron trigger every interval must be at least ${minIntervalMs}ms`);
   }
-  if (opts?.validateAuthoredTrigger) {
+  if (opts?.validateAuthoredTrigger || opts?.lint) {
     assertCronScriptSyntax(
       job.trigger.script,
       "trigger script",
@@ -242,7 +249,7 @@ export function assertExternalSourceScheduleSupport(
     const message = `cron ${job.schedule.kind} schedules are disabled because the operator set cron.triggers.enabled: false; remove it or set it to true`;
     throw job.schedule.kind === "stream"
       ? new CronStreamPolicyDeniedError(message)
-      : new Error(message);
+      : new TypeError(message);
   }
   if (job.schedule.kind === "event") {
     if (!isCronEventSchedule(job.schedule) || job.payload.kind !== "agentTurn") {

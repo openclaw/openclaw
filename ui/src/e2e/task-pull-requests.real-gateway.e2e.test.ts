@@ -110,7 +110,6 @@ async function seedTask(state: OpenClawTestState, profileId: string) {
       createdActor,
       updatedAt: Date.now(),
       spawnedCwd: root,
-      worktree: { id: "task-pr-parent-checkout", branch, repoRoot: root },
     },
   );
   for (const [index, number] of numbers.entries()) {
