@@ -249,7 +249,7 @@
   }
 }
 
-@media (width < 240px) {
+@media (width < 312px) {
   .chat-split-container .chat-main {
     min-width: 0;
   }

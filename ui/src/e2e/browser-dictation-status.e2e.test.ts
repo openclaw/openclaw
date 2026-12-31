@@ -316,11 +316,15 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
-  it.each(["", "Review the agenda."])(
-    "keeps pickers hidden during narrow dictation with %j",
-    async (draft) => {
+  it.each(
+    [187, 239, 240, 241, 311, 312].flatMap((width) =>
+      ["", "Review the agenda."].map((draft) => ({ width, draft })),
+    ),
+  )(
+    "keeps pickers hidden during narrow dictation at $width px with $draft",
+    async ({ width, draft }) => {
       await suite.withPage(
-        { ...phone, viewport: { width: 187, height: 406 }, permissions: ["microphone"] },
+        { ...phone, viewport: { width, height: 406 }, permissions: ["microphone"] },
         async ({ page }) => {
           const thinkingLevels = [
             { id: "medium", label: "Medium" },
@@ -357,7 +361,8 @@ suite.define(() => {
           await admit();
           const stop = button(page, "Stop and keep text", true);
           await stop.waitFor({ timeout: 5000 });
-          await captureComposer(page, draft ? "narrow-draft.png" : "narrow-empty.png");
+          const prefix = width === 187 ? "narrow" : `narrow-${width}`;
+          await captureComposer(page, `${prefix}-${draft ? "draft" : "empty"}.png`);
           expect(await pickers.count()).toBe(0);
           expect(
             await stop.evaluate((el) => {

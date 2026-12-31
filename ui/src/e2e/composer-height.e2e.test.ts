@@ -10,9 +10,10 @@ const suite = createControlUiE2eSuite({ name: "Automatic composer height" });
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 suite.define(() => {
-  it("keeps Send reachable at phone zoom", async () => {
+  const zoomWidths = [160, 239, 240, 241, 311, 312, 313];
+  it.each(zoomWidths)("keeps Send reachable at phone zoom (%i px)", async (width) => {
     await suite.withPage(
-      { viewport: { width: 160, height: 320 }, hasTouch: true, isMobile: true },
+      { viewport: { width, height: 320 }, hasTouch: true, isMobile: true },
       async ({ page }) => {
         const sessionKey = "agent:main:main";
         const thinkingLevels = [
