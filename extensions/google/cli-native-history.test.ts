@@ -78,6 +78,38 @@ it("reads full responses from the selected native JSONL turns", async () =>
       terminalMessageId: undefined,
       toolResults: [],
     });
+    await fs.appendFile(
+      file,
+      JSON.stringify({ $set: { messages: [user, tool("CHECKPOINT"), reply] } }) + "\n",
+    );
+    const start = await captureGeminiCliNativeTurn({ homeDir, cliSessionId });
+    await fs.appendFile(
+      file,
+      [
+        { ...user, id: "later-user" },
+        { ...tool("LATER"), id: "later-read" },
+        { ...reply, id: "later-reply" },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n",
+    );
+    expect(await readGeminiCliNativeHistory({ ...request, start, replyIds: undefined })).toEqual({
+      terminalMessageId: "later-reply",
+      toolResults: [],
+    });
+    expect(
+      (
+        await readGeminiCliNativeHistory({ ...request, replyIds: ["later-reply"] })
+      )?.toolResults.map((result) => result.text),
+    ).toEqual(['{"output":"LATER","extra":{"kept":true}}']);
+    expect(
+      (await readGeminiCliNativeHistory(request))?.toolResults.map((result) => result.text),
+    ).toEqual(['{"output":"CHECKPOINT","extra":{"kept":true}}']);
+    await fs.appendFile(file, JSON.stringify({ $set: { messages: [] } }) + "\n");
+    expect(await readGeminiCliNativeHistory(request)).toEqual({
+      terminalMessageId: undefined,
+      toolResults: [],
+    });
   }));
 
 it("keeps small selected results and terminal identities as unrelated history grows", async () =>
