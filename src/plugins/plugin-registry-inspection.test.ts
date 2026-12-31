@@ -299,7 +299,7 @@ describe("plugin registry inspection", () => {
     expectFreshness(await inspectPluginRegistry(params), "fresh", []);
   });
 
-  it("fails closed when refreshing a copied state root", async () => {
+  it("fails closed when refreshing a copied state root without its managed npm files", async () => {
     const sourceStateDir = makeTempDir();
     const copiedStateDir = path.join(makeTempDir(), "copied-state");
     const externalDir = makeTempDir();
@@ -331,6 +331,7 @@ describe("plugin registry inspection", () => {
     await closeOpenClawStateDatabaseAsync();
     clearPluginMetadataLifecycleCaches();
     fs.cpSync(sourceStateDir, copiedStateDir, { recursive: true });
+    fs.rmSync(path.join(copiedStateDir, "npm"), { recursive: true });
 
     expect(fs.existsSync(sourceManagedPath)).toBe(true);
     await expect(

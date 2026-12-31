@@ -23,6 +23,10 @@ import {
 import type { PersistedInstalledPluginIndexCacheEntry } from "./plugin-cache-management.js";
 import { getPluginCache, preparePluginCacheFact } from "./plugin-cache.js";
 import {
+  resolvePluginInstallStateRoot,
+  resolveStateInstallRecords,
+} from "./plugin-install-state-root.js";
+import {
   readPluginMetadataStateRow,
   readPluginMetadataStateRows,
 } from "./plugin-metadata-state-worker.js";
@@ -56,6 +60,7 @@ export function getPersistedInstalledPluginIndexCacheEntry(
     state: row
       ? { status: "present", value: safeParseJson(row.value_json) }
       : { status: "missing" },
+    stateRoot: resolvePluginInstallStateRoot(options),
   };
   cache.set(key, { value: entry });
   return entry;
@@ -133,6 +138,7 @@ export async function preparePersistedInstalledPluginIndexCacheEntry(
   const owner = getPluginCache();
   const key = path.resolve(resolveInstalledPluginIndexStorePath(options));
   const databaseOptions = resolveInstalledPluginIndexStateDatabaseOptions(options);
+  const stateRoot = resolvePluginInstallStateRoot(options);
   const prepared = await preparePluginCacheFact(
     owner,
     owner.persistedInstalledIndex,
@@ -151,6 +157,7 @@ export async function preparePersistedInstalledPluginIndexCacheEntry(
         state: row
           ? { status: "present", value: safeParseJson(row.value_json) }
           : { status: "missing" },
+        stateRoot,
       } satisfies PersistedInstalledPluginIndexCacheEntry;
     },
   );
@@ -171,6 +178,12 @@ export function inspectPersistedInstalledPluginIndexInstallRecords(
         : records === undefined
           ? { status: "invalid" }
           : inspectPluginInstallRecordMap(records);
+    if (entry.stateRoot && entry.records.status === "valid") {
+      entry.records = {
+        status: "valid",
+        records: resolveStateInstallRecords(entry.records.records, entry.stateRoot),
+      };
+    }
   }
   return entry.records;
 }

@@ -45,6 +45,10 @@ import {
   resolveRetainedManagedNpmInstallMarkerPath,
   restoreRetainedManagedNpmInstallMarkers,
 } from "./managed-npm-retention.js";
+import {
+  resolvePluginInstallStateRoot,
+  resolveStateInstallRecord,
+} from "./plugin-install-state-root.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
 import type { PluginSourceSnapshotIndexChange } from "./plugin-source-snapshot.types.js";
 import {
@@ -500,9 +504,11 @@ export async function settleUpdatePluginCohort(
               (restoration) => restoration.pluginId !== later.pluginId,
             );
           }
+          const stateRoot = resolvePluginInstallStateRoot({ env: params.env });
           for (const change of recordChanges.values()) {
             const current = currentRecords[change.pluginId];
-            const alreadyRestored = isDeepStrictEqual(current, change.before);
+            const before = change.before && resolveStateInstallRecord(change.before, stateRoot);
+            const alreadyRestored = isDeepStrictEqual(current, before);
             if (
               laterSnapshots.some((later) => snapshotBelongsToInstallation(later, change.pluginId))
             ) {
@@ -518,7 +524,6 @@ export async function settleUpdatePluginCohort(
               keepPlugin(change.pluginId, "install record");
               continue;
             }
-            const before = change.before;
             if (before?.source === "npm" && before.installPath) {
               const beforePath = before.installPath;
               const priorArtifact = pair.cohort.priorArtifacts.find(
@@ -566,8 +571,8 @@ export async function settleUpdatePluginCohort(
                 continue;
               }
             }
-            if (change.before) {
-              setPluginInstallRecordMapEntry(nextRecords, change.pluginId, change.before);
+            if (before) {
+              setPluginInstallRecordMapEntry(nextRecords, change.pluginId, before);
             } else {
               delete nextRecords[change.pluginId];
             }

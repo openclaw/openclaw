@@ -478,14 +478,20 @@ it.runIf(process.platform !== "win32")(
 );
 
 it.each([
-  { source: "npm", relative: "npm/projects/demo/node_modules/demo" },
-  { source: "npm", relative: "npm/node_modules/demo" },
+  { source: "npm", relative: "npm/projects/demo/node_modules/demo", recordedIn: "source" },
+  { source: "npm", relative: "npm/node_modules/demo", recordedIn: "source" },
+  { source: "npm", relative: "npm/projects/demo/node_modules/demo", recordedIn: "original" },
 ])(
-  "projects $source plugin at $relative without touching live files or host links",
-  async ({ source: installSource, relative }) => {
+  "projects $source plugin at $relative recorded in $recordedIn without touching live files or host links",
+  async ({ source: installSource, relative, recordedIn }) => {
     const source = path.join(root, "source");
     const target = path.join(root, "copy");
     const packageDir = path.join(source, relative);
+    const recordedDir = path.join(root, recordedIn, relative);
+    if (recordedDir !== packageDir) {
+      await writePackage(recordedDir, 'export default "original";', { name: "demo" });
+      await createDatabase(path.join(root, recordedIn, "state", "openclaw.sqlite"));
+    }
     const liveHost = path.join(root, "live-host");
     const candidateHost = path.join(root, "candidate-host");
     const dependency = path.join(root, "external-dependency");
@@ -507,7 +513,7 @@ it.each([
     await writePluginIndex(source, {
       plugins: [{ source: packageDir }],
       installRecords: {
-        demo: { source: installSource, installPath: packageDir, version: "1.0.0" },
+        demo: { source: installSource, installPath: recordedDir, version: "1.0.0" },
       },
     });
     const shared = path.join(source, "state", "openclaw.sqlite");

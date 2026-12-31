@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import {
+  resolvePluginInstallStateRoot,
+  resolveStateInstallRecord,
+} from "../plugins/plugin-install-state-root.js";
 import type { PluginSourceSnapshotIndexChange } from "../plugins/plugin-source-snapshot.types.js";
 import {
   readPluginCohortArtifactPreimage,
@@ -15,6 +19,7 @@ import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-d
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
@@ -347,8 +352,13 @@ export function recordPluginCohortIndexPublicationInDatabase(
     return;
   }
   const priorArtifacts = [...pair.cohort.priorArtifacts];
+  const stateRoot = resolvePluginInstallStateRoot({
+    filePath: resolveOpenClawStateSqlitePath({
+      OPENCLAW_STATE_DIR: pair.reservation.source!.stateDir,
+    }),
+  });
   for (const change of records) {
-    const record = change.before;
+    const record = change.before && resolveStateInstallRecord(change.before, stateRoot);
     if (
       record?.source !== "npm" ||
       !record.installPath ||

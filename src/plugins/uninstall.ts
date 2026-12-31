@@ -18,6 +18,10 @@ import {
   resolvePluginInstallDir,
   resolvePluginNpmProjectsDir,
 } from "./install-paths.js";
+import {
+  isLinkedPathInstallRecord,
+  resolveRecordedExtensionsDir,
+} from "./plugin-install-state-root.js";
 import { relinkOpenClawPeerDependenciesInManagedNpmRoot } from "./plugin-peer-link.js";
 import { defaultSlotIdForKey, resolveRetainedContextEngineIds } from "./slots.js";
 import {
@@ -110,7 +114,10 @@ function resolveUninstallDirectoryRemoval(params: {
   installRecord?: PluginInstallRecord;
   extensionsDir?: string;
 }): PluginUninstallDirectoryRemoval | null {
-  if (!params.hasInstall || isLinkedPathInstallRecord(params.installRecord)) {
+  if (
+    !params.hasInstall ||
+    (params.installRecord && isLinkedPathInstallRecord(params.installRecord))
+  ) {
     return null;
   }
 
@@ -310,33 +317,13 @@ function resolveRecordedManagedInstallPath(params: {
   pluginId: string;
   installPath: string;
 }): string | null {
-  const resolvedInstallPath = path.resolve(params.installPath);
-  const recordedExtensionsDir = path.dirname(resolvedInstallPath);
-  if (path.basename(recordedExtensionsDir) !== "extensions") {
-    return null;
-  }
-
-  try {
-    const canonicalInstallPath = path.resolve(
-      resolvePluginInstallDir(params.pluginId, recordedExtensionsDir),
-    );
-    return canonicalInstallPath === resolvedInstallPath ? params.installPath : null;
-  } catch {
-    return null;
-  }
-}
-
-function isLinkedPathInstallRecord(installRecord: PluginInstallRecord | undefined): boolean {
-  if (installRecord?.source !== "path") {
-    return false;
-  }
-  if (!installRecord.sourcePath || !installRecord.installPath) {
-    return true;
-  }
-  return (
-    resolveComparableUninstallPath(installRecord.sourcePath) ===
-    resolveComparableUninstallPath(installRecord.installPath)
-  );
+  const recordedExtensionsDir = resolveRecordedExtensionsDir({
+    pluginId: params.pluginId,
+    installPath: path.resolve(params.installPath),
+  });
+  return recordedExtensionsDir && path.basename(recordedExtensionsDir) === "extensions"
+    ? params.installPath
+    : null;
 }
 
 type UninstallPluginParams = {

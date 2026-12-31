@@ -505,6 +505,32 @@ it.each<[string, boolean?]>([
   expect(npmInstaller).not.toHaveBeenCalled();
 });
 
+it("repairs a broken package in another state directory without marking it", async () => {
+  const original = tempDirs.make("openclaw-doctor-dependency-original-");
+  const { plugin, pluginId, record, isRetained } = createDependencyInstall(
+    path.join(original, "npm", "node_modules", "dependency-a"),
+    "dependency-a",
+  );
+  fs.mkdirSync(path.join(original, "state"));
+  fs.writeFileSync(path.join(original, "state", "openclaw.sqlite"), "");
+  mockInstalledPlugins({ [pluginId]: record }, [plugin]);
+  const repaired = { ...record, installPath: tempDirs.make("openclaw-doctor-dependency-own-") };
+  updater.mockResolvedValue({
+    config: { plugins: { installs: { [pluginId]: repaired } } },
+    changed: true,
+    outcomes: [{ pluginId, status: "updated", message: "" }],
+  });
+
+  const result = await repairInstalls({
+    cfg: configuredPlugins(pluginId),
+    env: testEnv,
+    pluginIds: [pluginId],
+  });
+
+  expect(result.records).toEqual({ [pluginId]: repaired });
+  expect(isRetained()).toBe(false);
+});
+
 it.each(["unchanged", "missing-index", "changed-records", "changed-policy", "refused"] as const)(
   "awaits the final publication hook only for %s baseline effects",
   async (scenario) => {

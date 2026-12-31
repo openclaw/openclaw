@@ -23,6 +23,10 @@ import { INSTALLED_PLUGIN_INDEX_STATE_KEY } from "../plugins/installed-plugin-in
 import { loadBundledPluginManifestRegistry } from "../plugins/manifest-registry-build.js";
 import { resolvePackageExtensionEntries } from "../plugins/manifest.js";
 import { pluginCacheRealpathSync } from "../plugins/plugin-cache-files.js";
+import {
+  resolvePluginInstallStateRoot,
+  resolveStateInstallRecords,
+} from "../plugins/plugin-install-state-root.js";
 import type { ConfigMachineStateDatabase } from "../state/config-machine-state.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
@@ -256,7 +260,10 @@ export async function prepareUpdateCandidatePlugins(
   const shared =
     params.sharedStateDatabasePath ?? path.join(targetStateDir, "state", "openclaw.sqlite");
   const copied = params.sharedStatePluginIndex ?? (await readCopiedPluginIndex(shared));
-  const records = copied?.records ?? params.config.plugins?.installs ?? {};
+  const records = resolveStateInstallRecords(
+    copied?.records ?? params.config.plugins?.installs ?? {},
+    resolvePluginInstallStateRoot(params),
+  );
   const resolve = (locator: string) => resolveUserPath(locator, params.env);
   const canonicalStateRoot = await fs
     .realpath(sourceRoot)
@@ -438,7 +445,11 @@ export async function copyUpdateCandidatePlugins(
     }
   }
   if (copied) {
-    for (const record of Object.values(copied.records)) {
+    const records = resolveStateInstallRecords(
+      copied.records,
+      resolvePluginInstallStateRoot(params),
+    );
+    for (const record of Object.values(records)) {
       for (const key of ["installPath", "sourcePath"] as const) {
         const locator = key === "sourcePath" && record.source !== "path" ? undefined : record[key];
         if (!locator) {
@@ -451,7 +462,7 @@ export async function copyUpdateCandidatePlugins(
         record[key] = rebase(projected);
       }
     }
-    const next = { ...copied.value, index: { installRecords: copied.records } };
+    const next = { ...copied.value, index: { installRecords: records } };
     const db = openNodeSqliteDatabase(shared);
     try {
       executeSqliteQuerySync(

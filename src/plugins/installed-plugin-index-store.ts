@@ -15,6 +15,7 @@ import {
   type InstalledPluginIndex,
 } from "./installed-plugin-index.js";
 import type { PersistedInstalledPluginIndexCacheEntry } from "./plugin-cache-management.js";
+import { resolveStateInstalledPluginIndex } from "./plugin-install-state-root.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
 import { SourceAdmissionReceiptSchema } from "./plugin-source-admission.types.js";
 
@@ -212,6 +213,9 @@ function parseCachedInstalledPluginIndex(
       typeof value.revision === "number"
         ? parseInstalledPluginIndex("index" in value ? value.index : undefined)
         : null;
+    if (entry.index && entry.stateRoot) {
+      entry.index = resolveStateInstalledPluginIndex(entry.index, entry.stateRoot);
+    }
   }
   return entry.index;
 }

@@ -1,4 +1,3 @@
-import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -9,7 +8,6 @@ import {
   getExternalizedBundledPluginLookupIds,
   type ExternalizedBundledPluginBridge,
 } from "./externalized-bundled-plugins.js";
-import { resolvePluginInstallDir } from "./install-paths.js";
 import { resolvePackageExtensionEntries, type PackageManifest } from "./manifest.js";
 import { validatePackageExtensionEntriesForInstall } from "./package-entry-resolution.js";
 
@@ -38,19 +36,6 @@ export function userPathsEqual(
     return false;
   }
   return resolveUserPath(left, env) === resolveUserPath(right, env);
-}
-
-export function resolveRecordedExtensionsDir(params: {
-  pluginId: string;
-  installPath: string;
-}): string | undefined {
-  const parentDir = path.dirname(params.installPath);
-  try {
-    const canonicalInstallPath = resolvePluginInstallDir(params.pluginId, parentDir);
-    return userPathsEqual(canonicalInstallPath, params.installPath) ? parentDir : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function buildLoadPathHelpers(existing: string[], env: NodeJS.ProcessEnv = process.env) {

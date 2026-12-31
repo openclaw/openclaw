@@ -65,6 +65,10 @@ import {
 } from "./installed-plugin-index.js";
 import { forgetPublishedPluginSnapshotCandidates } from "./installed-plugin-snapshot-candidates.kernel.js";
 import type { PluginSnapshotCandidateOperation } from "./installed-plugin-snapshot-candidates.types.js";
+import {
+  resolvePluginInstallStateRoot,
+  retainStoredInstallPaths,
+} from "./plugin-install-state-root.js";
 import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "./plugin-lifecycle-lease-identity.js";
 import {
   withPluginLifecycleLeaseAsync,
@@ -294,6 +298,16 @@ export function writePersistedInstalledPluginIndexToSqlite(
           );
         }
         previousInstallRecords = state.status === "valid" ? state.records : {};
+      }
+      if (previousInstallRecords && persisted.refreshReason !== "manual") {
+        Object.assign(
+          persisted,
+          retainStoredInstallPaths(
+            previousInstallRecords,
+            persisted,
+            resolvePluginInstallStateRoot({ ...options, filePath: databasePath }),
+          ),
+        );
       }
       lease.assertOwnedInTransaction(db);
       if (preserveAdmissions) {

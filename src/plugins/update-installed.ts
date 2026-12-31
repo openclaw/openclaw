@@ -41,6 +41,10 @@ import {
   resolveTrustedSourceLinkedOfficialNpmInstall as resolveOfficialNpmInstall,
 } from "./official-external-install-records.js";
 import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
+import {
+  isInstalledInAnotherState,
+  resolveRecordedExtensionsDir,
+} from "./plugin-install-state-root.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import {
   auditDeclaredOpenClawHostDependency,
@@ -64,7 +68,7 @@ import {
   type NpmPluginUpdateSuccess,
 } from "./update-attempt.js";
 import { preparePluginUpdateCapabilityConsent } from "./update-capability-consent.js";
-import { migratePluginConfigId, resolveRecordedExtensionsDir } from "./update-config.js";
+import { migratePluginConfigId } from "./update-config.js";
 import {
   reconcileDuplicateNpmPluginAliases,
   stageDuplicateNpmPluginAlias,
@@ -340,6 +344,7 @@ async function runInstalledPluginUpdate(
       recordFailure(pluginId, `Invalid install path for "${pluginId}": ${String(err)}`);
       continue;
     }
+    const installedHere = !isInstalledInAnotherState(installPath);
     let currentVersion: string | undefined;
     let installedManifest: PackageManifest | undefined;
     try {
@@ -455,6 +460,7 @@ async function runInstalledPluginUpdate(
         npmMetadata = prepared.npmMetadata;
         expectedIntegrity = prepared.expectedIntegrity;
         if (
+          installedHere &&
           currentVersion &&
           prepared.unchangedEligible &&
           !stableVersion.error(metadataResult.metadata.version) &&
@@ -509,7 +515,8 @@ async function runInstalledPluginUpdate(
       }
     }
 
-    const canRetainInstalled = currentVersion && !stableVersion.error(currentVersion);
+    const canRetainInstalled =
+      installedHere && currentVersion && !stableVersion.error(currentVersion);
     const capabilityConsent = preparePluginUpdateCapabilityConsent({
       config: params.config,
       pluginId,
