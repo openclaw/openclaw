@@ -75,6 +75,12 @@ describe("formatTuiFooter", () => {
     },
   );
 
+  it("shows a harness model with an @ suffix in full when asked for the literal model", () => {
+    expect(footer({ model: "reviewer@preview" }, { literalModel: true })).toBe(
+      "agent Main | session main | reviewer@preview | deliver:off | tokens ?",
+    );
+  });
+
   it("keeps disabled session modes hidden while reporting disabled delivery", () => {
     expect(footer({ model: "fixture-model" })).toBe(
       "agent Main | session main | fixture-model | deliver:off | tokens ?",

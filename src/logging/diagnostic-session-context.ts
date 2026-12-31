@@ -1,5 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { prepareCronJobNameResolver } from "../cron/store/job-name.js";
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
   isIncognitoSessionKey,
@@ -41,6 +40,7 @@ async function withSessionDiagnosticContext(
       : {};
   if (context.cronJobId) {
     try {
+      const { prepareCronJobNameResolver } = await import("../cron/store/job-name.js");
       const resolveName = await prepareCronJobNameResolver([context.cronJobId]);
       context.cronJobName = resolveName(context.cronJobId);
     } catch {}

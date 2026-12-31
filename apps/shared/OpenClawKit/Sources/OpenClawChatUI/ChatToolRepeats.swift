@@ -152,7 +152,8 @@ struct ChatTranscriptPresentation {
                 runWorking: model.hasBlockingRunActivity || model.hasStreamingAssistantText,
                 activeRunIDs: Set(advertisedRuns).union(localRuns),
                 narratedRunID: OpenClawChatViewModel.preferredLiveUsageRunID(
-                    localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns))
+                    localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns),
+                liveWake: model.liveWake)
         }
     }
 
@@ -265,7 +266,8 @@ struct ChatTranscriptPresentation {
                     streamingTextRunID: nil,
                     runWorking: false,
                     activeRunIDs: [],
-                    narratedRunID: nil)
+                    narratedRunID: nil,
+                    liveWake: nil)
                 let projected = if appended, let last, last.prepared.rows.count == cut, last.inputs.state == settled,
                                    !prior.dropFirst(self.prefix?.sourceCount ?? 0).contains(where: {
                                        $0.workMessage?.isNestedToolActivity == true
@@ -296,6 +298,7 @@ struct ChatTranscriptPresentation {
         let runWorking: Bool
         let activeRunIDs: Set<String>
         let narratedRunID: String?
+        let liveWake: ChatLiveWake?
     }
 
     #if os(iOS)
@@ -329,6 +332,7 @@ struct ChatTranscriptPresentation {
             let tail = source.messages.dropFirst(self.messageCount)
             guard let input = tail.first, input.id == self.boundary, input.role == "user",
                   input.provenance == nil, !input.isNestedToolActivity, input.steerTargetRunID == nil,
+                  input.sourceMetadata?.lateMedia != true,
                   !input.content.isEmpty, input.content.allSatisfy({ $0.type == "text" }),
                   !tail.dropFirst().contains(where: { ChatTranscriptRow($0)?.startsTurn == true }),
                   source.calls.allSatisfy({ call in
@@ -400,6 +404,7 @@ extension ChatTranscriptPresentation.HistorySource {
         guard added.allSatisfy({ message in
             (message.role == "assistant" || message.role == "user") && message.activity == nil &&
                 message.toolCallId == nil && !message.content.isEmpty &&
+                message.sourceMetadata?.contextHandoff?.idle != true &&
                 message.content.allSatisfy { $0.type == "text" }
         }), self.messages.starts(with: previous.messages) else { return nil }
         return added
@@ -510,7 +515,13 @@ extension ChatTranscriptPresentation.Inputs {
         #if os(iOS)
         if !self.history.searchActive { ChatMCPConnectAction.attach(to: &rows) }
         // Before folding: a line that says what picked the turn up bounds the work on each side of it.
-        rows = ChatDelegatedActivity.inserting(in: rows, isVisible: isMessageVisible)
+        rows = ChatDelegatedActivity.inserting(
+            in: rows,
+            liveWake: state.liveWake,
+            isWakeRunning: state.liveWake.map {
+                state.activeRunIDs.contains($0.runID) || state.streamingTextRunID == $0.runID
+            } ?? false,
+            isVisible: isMessageVisible)
         rows = ChatTranscriptRow.hidingProgressUpdates(
             in: rows, options: state.displayOptions, activeRunIDs: state.activeRunIDs)
         #endif

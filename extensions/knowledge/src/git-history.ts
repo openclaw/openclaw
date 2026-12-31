@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
 import { inspectEvidence, type OriginalSink } from "./evidence-files.js";
+import { runGitHere, type RunGit } from "./git-command.js";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 
@@ -15,6 +15,7 @@ export type GitBatch = {
   actor: string;
   at: string;
 };
+const LISTED_PATHS = 100;
 const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 export const CLAIM_GROUP_ORIGINAL_BYTES = 16 * 1024 * 1024;
 export const PENDING_ORIGINAL_CHUNKS = 4096;
@@ -53,23 +54,22 @@ export class GitHistory {
   constructor(
     private readonly root: string,
     private readonly executable = "git",
+    private readonly run: RunGit = runGitHere,
   ) {
     this.gitDir = path.join(root, ".git");
   }
   private command(
     args: string[],
     input?: string,
-    extra: NodeJS.ProcessEnv = {},
+    extra: Record<string, string> = {},
     optional = false,
     timeout = 10000,
   ): string {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")),
-    );
-    const result = spawnSync(
-      this.executable,
-      [
+    const result = this.run({
+      argv: [
+        this.executable,
         "--no-pager",
+        "--literal-pathspecs",
         "-c",
         "core.hooksPath=/dev/null",
         "-c",
@@ -84,26 +84,20 @@ export class GitHistory {
         "maintenance.auto=false",
         ...args,
       ],
-      {
-        cwd: this.root,
-        input,
-        encoding: "utf8",
-        timeout,
-        maxBuffer: 64 * 1024 * 1024,
-        env: {
-          ...env,
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_TERMINAL_PROMPT: "0",
-          ...extra,
-        },
+      cwd: this.root,
+      input,
+      env: {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        ...extra,
       },
-    );
-    // SAFETY: spawnSync reports spawn failures as Node system errors; code is optional on ErrnoException.
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      timeoutMs: timeout,
+    });
+    if (result.missing) {
       throw new GitUnavailable("Git is not installed; local history is waiting for Git.");
     }
-    if (result.error || (result.status !== 0 && !optional)) {
+    if (result.status === null || (result.status !== 0 && !optional)) {
       throw new Error(
         "Local Git checkpoint failed; resolve repository permissions, locks, or concurrent Git activity and retry.",
       );
@@ -113,7 +107,7 @@ export class GitHistory {
   private git(
     args: string[],
     input?: string,
-    extra?: NodeJS.ProcessEnv,
+    extra?: Record<string, string>,
     optional = false,
     timeout?: number,
   ) {
@@ -189,9 +183,12 @@ export class GitHistory {
       );
     }
   }
-  private entries(args: string[], env?: NodeJS.ProcessEnv) {
+  private entries(args: string[], changes: GitChange[], env?: Record<string, string>) {
     const entries = new Map<string, string>();
-    for (const line of this.git(args, undefined, env).split("\0").filter(Boolean)) {
+    const paths = changes.length <= LISTED_PATHS ? changes.map((c) => c.path) : [];
+    for (const line of this.git([...args, "--", ...paths], undefined, env)
+      .split("\0")
+      .filter(Boolean)) {
       const tab = line.indexOf("\t"),
         fields = line.slice(0, tab).split(" ");
       entries.set(
@@ -319,9 +316,11 @@ export class GitHistory {
       } else {
         this.git(["read-tree", "--empty"], undefined, { GIT_INDEX_FILE: temporary });
       }
-      const staged = this.entries(["ls-files", "--stage", "-z"], { GIT_INDEX_FILE: temporary });
+      const staged = this.entries(["ls-files", "--stage", "-z"], changes, {
+        GIT_INDEX_FILE: temporary,
+      });
       const before = parent
-        ? this.entries(["ls-tree", "-r", "-z", parent])
+        ? this.entries(["ls-tree", "-r", "-z", parent], changes)
         : new Map<string, string>();
       const entries = changes
         .filter((c) => staged.get(c.path) === before.get(c.path))
@@ -374,7 +373,7 @@ export class GitHistory {
           undefined,
           true,
         );
-        committed = this.entries(["ls-tree", "-r", "-z", commit]);
+        committed = this.entries(["ls-tree", "-r", "-z", commit], batch.changes);
       } else {
         const branch = this.git(["symbolic-ref", "--quiet", "HEAD"], undefined, undefined, true);
         if (!branch.startsWith("refs/heads/")) {

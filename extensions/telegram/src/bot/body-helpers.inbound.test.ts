@@ -176,3 +176,12 @@ it("separates mention labels from executable text across entities and rich messa
     expect(projectChannelCommandText(source)).toContain("/think high");
   }
 });
+
+it("keeps a forwarded checklist with its batch without interpreting task text as commands", () => {
+  const parts = joinParts(
+    { checklist: { title: "Trip", tasks: [{ id: 1, text: "Pack" }] } },
+    { text: "Summarize these" },
+  );
+  expect(parts.text).toBe("[Checklist] Trip\n[ ] Pack\nSummarize these");
+  expect(projectChannelCommandText(parts.commandSource!).trim()).toBe("Summarize these");
+});

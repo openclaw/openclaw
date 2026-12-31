@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectShellViewport } from "./shell-viewport.ts";
+import { connectShellViewport, shellViewport } from "./shell-viewport.ts";
 
 let viewport: EventTarget & { height: number; offsetTop: number; scale: number };
 let disconnect: (() => void) | undefined;
@@ -171,6 +171,38 @@ describe("shell visual viewport", () => {
     resize({ height: 844 });
     expect(height()).toBe("844px");
     expect(inset()).toBe("");
+  });
+
+  it("keeps the original blur deadline when the Sessions drawer closes early", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.stubGlobal("innerWidth", 844);
+      vi.stubGlobal("innerHeight", 858);
+      disconnect = connectShellViewport(() => true);
+      const pane = document.createElement("openclaw-chat-pane");
+      const composer = document.createElement("div");
+      composer.className = "agent-chat__composer-combobox";
+      const input = document.createElement("textarea");
+      composer.append(input);
+      pane.append(composer);
+      document.body.append(pane);
+      input.focus();
+      vi.stubGlobal("innerHeight", 540);
+      resize({ height: 540 });
+      input.blur();
+      shellViewport.setNavDrawerOpen(true);
+      vi.stubGlobal("innerHeight", 820);
+      resize({ height: 820 });
+      vi.advanceTimersByTime(350);
+      shellViewport.setNavDrawerOpen(false);
+      flush();
+      expect(shellViewport.portraitKeyboard).toBe(true);
+      vi.advanceTimersByTime(150);
+      flush();
+      expect(shellViewport.portraitKeyboard).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not carry portrait keyboard geometry into landscape", () => {

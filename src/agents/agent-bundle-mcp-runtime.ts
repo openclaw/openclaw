@@ -355,7 +355,7 @@ function createServerMcpRuntime(
         client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
-        lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
+        lifecycle: { ensureMcpSessionConnected, getMcpStdioLaunchHint, isMcpHttpSessionExpired },
         errors: { isMcpMethodNotFoundError, redactMcpDiagnosticError },
         validator: { createMcpJsonSchemaValidator },
         transport: { resolveMcpTransport },
@@ -510,7 +510,7 @@ function createServerMcpRuntime(
             !createdSession.retiring &&
             currentSession === createdSession
           ) {
-            awaitSessionRecovery ||= createdSession.transportType === "sse";
+            awaitSessionRecovery ||= createdSession.transportType !== "stdio";
             scheduleCatalogServerRetry("mcp transport closed");
             logWarn(`bundle-mcp: server "${serverName}" closed; next request reconnects`);
           }
@@ -543,7 +543,7 @@ function createServerMcpRuntime(
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
-            await startup.connect(async () => {
+            const handshake = async () => {
               try {
                 await connect(session!);
               } catch (error) {
@@ -568,7 +568,10 @@ function createServerMcpRuntime(
                 currentSession = session;
                 await connect(session);
               }
-            });
+            };
+            await startup.connect(handshake, (error, diagnostic) =>
+              getMcpStdioLaunchHint(session!.transport, error, diagnostic),
+            );
           } finally {
             probe?.detach();
           }

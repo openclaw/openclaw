@@ -223,7 +223,14 @@ function createSessionPatchHandler(
           archive.caller.assertCurrent();
         }
         diagnostics?.scope("response");
-        respond(true, projectSessionPatchManyResult(targets, executed.outcomes), undefined);
+        respond(
+          true,
+          {
+            ...projectSessionPatchManyResult(targets, executed.outcomes),
+            ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+          },
+          undefined,
+        );
         return;
       }
       const outcome = executed.outcomes[0]!;
@@ -299,9 +306,11 @@ function createSessionPatchHandler(
       }
       respond(
         true,
-        outcome.archiveUndoToken
-          ? { ...result, archiveUndoToken: outcome.archiveUndoToken }
-          : result,
+        {
+          ...result,
+          ...(outcome.archiveUndoToken ? { archiveUndoToken: outcome.archiveUndoToken } : {}),
+          ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+        },
         undefined,
       );
     } finally {
