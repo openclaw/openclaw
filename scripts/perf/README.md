@@ -6112,12 +6112,12 @@ the event count and adds 15 GiB of synthetic archive data. Allow at least
 On a fresh agent copy, the first check samples numeric row IDs at each end
 of the session and sequence index. A large backward jump and frequent long
 strides in both samples suggest that several index pages per session compete
-for space. The reader checks that enough rows still exist between sampled
-IDs at each end. It shifts memory from the mapping to the cache only when
-the estimated working set fits the larger cache. Row IDs can differ from
-physical page order. Grouped events, sparse samples, missing indexes and
-small copies keep the ordinary settings. Both checks still verify the full
-database and its foreign keys.
+for space. The reader checks how many rows survive within the first, middle
+and last qualifying gaps at each end. It shifts memory from the mapping to
+the cache only when the estimated working set fits the larger cache. Row IDs
+can differ from physical page order. Grouped events, sparse samples, missing
+indexes and small copies keep the ordinary settings. Both checks still
+verify the full database and its foreign keys.
 
 To compare with an older revision that lacks the snapshot command, use two
 disposable checkouts with dependencies installed. Copy the candidate's
@@ -6131,8 +6131,9 @@ Pressure repeats the request every 200 ms on the private staged image only.
 Compare read calls, physical reads, and elapsed time for each check separately.
 Thread counts exclude the measurement probe but include reads by the code under
 test. The first check includes sampling costs. Only reads during verification
-count toward the second check's threshold. Top-level byte counts cover the
-whole process during the snapshot, including setup and compaction.
+count toward the second check's threshold. Use thread counters to compare the
+readers. Top-level byte counts include setup, compaction and any child
+processes reaped before the final sample, including eviction helpers.
 `writeBytes` and `cancelledWriteBytes` report [Linux I/O accounting](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html)
 separately. Buffered writes can be cancelled before reaching storage.
 Missing counters produce null I/O fields. The OS can ignore eviction

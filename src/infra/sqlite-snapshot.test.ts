@@ -1006,6 +1006,8 @@ describe("createVerifiedSqliteSnapshot", () => {
     execSource("UPDATE events SET rowid = 1 + session_id + seq * 3000 WHERE session_id < 6");
     expect(cache()).toBe(-65536);
 
+    execSource("DELETE FROM events WHERE seq BETWEEN 1 AND 94 AND session_id BETWEEN 6 AND 2993");
+    expect(cache(), "only the outermost strides are dense").toBe(-16384);
     execSource("DELETE FROM events WHERE session_id BETWEEN 6 AND 2993");
     expect(cache(), "deleted rows still leave large rowid gaps").toBe(-16384);
     execSource("DROP INDEX by_session; CREATE INDEX by_session ON events(seq, session_id)");

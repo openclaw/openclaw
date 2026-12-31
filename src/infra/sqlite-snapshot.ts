@@ -76,35 +76,33 @@ const SNAPSHOT_INDEX_CACHE_KIB = 64 * 1024;
 const INDEX_SAMPLE_STEPS = 512;
 const MIN_INDEX_BACKTRACK = 256 * 1024;
 
-function sampleInterleavedSpan(
+function sampleInterleavedSpans(
   rows: Record<string, unknown>[],
   direction: "ASC" | "DESC",
   minRows: number,
   maxRows: number,
-): [number, number] | undefined {
-  let span: [number, number] | undefined;
+): [number, number][] {
+  const spans: [number, number][] = [];
   let previous: number | undefined;
   let backtrack = false;
-  let fitsLargerCache = 0;
   for (const { id } of rows) {
     if (typeof id !== "number" || !Number.isSafeInteger(id)) {
-      return undefined;
+      return [];
     }
     if (previous !== undefined) {
       const gap = direction === "ASC" ? id - previous : previous - id;
       backtrack ||= gap <= -MIN_INDEX_BACKTRACK;
       if (gap >= minRows && gap <= maxRows) {
-        span ??= [Math.min(id, previous), Math.max(id, previous)];
-        fitsLargerCache++;
+        spans.push([Math.min(id, previous), Math.max(id, previous)]);
       }
     }
     previous = id;
   }
   return rows.length === INDEX_SAMPLE_STEPS + 1 &&
     backtrack &&
-    fitsLargerCache >= INDEX_SAMPLE_STEPS * 0.75
-    ? span
-    : undefined;
+    spans.length >= INDEX_SAMPLE_STEPS * 0.75
+    ? spans
+    : [];
 }
 
 function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSourceIndex): boolean {
@@ -147,14 +145,15 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
           `SELECT _rowid_ AS id FROM main.${table} INDEXED BY ${name} ORDER BY ${order} LIMIT ${INDEX_SAMPLE_STEPS + 1}`,
         )
         .all();
-      const span = sampleInterleavedSpan(rows, direction, minRows, maxRows);
-      return Boolean(
-        span &&
-        database
-          .prepare(
-            `SELECT 1 FROM main.${table} NOT INDEXED WHERE _rowid_ >= ? AND _rowid_ < ? LIMIT 1 OFFSET ?`,
-          )
-          .get(...span, minRows - 1),
+      const spans = sampleInterleavedSpans(rows, direction, minRows, maxRows);
+      if (spans.length === 0) {
+        return false;
+      }
+      const live = database.prepare(
+        `SELECT 1 FROM main.${table} NOT INDEXED WHERE _rowid_ >= ? AND _rowid_ < ? LIMIT 1 OFFSET ?`,
+      );
+      return [spans[0], spans[Math.floor(spans.length / 2)], spans.at(-1)].every(
+        (span) => span && live.get(...span, minRows - 1),
       );
     });
   } catch {
@@ -736,18 +735,17 @@ async function verifyAndPublishSqliteSnapshot(
                 : undefined;
             if (autoVacuum !== 0 && autoVacuum !== 2) {
               options.onStage?.("source-integrity", "start", sourceBytes);
-              const reads =
-                measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES
-                  ? readThreadDiskReadBytes()
-                  : undefined;
+              const measureSource = measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES;
               const index =
-                reads !== undefined &&
+                measureSource &&
+                options.sourceIndex &&
                 !options.sourceAcquisition &&
-                snapshotSourcePath === stagedPath
+                snapshotSourcePath === stagedPath &&
+                readThreadDiskReadBytes() !== undefined
                   ? options.sourceIndex
                   : undefined;
               configureSqliteSnapshotReadCache(source, index && { sourceBytes, index });
-              const before = index ? readThreadDiskReadBytes() : reads;
+              const before = measureSource ? readThreadDiskReadBytes() : undefined;
               const { staleFts } = assertSqliteIntegrity(
                 source,
                 options.sourcePath,
