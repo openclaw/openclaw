@@ -154,21 +154,21 @@ describe("backup managed workspaces", () => {
   );
 
   it.each([false, true])(
-    "keeps the existing full-backup selection and resolves registered aliases (includeWorkspace=%s)",
+    "selects registered aliases and retained sandbox copies (includeWorkspace=%s)",
     backupCase({ prefix: "backup-worktree-alias-" })(async (state, includeWorkspace) => {
-      const root = state.statePath("worktrees", "chat");
+      const src = await state.writeText("worktrees/chat/source.txt", "managed source");
       const alias = state.statePath("chat-alias");
-      await fs.mkdir(root, { recursive: true });
-      await fs.writeFile(path.join(root, "source.txt"), "managed source\n");
-      await fs.symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
+      const id = "00000000-0000-4000-8000-000000000001";
+      const copy = await state.writeText(`worktree-projections/${id}/workspace/copy.txt`, "copy");
+      const note = await state.writeText(`worktree-projections/${id}/notes.txt`, "keep");
+      await fs.symlink(path.dirname(src), alias, process.platform === "win32" ? "junction" : "dir");
       await insertRegistryWorktree(state.env, record(state.root, "aliased", alias));
       await closeStateDatabaseForTest();
-      const archive = await createVerifiedBackup(state, { includeWorkspace });
-      const entries = await listArchiveEntries(archive.archivePath);
-      for (const source of [path.join(root, "source.txt"), alias]) {
-        expect(entries.includes(buildBackupArchivePath(archive.archiveRoot, source))).toBe(
-          includeWorkspace,
-        );
+      const { archiveRoot, archivePath } = await createVerifiedBackup(state, { includeWorkspace });
+      const entries = await listArchiveEntries(archivePath);
+      expect(entries).toContain(buildBackupArchivePath(archiveRoot, note));
+      for (const file of [src, alias, copy]) {
+        expect(entries.includes(buildBackupArchivePath(archiveRoot, file))).toBe(includeWorkspace);
       }
     }),
   );

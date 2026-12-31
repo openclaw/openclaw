@@ -554,6 +554,20 @@ export async function resolveBackupAgentRoots(config: OpenClawConfig): Promise<B
   );
 }
 
+async function listWorkspaceProjections(stateDir: string): Promise<string[]> {
+  // Sandboxes can outlive their registry rows. Keep templates and other sibling state.
+  const root = path.join(stateDir, "worktree-projections");
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+    if (isNotFoundPathError(error)) {
+      return [];
+    }
+    throw error;
+  });
+  return entries
+    .filter((entry) => entry.isDirectory() && /^[a-f0-9-]{36}$/u.test(entry.name))
+    .map((entry) => path.join(root, entry.name, "workspace"));
+}
+
 async function listDoctorMigrationBackups(databasePaths: readonly string[]): Promise<string[]> {
   const physicalPaths = await Promise.all(databasePaths.map(realpathOrResolve));
   const listed = await Promise.all(
@@ -667,6 +681,9 @@ async function resolveBackupPlanFromState(params: {
         ).preparePostgresBackupDiscovery(discoveryInput)
       ).pluginInventory
     : resolveActivatedPluginBackupInventory(discoveryInput);
+  if (!includeWorkspace) {
+    discoveredWorkspaceDirs.push(...(await listWorkspaceProjections(stateDir)));
+  }
   if (!includeWorkspace && discoverySnapshot.valid) {
     discoveredWorkspaceDirs.push(...(await readExistingWorktreePaths(process.env)));
     const sharedWorkspaceBase = discoverySnapshot.config.agents?.defaults?.workspace?.trim();
