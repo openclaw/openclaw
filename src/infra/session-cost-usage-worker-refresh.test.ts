@@ -105,7 +105,9 @@ async function scan(
     readRows: async (_marker, afterSeq, throughSeq, consume) => {
       const page = rows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq).slice(0, 2);
       readSequences?.push(...page.map((row) => row.seq));
-      page.forEach(({ seq, event }) => consume(seq, event));
+      for (const { seq, event } of page) {
+        consume(seq, event, undefined, undefined, Buffer.byteLength(JSON.stringify(event)));
+      }
       return page.at(-1)?.seq ?? afterSeq;
     },
   });
@@ -883,10 +885,165 @@ it("defers an over-budget row in createUsageCostTranscriptReader before decoding
         (seq) => {
           consumed.push(seq);
         },
-        row0Bytes + 10,
+        { remainingBytes: row0Bytes + 10, allowOversize: false },
       ),
     ).rejects.toThrow(UsageReplayBudgetDeferredError);
     expect(consumed).toEqual([0]);
     expect(sleep.mock.calls.length + immediate.mock.calls.length).toBeGreaterThan(0);
   });
+});
+
+it("retries an uncached transcript once after rewrite or truncation and fails on repeat", async () => {
+  const marker = formatSqliteSessionFileMarker({
+    agentId: "main",
+    storePath: "/tmp/openclaw-agent.sqlite",
+    sessionId: "uncached-rewrite",
+  });
+  const makeSizedRow = (seq: number, id: string, parentId: string | null, input: number) => {
+    const event = {
+      type: "message",
+      id,
+      parentId,
+      timestamp: "2026-11-02T00:00:00.000Z",
+      message: { role: "assistant", content: "ok", usage: { input, output: 1 } },
+    };
+    return { seq, event, bytes: Buffer.byteLength(JSON.stringify(event)) };
+  };
+  const oldRows = [makeSizedRow(0, "old-0", null, 100), makeSizedRow(1, "old-1", "old-0", 200)];
+  const rewrittenRows = [makeSizedRow(0, "new-0", null, 40)];
+
+  let attempt = 0;
+  let verifyCalls = 0;
+  let refreshCalls = 0;
+  const recovered = await scanUsageCostRollupInWorker({
+    file: {
+      kind: "sqlite",
+      filePath: marker,
+      sourcePath: marker,
+      size: undefined,
+      maxSeq: 1,
+      mtimeMs: 1_000,
+      rewriteUpdatedAtMs: 1_000,
+    },
+    pricingFingerprint: "test",
+    sqliteRollup: { kind: "quarters" },
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    readGeneration: async () => "gen-1",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      const active = attempt === 0 ? oldRows : rewrittenRows;
+      const page = active.filter((row) => row.seq > afterSeq && row.seq <= throughSeq);
+      for (const row of page) {
+        consume(row.seq, row.event, undefined, undefined, row.bytes);
+      }
+      return page.at(-1)?.seq ?? afterSeq;
+    },
+    verifyReplay: async (_marker, _maxSeq, rewrite) => {
+      verifyCalls++;
+      return rewrite.generation === "gen-2";
+    },
+    refreshReplay: async () => {
+      refreshCalls++;
+      attempt = 1;
+      return {
+        maxSeq: 0,
+        mtimeMs: 2_000,
+        generation: "gen-2",
+        rewriteUpdatedAtMs: 2_000,
+        empty: false,
+        cold: false,
+      };
+    },
+  });
+  expect(verifyCalls).toBe(2);
+  expect(refreshCalls).toBe(1);
+  expect(recovered.checkpoint).toMatchObject({
+    kind: "sqlite",
+    maxSeq: 0,
+    eventCount: 1,
+    size: rewrittenRows[0]!.bytes,
+    mtimeMs: 2_000,
+    generation: "gen-2",
+    rewriteUpdatedAtMs: 2_000,
+  });
+  expect(billedTokens(recovered)).toBe(41);
+
+  let truncatedAttempt = 0;
+  const recoveredAfterTruncation = await scanUsageCostRollupInWorker({
+    file: {
+      kind: "sqlite",
+      filePath: marker,
+      sourcePath: marker,
+      size: undefined,
+      maxSeq: 5,
+      mtimeMs: 1_000,
+      rewriteUpdatedAtMs: 1_000,
+    },
+    pricingFingerprint: "test",
+    sqliteRollup: { kind: "quarters" },
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    readGeneration: async () => "gen-1",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      if (truncatedAttempt === 0) {
+        return afterSeq;
+      }
+      const page = rewrittenRows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq);
+      for (const row of page) {
+        consume(row.seq, row.event, undefined, undefined, row.bytes);
+      }
+      return page.at(-1)?.seq ?? afterSeq;
+    },
+    verifyReplay: async () => true,
+    refreshReplay: async () => {
+      truncatedAttempt = 1;
+      return {
+        maxSeq: 0,
+        mtimeMs: 3_000,
+        generation: "gen-3",
+        rewriteUpdatedAtMs: 3_000,
+        empty: false,
+        cold: false,
+      };
+    },
+  });
+  expect(billedTokens(recoveredAfterTruncation)).toBe(41);
+  expect(recoveredAfterTruncation.checkpoint).toMatchObject({
+    maxSeq: 0,
+    eventCount: 1,
+    mtimeMs: 3_000,
+    generation: "gen-3",
+  });
+
+  await expect(
+    scanUsageCostRollupInWorker({
+      file: {
+        kind: "sqlite",
+        filePath: marker,
+        sourcePath: marker,
+        size: undefined,
+        maxSeq: 0,
+        mtimeMs: 1_000,
+        rewriteUpdatedAtMs: 1_000,
+      },
+      pricingFingerprint: "test",
+      sqliteRollup: { kind: "quarters" },
+      resolveCosts: async (pairs) => pairs.map(() => undefined),
+      readGeneration: async () => "gen-1",
+      readRows: async (_marker, afterSeq, throughSeq, consume) => {
+        const page = rewrittenRows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq);
+        for (const row of page) {
+          consume(row.seq, row.event, undefined, undefined, row.bytes);
+        }
+        return page.at(-1)?.seq ?? afterSeq;
+      },
+      verifyReplay: async () => false,
+      refreshReplay: async () => ({
+        maxSeq: 0,
+        mtimeMs: 4_000,
+        generation: "gen-4",
+        rewriteUpdatedAtMs: 4_000,
+        empty: false,
+        cold: false,
+      }),
+    }),
+  ).rejects.toThrow("Chat history changed while reading usage statistics");
 });

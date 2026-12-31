@@ -23,6 +23,7 @@ export type SessionMessageRewriteSnapshot = {
 export type SessionMessageRewriteCommitted = {
   kind: "session-message-rewrite";
   result: SessionMessageRewriteResult | null;
+  projectionNeedsReconcile?: boolean;
 };
 
 export type SessionTranscriptEventCommitted = {
@@ -34,6 +35,7 @@ export type SessionTranscriptEventCommitted = {
 export type SessionTranscriptCorrectionCommitted = {
   kind: "session-transcript-correction";
   generation: string | null;
+  projectionNeedsReconcile?: boolean;
 };
 
 export type SessionTranscriptCorrectionInput = {

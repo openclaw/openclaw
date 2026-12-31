@@ -102,8 +102,6 @@ function main() {
   const existingManifest = args["existing-manifest"]
     ? readJson(resolve(args["existing-manifest"]))
     : undefined;
-  // Signed feeds can land separately after the closeout merge. Keep release
-  // metadata at the merge, but verify the feeds served at dispatch together.
   const appcastDir =
     args["recover-resumed-activation"] === "true" && !existingManifest
       ? resolve(args["dispatch-dir"])

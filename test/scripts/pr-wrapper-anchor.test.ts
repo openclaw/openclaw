@@ -744,15 +744,16 @@ echo "canonical wrapper executed";`,
       result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
       ([, phase]) => phase,
     ).filter((phase): phase is string => phase !== undefined);
-    expect(phases).toContain("wrapper-bootstrap");
-    expect(phases).toContain("dependency-reentry");
-    expect(phases).toContain("dependency-collection");
-    expect(
-      [...new Set(phases)].filter(
-        (phase) =>
-          !["wrapper-bootstrap", "dependency-reentry", "dependency-collection"].includes(phase),
-      ),
-    ).toEqual([
+    const reentryPhases = [
+      "wrapper-bootstrap",
+      "dependency-reentry",
+      "dependency-collection",
+      "dependency-cache-metadata-wait",
+    ];
+    for (const phase of reentryPhases) {
+      expect(phases).toContain(phase);
+    }
+    expect([...new Set(phases)].filter((phase) => !reentryPhases.includes(phase))).toEqual([
       "workflow-selection",
       "wrapper-selection",
       "dependency-lifetime",

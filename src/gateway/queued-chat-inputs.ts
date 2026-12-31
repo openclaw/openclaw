@@ -181,13 +181,20 @@ export async function deliverUnreadSend(
   target: Target,
   runId: string,
 ): Promise<boolean> {
-  const { rows } = await readSessionQueuedInputPage(target, {});
-  const row = rows.find((entry) => entry.run_id === runId);
+  let page = await readSessionQueuedInputPage(target);
+  const find = () => page.rows.find((entry) => entry.run_id === runId);
+  while (!find() && page.nextBefore !== undefined) {
+    page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
+  }
+  const row = find();
   if (!row) {
     return true;
   }
   const assertCurrent = () => {};
   try {
+    if (!row.origin_source_json) {
+      throw new Error("The sender's sign-in was not saved with the message.");
+    }
     const message = parseSessionPendingInputMessage(row.message_json);
     await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
     return true;

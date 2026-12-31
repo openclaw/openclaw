@@ -1601,8 +1601,14 @@ echo UNEXPECTED_SUCCESS
     expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
     expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
     f.configure({ failFetchAt: 0 });
+    f.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
+    f.env.LC_ALL = "C";
     const first = f.run("review-checkout-main");
     expect(first.status, first.stdout + first.stderr).toBe(0);
+    for (const phase of ["git-fetch", "git-restore", "git-checkout"]) {
+      expect(first.stderr).toContain(`openclaw-pr-timing phase=${phase} seconds=`);
+    }
+    expect(first.stdout).not.toContain("openclaw-pr-timing");
     const binding = expectWorkflowBinding(f, f.main);
     const second = f.run("review-checkout-main");
     expect(second.status, second.stdout + second.stderr).toBe(0);
