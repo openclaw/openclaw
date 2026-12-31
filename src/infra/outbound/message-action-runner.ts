@@ -68,7 +68,11 @@ import {
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
 } from "./message-action-params.js";
-import { prepareMessageRoute, resolveMessageTarget } from "./message-action-routing.js";
+import {
+  type PreparedMessageRoute,
+  resolveMessageTarget,
+  withMessageRoute,
+} from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
 import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
 import {
@@ -543,7 +547,7 @@ export async function runMessageAction(
   };
   throwIfAborted(input.abortSignal);
   const cfg = input.cfg;
-  let params = { ...input.params };
+  const params = { ...input.params };
   const resolvedAgentId =
     input.agentId ??
     (input.sourceReplySessionKey
@@ -603,18 +607,25 @@ export async function runMessageAction(
       toolContext: input.toolContext,
     };
   }
-  const route = await prepareMessageRoute({
-    input,
-    actionParams: params,
-    agentId: resolvedAgentId,
-  });
+  return withMessageRoute({ input, actionParams: params, agentId: resolvedAgentId }, (route) =>
+    executeMessageRoute(route, input, resolvedAgentId, offer),
+  );
+}
+
+async function executeMessageRoute(
+  route: PreparedMessageRoute,
+  input: MessageActionInput,
+  resolvedAgentId: string | undefined,
+  offer: unknown,
+): Promise<MessageActionResult> {
+  const { cfg, action } = input;
+  const params = route.params;
   return await withChannelReadAuthority(
     route.assertReadAuthorityCurrent,
     async () => {
       const context = await withMessageTargetPreparation(
         route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
         async (): Promise<ResolvedActionContext> => {
-          params = route.params;
           const { channel, channelPlugin, accountId, dryRun, defersExternalTargetResolution } =
             route;
 

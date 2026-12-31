@@ -46,12 +46,14 @@ type OutboundChannelBootstrapParams = {
   agentId?: string;
   action?: ChannelMessageActionName;
   onActionDeclined?: () => void;
+  onActionBootstrap?: (registry: PluginRegistry) => void;
 };
 
 type OutboundChannelBootstrapPlan =
   | { kind: "resolved"; registry: PluginRegistry | undefined }
   | {
       kind: "cold";
+      actionOwner?: string;
       cfg: OpenClawConfig;
       agentId: string | undefined;
     };
@@ -73,7 +75,10 @@ function resolveBootstrapPlan(
   }
 
   const agentId = tryResolveAmbientOwnerAgentId(cfg, params.agentId);
-  return { kind: "cold", cfg, agentId };
+  const actionOwner = params.action
+    ? (scopedEntry ?? findChannelRegistration(activeRegistry, params.channel))?.pluginId
+    : undefined;
+  return { kind: "cold", cfg, agentId, actionOwner };
 }
 
 function loadBootstrapPlan(
@@ -81,7 +86,7 @@ function loadBootstrapPlan(
   plan: Extract<OutboundChannelBootstrapPlan, { kind: "cold" }>,
   discovery?: { env: NodeJS.ProcessEnv; workspaceDir: string | undefined },
 ): PluginRegistry | undefined {
-  const { cfg, agentId } = plan;
+  const { cfg, agentId, actionOwner } = plan;
   const env = discovery?.env;
   const autoEnabled = applyPluginAutoEnable({ config: cfg, ...(env ? { env } : {}) });
   const workspaceDir = discovery
@@ -89,13 +94,18 @@ function loadBootstrapPlan(
     : agentId === undefined
       ? undefined
       : resolveAgentWorkspaceDir(cfg, agentId);
-  const pluginIds = resolveDiscoverableScopedChannelPluginIds({
+  const eligible = resolveDiscoverableScopedChannelPluginIds({
     config: autoEnabled.config,
     activationSourceConfig: cfg,
     channelIds: [params.channel],
     workspaceDir,
     env: env ?? process.env,
   });
+  if (actionOwner && !eligible.includes(actionOwner)) {
+    params.onActionDeclined?.();
+    return undefined;
+  }
+  const pluginIds = actionOwner ? [actionOwner] : eligible;
   const activatedConfig =
     withActivatedPluginIds({ config: autoEnabled.config, pluginIds }) ?? autoEnabled.config;
   const activatedSourceConfig = withActivatedPluginIds({ config: cfg, pluginIds }) ?? cfg;
@@ -115,7 +125,15 @@ function loadBootstrapPlan(
   } catch {
     return undefined;
   }
-  return resolveRegistrationPlan(registry, params)?.registry;
+  if (actionOwner && findChannelRegistration(registry, params.channel)?.pluginId !== actionOwner) {
+    params.onActionDeclined?.();
+    return undefined;
+  }
+  const selected = resolveRegistrationPlan(registry, params)?.registry;
+  if (selected && params.action) {
+    params.onActionBootstrap?.(selected);
+  }
+  return selected;
 }
 
 export function bootstrapOutboundChannelPlugin(

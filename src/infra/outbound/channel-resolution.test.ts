@@ -188,6 +188,7 @@ describe("outbound channel resolution", () => {
     getLoadedChannelPluginMock.mockReturnValue(plugin);
     const scoped = createTestRegistry([{ pluginId: "selected", plugin: shell, source: "test" }]);
     const activated = createTestRegistry([{ pluginId: "selected", plugin, source: "test" }]);
+    resolveDiscoverableScopedChannelPluginIdsMock.mockReturnValueOnce(["selected"]);
     resolveRuntimePluginRegistryMock.mockReturnValue(activated);
     withPluginRuntimeRegistryScope(scoped, () => {
       expect(

@@ -10,6 +10,7 @@ import {
   resolveMissingOfficialExternalChannelPluginRepairHint,
   resolveMissingOfficialExternalChannelPluginRepairHints,
 } from "../../plugins/official-external-plugin-repair-hints.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
@@ -21,6 +22,7 @@ import { createDedupeCache } from "../dedupe.js";
 import { formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import {
+  findChannelPluginInRegistry,
   getRuntimeVisibleChannelPlugin,
   listRuntimeVisibleChannelPlugins,
 } from "./runtime-visible-channels.js";
@@ -161,6 +163,7 @@ export async function resolveMessageChannelSelection(params: {
 }): Promise<{
   channel: string;
   plugin: ChannelPlugin;
+  pluginRegistry?: PluginRegistry;
   channelInferred?: true;
 }> {
   const normalized = normalizeMessageChannel(params.channel);
@@ -173,18 +176,28 @@ export async function resolveMessageChannelSelection(params: {
     }
     assertChannelEnabled(cfg, channel);
     let actionDeclined = false;
+    let registry: PluginRegistry | undefined;
     const selectedPlugin = resolveOutboundChannelPlugin({
       channel,
       cfg,
       agentId,
       allowBootstrap: params.allowBootstrap ?? true,
       action: params.action,
+      onActionBootstrap: (selected) => {
+        registry = selected;
+      },
       onActionDeclined: () => {
         actionDeclined = true;
       },
     });
     if (selectedPlugin) {
-      return { channel: selectedPlugin.id, plugin: selectedPlugin };
+      return {
+        channel: selectedPlugin.id,
+        plugin: selectedPlugin,
+        ...(registry && findChannelPluginInRegistry(registry, selectedPlugin.id) === selectedPlugin
+          ? { pluginRegistry: registry }
+          : {}),
+      };
     }
     if (
       params.action &&

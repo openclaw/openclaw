@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { jsonResult } from "../../agents/tools/common.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
@@ -8,7 +9,10 @@ import {
   requireActivePluginRegistry,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeRegistryScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -204,6 +208,91 @@ describe("bootstrapOutboundChannelPlugin", () => {
       expect(handleAction).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["absent", "scoped setup"])(
+    "dispatches with the selected cold action registry when the live plugin is %s",
+    async (mode) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const base = createChannelTestPluginBase({
+        id: "cold-archive",
+        capabilities: { chatTypes: ["group"] },
+      });
+      const other = vi.fn(async () => jsonResult({ ok: true, messageId: "other" }));
+      const root =
+        mode === "absent"
+          ? createEmptyPluginRegistry()
+          : registry({ ...base, actions: { handleAction: other } }, "root");
+      setActivePluginRegistry(root);
+      const setup = mode === "absent" ? undefined : registry(base, base.id, "setup");
+      const current = () => getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+      const receive = vi.fn(async () => {
+        expect(current()).toBe(runtime);
+        return jsonResult({ ok: true, messageId: "delivered" });
+      });
+      const runtime = registry(
+        {
+          ...base,
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          actions: {
+            describeMessageTool: () => ({ actions: ["send"] }),
+            handleAction: receive,
+          },
+        },
+        base.id,
+      );
+      loaderMocks.loadPluginRegistryHandle.mockReturnValue(runtime);
+
+      await withPluginRuntimeRegistryScope(setup, async () => {
+        const result = await runMessageAction({
+          cfg: { channels: { [base.id]: { enabled: true } } },
+          action: "send",
+          params: { channel: base.id, target: "group:42", message: "hello" },
+        });
+        expect(result).toMatchObject({
+          kind: "send",
+          handledBy: "plugin",
+          channel: base.id,
+          to: "group:42",
+        });
+        expect(current()).toBe(setup);
+      });
+      expect(receive).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          action: "send",
+          params: expect.objectContaining({ to: "group:42" }),
+        }),
+      );
+      expect(other).not.toHaveBeenCalled();
+      expect(getActivePluginRegistry()).toBe(root);
+    },
+  );
+
+  it.each([
+    { stage: "discovery", eligible: ["other"], expectedOwners: [] },
+    { stage: "registration", eligible: ["other", "selected"], expectedOwners: ["selected"] },
+  ])("does not switch owners during cold action $stage", async ({ eligible, expectedOwners }) => {
+    const { runMessageAction } = await import("./message-action-runner.js");
+    const base = createChannelTestPluginBase({ id: "cold-archive" });
+    const handleAction = vi.fn(async () => jsonResult({ ok: true, messageId: "other" }));
+    const other = registry({ ...base, actions: { handleAction } }, "other");
+    const setup = registry(base, "selected", "setup");
+    setActivePluginRegistry(other);
+    loaderMocks.resolveDiscoverableScopedChannelPluginIds.mockReturnValueOnce(eligible);
+    loaderMocks.loadPluginRegistryHandle.mockReturnValue(other);
+    await expect(
+      withPluginRuntimeRegistryScope(setup, () =>
+        runMessageAction({
+          cfg: { channels: { [base.id]: { enabled: true } } },
+          action: "send",
+          params: { channel: base.id, target: "group:42", message: "hello" },
+        }),
+      ),
+    ).rejects.toThrow("Message action send not supported for channel cold-archive.");
+    expect(loaderMocks.loadPluginRegistryHandle.mock.calls).toEqual(
+      expectedOwners.map((owner) => [expect.objectContaining({ onlyPluginIds: [owner] })]),
+    );
+    expect(handleAction).not.toHaveBeenCalled();
+  });
 
   it("preserves a cold action refusal before considering the current group", async () => {
     const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };

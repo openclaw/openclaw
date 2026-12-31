@@ -17,6 +17,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
@@ -127,7 +128,7 @@ function applyImplicitSourceReplySendPolicy(
   params.bestEffort = true;
 }
 
-type PreparedMessageRoute = {
+export type PreparedMessageRoute = {
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
   params: Record<string, unknown>;
   channel: ChannelId;
@@ -139,11 +140,14 @@ type PreparedMessageRoute = {
   assertTargetAuthorityCurrent?: () => void;
 };
 
-export async function prepareMessageRoute(params: {
-  input: MessageActionInput;
-  actionParams: Record<string, unknown>;
-  agentId?: string;
-}): Promise<PreparedMessageRoute> {
+export async function withMessageRoute<T>(
+  params: {
+    input: MessageActionInput;
+    actionParams: Record<string, unknown>;
+    agentId?: string;
+  },
+  run: (route: PreparedMessageRoute) => T | Promise<T>,
+): Promise<T> {
   const { input, agentId } = params;
   const cfg = input.cfg;
   const action = input.action;
@@ -260,52 +264,55 @@ export async function prepareMessageRoute(params: {
       ),
       messageActionAuthorization: input.messageActionAuthorization,
     });
-  let assertReadAuthorityCurrent: (() => void) | undefined;
-  let assertTargetAuthorityCurrent: (() => void) | undefined;
-  if (!delegatesActionToGateway || dryRun) {
-    const authorization = input.messageActionAuthorization;
-    const preparedRead = await prepareExternalMessageActionTargetForResolution({
-      channel,
-      action,
-      cfg,
-      params: actionParams,
-      accountId: accountId ?? undefined,
-      agentId,
-      sessionKey: input.sessionKey,
-      sessionId: input.sessionId,
-      requesterAccountId:
-        authorization !== undefined
-          ? authorization.requesterAccountId
-          : (input.requesterAccountId ?? undefined),
-      requesterSenderId:
-        authorization !== undefined
-          ? authorization.requesterSenderId
-          : (input.requesterSenderId ?? undefined),
-      senderIsOwner: input.senderIsOwner,
-      conversationReadOrigin: normalizeConversationReadInvocationOrigin(
-        input.conversationReadOrigin,
-      ),
-      toolContext: authorization !== undefined ? authorization.toolContext : input.toolContext,
-      messageActionAuthorization: authorization,
-      assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
-    });
-    actionParams = preparedRead.params;
-    accountId = preparedRead.accountId ?? accountId;
-    assertReadAuthorityCurrent = preparedRead.assertReadAuthorityCurrent;
-    assertTargetAuthorityCurrent = preparedRead.assertTargetAuthorityCurrent;
-  }
+  const local = !delegatesActionToGateway || dryRun;
+  return withPluginRuntimeRegistryScope(local ? selection.pluginRegistry : undefined, async () => {
+    let assertReadAuthorityCurrent: (() => void) | undefined;
+    let assertTargetAuthorityCurrent: (() => void) | undefined;
+    if (local) {
+      const authorization = input.messageActionAuthorization;
+      const preparedRead = await prepareExternalMessageActionTargetForResolution({
+        channel,
+        action,
+        cfg,
+        params: actionParams,
+        accountId: accountId ?? undefined,
+        agentId,
+        sessionKey: input.sessionKey,
+        sessionId: input.sessionId,
+        requesterAccountId:
+          authorization !== undefined
+            ? authorization.requesterAccountId
+            : (input.requesterAccountId ?? undefined),
+        requesterSenderId:
+          authorization !== undefined
+            ? authorization.requesterSenderId
+            : (input.requesterSenderId ?? undefined),
+        senderIsOwner: input.senderIsOwner,
+        conversationReadOrigin: normalizeConversationReadInvocationOrigin(
+          input.conversationReadOrigin,
+        ),
+        toolContext: authorization !== undefined ? authorization.toolContext : input.toolContext,
+        messageActionAuthorization: authorization,
+        assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
+      });
+      actionParams = preparedRead.params;
+      accountId = preparedRead.accountId ?? accountId;
+      assertReadAuthorityCurrent = preparedRead.assertReadAuthorityCurrent;
+      assertTargetAuthorityCurrent = preparedRead.assertTargetAuthorityCurrent;
+    }
 
-  return {
-    params: actionParams,
-    channel,
-    channelPlugin,
-    telegramPostingRestrictions,
-    accountId,
-    dryRun,
-    defersExternalTargetResolution,
-    assertReadAuthorityCurrent,
-    assertTargetAuthorityCurrent,
-  };
+    return run({
+      params: actionParams,
+      channel,
+      channelPlugin,
+      telegramPostingRestrictions,
+      accountId,
+      dryRun,
+      defersExternalTargetResolution,
+      assertReadAuthorityCurrent,
+      assertTargetAuthorityCurrent,
+    });
+  });
 }
 
 export async function resolveMessageTarget(params: {
