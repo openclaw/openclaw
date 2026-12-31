@@ -380,26 +380,29 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.StreamingAssistant -> {
-                      ChatBubble(
-                        codeReaders = codeReaderFor(item),
-                        messageId = null,
-                        entryId = null,
-                        role = "assistant",
-                        live = true,
-                        content = listOf(ChatMessageContent(text = item.text)),
-                        timestampMs = null,
-                        onReplyMessage = onReplyMessage,
-                        sessionActionsEnabled = false,
-                        onRewindMessage = onRewindMessage,
-                        onForkMessage = onForkMessage,
-                        speechState = null,
-                        onToggleListen = onToggleListen,
-                        inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-                        inlineWidgetResolverReady = healthOk,
-                        resolveInlineWidgetResource = resolveInlineWidgetResource,
-                        loadImageArtifact = loadImageArtifact,
-                        loadMediaArtifact = loadMediaArtifact,
-                      )
+                      Column {
+                        ChatBubble(
+                          codeReaders = codeReaderFor(item),
+                          messageId = null,
+                          entryId = null,
+                          role = "assistant",
+                          live = true,
+                          content = listOf(ChatMessageContent(text = item.text)),
+                          timestampMs = null,
+                          onReplyMessage = onReplyMessage,
+                          sessionActionsEnabled = false,
+                          onRewindMessage = onRewindMessage,
+                          onForkMessage = onForkMessage,
+                          speechState = null,
+                          onToggleListen = onToggleListen,
+                          inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                          inlineWidgetResolverReady = healthOk,
+                          resolveInlineWidgetResource = resolveInlineWidgetResource,
+                          loadImageArtifact = loadImageArtifact,
+                          loadMediaArtifact = loadMediaArtifact,
+                        )
+                        if (replyPhase == ChatReplyPhase.Stopping) Box(Modifier.padding(top = 14.dp)) { ChatStoppingLabel() }
+                      }
                     }
 
                     ChatTimelineItem.SubagentWait -> {
@@ -414,7 +417,7 @@ internal fun ChatMessageList(
                     ChatTimelineItem.Thinking -> {
                       val run = workingRun
                       if (replyPhase == ChatReplyPhase.Stopping) {
-                        ChatStoppingLabel()
+                        if (timeline.items.none { it is ChatTimelineItem.StreamingAssistant }) ChatStoppingLabel()
                       } else if (run != null && replyPhase == ChatReplyPhase.Working && !waitingForApproval) {
                         ChatTypingIndicatorBubble(
                           runKey = run.clockKey,
