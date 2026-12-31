@@ -1014,7 +1014,7 @@ internal fun ChatScreen(
     }
   }
 
-  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { onJumpToLatest, dismissDetails ->
+  val headerContent: @Composable (() -> Unit) -> Unit = { dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
       contextUsage = contextUsage,
@@ -1032,13 +1032,6 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
-      onJumpToLatest =
-        onJumpToLatest?.let { jump ->
-          {
-            dismissDetails()
-            jump()
-          }
-        },
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
       waitingForApproval = pendingApproval != null,
@@ -1233,8 +1226,9 @@ internal fun ChatScreen(
         }
       }
     },
-    header = { onJumpToLatest, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
+    detailsExpanded = detailsExpanded,
+    header = { compactHeight, tabletop ->
+      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
@@ -1245,7 +1239,17 @@ internal fun ChatScreen(
       compactHeight = compactHeight,
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
-      conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
+      conversationHeader = { dismissDetails ->
+        headerContent(dismissDetails)
+        if (onJumpToLatest != null) {
+          TextButton(
+            onClick = {
+              dismissDetails()
+              onJumpToLatest()
+            },
+          ) { Text(nativeString("Jump to latest")) }
+        }
+      },
       composerNotices = {
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
@@ -1744,7 +1748,6 @@ private fun ChatHeader(
   sessionColor: String?,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
-  onJumpToLatest: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
   waitingForApproval: Boolean,
@@ -1797,7 +1800,7 @@ private fun ChatHeader(
         Modifier
           .align(Alignment.CenterStart)
           .fillMaxWidth()
-          .padding(start = 52.dp, end = if (onJumpToLatest != null) 100.dp else 52.dp)
+          .padding(horizontal = 52.dp)
           .clearAndSetSemantics {
             contentDescription = listOfNotNull(projectLabel, sessionTitle, statusLabel).joinToString(", ")
           },
@@ -1871,74 +1874,65 @@ private fun ChatHeader(
         }
       }
     }
-    Row(modifier = Modifier.align(Alignment.CenterEnd)) {
-      if (onJumpToLatest != null) {
-        HeaderIcon(
-          icon = Icons.Default.ArrowDownward,
-          contentDescription = nativeString("Jump to latest"),
-          onClick = onJumpToLatest,
-        )
-      }
-      Box {
-        HeaderIcon(
-          icon = Icons.Default.MoreVert,
-          contentDescription = nativeString("Chat actions"),
-          onClick = { actionsMenuExpanded = true },
-        )
-        FoldAwareDropdownMenu(
-          expanded = actionsMenuExpanded,
-          onDismissRequest = { actionsMenuExpanded = false },
-          items =
-            buildList {
+    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+      HeaderIcon(
+        icon = Icons.Default.MoreVert,
+        contentDescription = nativeString("Chat actions"),
+        onClick = { actionsMenuExpanded = true },
+      )
+      FoldAwareDropdownMenu(
+        expanded = actionsMenuExpanded,
+        onDismissRequest = { actionsMenuExpanded = false },
+        items =
+          buildList {
+            add(
+              FoldAwareMenuItem(
+                "refresh",
+                if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                onRefresh,
+                Icons.Default.Refresh,
+                enabled = !modelDiscoveryRetrying,
+              ),
+            )
+            add(
+              FoldAwareMenuItem(
+                "context",
+                nativeString("Context"),
+                onOpenContext,
+                enabled = contextEnabled,
+                iconContent = {
+                  val summary = chatContextSummary(contextUsage)
+                  CircularProgressIndicator(
+                    progress = { summary?.fraction ?: 0f },
+                    modifier = Modifier.size(18.dp).clearAndSetSemantics { summary?.let { stateDescription = it.detail } },
+                    color = chatContextColor(summary),
+                    trackColor = ClawTheme.colors.borderStrong,
+                    strokeWidth = 2.dp,
+                  )
+                },
+              ),
+            )
+            if (branches.size > 1) {
               add(
                 FoldAwareMenuItem(
-                  "refresh",
-                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
-                  onRefresh,
-                  Icons.Default.Refresh,
-                  enabled = !modelDiscoveryRetrying,
+                  "branches",
+                  nativeString("Switch branch"),
+                  onOpenBranchSwitcher,
+                  Icons.Default.ArrowDropDown,
+                  enabled = branchSwitchEnabled,
                 ),
               )
-              add(
-                FoldAwareMenuItem(
-                  "context",
-                  nativeString("Context"),
-                  onOpenContext,
-                  enabled = contextEnabled,
-                  iconContent = {
-                    val summary = chatContextSummary(contextUsage)
-                    CircularProgressIndicator(
-                      progress = { summary?.fraction ?: 0f },
-                      modifier = Modifier.size(18.dp).clearAndSetSemantics { summary?.let { stateDescription = it.detail } },
-                      color = chatContextColor(summary),
-                      trackColor = ClawTheme.colors.borderStrong,
-                      strokeWidth = 2.dp,
-                    )
-                  },
-                ),
-              )
-              if (branches.size > 1) {
-                add(
-                  FoldAwareMenuItem(
-                    "branches",
-                    nativeString("Switch branch"),
-                    onOpenBranchSwitcher,
-                    Icons.Default.ArrowDropDown,
-                    enabled = branchSwitchEnabled,
-                  ),
-                )
-              }
-              if (sessionDiffAvailable) {
-                add(FoldAwareMenuItem("review-diff", nativeString("Review changes"), onOpenReviewDiff, Icons.Default.Difference))
-              }
-              add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
-              onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
-              if (workspaceGit) {
-                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
-              }
-            },
-        )
-      }
+            }
+            if (sessionDiffAvailable) {
+              add(FoldAwareMenuItem("review-diff", nativeString("Review changes"), onOpenReviewDiff, Icons.Default.Difference))
+            }
+            add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
+            onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
+            if (workspaceGit) {
+              add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
+            }
+          },
+      )
     }
   }
 }
@@ -1958,6 +1952,27 @@ private fun HeaderIcon(
   ) {
     Box(contentAlignment = Alignment.Center) {
       Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(20.dp))
+    }
+  }
+}
+
+@Composable
+private fun JumpToLatestButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  IconButton(onClick = onClick, modifier = modifier.size(ClawTheme.spacing.touchTarget)) {
+    Surface(
+      modifier = Modifier.size(44.dp),
+      shape = CircleShape,
+      color = ClawTheme.colors.surfaceRaised,
+      contentColor = ClawTheme.colors.text,
+      border = BorderStroke(1.dp, ClawTheme.colors.border),
+      shadowElevation = 3.dp,
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.ArrowDownward, contentDescription = nativeString("Jump to latest"), modifier = Modifier.size(20.dp))
+      }
     }
   }
 }
@@ -2022,7 +2037,8 @@ private fun ChatMessageList(
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
   browser: @Composable (Dp) -> Unit,
-  header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
+  detailsExpanded: Boolean,
+  header: @Composable (Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
@@ -2106,7 +2122,7 @@ private fun ChatMessageList(
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = ClawTheme.spacing.touchTarget,
     modifier = modifier,
-    header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
+    header = header,
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
@@ -2316,6 +2332,12 @@ private fun ChatMessageList(
               }
             }
 
+            if (onJumpToLatest != null && !detailsExpanded) {
+              JumpToLatestButton(
+                onClick = onJumpToLatest,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+              )
+            }
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
