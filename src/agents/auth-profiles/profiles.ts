@@ -5,6 +5,7 @@ import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { listAgentIds, resolveAgentDir } from "../agent-scope-config.js";
 import { removePersistedPluginModelCatalogCredentials } from "../plugin-model-catalog-credentials.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { replaceAuthProfileAuthorization } from "./authorization-lifetime.js";
@@ -501,6 +502,66 @@ async function removeAuthProfileTargetsWithLocks(
   });
 }
 
+async function resolveAuthProfileRemovalTargets(params: {
+  provider?: string;
+  agentDir?: string;
+  profileIds: ReadonlySet<string>;
+}): Promise<AuthProfileRemovalTarget[]> {
+  const owners =
+    params.provider === undefined ? [params.agentDir] : providerAuthStoreOwners(params.agentDir);
+  const profilesByOwner = new Map(
+    owners.map((owner) => [
+      isSharedMainAuthProfileAgentDir(owner) ? undefined : owner,
+      new Set(params.profileIds),
+    ]),
+  );
+  for (const profileId of params.profileIds) {
+    const ownerAgentDir = await resolvePersistedAuthProfileOwnerAgentDirAsync({
+      agentDir: params.agentDir,
+      profileId,
+    });
+    const ownerProfiles = profilesByOwner.get(ownerAgentDir) ?? new Set<string>();
+    ownerProfiles.add(profileId);
+    profilesByOwner.set(ownerAgentDir, ownerProfiles);
+  }
+  return await Promise.all(
+    [...profilesByOwner].map(([agentDir, ownerProfileIds]) =>
+      createAuthProfileRemovalTarget({
+        agentDir,
+        ...(params.provider !== undefined
+          ? { provider: params.provider }
+          : { profileIds: ownerProfileIds }),
+      }),
+    ),
+  );
+}
+
+export async function listAgentsLosingAuthProfile(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  profileId: string;
+}): Promise<string[]> {
+  await prepareSharedAuthStoreOwnership(getScopedAuthProfileEnv());
+  const profileIds = new Set([params.profileId]);
+  const targets = await resolveAuthProfileRemovalTargets({ agentDir: params.agentDir, profileIds });
+  const peers = await prepareAuthProfileRemovalPeers(targets, params.cfg);
+  const { scopes } = await readRemovalProfileState(targets, peers);
+  const removedFrom = new Set(scopes.map((scope) => scope.databasePath));
+  const shared = await createAuthProfileRemovalTarget({ profileIds });
+  const losing: string[] = [];
+  for (const agentId of listAgentIds(params.cfg)) {
+    const agentDir = resolveAgentDir(params.cfg, agentId);
+    const own = isSharedMainAuthProfileAgentDir(agentDir)
+      ? shared
+      : await createAuthProfileRemovalTarget({ agentDir, profileIds });
+    const used = own.expectedProfiles.get(params.profileId) ? own : shared;
+    if (removedFrom.has(used.databasePath)) {
+      losing.push(agentId);
+    }
+  }
+  return losing;
+}
+
 export async function removeAuthProfilesAcrossOwnerStores(params: {
   cfg?: OpenClawConfig;
   provider?: string;
@@ -523,33 +584,7 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
   }
   await prepareSharedAuthStoreOwnership(getScopedAuthProfileEnv());
   for (let attempt = 0; attempt < OAUTH_REMOVAL_MAX_ATTEMPTS; attempt += 1) {
-    const owners =
-      params.provider === undefined ? [params.agentDir] : providerAuthStoreOwners(params.agentDir);
-    const profilesByOwner = new Map(
-      owners.map((owner) => [
-        isSharedMainAuthProfileAgentDir(owner) ? undefined : owner,
-        new Set(profileIds),
-      ]),
-    );
-    for (const profileId of profileIds) {
-      const ownerAgentDir = await resolvePersistedAuthProfileOwnerAgentDirAsync({
-        agentDir: params.agentDir,
-        profileId,
-      });
-      const ownerProfiles = profilesByOwner.get(ownerAgentDir) ?? new Set<string>();
-      ownerProfiles.add(profileId);
-      profilesByOwner.set(ownerAgentDir, ownerProfiles);
-    }
-    const targets = await Promise.all(
-      [...profilesByOwner].map(([agentDir, ownerProfileIds]) =>
-        createAuthProfileRemovalTarget({
-          agentDir,
-          ...(params.provider !== undefined
-            ? { provider: params.provider }
-            : { profileIds: ownerProfileIds }),
-        }),
-      ),
-    );
+    const targets = await resolveAuthProfileRemovalTargets({ ...params, profileIds });
     const peers =
       params.beforeRemove || params.onIncomplete
         ? await prepareAuthProfileRemovalPeers(targets, params.cfg ?? {})

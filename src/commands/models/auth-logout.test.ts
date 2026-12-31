@@ -6,6 +6,7 @@ import {
   createAuthProfileStoreFixture,
   createOAuthRefreshCredential,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
+import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { withAuthProfileTestState } from "../../agents/auth-profiles/profile-mutations.test-support.js";
 import { removeAuthProfilesAcrossOwnerStores } from "../../agents/auth-profiles/profiles.js";
 import { resolveAuthProfileDatabasePath } from "../../agents/auth-profiles/sqlite.js";
@@ -386,51 +387,64 @@ describe("models auth logout", () => {
     },
   );
 
+  const sharedKey = createApiKeyCredential("openai", "shared-secret");
+  const ownKey = createApiKeyCredential("openai", "own-secret");
+  const token = { type: "token" as const, provider: "openai", token: "shared-token" };
+  const signIn = (refresh: string, expires: number) =>
+    createOAuthRefreshCredential({ refresh, accountId: "acct", expires });
+  const older = signIn("older", Date.now() + 60_000);
+  const newer = signIn("newer", Date.now() + 120_000);
+
   it.each([
-    { agent: "ops", alsoRemoved: "main, dev" },
-    { agent: "main", alsoRemoved: "ops, dev" },
-    { agent: "solo", alsoRemoved: undefined },
-  ])("names the other agents that lose the key removed from $agent", ({ agent, alsoRemoved }) =>
-    withAuthProfileTestState("openclaw-logout-shared-key-", async ({ agentDirFor }) => {
+    { name: "a shared key", held: { main: sharedKey }, agent: "ops", losing: "main, dev" },
+    { name: "main's key", held: { main: sharedKey }, agent: "main", losing: "ops, dev" },
+    { name: "an own key", held: { main: sharedKey, ops: ownKey }, agent: "ops", kept: ["main"] },
+    { name: "a shared token", held: { main: token }, agent: "ops", losing: "main, dev" },
+    {
+      name: "copies of one sign-in",
+      held: { ops: newer, dev: newer },
+      agent: "ops",
+      losing: "dev",
+    },
+    {
+      name: "a sign-in dev has an older one of",
+      held: { dev: older, main: newer },
+      agent: "ops",
+      losing: "main",
+      kept: ["dev"],
+    },
+  ])("names the other agents that lose $name", ({ held, agent, losing, kept = [] }) =>
+    withAuthProfileTestState("openclaw-logout-other-agents-", async ({ agentDirFor }) => {
       const profileId = "openai:manual";
-      const agents = ["main", "ops", "dev", "solo"];
-      const saveKey = (owner: string, key: string) =>
+      const agents = ["main", "ops", "dev"];
+      for (const [id, credential] of Object.entries(held)) {
         saveAuthProfileStore(
-          createAuthProfileStoreFixture({ [profileId]: createApiKeyCredential("openai", key) }),
-          agentDirFor(owner),
+          createAuthProfileStoreFixture({ [profileId]: credential }),
+          agentDirFor(id),
         );
-      saveKey("main", "shared-secret");
-      saveKey("solo", "solo-secret");
-      const readKeys = () =>
-        agents.map(
-          (id) => loadAuthProfileStoreWithoutExternalProfiles(agentDirFor(id)).profiles[profileId],
-        );
-      const before = readKeys();
-      trackConfig({ agents: { entries: { main: {}, ops: {}, dev: {}, solo: {} } } });
+      }
+      const holders = () =>
+        agents.filter((id) => loadPersistedAuthProfileStore(agentDirFor(id))?.profiles[profileId]);
+      const before = holders();
+      trackConfig({ agents: { entries: { main: {}, ops: {}, dev: {} } } });
       usePersistedStore(agentDirFor(agent));
-      const run = async (isTTY: boolean) => {
-        const { runtime, logs } = createCapturingTestRuntime();
-        await withStdinIsTty(isTTY, () => modelsAuthLogoutCommand({ profileId, agent }, runtime));
-        return logs.filter((line) => line.startsWith("Also removed for:"));
-      };
-      const scope = alsoRemoved
-        ? ` It is shared and will also be removed for: ${alsoRemoved}.`
-        : "";
+      const scope = losing ? ` It will also be removed for: ${losing}.` : "";
+      const { runtime, logs } = createCapturingTestRuntime();
+      const ask = (isTTY: boolean) =>
+        withStdinIsTty(isTTY, () => modelsAuthLogoutCommand({ profileId, agent }, runtime));
 
-      await expect(run(false)).rejects.toThrow(`without confirmation.${scope} Pass --yes`);
-      expect(readKeys()).toEqual(before);
+      await expect(ask(false)).rejects.toThrow(`without confirmation.${scope} Pass --yes`);
+      mocks.confirm.mockResolvedValue(false);
+      await ask(true);
+      expect(mocks.confirm.mock.calls[0]?.[0].message.split(`from agent ${agent}?`)[1]).toBe(scope);
+      expect(holders()).toEqual(before);
 
-      const report = await run(true);
+      await modelsAuthLogoutCommand({ profileId, agent, yes: true }, runtime);
 
-      expect(mocks.confirm.mock.calls.map(([prompt]) => prompt.message)).toEqual([
-        `Remove auth profile ${profileId} (openai/api_key) from agent ${agent}?${scope}`,
-      ]);
-      expect(report).toEqual(
-        alsoRemoved ? [`Also removed for: ${alsoRemoved} (shared profile)`] : [],
+      expect(logs.filter((line) => line.startsWith("Also removed"))).toEqual(
+        losing ? [`Also removed for: ${losing}`] : [],
       );
-      const after = readKeys();
-      const changed = agents.filter((id, i) => id !== agent && after[i]?.type !== before[i]?.type);
-      expect(changed.join(", ")).toBe(alsoRemoved ?? "");
+      expect(holders()).toEqual(kept);
     }),
   );
 
