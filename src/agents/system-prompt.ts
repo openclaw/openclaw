@@ -433,6 +433,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   };
   const docsPath = reachableReferencePath(params.docsPath);
   const sourcePath = reachableReferencePath(params.sourcePath);
+  const bundledDocsRead = visibleTools.has("read")
+    ? `use \`${readToolName}\` on openclaw-docs://index`
+    : params.codeModeActive && visibleTools.has("exec") && availableTools.has("read")
+      ? 'call `read({ path: "openclaw-docs://index" })` inside `exec`'
+      : undefined;
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
@@ -441,8 +446,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
-        bundledDocsReadable: visibleTools.has("read"),
-        localDocsUnavailable: sandboxedRuntime || (Boolean(params.docsPath?.trim()) && !docsPath),
+        bundledDocsRead,
+        localDocsUnavailable:
+          sandboxedRuntime || (Boolean(confinedRead) && !hasExec && !docsPath?.trim()),
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);
 
