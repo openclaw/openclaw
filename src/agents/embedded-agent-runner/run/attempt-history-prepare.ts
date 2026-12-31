@@ -697,8 +697,6 @@ export async function prepareEmbeddedAttemptHistory(
           return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
       });
-      // The utility model can summarize the whole history for less than this model would charge to
-      // read it again. The excerpt stays the fallback.
       const summarizesReturn =
         view?.opensIdle === true &&
         !cacheReadFork &&

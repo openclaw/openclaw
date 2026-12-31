@@ -163,7 +163,6 @@ type CompactionWorkOptions = {
   onCheckpointFits?: () => void;
   onExtensionCancel?: () => void;
   warmSummary?: WarmCheckpointSummary;
-  /** Replaces this model as the writer; the history is never sent to this model then. */
   writer?: UtilityCheckpointWriter;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
