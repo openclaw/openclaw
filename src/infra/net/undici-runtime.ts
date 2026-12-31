@@ -1,4 +1,5 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { AsyncContext } from "../../shared/async-context.js";
 import { matchesNoProxy } from "./proxy-env.js";
 import {
   buildHttp1AgentOptions,
@@ -118,6 +119,11 @@ function completeProxyLifecycle(
   }
 }
 
+// The same dispatcher can serve concurrent requests with different NO_PROXY decisions.
+export const envProxyDispatch = new AsyncContext<{ usedProxy: boolean }>(
+  Symbol.for("openclaw.envProxyDispatch"),
+);
+
 export function createHttp1EnvHttpProxyAgent(
   options?: UndiciEnvHttpProxyAgentOptions,
   timeoutMs?: number,
@@ -162,9 +168,14 @@ export function createHttp1EnvHttpProxyAgent(
           const proxy = uri && proxies.get(uri);
           const bypassEnv =
             options?.noProxy === undefined ? process.env : { no_proxy: options.noProxy };
-          return proxy && origin && !matchesNoProxy(origin, bypassEnv)
-            ? proxy.dispatch(request, handler)
-            : target.dispatch(request, handler);
+          if (proxy && origin && !matchesNoProxy(origin, bypassEnv)) {
+            const dispatch = envProxyDispatch.getStore();
+            if (dispatch) {
+              dispatch.usedProxy = true;
+            }
+            return proxy.dispatch(request, handler);
+          }
+          return target.dispatch(request, handler);
         };
       }
       if (property === "close") {

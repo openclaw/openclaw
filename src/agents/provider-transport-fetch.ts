@@ -19,6 +19,7 @@ import {
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
+import { envProxyDispatch } from "../infra/net/undici-runtime.js";
 import {
   formatModelTransportContext,
   getModelTransportContext,
@@ -393,8 +394,10 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    const onEndpoint = getModelTransportContext()?.onEndpoint;
+    const route = { usedProxy: dispatcherPolicy?.mode === "explicit-proxy" };
     let dispatches = 0;
-    let directOrigin: string | undefined;
+    let dispatchedOrigin = "";
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -413,10 +416,10 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: getModelTransportContext()?.onEndpoint,
-      onDispatchRoute: (origin: string, route: "direct" | "proxy") => {
+      onDispatch: (origin: string) => {
         dispatches++;
-        directOrigin = route === "direct" ? origin : undefined;
+        dispatchedOrigin = origin;
+        return onEndpoint?.(origin);
       },
       beforeRequest: () => {
         assertAuthCurrent?.();
@@ -461,10 +464,12 @@ export function buildGuardedModelFetch(
       if (wait) {
         await wait;
       }
-      result = await fetchWithProviderHttpGuard(
-        useEnvProxy
-          ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
-          : guardedFetchOptions,
+      result = await envProxyDispatch.run(route, () =>
+        fetchWithProviderHttpGuard(
+          useEnvProxy
+            ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
+            : guardedFetchOptions,
+        ),
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
@@ -486,11 +491,11 @@ export function buildGuardedModelFetch(
       if (
         model.api === "openai-completions" &&
         dispatches === 1 &&
-        directOrigin !== undefined &&
+        !route.usedProxy &&
         !localServiceSignal?.aborted &&
         !headersController.signal.aborted &&
         remediatedError instanceof Error &&
-        refusedLoopbackSocket(remediatedError, model.baseUrl, directOrigin)
+        refusedLoopbackSocket(remediatedError, model.baseUrl, dispatchedOrigin)
       ) {
         Reflect.defineProperty(remediatedError, Symbol.for("openclaw.loopbackRefused"), {
           value: true,

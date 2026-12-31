@@ -4,12 +4,13 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { Stream } from "openai/streaming";
 import type { Model } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-request-body.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
+import { envProxyDispatch } from "../infra/net/undici-runtime.js";
 import { withModelTransportContext } from "../llm/model-transport-context.js";
 import { createProviderRateLimitRequest } from "../llm/provider-rate-limit.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
@@ -158,12 +159,14 @@ describe("buildGuardedModelFetch", () => {
       const error = new TypeError("fetch failed", { cause });
       shouldUseEnvHttpProxyForUrlMock.mockReturnValue(route === "proxy");
       fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
-        params.onDispatchRoute?.(
-          new URL(baseUrl).origin,
-          route.endsWith("proxy") ? "proxy" : "direct",
-        );
+        params.onDispatch?.(new URL(baseUrl).origin);
+        if (route === "proxy" || route === "env-proxy") {
+          const dispatch = envProxyDispatch.getStore();
+          assert.isDefined(dispatch);
+          dispatch.usedProxy = true;
+        }
         if (route === "redirect") {
-          params.onDispatchRoute?.("https://example.org", "direct");
+          params.onDispatch?.("https://example.org");
         }
         throw error;
       });
@@ -194,7 +197,7 @@ describe("buildGuardedModelFetch", () => {
         kind === "timeout" ? { code: "ETIMEDOUT" } : {},
       );
       fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
-        params.onDispatchRoute?.(new URL(localModel.baseUrl).origin, "direct");
+        params.onDispatch?.(new URL(localModel.baseUrl).origin);
         throw error;
       });
       await expect(request({}, { ...localModel, api: "openai-completions" })).rejects.toBe(error);

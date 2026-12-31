@@ -1,6 +1,10 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { fetchWithSsrFGuard, isLoopbackHost, isPrivateOrLoopbackHost } from "./ssrf-runtime.js";
 
+it("keeps transport route diagnostics private", () => {
+  expectTypeOf<Parameters<typeof fetchWithSsrFGuard>[0]>().not.toHaveProperty("onDispatchRoute");
+});
+
 it("accepts synchronous final dispatch callbacks and rejects asynchronous ones", () => {
   type BeforeRequest = NonNullable<Parameters<typeof fetchWithSsrFGuard>[0]["beforeRequest"]>;
   expectTypeOf<() => void>().toMatchTypeOf<BeforeRequest>();

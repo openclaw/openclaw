@@ -118,13 +118,14 @@ it("helps with a refused loopback socket without changing retries", async () => 
   expect(isRetryableAssistantError(refused)).toBe(true);
 });
 
-it.each([true, false])(
-  "attributes a refusal to the dispatched socket (bypass: %s)",
-  async (bypass) => {
+it.each(["bypass", "managed", "env-proxy", "trusted"] as const)(
+  "attributes a refusal to the dispatched socket (%s)",
+  async (route) => {
+    const bypass = route === "bypass";
     const port = await fixture.claimPort();
     const proxy = `http://127.0.0.2:${port}`;
     try {
-      vi.stubEnv("OPENCLAW_PROXY_ACTIVE", bypass ? "0" : "1");
+      vi.stubEnv("OPENCLAW_PROXY_ACTIVE", route === "managed" ? "1" : "0");
       for (const key of ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]) {
         vi.stubEnv(key, proxy);
       }
@@ -132,7 +133,11 @@ it.each([true, false])(
       vi.stubEnv("NO_PROXY", bypass ? "127.0.0.1" : "");
       const target = attachModelProviderRequestTransport(
         model(`https://${bypass ? "127.0.0.1" : "localhost"}:${port}/v1`),
-        bypass ? { proxy: { mode: "env-proxy" } } : { tls: { serverName: "model.example.org" } },
+        route === "managed"
+          ? { tls: { serverName: "model.example.org" } }
+          : route === "trusted"
+            ? undefined
+            : { proxy: { mode: "env-proxy" } },
       );
       const failure = await stream(target).result();
       expect(failure.errorCode).toBe("ECONNREFUSED");

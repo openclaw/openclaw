@@ -60,7 +60,6 @@ export type GuardedFetchOptions = {
   fetchImpl?: FetchLike;
   beforeRequest?: () => void | undefined;
   onDispatch?: (origin: string) => void;
-  onDispatchRoute?: (origin: string, route: "direct" | "proxy") => void;
   onResponse?: (status: number) => void;
   init?: RequestInit;
   originBoundHeaderNames?: readonly string[];
@@ -504,7 +503,6 @@ async function fetchWithSsrFGuardInternal(
         assertHostnameAllowedWithPolicy(parsedUrl.hostname, policyForUrl);
       }
 
-      let viaProxy = canUseTrustedEnvProxy || canUseManagedProxy;
       if (canUseTrustedEnvProxy) {
         dispatcher = createHttp1EnvHttpProxyAgent(
           { ...streamTimeouts, ...envProxyOptions },
@@ -513,12 +511,11 @@ async function fetchWithSsrFGuardInternal(
       } else if (canUseManagedProxy) {
         if (shouldCheckManagedProxyBypass) {
           const pinned = await resolvePinnedHostname();
-          viaProxy = !shouldUseConfiguredLocalOriginManagedProxyBypass({
+          dispatcher = shouldUseConfiguredLocalOriginManagedProxyBypass({
             url: parsedUrl,
             managedProxyBypass: params.managedProxyBypass,
             resolvedAddresses: pinned.addresses,
-          });
-          dispatcher = !viaProxy
+          })
             ? createPinnedDispatcher(
                 pinned,
                 dispatcherPolicy,
@@ -604,12 +601,6 @@ async function fetchWithSsrFGuardInternal(
         }
       }
 
-      if (params.onDispatchRoute && !viaProxy && dispatcherPolicy) {
-        viaProxy =
-          dispatcherPolicy.mode === "explicit-proxy" ||
-          (dispatcherPolicy.mode === "env-proxy" &&
-            shouldUseEnvHttpProxyForUrl(parsedUrl.toString(), params.proxyEnv));
-      }
       const init: DispatcherAwareRequestInit = {
         ...(currentInit ? { ...currentInit } : {}),
         redirect: "manual",
@@ -671,15 +662,6 @@ async function fetchWithSsrFGuardInternal(
                 ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
                 : captureAdmission.fetchImpl(parsedUrl.toString(), init);
             } finally {
-              try {
-                const routeResult: unknown = params.onDispatchRoute?.(
-                  parsedUrl.origin,
-                  viaProxy ? "proxy" : "direct",
-                );
-                if (isPromiseLike(routeResult)) {
-                  void Promise.resolve(routeResult).catch(() => undefined);
-                }
-              } catch {}
               try {
                 const observed: unknown = params.onDispatch?.(parsedUrl.origin);
                 if (isPromiseLike(observed)) {
