@@ -126,7 +126,7 @@ export function sidebarPanelDefinitions(
     },
     definePanel("portal", "globe"),
     definePanel("workspace", "fileText"),
-    definePanel("companion", "messageSquarePlus", false),
+    definePanel("companion", "sideChat", false),
     definePanel("desktop", "monitor", Boolean(params?.desktopAvailable), {
       headerLink: params?.presentation
         ? undefined

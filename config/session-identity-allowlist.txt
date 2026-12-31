@@ -1025,7 +1025,6 @@ src/gateway/session-sharing.ts	5
 src/gateway/session-subagent-reactivation.ts	4
 src/gateway/session-subagent-resume.ts	14
 src/gateway/session-transcript-files.fs.ts	4
-src/gateway/session-transcript-memory-reader.ts	3
 src/gateway/session-transcript-read-kernel.ts	2
 src/gateway/session-transcript-title-reader.worker.ts	4
 src/gateway/session-utils-read-lifetime.ts	4
