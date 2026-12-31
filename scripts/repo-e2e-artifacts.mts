@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { refreshLocalBuildStampTimes } from "./lib/local-build-metadata.mts";
+import { refreshLocalBuildStampTimes } from "./lib/local-build-metadata-paths.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 
 const archiveName = "repo-e2e-build.tar.gz";

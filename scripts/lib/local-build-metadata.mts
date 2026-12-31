@@ -7,6 +7,7 @@ import { hasDirtyRuntimePostBuildInputs, hasDirtySourceTree } from "./run-node-i
 import { shouldCopyStaticExtensionAssets } from "./static-extension-assets.mts";
 
 export { BUILD_STAMP_FILE, RUNTIME_POSTBUILD_STAMP_FILE };
+export { refreshLocalBuildStampTimes } from "./local-build-metadata-paths.mts";
 
 type BuildMetadataSpawnSync = (
   command: string,
@@ -103,20 +104,4 @@ export function writeRuntimePostBuildStamp(params: BuildMetadataParams = {}) {
     "utf8",
   );
   return stampPath;
-}
-
-export function refreshLocalBuildStampTimes(
-  params: Pick<BuildMetadataParams, "cwd" | "fs" | "now"> = {},
-) {
-  const fsImpl = params.fs ?? fs;
-  const time = new Date((params.now ?? Date.now)());
-  for (const name of [BUILD_STAMP_FILE, RUNTIME_POSTBUILD_STAMP_FILE]) {
-    try {
-      fsImpl.utimesSync(path.join(params.cwd ?? process.cwd(), "dist", name), time, time);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-    }
-  }
 }
