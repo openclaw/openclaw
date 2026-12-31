@@ -21,12 +21,15 @@ enum class ChatDraftAccess { Send, Suggest, Read }
 
 internal fun ChatSessionEntry.draftAccess(): ChatDraftAccess =
   when {
-    sharingRole == null || sharingRole == "owner" || sharingRole == "admin" -> ChatDraftAccess.Send
+    canDecideSuggestions() -> ChatDraftAccess.Send
     invitedAccess != null -> ChatDraftAccess.entries.firstOrNull { it.name.equals(invitedAccess, ignoreCase = true) } ?: ChatDraftAccess.Read
     sharingRole != "viewer" || visibility == "shared" -> ChatDraftAccess.Send
     visibility == "suggest" -> ChatDraftAccess.Suggest
     else -> ChatDraftAccess.Read
   }
+
+/** Sending access is not enough: the Gateway accepts a decision only from the owner or an admin. */
+internal fun ChatSessionEntry.canDecideSuggestions(): Boolean = sharingRole == null || sharingRole == "owner" || sharingRole == "admin"
 
 data class ChatSuggestion(
   val id: String,

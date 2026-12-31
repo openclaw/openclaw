@@ -3,12 +3,11 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatComposerOwner
-import ai.openclaw.app.chat.ChatDraftAccess
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSuggestion
 import ai.openclaw.app.chat.ChatSuggestionResolution
 import ai.openclaw.app.chat.ChatSuggestionsState
-import ai.openclaw.app.chat.draftAccess
+import ai.openclaw.app.chat.canDecideSuggestions
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPersonMark
@@ -62,7 +61,7 @@ internal fun rememberChatSuggestion(
   val state by viewModel.chatSuggestions.collectAsState()
   var reviewed by rememberSaveable(session?.sessionId) { mutableStateOf<String?>(null) }
   LaunchedEffect(session?.sessionId, connected) { viewModel.showChatSuggestions() }
-  if (session?.draftAccess() != ChatDraftAccess.Send || state.sessionId != session.sessionId || !viewModel.canResolveChatSuggestions()) return null
+  if (session?.canDecideSuggestions() != true || state.sessionId != session.sessionId || !viewModel.canResolveChatSuggestions()) return null
   state.pending.firstOrNull { it.id == reviewed }?.let { suggestion ->
     ChatSuggestionSheet(
       suggestion = suggestion,
