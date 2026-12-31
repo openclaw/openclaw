@@ -2,6 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDoctorPluginMetadataSnapshotScope } from "../commands/doctor/shared/plugin-metadata-snapshot-scope.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
+import { withPluginLoadDiagnostics } from "../plugins/load-diagnostics.js";
 import { createPluginCache, getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -12,8 +16,14 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 type ResolveModel = typeof import("../agents/embedded-agent-runner/model.js").resolveModelAsync;
 
 const resolveModelAsync = vi.hoisted(() => vi.fn());
+const acquirePluginRegistryForInspection = vi.hoisted(() => vi.fn());
+vi.mock("../plugins/loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/loader.js")>()),
+  acquirePluginRegistryForInspection,
+}));
 vi.mock("../agents/embedded-agent-runner/model.js", () => ({ resolveModelAsync }));
 const { prepareDoctorToolSchemaFrames } = await import("./doctor-tool-schema-frames.js");
+const { showDoctorHealthSummary } = await import("./doctor-health-contribution.js");
 const realModel = () =>
   vi.importActual<typeof import("../agents/embedded-agent-runner/model.js")>(
     "../agents/embedded-agent-runner/model.js",
@@ -223,6 +233,261 @@ it.each([
             process.off(event, onRegistration);
           }
         });
+      },
+    );
+  },
+);
+
+it.each([
+  { name: "a serving harness", deferred: true },
+  { name: "an explicit runtime", runtime: "foo", providerId: false, deferred: true },
+  { name: "another explicit runtime", runtime: "openclaw", deferred: false },
+  { name: "a required worker profile", requiredProfile: true, deferred: false },
+  { name: "a harness that rejects the selection", supported: false, deferred: false },
+  { name: "no provider ownership", providerId: false, deferred: false },
+  { name: "a disabled plugin", enabled: false, deferred: false },
+  { name: "an explicit-only harness in automatic mode", explicitOnly: true, deferred: false },
+  {
+    name: "an explicit-only harness chosen by name",
+    explicitOnly: true,
+    runtime: "foo",
+    deferred: true,
+  },
+])("classifies a harness model miss with $name", async (scenario) => {
+  await withOpenClawTestState({}, async (state) => {
+    const { runtime, deferred } = scenario;
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: "foo/bar",
+          models: { "foo/bar": runtime ? { agentRuntime: { id: runtime } } : {} },
+        },
+      },
+      plugins: { entries: { foo: { enabled: scenario.enabled ?? true } } },
+      ...(scenario.requiredProfile ? { cloudWorkers: { requiredProfile: "foo" } } : {}),
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "foo",
+          activation: {
+            onAgentHarnesses: ["foo"],
+            ...((scenario.providerId ?? true) ? { agentHarnessesUseProviderId: true } : {}),
+          },
+        },
+      ],
+    });
+    resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+    const release = vi.fn(async () => {});
+    acquirePluginRegistryForInspection.mockReset().mockResolvedValue({
+      registry: {
+        plugins: [],
+        diagnostics: [],
+        agentHarnesses: [
+          {
+            harness: {
+              id: "foo",
+              ...(scenario.explicitOnly ? { autoSelection: { providerIds: [] } } : {}),
+              supports: () => ({ supported: scenario.supported ?? true }),
+            },
+          },
+        ],
+      },
+      release,
+    });
+
+    const result = await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
+      prepareDoctorToolSchemaFrames(cfg, { mode: "fix", env: state.env }),
+    );
+
+    expect(result.frames).toEqual([]);
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        errorCode: deferred ? "harness-model-deferred" : "model-context-unavailable",
+        severity: deferred ? "info" : "warning",
+        path: "agents.main.model",
+      }),
+    ]);
+    expect(release).toHaveBeenCalledTimes(acquirePluginRegistryForInspection.mock.calls.length);
+  });
+});
+
+it.each([
+  { name: "shares one registration", failure: undefined },
+  { name: "keeps model warnings when loading fails", failure: "load" },
+  { name: "reports a cleanup failure separately", failure: "release" },
+])("$name across agents with the same harness scope", async ({ failure }) => {
+  await withOpenClawTestState({}, async (state) => {
+    const workspace = state.path("workspace");
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { model: "foo/bar", workspace },
+        entries: { one: { workspace }, two: { workspace } },
+      },
+      plugins: { entries: { foo: { enabled: true } } },
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "foo",
+          activation: { onAgentHarnesses: ["foo"], agentHarnessesUseProviderId: true },
+        },
+      ],
+    });
+    resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+    const release = vi.fn(async () => {
+      if (failure === "release") {
+        throw new Error("foo cleanup failed");
+      }
+    });
+    acquirePluginRegistryForInspection.mockReset().mockImplementation(async () => {
+      if (failure === "load") {
+        throw new Error("foo load failed");
+      }
+      return {
+        registry: {
+          plugins: [],
+          diagnostics: [],
+          agentHarnesses: [{ harness: { id: "foo", supports: () => ({ supported: true }) } }],
+        },
+        release,
+      };
+    });
+
+    const { findings } = await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
+      prepareDoctorToolSchemaFrames(cfg, { mode: "fix", env: state.env }),
+    );
+
+    expect(acquirePluginRegistryForInspection).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(failure === "load" ? 0 : 1);
+    for (const agentId of ["one", "two"]) {
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          path: `agents.${agentId}.model`,
+          errorCode: failure === "load" ? "model-context-unavailable" : "harness-model-deferred",
+          ...(failure === "load" ? { requirement: "Unknown model: foo/bar" } : {}),
+        }),
+      );
+    }
+    if (failure) {
+      expect(
+        findings.filter(
+          (finding) =>
+            finding.requirement === `foo ${failure === "load" ? "load" : "cleanup"} failed`,
+        ),
+      ).toHaveLength(1);
+    }
+  });
+});
+it.each([
+  { name: "shares one registration", failure: undefined, body: undefined },
+  {
+    name: "prints a thrown registration error",
+    failure: "foo registration failed",
+    body: 'throw new Error("foo registration failed");',
+  },
+  {
+    name: "prints a rejected harness registration",
+    failure: 'agent harness "foo" registration missing required runtime methods',
+    body: 'api.registerAgentHarness({ id: "foo", label: "Foo", supports: () => ({ supported: true }) });',
+  },
+  {
+    name: "prints recovery steps for an unfinished upgrade",
+    failure: 'Run "openclaw doctor --fix" to retry the upgrade.',
+    body: undefined,
+    held: true,
+  },
+])(
+  "$name for a real harness plugin across separate workspaces",
+  async ({ failure, body, held }) => {
+    await withOpenClawTestState(
+      { env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async (state) => {
+        const actual =
+          await vi.importActual<typeof import("../plugins/loader.js")>("../plugins/loader.js");
+        acquirePluginRegistryForInspection
+          .mockReset()
+          .mockImplementation(actual.acquirePluginRegistryForInspection);
+        resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+        const event = `doctor-harness-registration:${state.root}`;
+        const register =
+          body ??
+          `api.registerAgentHarness({ id: "foo", label: "Foo",
+            supports: () => ({ supported: true }), runAttempt: async () => ({}) });`;
+        const path = await state.writeText(
+          "plugins/foo/index.cjs",
+          `module.exports = { id: "foo", register(api) {
+          process.emit(${JSON.stringify(event)});
+          ${register}
+        } };`,
+        );
+        await state.writeJson("plugins/foo/openclaw.plugin.json", {
+          id: "foo",
+          activation: { onAgentHarnesses: ["foo"], agentHarnessesUseProviderId: true },
+          configSchema: { type: "object", additionalProperties: false },
+        });
+        const cfg: OpenClawConfig = {
+          agents: {
+            defaults: { model: "foo/bar" },
+            entries: {
+              one: { workspace: state.path("one") },
+              two: { workspace: state.path("two") },
+            },
+          },
+          plugins: { allow: ["foo"], load: { paths: [path] }, slots: { memory: "none" } },
+        };
+        if (held) {
+          await recordDeferredPluginMigrations({
+            pending: [
+              {
+                pluginId: "foo",
+                reason: "Fixture upgrade.",
+                command: "openclaw doctor --fix",
+                requiresStateMigration: true,
+              },
+            ],
+          });
+        }
+        let registrations = 0;
+        const count = () => {
+          registrations++;
+        };
+        process.on(event, count);
+        const lines: string[] = [];
+        const log = (line: unknown) => lines.push(String(line));
+        const rawConsole = loggingState.rawConsole;
+        setLoggerOverride({ level: "info", consoleLevel: "info", file: state.path("doctor.log") });
+        loggingState.rawConsole = { log, info: log, warn: log, error: log };
+        try {
+          const { findings, loadDiagnostics } = await withPluginLoadDiagnostics(
+            async (observed) => ({
+              ...(await prepareDoctorToolSchemaFrames(cfg, { mode: "fix", env: state.env })),
+              loadDiagnostics: observed,
+            }),
+          );
+          if (failure) {
+            showDoctorHealthSummary({
+              runtime: { log, error: log, exit: () => {} },
+              healthFindings: [...findings],
+            });
+            const output = lines.join("\n");
+            expect(output.split(failure)).toHaveLength(2);
+            expect(output).not.toContain("registration error");
+            expect(output).toContain("could not prepare its selected model context");
+            expect(loadDiagnostics).toEqual([]);
+          } else {
+            expect(findings.map((finding) => finding.errorCode)).toEqual([
+              "harness-model-deferred",
+              "harness-model-deferred",
+            ]);
+            expect(registrations).toBe(1);
+          }
+        } finally {
+          process.off(event, count);
+          loggingState.rawConsole = rawConsole;
+          setLoggerOverride(null);
+          resetLogger();
+        }
       },
     );
   },

@@ -18,6 +18,7 @@ This page lists what `openclaw doctor` checks. For the details of each check, op
     - Reports missing native filesystem (`fs-safe`) and process (`proc-safe`) helpers, with the fix.
     - On Windows, reports when child commands cannot run inside an AppContainer. Run OpenClaw outside the AppContainer, or use a Node build with libuv 1.53.0 or newer.
     - Reports skills, plugins, and MCP servers with problems. If it cannot confirm that an MCP process stopped, stop that process before you rerun Doctor.
+    - May defer model-specific tool schema checks when a native agent runtime owns the model's provider. If Doctor defers a check, use the model in an authenticated agent run to verify its tool schemas.
     - Skips MCP connections during an update. Afterward, run `openclaw doctor --lint --only core/doctor/runtime-tool-schemas` to check MCP tools.
 
   </Accordion>

@@ -320,7 +320,12 @@ export function resolveFinalDoctorHealthContributions(params: {
           healthCheckIds: [`core/doctor/${name}`],
         },
         during,
-        (ctx) => prepareCoreHealthFindingNote(ctx, `core/doctor/${name}`),
+        (ctx) =>
+          prepareCoreHealthFindingNote(
+            ctx,
+            `core/doctor/${name}`,
+            name === "runtime-tool-schemas" ? { infoNoteTitle: label } : undefined,
+          ),
       ),
     ),
     createDoctorHealthContribution(
