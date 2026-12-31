@@ -23,6 +23,8 @@ export type ModelsAuthLoginFlowResult = {
   methodId: string;
   authRefresh: ModelAuthRefreshOutcome;
   defaultModel?: string;
+  /** A harness-owned login staged its declared runtime policy (no profile saved). */
+  stagedRuntimePolicy?: true;
   imported?: boolean;
   profiles: Array<{
     profileId: string;

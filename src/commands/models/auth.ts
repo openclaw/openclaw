@@ -97,6 +97,7 @@ import {
   resolveReloginProfileIdentity,
   snapshotReloginAuthProfiles,
 } from "./auth-relogin-identity.js";
+import { resolveLoginConnectionResult } from "./auth-runtime-staging.js";
 import { isSharedGatewayForCliLogin, showModelsAuthScopeNote } from "./auth-scope-note.js";
 import { hasShadowedSignIn, listImportedSignIn, listShadowedSignIns } from "./auth-sign-ins.js";
 import {
@@ -171,22 +172,16 @@ async function runProviderAuthMethod(
     browserAuthorization: params.browserAuthorization,
   });
   params.signal?.throwIfAborted();
-  const connectionResult: ProviderAuthResult = credentialOnly
-    ? {
-        profiles: result.profiles,
-        notes: result.notes,
-        ...(result.configPatch
-          ? {
-              configPatch: {
-                ...(result.configPatch.models?.providers
-                  ? { models: { providers: result.configPatch.models.providers } }
-                  : {}),
-                ...(result.configPatch.plugins ? { plugins: result.configPatch.plugins } : {}),
-              },
-            }
-          : {}),
-      }
-    : result;
+  const { connectionResult, stagesRuntimePolicy } = resolveLoginConnectionResult({
+    result,
+    config: params.config,
+    agentId: params.agentId,
+    providerId: params.provider.id,
+    ownerPluginId: params.ownerPluginId,
+    credentialOnly,
+    // Shared credentials change no agent's model settings, so stage no runtime policy.
+    stageRuntimePolicy: !params.sharedCredentials,
+  });
   const resolvedIdentity = resolveReloginProfileIdentity({
     profiles: connectionResult.profiles,
     requestedProfileId: params.profileId,
@@ -288,6 +283,14 @@ async function runProviderAuthMethod(
         const warnings = await repairModelSelectionRuntimePlugins({
           cfg: updated,
           model: defaultModel,
+          agentId: login.agentId,
+          // Repair may await lifecycle leases and package work before it
+          // installs or records a runtime plugin; the login caller (for example
+          // a chat owner) must still be authorized at each of those effects.
+          beforePersistentEffect: async () => {
+            await login.beforePersistentEffect?.();
+            login.assertCurrent?.();
+          },
         });
         for (const warning of warnings) {
           login.runtime.error?.(warning);
@@ -338,14 +341,18 @@ async function runProviderAuthMethod(
     }
     throw error;
   }
+  // Harness-owned logins save no credential profile; their staged runtime
+  // policy is the success signal that the provider's models should become
+  // visible, or restricted model lists keep hiding the just-connected provider.
   const modelAccess =
-    persistedProfiles.length > 0 && !params.sharedCredentials
+    (persistedProfiles.length > 0 || stagesRuntimePolicy) && !params.sharedCredentials
       ? await allowLoginProviderModels(params, params.agentId, params.provider.id)
       : undefined;
   if (params.offerAccountName && !resolvedIdentity.reconnect) {
     await offerSavedAuthProfileName(persistedProfiles, store, login);
   }
-  return { result, profiles: persistedProfiles, authRefresh, modelAccess };
+  const stagedRuntimePolicy = stagesRuntimePolicy ? (true as const) : undefined;
+  return { result, profiles: persistedProfiles, authRefresh, modelAccess, stagedRuntimePolicy };
 }
 
 export async function modelsAuthSetupTokenCommand(
@@ -797,20 +804,22 @@ async function runModelsAuthLoginFlow(
     await refreshRunningGatewayAuthState(context.agentId, "logout", opts.runtime);
   }
 
-  const { result, profiles, authRefresh, modelAccess } = await runProviderAuthMethod({
-    ...opts,
-    ...context,
-    provider: selectedProvider,
-    method: chosenMethod,
-    prompter,
-    existingProfiles,
-    allowMissingReusedProfile: forceLogin,
-    offerAccountName,
-  });
+  const { result, profiles, authRefresh, modelAccess, stagedRuntimePolicy } =
+    await runProviderAuthMethod({
+      ...opts,
+      ...context,
+      provider: selectedProvider,
+      method: chosenMethod,
+      prompter,
+      existingProfiles,
+      allowMissingReusedProfile: forceLogin,
+      offerAccountName,
+    });
   return {
     providerId: selectedProvider.id,
     methodId: chosenMethod.id,
     authRefresh,
+    ...(stagedRuntimePolicy ? { stagedRuntimePolicy: true as const } : {}),
     ...(result.defaultModel ? { defaultModel: result.defaultModel } : {}),
     ...(modelAccess ? { modelAccess } : {}),
     profiles: profiles.map((profile) => ({

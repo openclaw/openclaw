@@ -420,7 +420,8 @@ function projectChannelChoice(
   choice: ProviderAuthChoiceMetadata,
   params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
 ): ProviderChannelLoginChoice {
-  const kind = choice.credentialOnly === true ? loginKind(choice) : undefined;
+  const kind =
+    choice.credentialOnly === true || choice.channelLogin ? loginKind(choice) : undefined;
   const mode =
     choice.channelLogin && kind && choice.appGuidedAuth
       ? "chat"
