@@ -502,9 +502,10 @@ async function evaluateSystemRunPolicyPhase(
           env: parsed.env,
         })
       : await prepareSystemRunExecutableIdentityBinding({
-          segments: parsed.shellPayload
-            ? shellIdentitySegments(inspectionSegments, parsed.argv)
-            : inspectionSegments,
+          segments:
+            policy.approvedByAsk && parsed.shellPayload
+              ? shellIdentitySegments(inspectionSegments, parsed.argv)
+              : inspectionSegments,
           cwd: parsed.cwd,
           env: parsed.env,
           shellCommand: parsed.shellPayload !== null,
