@@ -1033,19 +1033,6 @@ export function wireMessageText(message: unknown): string {
     : "";
 }
 
-export function pendingWireInput(
-  messages: readonly { role?: string; content?: unknown }[],
-): string {
-  const answered = messages.findLastIndex(
-    (message) => message.role === "assistant" || message.role === "tool",
-  );
-  return messages
-    .slice(answered + 1)
-    .filter((message) => message.role === "user")
-    .map(wireMessageText)
-    .join("\n");
-}
-
 export function bundleInstallFrames(host: PairedNodeWorkerHost): NodeInvokeRequestPayload[] {
   return host.frames.filter((frame) => frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND);
 }

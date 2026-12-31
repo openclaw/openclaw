@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { McpServer } from "@modelcontextprotocol/server";
 import { expect, it } from "vitest";
@@ -26,8 +25,8 @@ import {
 import {
   connectWireClient,
   createPairedNodeWorkerHost,
-  pendingWireInput,
   startPairedNodeWorkerGateway,
+  wireMessageText,
   type PairedNodeWorkerHost,
 } from "./paired-node-worker-wire-fixture.js";
 
@@ -87,7 +86,6 @@ async function startProofMcpServer(bearer: string) {
   let authorized = 0;
   let rejected = 0;
   let openSockets = 0;
-  let drainedSockets = 0;
   const transport = new NodeStreamableHTTPServerTransport({
     sessionIdGenerator: randomUUID,
     onsessioninitialized(id) {
@@ -152,9 +150,6 @@ async function startProofMcpServer(bearer: string) {
     openSockets += 1;
     socket.on("close", () => {
       openSockets -= 1;
-      if (openSockets === 0) {
-        drainedSockets += 1;
-      }
     });
   });
   const origin = await listenLoopback(httpServer);
@@ -162,7 +157,7 @@ async function startProofMcpServer(bearer: string) {
     url: `${origin}/mcp`,
     calls,
     session,
-    counts: () => ({ authorized, rejected, openSockets, drainedSockets }),
+    counts: () => ({ authorized, rejected, openSockets }),
     close: async () => {
       await server.close();
       await closeHttpServer(httpServer);
@@ -171,7 +166,7 @@ async function startProofMcpServer(bearer: string) {
 }
 
 it.skipIf(process.platform === "win32")(
-  "runs a cloud worker turn against a configured MCP server from this Gateway",
+  "releases the configured MCP session when a Gateway chat with a paired device is deleted",
   async (context) => {
     const bearer = randomBytes(24).toString("hex");
     const gatewayOwner = createQaGatewayChild();
@@ -180,7 +175,15 @@ it.skipIf(process.platform === "win32")(
       async (_request, response, body) => {
         const parsed = JSON.parse(body) as ChatRequest;
         requests.push(parsed);
-        const prompt = pendingWireInput(parsed.messages ?? []);
+        const messages = parsed.messages ?? [];
+        const replied = messages.findLastIndex(
+          (message) => message.role === "assistant" || message.role === "tool",
+        );
+        const prompt = messages
+          .slice(replied + 1)
+          .filter((message) => message.role === "user")
+          .map(wireMessageText)
+          .join("\n");
         const call = (id: string, action: string) => {
           writeNativeCompletion(
             response,
@@ -366,11 +369,22 @@ it.skipIf(process.platform === "win32")(
         );
         const modelWire = JSON.stringify(requests);
         const workerWire = JSON.stringify(node.frames);
-        await operator.request("sessions.delete", { key }).catch(() => undefined);
-        const deadline = Date.now() + 10_000;
-        while (mcp.counts().openSockets > 0 && Date.now() < deadline) {
-          await delay(100);
-        }
+        const lease = mcp.session;
+        expect(lease.opened).toHaveLength(1);
+        expect(lease.closed).toHaveLength(0);
+        const deletion = await operator
+          .request("sessions.delete", { key })
+          .catch((error: unknown) => {
+            expect.fail(
+              redact(
+                `sessions.delete failed: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            );
+          });
+        expect(deletion).toMatchObject({ ok: true, deleted: true });
+        await expect
+          .poll(() => lease.closed, { timeout: 10_000, interval: 100 })
+          .toEqual([...lease.opened]);
         const evidence = {
           commit: "3878a0830",
           workerLaunched: node.commands.includes(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND),
@@ -383,11 +397,6 @@ it.skipIf(process.platform === "win32")(
           bearerInModelRequest: modelWire.includes(bearer),
           bearerInWorkerFrames: workerWire.includes(bearer),
           bearerInNodeState: await filesContain(path.join(root, "node-state"), bearer),
-          sessionLeaseOpened: mcp.session.opened.length > 0 ? "lease-opened" : "lease-missing",
-          sessionLeaseReleased:
-            mcp.session.closed.length > 0 || mcp.counts().openSockets === 0
-              ? "lease-closed"
-              : "lease-held",
           deleteRefused: toolMessages.some(
             (text) => text.includes("allowed values") && text.includes("read"),
           ),
@@ -401,8 +410,6 @@ it.skipIf(process.platform === "win32")(
         expect(evidence.bearerInModelRequest).toBe(false);
         expect(evidence.bearerInWorkerFrames).toBe(false);
         expect(evidence.bearerInNodeState).toBe(false);
-        expect(evidence.sessionLeaseOpened).toBe("lease-opened");
-        expect(evidence.sessionLeaseReleased).toBe("lease-closed");
         expect(evidence.deleteRefused).toBe(true);
         expect(evidence.hiddenRefused).toBe(true);
       },
