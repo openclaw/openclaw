@@ -15,7 +15,10 @@ import {
   isSqliteSnapshotCapacityError,
   SqliteSnapshotCapacityError,
 } from "./sqlite-snapshot-capacity-error.js";
-import { createSqliteSnapshotStagingDirectorySync } from "./sqlite-snapshot-staging.js";
+import {
+  createSqliteSnapshotStagingDirectorySync,
+  sqliteSnapshotStagingError,
+} from "./sqlite-snapshot-staging.js";
 import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -65,6 +68,22 @@ it.each([
   }
   expect(fs.readFileSync(databasePath)).toEqual(original);
   expect(fs.readdirSync(stagingRoot)).toEqual([]);
+});
+
+it("distinguishes the Windows update override from the worker temporary directory", () => {
+  const temporary = tmpdir();
+  const updateRoot = path.join(temporary, "update");
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  vi.stubEnv("TMPDIR", updateRoot);
+  const failure = (root: string) =>
+    sqliteSnapshotStagingError(root, Object.assign(new Error("full"), { code: "ENOSPC" }), true);
+  expect(failure(path.join(updateRoot, "openclaw"))).toMatchObject({
+    message: expect.stringContaining("set TMPDIR to a writable filesystem"),
+  });
+  expect(failure(tmpdir())).toMatchObject({
+    message: expect.stringContaining("set TEMP to a writable filesystem"),
+  });
 });
 
 it("reports the worker's temporary parent when a preview cannot fit a closed WAL store", async () => {
