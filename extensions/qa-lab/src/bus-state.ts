@@ -48,7 +48,10 @@ export function createQaBusState() {
   const threads = new Map<string, QaBusThread>();
   const messages = new Map<string, QaBusMessage>();
   const events: QaBusEvent[] = [];
-  const observers = new Set<(cursor: number, message: QaBusMessage) => void>();
+  const observers = new Set<{
+    notify: (cursor: number, message: QaBusMessage) => void;
+    onReset?: () => void;
+  }>();
   const inboundReceipts = new Map<
     number,
     { accountId: string; adopted: boolean; completed: boolean }
@@ -84,8 +87,8 @@ export function createQaBusState() {
   ) => {
     pushEvent({ kind, accountId: message.accountId, message: cloneMessage(message) });
     if (kind === "outbound-message" || kind === "message-edited") {
-      for (const observe of observers) {
-        observe(cursor, cloneMessage(message));
+      for (const observer of observers) {
+        observer.notify(cursor, cloneMessage(message));
       }
     }
     return cloneMessage(message);
@@ -172,13 +175,17 @@ export function createQaBusState() {
       conversations.clear();
       threads.clear();
       messages.clear();
+      for (const observer of observers) {
+        observer.onReset?.();
+      }
       observers.clear();
       events.length = 0;
       inboundReceipts.clear();
       waiters.reset(undefined, terminal);
     },
     getSnapshot,
-    observeOutbound(observer: (cursor: number, message: QaBusMessage) => void) {
+    observeOutbound(notify: (cursor: number, message: QaBusMessage) => void, onReset?: () => void) {
+      const observer = { notify, onReset };
       observers.add(observer);
       return () => observers.delete(observer);
     },

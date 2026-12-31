@@ -113,6 +113,7 @@ export type QaTransportPolicy = NonNullable<
 export type QaTransportState = {
   reset: () => void | Promise<void>;
   getSnapshot: () => QaBusStateSnapshot;
+  observeOutbound?: (notify: () => void, onReset: () => void) => () => void;
   addInboundMessage: (input: QaBusInboundMessageInput) => QaBusMessage | Promise<QaBusMessage>;
   addOutboundMessage: (input: QaBusOutboundMessageInput) => QaBusMessage | Promise<QaBusMessage>;
   editMessage?: (input: QaBusEditMessageInput) => QaBusMessage | Promise<QaBusMessage>;
@@ -176,6 +177,46 @@ export async function waitForQaTransportCondition<T>(
   }
   const details = describeTimeout?.().trim();
   throw new Error(`timed out after ${timeoutMs}ms${details ? `; ${details}` : ""}`);
+}
+
+async function waitForOutboundMatch(
+  state: QaTransportState,
+  check: () => QaBusMessage | undefined,
+  describeTimeout: () => string,
+  timeoutMs = 15_000,
+): Promise<QaBusMessage> {
+  if (!state.observeOutbound) {
+    return await waitForQaTransportCondition(check, timeoutMs, undefined, describeTimeout);
+  }
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const { promise, resolve, reject } = Promise.withResolvers<QaBusMessage>();
+  const poll = () => {
+    clearTimeout(timer);
+    try {
+      const match = Date.now() < deadline ? check() : undefined;
+      if (match) {
+        resolve(match);
+        return;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(poll, Math.min(100, remaining));
+      } else {
+        reject(new Error(`timed out after ${timeoutMs}ms; ${describeTimeout()}`));
+      }
+    } catch (error) {
+      reject(error);
+    }
+  };
+  const unsubscribe = state.observeOutbound(poll, () => reject(new Error("qa-bus reset")));
+  try {
+    poll();
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+    unsubscribe();
+  }
 }
 
 export function findFailureOutboundMessage(
@@ -339,7 +380,8 @@ export function createQaTransportStateMethods(params: {
       }
     },
     waitForOutbound: async (input: QaTransportOutboundMatch) => {
-      return await waitForQaTransportCondition(
+      return await waitForOutboundMatch(
+        state,
         () => {
           assertTransportHealthy();
           assertNoFailureReplies(state, {
@@ -358,9 +400,8 @@ export function createQaTransportStateMethods(params: {
               (!input.textIncludes || message.text.includes(input.textIncludes)),
           );
         },
-        input.timeoutMs,
-        undefined,
         describeTimeout,
+        input.timeoutMs,
       );
     },
   };
