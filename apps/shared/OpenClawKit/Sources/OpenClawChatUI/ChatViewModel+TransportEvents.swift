@@ -127,6 +127,7 @@ extension OpenClawChatViewModel {
         self.invalidateProgressCardTarget()
         // A sequence gap also needs a fresh watch, but does not change the owner.
         self.pullRequestWatch.key = nil
+        self.answeredOutboxCommandIDs.removeAll()
         self.modelAvailabilityIsSessionScoped = false
         if case .seqGap = evt {
             self.invalidateComposerCapabilities(keepingCatalog: true)
@@ -1745,6 +1746,7 @@ extension OpenClawChatViewModel {
         let held = payload.heldInputRunIDs.intersection(asked)
         self.gatewayHeldInputRunIDs.subtract(asked)
         self.gatewayHeldInputRunIDs.formUnion(held)
+        if self.healthOK { self.answeredOutboxCommandIDs.formUnion(Set(asked).subtracting(held)) }
     }
 
     func canRefreshInvalidatedHistory(_ request: HistoryRequest) -> Bool {

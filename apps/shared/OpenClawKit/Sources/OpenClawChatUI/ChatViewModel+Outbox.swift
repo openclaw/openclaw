@@ -1352,6 +1352,7 @@ extension OpenClawChatViewModel {
             // A later page comes from another connection.
             if wasHealthy { self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID }
             self.heldOutboxScopes.removeAll()
+            self.answeredOutboxCommandIDs.removeAll()
             self.startingChatChecks.removeAll()
             self.cancelOutboxReconciliation()
             self.resetSessionReactions()
@@ -1456,10 +1457,13 @@ extension OpenClawChatViewModel {
         if initialCommands.contains(where: { $0.status != .failed && self.needsScopeReconciliation($0) }) {
             self.reconcilePendingOutboxBranchScopes()
         }
+        self.answeredOutboxCommandIDs.formIntersection(
+            initialCommands.lazy.filter { $0.status == .failed }.map(\.id))
         // Do not capability-gate ordinary live chat when no durable work
         // needs a replay lease (notably against older gateways).
         let sendable = initialCommands.filter {
-            $0.status == .failed || self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
+            $0.status == .failed ? !self.answeredOutboxCommandIDs.contains($0.id) :
+                self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
         }
         let sending = sendable.contains(where: Self.canDispatchOutboxCommand)
         guard sending || sendable.contains(where: { Self.needsOutboxDeliveryReconciliation($0) }) else { return }

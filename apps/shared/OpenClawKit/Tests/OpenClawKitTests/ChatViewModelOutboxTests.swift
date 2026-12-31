@@ -22,6 +22,7 @@ func outboxTestCommand(
     createdAt: Double,
     sessionKey: String = "main",
     queueMode: OpenClawChatQueueMode? = nil,
+    newChatSettings: OpenClawChatSessionSettingsPatch? = nil,
     expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = OpenClawChatSessionSettingsExpectation(
         permissionMode: nil,
         toolOverrides: nil)) -> OpenClawChatOutboxCommand
@@ -36,6 +37,7 @@ func outboxTestCommand(
         thinking: "off",
         queueMode: queueMode,
         expectedSessionSettings: expectedSessionSettings,
+        newChatSettings: newChatSettings,
         createdAt: createdAt,
         status: .queued,
         retryCount: 0,
@@ -147,6 +149,7 @@ actor OutboxTransportState {
     let sessionListStarted = DeleteGate()
     var staleHistoryRows: [AnyCodable]?
     var historyForRequestedInput: (id: String, payload: Data)?
+    var requestedInputIDs: [String] = []
     var failsRequestedInput = false
     var answersRequestedInput = false
     /// With `staleHistoryRows`, full pages carry this cursor and cursor reads
@@ -167,6 +170,8 @@ actor OutboxTransportState {
     }
 
     func takeReceiptHistory(for ids: [String]) throws -> OpenClawChatHistoryPayload? {
+        self.requestedInputIDs += ids
+        self.resumeStateWaiters()
         if self.failsRequestedInput, !ids.isEmpty { throw URLError(.timedOut) }
         if self.answersRequestedInput, !ids.isEmpty {
             let empty = #"{"sessionKey":"main","messages":[],"inputReceipts":[]}"#
