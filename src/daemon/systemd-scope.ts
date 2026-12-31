@@ -183,7 +183,13 @@ export async function areSystemdServicePathsAbsent(
   for (const candidate of absentPaths) {
     checkDeadline?.();
     try {
-      await fs.lstat(candidate);
+      const stat = await fs.lstat(candidate);
+      if (candidate === "/run/systemd" && stat.isDirectory()) {
+        const entries = await fs.readdir(candidate, { withFileTypes: true });
+        if (entries.length === 1 && entries[0]?.name === "container" && entries[0].isFile()) {
+          continue;
+        }
+      }
       return false;
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) {

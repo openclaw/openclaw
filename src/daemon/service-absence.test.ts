@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { ExecResult } from "./exec-file.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
@@ -47,6 +48,44 @@ async function missingUserBus(stdout: string) {
 
 beforeEach(mockSystemAccountHome);
 afterEach(() => vi.restoreAllMocks());
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.skipIf(!process.geteuid)(
+  "distinguishes a lone container marker from a systemd manager or unit",
+  async () => {
+    const root = tempDirs.make("systemd-marker-");
+    await fs.writeFile(`${root}/container`, "docker\n");
+    const directory = await fs.stat(root);
+    const readdir = fs.readdir;
+    missingFiles();
+    const env = { ...serviceEnv("container"), DBUS_SESSION_BUS_ADDRESS: undefined };
+    const absent = () => resolveGatewayService().isAbsent?.({ env });
+    let installed = false;
+    vi.mocked(fs.readdir).mockImplementation((...args: Parameters<typeof fs.readdir>) => {
+      if (args[0] !== "/run/systemd") {
+        return Promise.resolve([]);
+      }
+      args[0] = root;
+      return readdir(...args);
+    });
+    vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
+      if (
+        file === "/run/systemd" ||
+        (installed && file === "/etc/systemd/system/openclaw-gateway.service")
+      ) {
+        return directory;
+      }
+      throw missing();
+    });
+
+    expect(await absent()).toBe(true);
+    installed = true;
+    expect(await absent()).toBe(false);
+    installed = false;
+    await fs.mkdir(`${root}/system`);
+    expect(await absent()).toBe(false);
+  },
+);
 
 it.each([
   { scope: "user", manager: "missing-tools" },
