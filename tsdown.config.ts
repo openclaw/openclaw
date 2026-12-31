@@ -948,10 +948,6 @@ function buildUnifiedDeclarationGroups(
 }
 
 const unifiedDistEntries = buildUnifiedDistEntries();
-const packagedProviderFailureSources = new Set([
-  path.resolve(repoRoot, "packages/ai/src/utils/provider-error.js"),
-  path.resolve(repoRoot, "packages/ai/src/utils/provider-failure.js"),
-]);
 const unifiedDeps = {
   ...rootDependencyOptions,
   alwaysBundle: shouldAlwaysBundleDependency,
@@ -1048,20 +1044,6 @@ const configs: UserConfig[] = [
       outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
       plugins: [
         createStateSchemaInlinePlugin(),
-        {
-          name: "openclaw:shared-provider-failure-owner",
-          resolveId: {
-            order: "pre",
-            handler(id, importer) {
-              if (!importer || !id.startsWith(".")) {
-                return null;
-              }
-              return packagedProviderFailureSources.has(path.resolve(path.dirname(importer), id))
-                ? { id: "@openclaw/ai/internal/shared", external: true }
-                : null;
-            },
-          },
-        },
         createGatewayRunChunkMetadataPlugin(),
         createRuntimeDependencyOwnershipBuildPlugin(),
       ],

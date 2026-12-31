@@ -41,7 +41,7 @@ import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
-  "uses one packaged failure owner for the Gateway prompt rejection",
+  "shares provider failure evidence between the packaged transport and Gateway",
   async ({ signal }) => {
     const repoRoot = process.cwd();
     await verifyBuiltGatewayHead(repoRoot, signal);
@@ -122,7 +122,6 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
         import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
         import { APIError } from "openai";
         import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
-        import * as owner from "@openclaw/ai/internal/shared";
 
         const [projectionBinding, captureBinding] = ${JSON.stringify(bindings)};
         const project = (await import(projectionBinding.url))[projectionBinding.name];
@@ -145,11 +144,9 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
           assert.equal(result.status, status, shape + " status");
           const unrelated = new APIError(status, body, undefined, new Headers());
           assert.equal(capture(unrelated.message, unrelated, projected)[receipt], undefined);
-          const replay = rejectedModelRequestError(projected.errorMessage, projected);
+          const replay = rejectedModelRequestError(projected.errorMessage, result);
           assert.equal(capture(replay.message, replay, project(replay))[receipt], true, shape + " replay");
         }
-        assert.equal(project, owner.projectProviderError, "Gateway projection owner");
-        assert.equal(capture, owner.captureApiRejection, "Gateway capture owner");
 
         const read = async ({ url, name }) => (await import(url))[name];
         const [configureHost, allowPrivateNetwork, mintSentinel] =

@@ -16,26 +16,7 @@ export {
   isCredentialFieldName,
 } from "../utils/credential-redaction.js";
 export { resolveCompactionThreshold } from "../utils/compaction-threshold.js";
-export { projectProviderError, readTransportDiagnosticLabel } from "../utils/provider-error.js";
-export {
-  apiErrorInfo,
-  captureApiRejection,
-  copyProviderFailure,
-  extractErrorHttpStatus,
-  extractLeadingHttpStatus,
-  extractProviderWrappedHttpStatus,
-  extractSingleLineHttpStatus,
-  isErrorPayloadObject,
-  isNonValidationStatus,
-  parseApiErrorInfo,
-  parseApiErrorPayload,
-  readDiagnostic,
-  readProviderMessageVerdict,
-  recordSelectedProviderRequestCredential,
-  stripRetryTiming,
-  type ApiRejection,
-  type ErrorPayload,
-} from "../utils/provider-failure.js";
+export { projectProviderError } from "../utils/provider-error.js";
 export { matchesContextOverflowMessage } from "../utils/overflow.js";
 export * from "../utils/prompt-cache-stability.js";
 export * from "../utils/sanitize-unicode.js";

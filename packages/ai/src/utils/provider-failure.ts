@@ -297,16 +297,30 @@ function readProviderFailure(value: unknown, message: string): SelectedProviderF
   return failure?.message === message ? failure : undefined;
 }
 
-// Only the transport can vouch for a redacted projection. Index it by the
-// immutable decision and by any replay error created from that decision.
-// A clipped JSON preview cannot safely be parsed or redacted a second time.
-const projections = new WeakMap<object, ProviderErrorProjection>();
-const credentialSources = new WeakMap<SelectedProviderFailure, WeakRef<object>>();
+type ProviderFailureState = {
+  projections: WeakMap<object, ProviderErrorProjection>;
+  credentialSources: WeakMap<SelectedProviderFailure, WeakRef<object>>;
+};
+
+const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
+
+function resolveProviderFailureState(): ProviderFailureState {
+  // The standalone package and the Gateway bundle share the same in-memory
+  // decisions without importing each other or retaining the original error.
+  const scope = globalThis as typeof globalThis & {
+    [providerFailureStateKey]?: ProviderFailureState;
+  };
+  return (scope[providerFailureStateKey] ??= {
+    projections: new WeakMap(),
+    credentialSources: new WeakMap(),
+  });
+}
 
 function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: unknown): boolean {
   if (typeof source !== "object" || source === null) {
     return false;
   }
+  const { projections, credentialSources } = resolveProviderFailureState();
   const replayed = projections.get(source);
   return (
     credentialSources.get(selected)?.deref() === source ||
@@ -315,12 +329,18 @@ function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: u
 }
 
 export function replayedProviderFailure(error: unknown) {
-  return typeof error === "object" && error !== null ? projections.get(error) : undefined;
+  return typeof error === "object" && error !== null
+    ? resolveProviderFailureState().projections.get(error)
+    : undefined;
 }
 
 export function linkProviderFailure(error: Error, failure: object) {
   const selected = readProviderFailure(failure, error.message);
-  const projection = selected && projections.get(selected);
+  if (!selected) {
+    return error;
+  }
+  const { projections } = resolveProviderFailureState();
+  const projection = projections.get(selected);
   if (projection) {
     projections.set(error, projection);
   }
@@ -403,6 +423,7 @@ export function rememberProviderFailure(
     ...(credentialSource ? { [selectedRequestCredential]: true as const } : {}),
   });
   Object.assign(target, { [selectedFailure]: selected });
+  const { projections, credentialSources } = resolveProviderFailureState();
   projections.set(selected, Object.freeze({ ...target }));
   if (credentialSource) {
     credentialSources.set(selected, new WeakRef(credentialSource));
