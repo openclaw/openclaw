@@ -169,7 +169,9 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
         ...(model && { model }),
         ...(failoverReason && { failoverReason }),
         ...(providerRuntimeFailureKind && { providerRuntimeFailureKind }),
-        ...(providerRuntimeFailureKind && httpStatus !== undefined && { httpStatus }),
+        ...((providerRuntimeFailureKind ||
+          (failoverReason === "timeout" && (httpStatus ?? 0) >= 500)) &&
+          httpStatus !== undefined && { httpStatus }),
         ...(failoverReason === "rate_limit" &&
         rateLimitResetAt !== undefined &&
         rateLimitResetAt > 0
