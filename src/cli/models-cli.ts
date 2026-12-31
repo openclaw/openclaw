@@ -12,6 +12,7 @@ import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type ModelsCliRuntime = typeof import("./models-cli.runtime.js");
 type ModelsAuthCommands = typeof import("../commands/models/auth.js");
@@ -409,6 +410,7 @@ export function registerModelsCli(program: Command) {
   }
 
   const aliases = models.command("aliases").description("Manage model aliases");
+  applyParentDefaultHelpAction(aliases.helpCommand(true));
 
   aliases
     .command("list")

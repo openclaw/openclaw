@@ -17,6 +17,7 @@ import {
   type StoredGoalDraft,
 } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
+import { isRecordingTarget } from "./recording-target.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
@@ -44,6 +45,8 @@ function isStoredAttachment(value: unknown): value is StoredAttachment {
     isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
     (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
+    (attachment.recordingTarget === undefined ||
+      (attachment.recordedAudio === true && isRecordingTarget(attachment.recordingTarget))) &&
     (attachment.recordingRevision === undefined ||
       (attachment.recordedAudio === true && typeof attachment.recordingRevision === "string")) &&
     (attachment.origin === undefined ||

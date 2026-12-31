@@ -8,8 +8,9 @@ enum ChatToolOperationCopy {
     enum Outcome {
         case running
         case succeeded
-        /// Failed, blocked, unknown or unrecorded: the row names the action.
+        /// Blocked or skipped: the row names the action.
         case other
+        case unknown
         case failed
     }
 
@@ -27,7 +28,7 @@ enum ChatToolOperationCopy {
         switch outcome {
         case .running: running
         case .succeeded: succeeded
-        case .other, .failed: other
+        case .other, .unknown, .failed: other
         }
     }
 
@@ -540,25 +541,32 @@ enum ChatToolOperationCopy {
         }
     }
 
-    /// A message to another chat names the chat and what its receipt proves (web :146-174).
-    static func sessionSend(_ call: Call, showsReceipt: Bool = true) -> String? {
-        var result = call.details ?? [:]
-        result.merge(self.json(self.unwrappedText(call.resultText)) ?? [:]) { $1 }
-        let status = result["status"] as? String
-        var action = call.outcome == .running ? "sending" : "send"
-        if call.outcome == .failed || call.outcome == .succeeded, result["sentBeforeError"] as? Bool == true,
+    static func sessionSendReceipt(details: [String: Any]?, text: String?) -> [String: Any] {
+        (details ?? [:]).merging(self.json(self.unwrappedText(text)) ?? [:]) { $1 }
+    }
+
+    static func sessionSendAction(outcome: Outcome, receipt: [String: Any]) -> String {
+        let status = receipt["status"] as? String
+        if outcome == .failed || outcome == .succeeded, receipt["sentBeforeError"] as? Bool == true,
            status == "timeout" || status == "error"
         {
-            action = status == "timeout" ? "replyTimedOut" : "unconfirmed"
-        } else if call.outcome == .succeeded {
-            action = switch status {
-            case "ok", "no_reply", "accepted": "sent"
-            case "queued": "queued"
-            case "started" where (result["retained"] as? [String: Any])?["acceptance"] as? String == "not_accepted":
-                "deferred"
-            default: "unconfirmed"
-            }
+            return status == "timeout" ? "replyTimedOut" : "unconfirmed"
         }
+        guard outcome == .succeeded || outcome == .unknown else { return outcome == .running ? "sending" : "send" }
+        return switch status {
+        case "ok", "no_reply", "accepted": "sent"
+        case "queued": "queued"
+        case _ where outcome == .unknown: "send"
+        case "started" where (receipt["retained"] as? [String: Any])?["acceptance"] as? String == "not_accepted":
+            "deferred"
+        default: "unconfirmed"
+        }
+    }
+
+    /// A message to another chat names the chat and what its receipt proves (web :146-174).
+    static func sessionSend(_ call: Call, showsReceipt: Bool = true) -> String? {
+        var action = self.sessionSendAction(
+            outcome: call.outcome, receipt: self.sessionSendReceipt(details: call.details, text: call.resultText))
         // The transcript names the action; the sheet keeps the precise receipt. An explicitly
         // deferred or unconfirmed send is not described as having reached the other session.
         if !showsReceipt {
