@@ -195,21 +195,23 @@ export function setSteerFeedback(
   view.steerFeedback = next;
 }
 
-export function describeFailedSteer(error?: unknown): ChatSteerNote {
-  const refused =
-    error instanceof GatewayRequestError &&
-    (error.gatewayCode === ErrorCodes.FORBIDDEN ||
-      error.gatewayCode === ErrorCodes.INVALID_REQUEST ||
-      isGatewayRestartUnavailableError(error) ||
-      isGatewaySuspendUnavailableError(error));
+export function describeFailedSteer(
+  error: unknown,
+  previousOutcome: ChatPendingInputView["queuedInputs"][number]["steerOutcome"],
+): ChatSteerNote {
+  if (isGatewayRestartUnavailableError(error) || isGatewaySuspendUnavailableError(error)) {
+    return { kind: "refused", text: t("chat.pendingInputs.steerUnavailable"), previousOutcome };
+  }
   const detail = error === undefined ? "" : formatUiError(error);
-  const outcome = refused
-    ? t("chat.pendingInputs.steerRefused")
-    : t("chat.pendingInputs.steerUnconfirmed");
-  return {
-    kind: refused ? "refused" : "unconfirmed",
-    text: [outcome, detail].filter(Boolean).join("\n"),
-  };
+  const describe = (outcome: string) => [outcome, detail].filter(Boolean).join("\n");
+  return error instanceof GatewayRequestError &&
+    (error.gatewayCode === ErrorCodes.FORBIDDEN || error.gatewayCode === ErrorCodes.INVALID_REQUEST)
+    ? {
+        kind: "refused",
+        text: describe(t("chat.pendingInputs.steerRefused")),
+        previousOutcome,
+      }
+    : { kind: "unconfirmed", text: describe(t("chat.pendingInputs.steerUnconfirmed")) };
 }
 
 function settleSteerFeedback(
@@ -218,21 +220,25 @@ function settleSteerFeedback(
   receipts: ChatInputReceipts | undefined,
   queriedRunIds: readonly string[] | undefined,
 ): void {
-  for (const [runId, { kind }] of view.steerFeedback ?? []) {
+  for (const [runId, note] of view.steerFeedback ?? []) {
     const receipt = receipts?.find((item) => item.runId === runId);
     const pending = page?.items.find((item) => item.runId === runId);
-    // "blocked" without tools can also mean that the Gateway is still deciding, so the note stays.
     const joined =
       pending &&
       !pending.queued &&
       (pending.steerNow?.status === "available" || Boolean(pending.steerNow?.tools.length));
+    const newerOutcome =
+      pending &&
+      (note.kind === "refused"
+        ? !pending.queued || pending.steerOutcome?.reason !== note.previousOutcome?.reason
+        : pending.steerOutcome);
     const absent =
       !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
     if (
       receipt?.state === "consumed" ||
       receipt?.cancelled ||
       joined ||
-      (kind !== "refused" && pending?.steerOutcome) ||
+      newerOutcome ||
       (pending ? pending.state !== "queued" : absent)
     ) {
       setSteerFeedback(view, runId);

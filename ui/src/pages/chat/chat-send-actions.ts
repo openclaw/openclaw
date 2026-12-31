@@ -107,7 +107,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       return;
     }
     if (!result) {
-      const note = describeFailedSteer(requestError);
+      const note = describeFailedSteer(requestError, input.steerOutcome);
       setSteerFeedback(view, runId, note);
       if (note.kind === "refused") {
         show(steering, input);
