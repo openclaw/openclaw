@@ -2,6 +2,7 @@ import { maxBytesForKind, type MediaKind } from "@openclaw/media-core/constants"
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { resolveChannelPluginRegistration } from "../channels/plugins/registry.js";
+import type { ChannelCapabilities } from "../channels/plugins/types.core.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChatAttachmentMaxBytes } from "../gateway/chat-attachment-policy.js";
@@ -163,12 +164,15 @@ export function resolveOutboundMediaMaxBytes(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
   accountId?: string | null;
+  channelCapabilities?: ChannelCapabilities;
 }): number | undefined {
   const channel = params.channel?.trim().toLowerCase();
-  const declared = channel
-    ? resolveChannelPluginRegistration(channel, { loadedOnly: true })?.plugin.capabilities
-        .mediaMaxMb?.outbound
-    : undefined;
+  const declared = (
+    params.channelCapabilities ??
+    (channel
+      ? resolveChannelPluginRegistration(channel, { loadedOnly: true })?.plugin.capabilities
+      : undefined)
+  )?.mediaMaxMb?.outbound;
   const limitMb =
     resolveChannelAccountMediaMaxMb(params) ??
     params.cfg.agents?.defaults?.mediaMaxMb ??

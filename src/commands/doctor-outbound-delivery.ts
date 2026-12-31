@@ -169,7 +169,14 @@ export async function migrateDoctorDeliveryQueues(params: {
         }
         await inspection.release();
       } else {
-        result = await migrateLegacyPendingOutboundDeliveries(migration);
+        const { listReadOnlyChannelPluginsForConfigAsync } =
+          await import("../channels/plugins/read-only.js");
+        const channelPlugins = await listReadOnlyChannelPluginsForConfigAsync(params.cfg, {
+          env,
+          includePersistedAuthState: false,
+          includeSetupFallbackPlugins: true,
+        });
+        result = await migrateLegacyPendingOutboundDeliveries({ ...migration, channelPlugins });
       }
       if (result.remaining > 0) {
         warnings.push(
