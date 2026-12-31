@@ -153,11 +153,10 @@ owner's time zone).
    checkpoint records partial progress so the next run resumes older messages
    and any newer arrivals without re-reading the saved segment. When resuming a
    `partialBefore` or widening a `coveredFrom` entry from `previousCursors`,
-   pass `through` equal to the greater of the saved `previousCursors` `through`
-   and the newest read message timestamp (never lower than the saved `through`);
-   if a complete read of the remaining pages leaves zero visible messages after
-   filtering, still call `knowledge_finish_conversation` with that saved
-   `through` and `lessons: []` to settle the checkpoint.
+   use the greatest of the saved `through`, all page `through` values and all
+   read message timestamps. If no messages remain visible after a complete
+   read, still call `knowledge_finish_conversation` with that maximum and
+   `lessons: []` to settle the checkpoint.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
    window. Count none of its original items again. A separate `checkpointReceipt`

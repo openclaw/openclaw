@@ -187,6 +187,14 @@ const SessionsHistoryOutputSchema = Type.Union([
   ),
 ]);
 
+const LearningHistoryOutputSchema = Type.Union([
+  Type.Object(
+    { ...SessionsHistoryOutputSchema.anyOf[0].properties, through: Type.Optional(Type.Integer()) },
+    { additionalProperties: false },
+  ),
+  SessionsHistoryOutputSchema.anyOf[1],
+]);
+
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
@@ -306,7 +314,8 @@ function compactLearningPage(rows: { message: unknown; truncated: boolean }[]) {
     }
     const { role, content, text, name, provenance, sender, author, errorMessage, attachments } =
       entry;
-    const media = asOptionalRecord(entry["__openclaw"])?.media ?? entry.media;
+    const meta = asOptionalRecord(entry["__openclaw"]);
+    const media = meta?.media ?? entry.media;
     const empty = Array.isArray(content)
       ? content.every((block) => {
           const item = asOptionalRecord(block);
@@ -324,6 +333,9 @@ function compactLearningPage(rows: { message: unknown; truncated: boolean }[]) {
       name,
       provenance,
       sender,
+      senderName: meta?.senderName ?? entry.senderName,
+      senderId: meta?.senderId ?? entry.senderId,
+      senderUsername: meta?.senderUsername ?? entry.senderUsername,
       author,
       media,
       attachments,
@@ -615,7 +627,7 @@ export function createSessionsHistoryTool(opts?: {
     displaySummary: SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsHistoryTool({ sessionLinkBase: opts?.sessionLinkBase }),
     parameters: SessionsHistoryToolSchema,
-    outputSchema: SessionsHistoryOutputSchema,
+    outputSchema: opts?.historyAfter ? LearningHistoryOutputSchema : SessionsHistoryOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;

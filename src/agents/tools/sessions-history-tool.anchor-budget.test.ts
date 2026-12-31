@@ -1,5 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
@@ -967,7 +968,8 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
-  const decision = { role: "user", timestamp: 300, content: "keep this decision", name: "Kai" };
+  const decision = { role: "user", timestamp: 300, content: "keep this decision" };
+  const speaker = { senderName: "Kai", senderId: "42", senderUsername: "kai" };
   const media = [{ kind: "image", url: "media://inbound/sketch" }];
   const compact = historyFixture(
     {
@@ -977,7 +979,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
       totalMessages: 4,
       messages: [
         { role: "user", timestamp: 250, content: [], __openclaw: { media } },
-        { ...decision, __openclaw: { id: "wire-id" }, idempotencyKey: "wire-key" },
+        { ...decision, __openclaw: { ...speaker, id: "wire-id" }, idempotencyKey: "wire-key" },
         { role: "assistant", timestamp: 400, content: [{ type: "toolCall", name: "read" }] },
       ],
     },
@@ -988,9 +990,10 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     conversationOnly: true,
     offset: 0,
   });
+  expect.soft(Value.Check(compact.tool.outputSchema!, first.details)).toBe(true);
   expect(readHistoryDetails(first).messages).toEqual([
     { role: "user", timestamp: 250, content: [], media },
-    decision,
+    { ...decision, ...speaker },
   ]);
   expect(first.details).toMatchObject({ through: 400, nextOffset: 3 });
   expect(JSON.stringify(first.content)).not.toMatch(/wire-id|wire-key|toolCall/);
