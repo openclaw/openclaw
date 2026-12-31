@@ -364,32 +364,42 @@ async function finishPlayback() {
   return audio;
 }
 
-it.each(["drops", "restores"])(
-  "does not restart speech when the final reply %s progress",
-  async (change) => {
+it("keeps intentional repeats when the final reply drops streamed progress", async () => {
+  const h = harness();
+  await startStream(h, "Let me check.\n\nTry again. Try again.");
+  await speechStarted.promise;
+  expectDefined(audios[0], "progress playback").dispatchEvent(new Event("ended"));
+  await vi.advanceTimersByTimeAsync(0);
+  streamDelta(h, "");
+  h.answer("Try again. Try again.");
+  const audio = await finishPlayback();
+  expect(h.spoken()).toEqual([
+    { text: "Let me check." },
+    { text: "Try again." },
+    { text: "Try again." },
+  ]);
+  expect(audio.play).toHaveBeenCalledTimes(4);
+  await h.nextCapture.promise;
+});
+
+it.each(["Checking.", "Checking.\n\nReading the notes."])(
+  "does not restart the answer when the final reply restores cleared progress: %s",
+  async (progress) => {
     const h = harness();
-    const progress = "Let me check.";
-    const answer = "Try again. Try again.";
-    const combined = `${progress}\n\n${answer}`;
-    if (change === "drops") {
-      await startStream(h, combined);
-    } else {
-      await startStream(h, progress);
-      streamDelta(h, "");
-      streamDelta(h, answer);
-    }
-    await speechStarted.promise;
-    if (change === "drops") {
-      audios[0]?.dispatchEvent(new Event("ended"));
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    const [first = "", ...rest] = progress.split("\n\n");
+    await startStream(h, first);
     streamDelta(h, "");
-    h.answer(change === "drops" ? answer : combined);
+    for (const line of rest) {
+      streamDelta(h, line);
+      streamDelta(h, "");
+    }
+    streamDelta(h, "Try again. Try again.");
+    await speechStarted.promise;
+    streamDelta(h, "");
+    h.answer(`${progress}\n\nTry again. Try again.`);
     const audio = await finishPlayback();
-    const expected =
-      change === "drops" ? [progress, "Try again.", "Try again."] : ["Try again.", "Try again."];
-    expect(h.spoken()).toEqual(expected.map((text) => ({ text })));
-    expect(audio.play).toHaveBeenCalledTimes(expected.length + 1);
+    expect(h.spoken()).toEqual([{ text: "Try again." }, { text: "Try again." }]);
+    expect(audio.play).toHaveBeenCalledTimes(3);
     await h.nextCapture.promise;
   },
 );

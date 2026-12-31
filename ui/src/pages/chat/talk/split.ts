@@ -188,11 +188,12 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
     };
     let streamed = "";
-    let progress = "";
+    let clearedProgress = "";
     const reply = this.send(message, (text) => {
       if (!text) {
-        if (!prefix) {
-          progress = streamed;
+        if (!prefix && streamed) {
+          clearedProgress += `${streamed}\n\n`;
+          streamed = "";
         }
         return;
       }
@@ -200,7 +201,8 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       enqueue(text, false);
     }).then((answer) => {
       const matchesQueue = prefix.length > 0 && streamed.startsWith(prefix);
-      if (matchesQueue && answer && streamed.endsWith(`\n\n${answer}`)) {
+      const droppedProgress = matchesQueue && answer && streamed.endsWith(`\n\n${answer}`);
+      if (droppedProgress) {
         const offset = streamed.length - answer.length;
         const first = queued.findIndex((item) => item.start === offset);
         if (first > 0) {
@@ -210,7 +212,8 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           prefix = prefix.slice(offset);
         }
       }
-      const restoredProgress = matchesQueue && progress && answer === `${progress}\n\n${streamed}`;
+      const restoredProgress =
+        matchesQueue && clearedProgress && answer === clearedProgress + streamed;
       enqueue(restoredProgress ? streamed : answer, true);
       output.close();
     });
