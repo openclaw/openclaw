@@ -1256,6 +1256,17 @@ describe("agent loop repeat guard", () => {
       role: "toolResult",
       toolCallId: "other",
     });
+    const retained = retry.agent.state.messages.slice(-2);
+    expect(retained).toMatchObject([
+      { role: "assistant", content: [{ type: "toolCall", id: "other" }] },
+      { role: "toolResult", toolCallId: "other" },
+    ]);
+    const compacted = captureAgent(tools, {}, [[makeCall("read", "replayed")], answer]);
+    compacted.agent.state.messages = structuredClone(retained);
+    setInternalToolRepeatPolicy(compacted.agent, { enabled: true, recoveryAttempts: 1 });
+    await expect(compacted.agent.continue()).rejects.toMatchObject({ role: "toolResult" });
+    expect(compacted.requests).toHaveLength(0);
+    expect(executed.filter((name) => name === "read")).toHaveLength(19);
     const copy = captureAgent(tools, {}, [[makeCall("read", "retry")], answer]);
     copy.agent.state.messages = structuredClone(retry.agent.state.messages);
     setInternalToolRepeatPolicy(copy.agent, { enabled: true, recoveryAttempts: 1 });

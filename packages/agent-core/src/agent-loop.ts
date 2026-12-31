@@ -118,7 +118,8 @@ export async function runAgentLoop(
             (message.openclawToolTurnEnded ||
               (message.stopReason === "stop" &&
                 message.endTurn !== false &&
-                !message.content.some((item) => item.type === "toolCall")))) ||
+                (!Array.isArray(message.content) ||
+                  !message.content.some((item) => item.type === "toolCall"))))) ||
           (message.role === "toolResult" && message.openclawRecoveryPending !== undefined),
       );
   const missingRecovery = boundary?.role === "toolResult" && boundary.openclawRecoveryPending;
@@ -684,7 +685,11 @@ async function executeToolCallGroups(
     }
     const defer = recovery && !batch.waitForPrevious && messages.length + 1 === toolCalls.length;
     messages.push(
-      await emitToolResultMessage(finalized, defer ? undefined : batch.emit, denied || undefined),
+      await emitToolResultMessage(
+        finalized,
+        defer ? undefined : batch.emit,
+        recovery ? true : undefined,
+      ),
     );
   };
   let steeringMessages: AgentMessage[] = [];
