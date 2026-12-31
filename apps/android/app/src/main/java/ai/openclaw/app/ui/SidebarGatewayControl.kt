@@ -218,6 +218,8 @@ private fun GatewayPickerSheet(
       .keys
   val density = LocalDensity.current
   var fullHeight by remember { mutableStateOf(0.dp) }
+  val openedWith = remember { entries.size }
+  val keepHeight = filter.isNotEmpty() || entries.size != openedWith
   // Surface also adds inherited tonal elevation, so zero elevation alone is insufficient.
   CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
     ModalBottomSheet(
@@ -242,13 +244,13 @@ private fun GatewayPickerSheet(
       },
     ) {
       CompositionLocalProvider(LocalDensity provides density) {
-        // Search keeps the height of the full list. Resizing the content under the native
-        // fold host while rows are filtered can leave its previous sheet offset.
+        // Search and Gateways added meanwhile keep the height the sheet opened with. Resizing
+        // the content under the native fold host can leave its previous sheet offset.
         BoxWithConstraints(
           Modifier
             .fillMaxWidth()
             .heightIn(max = 620.dp)
-            .then(if (filter.isEmpty()) Modifier.onSizeChanged { fullHeight = with(density) { it.height.toDp() } } else Modifier.height(fullHeight))
+            .then(if (keepHeight) Modifier.height(fullHeight) else Modifier.onSizeChanged { fullHeight = with(density) { it.height.toDp() } })
             .testTag("gateway-picker-sheet"),
         ) {
           // A short pane, such as one above the keyboard, scrolls the title and actions with the results.
@@ -263,7 +265,7 @@ private fun GatewayPickerSheet(
           Column {
             if (!scrollControls) header()
             LazyColumn(
-              modifier = Modifier.fillMaxWidth().weight(1f, fill = filter.isNotEmpty()).testTag("gateway-picker-list"),
+              modifier = Modifier.fillMaxWidth().weight(1f, fill = keepHeight).testTag("gateway-picker-list"),
               contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
             ) {
               if (scrollControls) item(key = "header") { header() }
