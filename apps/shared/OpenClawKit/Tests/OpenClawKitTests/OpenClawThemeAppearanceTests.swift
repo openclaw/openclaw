@@ -53,7 +53,7 @@ struct OpenClawThemeAppearanceTests {
     }
 
     @Test(arguments: [nil, "#f5b942", "#ffffff", "#000000", "#5b9cf6"])
-    func `Send, Talk and Stop stay readable in every theme`(accent: String?) {
+    func `Send, Talk, Stop and switches stay readable in every theme`(accent: String?) {
         for id in OpenClawThemePalette.builtins.keys {
             let palette = OpenClawAppearance.resolve(
                 themeID: id, definition: nil, accent: accent, fontUI: nil, fontChat: nil).palette
@@ -64,6 +64,7 @@ struct OpenClawThemeAppearanceTests {
                 let glyph = OpenClawCSSColor(rgb: colors.accentGlyph)
                 let wash = glyph.mixed(with: OpenClawCSSColor(rgb: colors.raisedSurface), weight: 0.14)
                 #expect(Self.contrast(glyph.hex, wash.hex) >= 3, "\(id)")
+                #expect(Self.contrast(colors.switchTrack, 0xFFFFFF) >= 3, "\(id)")
             }
         }
     }
@@ -100,10 +101,13 @@ struct OpenClawThemeAppearanceTests {
         #expect(appearance.palette == .native)
     }
 
-    @Test func `an unreadable custom theme falls back to native`() {
+    @Test func `a custom theme with an unreadable appearance falls back to native`() {
         let appearance = OpenClawAppearance.resolve(
             themeID: "user/ocean",
-            definition: ["light": Self.tokens(background: "color(rec2020 1 1 1)", card: "#fff", primary: "#000")],
+            definition: [
+                "light": Self.tokens(background: "#fff", card: "#fff", primary: "#000"),
+                "dark": Self.tokens(background: "color(rec2020 0 0 0)", card: "#111", primary: "#fff"),
+            ],
             fontUI: nil,
             fontChat: nil)
         #expect(appearance.palette == .native)

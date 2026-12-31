@@ -521,6 +521,10 @@ struct ChatTranscriptTypographyTests {
                 }
             }
         }
+        // The app's own accent keeps its brighter dark link, whether the chat names it or not.
+        let named = OpenClawChatTheme.messageLink(in: .dark, accent: OpenClawBrand.accent)
+        let unnamed = OpenClawChatTheme.messageLink(in: .dark, accent: nil)
+        #expect(named.resolve(in: EnvironmentValues()) == unnamed.resolve(in: EnvironmentValues()))
     }
 
     @Test func `answer prose pads code for its fill and marks struck text and links`() throws {

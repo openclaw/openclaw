@@ -266,6 +266,7 @@ struct RootEventSubscriptionTests {
             let before = socket.snapshotSendCount()
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": keys])))
+            await model.controlUIAppearanceTask?.value
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed keys: \(keys)")
         }
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
@@ -278,14 +279,16 @@ struct RootEventSubscriptionTests {
             let before = socket.snapshotSendCount()
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
+            await model.controlUIAppearanceTask?.value
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
             #expect(model.gatewayAccentHex == (expectedReads == 0 ? nil : "#123456"))
         }
 
-        for (event, expectedReads) in [("config.changed", 3), ("users.prefs.changed", 2)] {
+        for (event, expectedReads) in [("config.changed", 3), ("users.prefs.changed", 2), ("plugins.changed", 2)] {
             let before = socket.snapshotSendCount()
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: event, payload: AnyCodable([:] as [String: String])))
+            await model.controlUIAppearanceTask?.value
             #expect(socket.snapshotSendCount() - before == expectedReads)
         }
         await model.operatorSession.disconnect()

@@ -84,10 +84,10 @@ public struct OpenClawThemeUIColors: Sendable {
     public let prominentForeground: UIColor
 
     init(_ palette: OpenClawThemePalette) {
-        func dynamic(_ role: @escaping @Sendable (OpenClawThemeColors) -> UInt32) -> UIColor {
-            UIColor { traits in
-                Self.color(role(palette.colors(dark: traits.userInterfaceStyle == .dark)))
-            }
+        /// Both appearances are worked out once per theme; drawing only picks one.
+        func dynamic(_ role: (OpenClawThemeColors) -> UInt32) -> UIColor {
+            let light = Self.color(role(palette.light)), dark = Self.color(role(palette.dark))
+            return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
         }
         self.canvas = dynamic { $0.canvas }
         self.sidebarSurface = dynamic { $0.sidebarSurface }
@@ -105,7 +105,7 @@ public struct OpenClawThemeUIColors: Sendable {
         self.accentFillGlyph = dynamic { $0.accentFillInk(contrast: 3) }
         // The app's own look keeps its red Stop.
         self.stopGlyph = palette == .native ? OpenClawIOSBrand.danger : dynamic { $0.accentGlyph }
-        self.switchOn = dynamic { $0.switchOn }
+        self.switchOn = dynamic { $0.switchTrack }
         self.prominentFill = dynamic { $0.strongText }
         // The lightest surface in light mode and the darkest in dark mode, for the most contrast on ink.
         self.prominentForeground = UIColor { traits in

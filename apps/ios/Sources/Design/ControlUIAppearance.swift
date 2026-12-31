@@ -5,7 +5,7 @@ import UIKit
 
 /// The Control UI theme the person chose (`themes.get`), their accent (`ui.accent`) and their typeface overrides
 /// (`ui.fontUi`, `ui.fontChat`). iOS follows it; there is no separate iOS theme. The last selection is remembered
-/// so the app opens in it before the Gateway answers.
+/// with its Gateway so the app opens in it before that Gateway answers.
 struct ControlUIAppearanceSelection: Codable, Equatable {
     var themeID = "claw"
     /// The theme definition JSON for imported and plugin themes; built-in palettes ship with the app.
@@ -14,8 +14,6 @@ struct ControlUIAppearanceSelection: Codable, Equatable {
     var accent: String?
     var fontUI: String?
     var fontChat: String?
-
-    static let storageKey = "appearance.controlUITheme"
 
     var appearance: OpenClawAppearance {
         let definition = self.definition.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -68,8 +66,17 @@ struct ControlUIAppearanceSelection: Codable, Equatable {
 final class ControlUIAppearance {
     static let shared = ControlUIAppearance()
 
+    private struct Saved: Codable {
+        let gatewayID: String
+        let selection: ControlUIAppearanceSelection
+    }
+
+    private static let storageKey = "appearance.controlUITheme"
+
     /// What the app is showing.
     private(set) var selection = ControlUIAppearanceSelection()
+    /// The Gateway `selection` came from.
+    @ObservationIgnored private var gatewayID: String?
 
     private init() {}
 
@@ -91,24 +98,44 @@ final class ControlUIAppearance {
     func restore(userDefaults: UserDefaults = .standard) {
         #if DEBUG
         if let selection = Self.launchArgumentSelection {
-            self.apply(selection, userDefaults: nil)
+            self.show(selection)
             return
         }
         #endif
-        guard let data = userDefaults.data(forKey: ControlUIAppearanceSelection.storageKey),
-              let selection = try? JSONDecoder().decode(ControlUIAppearanceSelection.self, from: data)
+        guard let data = userDefaults.data(forKey: Self.storageKey),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data)
         else { return }
-        self.apply(selection, userDefaults: nil)
+        self.gatewayID = saved.gatewayID
+        self.show(saved.selection)
     }
 
-    /// Applies a selection to the whole app and remembers it; nil `userDefaults` applies without saving.
-    func apply(_ selection: ControlUIAppearanceSelection, userDefaults: UserDefaults? = .standard) {
+    /// Another Gateway starts from the app's own look, not the previous Gateway's theme.
+    func prepare(for gatewayID: String) {
+        guard !GatewayStableIdentifier.matches(self.gatewayID, gatewayID) else { return }
         #if DEBUG
-        if Self.launchArgumentSelection != nil, userDefaults != nil { return }
+        if Self.launchArgumentSelection != nil { return }
         #endif
-        if let userDefaults, let data = try? JSONEncoder().encode(selection) {
-            userDefaults.set(data, forKey: ControlUIAppearanceSelection.storageKey)
+        self.gatewayID = gatewayID
+        self.show(ControlUIAppearanceSelection())
+    }
+
+    /// Applies a Gateway's selection to the whole app and remembers it.
+    func apply(
+        _ selection: ControlUIAppearanceSelection,
+        from gatewayID: String,
+        userDefaults: UserDefaults = .standard)
+    {
+        #if DEBUG
+        if Self.launchArgumentSelection != nil { return }
+        #endif
+        self.gatewayID = gatewayID
+        if let data = try? JSONEncoder().encode(Saved(gatewayID: gatewayID, selection: selection)) {
+            userDefaults.set(data, forKey: Self.storageKey)
         }
+        self.show(selection)
+    }
+
+    private func show(_ selection: ControlUIAppearanceSelection) {
         self.selection = selection
         let store = OpenClawAppearanceStore.shared
         let previousTypography = store.typography

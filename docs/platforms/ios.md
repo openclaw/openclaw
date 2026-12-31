@@ -181,7 +181,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**. Colors and fonts follow the theme and accent color you choose in the Control UI under **Settings** > **Appearance**; **Claw**, the default, keeps the app's own look. A theme with only a light or only a dark palette uses that one.
+- **Appearance**: **System** (default), **Light**, or **Dark**. Theme and accent follow [Control UI](/web/control-ui/settings#accent-and-typography).
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
 - **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.

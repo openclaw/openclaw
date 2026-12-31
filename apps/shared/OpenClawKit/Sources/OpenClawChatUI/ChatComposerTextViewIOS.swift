@@ -50,9 +50,10 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
         let previous = context.coordinator.parent
-        // A Control UI typeface change reaches a mounted editor here; the draft and selection stay.
+        // A Control UI typeface change reaches a mounted editor here; the draft and selection stay. It waits for
+        // a keyboard composition (Japanese, Chinese) to finish, because restyling would end it.
         let typography = OpenClawAppearanceStore.shared.typography
-        let retypeset = context.coordinator.typography != typography
+        let retypeset = context.coordinator.typography != typography && textView.markedTextRange == nil
         if retypeset {
             context.coordinator.typography = typography
             textView.font = OpenClawChatTypography.bodyUIFont

@@ -281,7 +281,7 @@ public enum OpenClawChatTheme {
     {
         let traits = self.traits(scheme)
         let ink = Color(uiColor: OpenClawIOSBrand.text.resolvedColor(with: traits))
-        let isBrand = accent == nil && palette == .native
+        let isBrand = palette == .native && accent.map { UIColor($0) == OpenClawIOSBrand.accent } ?? true
         let base = isBrand && scheme == .dark ? self.desktopAccent(in: scheme) : accent ?? self.accent
         let surfaces = [
             self.userBubbleSurface(in: scheme, accent: accent),

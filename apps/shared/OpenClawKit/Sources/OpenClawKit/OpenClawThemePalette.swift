@@ -61,14 +61,31 @@ public struct OpenClawThemeColors: Equatable, Sendable, Codable {
 
     /// The accent for a glyph on a 14% wash of itself, moved toward the text color until it reads at 3:1.
     public var accentGlyph: UInt32 {
-        let text = OpenClawCSSColor(rgb: self.text)
         let surface = OpenClawCSSColor(rgb: self.raisedSurface)
-        for share in stride(from: 0.0, to: 1, by: 0.1) {
-            let glyph = text.mixed(with: OpenClawCSSColor(rgb: self.accent), weight: share)
-            let wash = glyph.mixed(with: surface, weight: 0.14)
-            if Self.contrast(Self.luminance(glyph.hex), Self.luminance(wash.hex)) >= 3 { return glyph.hex }
+        return Self.shifted(self.accent, toward: self.text) { glyph in
+            glyph.mixed(with: surface, weight: 0.14)
         }
-        return self.text
+    }
+
+    /// `switchOn`, darkened until the system's white switch thumb reads on it at 3:1.
+    public var switchTrack: UInt32 {
+        Self.shifted(self.switchOn, toward: 0x000000) { _ in .white }
+    }
+
+    /// `color` moved toward `target` in tenths until it has 3:1 against `other`.
+    private static func shifted(
+        _ color: UInt32,
+        toward target: UInt32,
+        against other: (OpenClawCSSColor) -> OpenClawCSSColor) -> UInt32
+    {
+        let target = OpenClawCSSColor(rgb: target)
+        for share in stride(from: 0.0, to: 1, by: 0.1) {
+            let shifted = target.mixed(with: OpenClawCSSColor(rgb: color), weight: share)
+            if self.contrast(self.luminance(shifted.hex), self.luminance(other(shifted).hex)) >= 3 {
+                return shifted.hex
+            }
+        }
+        return target.hex
     }
 
     static func luminance(_ hex: UInt32) -> Double {
@@ -150,11 +167,13 @@ public struct OpenClawThemePalette: Equatable, Sendable, Codable {
             switchOn: 0xE54B5A))
 
     /// Maps an imported or plugin theme definition (shadcn-style tokens) the way the Control UI does in
-    /// `ui/src/app/theme-palette.ts`. Returns nil when a required color is missing or uses an unsupported space.
+    /// `ui/src/app/theme-palette.ts`. Returns nil when a required color is missing or uses an unsupported space
+    /// in either mode, so an unreadable mode never passes for one the theme does not ship.
     public static func custom(definition: [String: Any]) -> OpenClawThemePalette? {
-        let light = (definition["light"] as? [String: Any]).flatMap(Self.customColors(_:))
-        let dark = (definition["dark"] as? [String: Any]).flatMap(Self.customColors(_:))
-        switch (light, dark) {
+        let modes = ["light", "dark"].map { definition[$0] as? [String: Any] }
+        let colors = modes.map { $0.flatMap(Self.customColors(_:)) }
+        guard zip(modes, colors).allSatisfy({ ($0 == nil) == ($1 == nil) }) else { return nil }
+        switch (colors[0], colors[1]) {
         case let (light?, dark?): return OpenClawThemePalette(light: light, dark: dark)
         case let (light?, nil): return OpenClawThemePalette(light: light, dark: light, onlyMode: .light)
         case let (nil, dark?): return OpenClawThemePalette(light: dark, dark: dark, onlyMode: .dark)
