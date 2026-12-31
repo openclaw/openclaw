@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -122,6 +123,18 @@ class FoldAwareSheetTest {
   }
 
   @Test
+  fun sheetFollowsItsContentDownAndUp() {
+    contentHeight = 500.dp
+    show()
+    val tall = checkNotNull(surfacePixels())
+    composeRule.runOnIdle { contentHeight = 144.dp }
+    val short = checkNotNull(surfacePixels())
+    assertEquals(Rect(tall.left, tall.top + 356, tall.right, 1000), short)
+    composeRule.runOnIdle { contentHeight = 500.dp }
+    assertEquals(tall, surfacePixels())
+  }
+
+  @Test
   fun terminalOmissionCannotRedrawOnRecoveryOrChildRemeasure() {
     show()
     val dialog = dialog()
@@ -139,16 +152,6 @@ class FoldAwareSheetTest {
     assertSame(nativeState, sheetState)
     assertTrue(dialog.isShowing)
     assertEquals(0, actions)
-  }
-
-  @Test
-  fun openSheetFollowsItsContentHeight() {
-    show()
-    val opened = checkNotNull(surfacePixels()).height()
-    for (height in listOf(500, 100)) {
-      composeRule.runOnIdle { contentHeight = height.dp }
-      assertEquals(opened + height - 144, checkNotNull(surfacePixels()).height())
-    }
   }
 
   @Test
@@ -208,11 +211,10 @@ class FoldAwareSheetTest {
       }
       if (publication.value.ready) {
         CompositionLocalProvider(LocalLayoutDirection provides direction) {
-          AppModalBottomSheet(
+          ModalBottomSheet(
             modifier = Modifier.foldAwareSheet(geometry),
             sheetState = native,
             containerColor = Color(SURFACE),
-            contentColor = Color.Black,
             onDismissRequest = { if (geometry.refresh()) actions++ },
           ) {
             Column(Modifier.fillMaxWidth().height(contentHeight)) {
