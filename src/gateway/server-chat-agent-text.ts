@@ -23,11 +23,9 @@ export type LivePayloadOptions = {
 
 export function createAgentTextDelivery({
   chatRunState,
-  pacingMs,
   send,
 }: {
   chatRunState: ChatRunState;
-  pacingMs: number;
   send: (
     sessionKey: string | undefined,
     payload: BufferedAgentEvent["payload"],
@@ -148,7 +146,13 @@ export function createAgentTextDelivery({
         ...next,
         payload: previous ? mergeAgentTextPayload(previous.payload, payload) : payload,
       };
-      scheduleLiveTextFlush(run, "agent", pacingMs - (now - last), () =>
+      const growth =
+        payload.stream === "assistant" &&
+        typeof payload.data.delta === "string" &&
+        typeof payload.data.text === "string"
+          ? { deltaChars: payload.data.delta.length, textChars: payload.data.text.length }
+          : undefined;
+      scheduleLiveTextFlush(run, "agent", last, growth, () =>
         flushBufferedAgentDeltaIfNeeded(clientRunId),
       );
       return;

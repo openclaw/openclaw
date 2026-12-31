@@ -376,17 +376,30 @@ export function cancelPendingLiveTextFlush(
   }
 }
 
+const LIVE_TEXT_PACING_MS = 75;
+const BURST_PACING_MS = 40;
+const BURST_CHARS = 192;
+
 export function scheduleLiveTextFlush(
   run: ChatRunRecord,
   stream: LiveTextStream,
-  delayMs: number,
+  lastSentAt: number,
+  growth: { deltaChars: number; textChars: number } | undefined,
   flush: () => void,
 ): void {
   const pendingFlushes = (run.pendingTextFlushes ??= {});
   const existing = pendingFlushes[stream];
-  if (existing) {
+  const pendingChars = (existing?.pendingChars ?? 0) + (growth?.deltaChars ?? 0);
+  const openingBurst =
+    growth && pendingChars >= BURST_CHARS && growth.textChars - pendingChars < BURST_CHARS;
+  const dueAt = lastSentAt + (openingBurst ? BURST_PACING_MS : LIVE_TEXT_PACING_MS);
+  if (existing && existing.dueAt <= dueAt) {
+    existing.pendingChars = pendingChars;
     existing.flush = flush;
     return;
+  }
+  if (existing) {
+    clearTimeout(existing.timer);
   }
   const timer = setSafeTimeout(() => {
     const pending = run.pendingTextFlushes?.[stream];
@@ -395,6 +408,6 @@ export function scheduleLiveTextFlush(
     }
     cancelPendingLiveTextFlush(run, stream);
     pending.flush();
-  }, delayMs).unref();
-  pendingFlushes[stream] = { timer, flush };
+  }, dueAt - Date.now()).unref();
+  pendingFlushes[stream] = { timer, pendingChars, dueAt, flush };
 }

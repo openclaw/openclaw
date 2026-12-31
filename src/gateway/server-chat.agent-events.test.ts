@@ -966,6 +966,56 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it("advances a pending flush for a burst without speeding up sparse text or losing the tail", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("burst");
+    const runId = "run-burst";
+    const chunk = "x".repeat(96);
+    const text = `start${chunk}${chunk}`;
+    await h.emit(runId, "assistant", { text: "start", delta: "start" });
+    await h.emit(runId, "assistant", { text: `start${chunk}`, delta: chunk }, { seq: 2 });
+    vi.advanceTimersByTime(12);
+    await h.emit(runId, "assistant", { text, delta: chunk }, { seq: 3 });
+    vi.advanceTimersByTime(27);
+    expect(h.deltas()).toEqual(["start"]);
+    expect(h.agent()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(h.deltas()).toEqual(["start", chunk + chunk]);
+    expect(h.deltas().join("")).toBe(text);
+    expect(h.agent()).toHaveLength(2);
+    await h.emit(runId, "assistant", { text: `${text}!`, delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(74);
+    expect(h.deltas()).toHaveLength(2);
+    await h.end(runId, 5);
+    vi.advanceTimersByTime(100);
+    expect(h.deltas()).toEqual(["start", chunk + chunk, "!"]);
+    expect(h.deltas().join("")).toBe(`${text}!`);
+    expect(h.chat().at(-1)?.[1]).toMatchObject({
+      state: "final",
+      message: { content: [{ text: `${text}!` }] },
+    });
+  });
+
+  it("keeps the normal frame budget after an opening burst", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("frame-budget");
+    const runId = "run-frame-budget";
+    let text = "start";
+    await h.emit(runId, "assistant", { text, delta: text });
+    const delta = "y".repeat(300);
+    for (let seq = 2; seq <= 5; seq++) {
+      text += delta;
+      await h.emit(runId, "assistant", { text, delta }, { seq });
+      vi.advanceTimersByTime(40);
+    }
+    expect(h.deltas()).toEqual(["start", delta, delta + delta]);
+    expect(h.agent()).toHaveLength(3);
+    await h.end(runId, 6);
+    expect(h.deltas().join("")).toBe(text);
+  });
+
   it("cancels trailing deltas when gateway chat state is cleared", async () => {
     vi.useFakeTimers();
     let now = 14_000;
