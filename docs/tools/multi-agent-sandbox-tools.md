@@ -252,6 +252,8 @@ A server with no allowed tools is not connected for that agent.
 
 To restrict elevated exec for an agent, set `agents.entries.*.tools.elevated`. See [Elevated mode](/tools/elevated).
 
+[Registered projects](/tools/session-project) follow the requester's access, not the agent's limits: an agent's sandbox and `tools.fs.workspaceOnly` do not limit which projects it can list or open in helpers ([project grants](/gateway/operator-scopes#project-grants)). Deny `session_project` and `sessions_spawn` for an agent that must not use them.
+
 ---
 
 ## Migration from single agent
