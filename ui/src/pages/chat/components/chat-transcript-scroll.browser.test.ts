@@ -687,6 +687,49 @@ it("lets go of the messages left behind during a fast scroll", async () => {
   expect(mostMounted).toBeLessThan((turns * passedPerTurn) / 2);
 });
 
+it.each([2400, 3000, 3600, 4200, 4800, 5400])(
+  "fills the screen in every frame when the reader turns around and jumps %i px down",
+  async (jump) => {
+    const { host, thread, wheel } = await mount(undefined, 600);
+    for (let turn = 0; turn < 12; turn++) {
+      await wheel(-1200);
+    }
+    await frames(20);
+    const readingAt = () => {
+      const view = thread.getBoundingClientRect().top;
+      const [key, row] = expectDefined(
+        [...host.rows].find(
+          ([, candidate]) =>
+            candidate.isConnected && candidate.getBoundingClientRect().bottom > view,
+        ),
+        "first visible row",
+      );
+      return Number(key.replace("row-", "")) * 100 + view - row.getBoundingClientRect().top;
+    };
+    const before = readingAt();
+    thread.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: jump, bubbles: true, cancelable: true }),
+    );
+    thread.scrollBy(0, jump);
+    const empty: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      await painted();
+      const view = thread.getBoundingClientRect();
+      const rows = [...host.rows.values()]
+        .filter((row) => row.isConnected)
+        .map((row) => row.getBoundingClientRect());
+      for (let y = view.top + 10; y < view.bottom; y += 20) {
+        if (!rows.some((row) => row.top <= y && row.bottom > y)) {
+          empty.push(`frame ${index}: nothing from ${Math.round(y - view.top)} px`);
+          break;
+        }
+      }
+    }
+    expect(empty).toEqual([]);
+    expect(Math.abs(readingAt() - before - jump)).toBeLessThanOrEqual(1);
+  },
+);
+
 it("keeps a focused row mounted while the reader scrolls away", async () => {
   const { host, thread, wheel } = await mount();
   thread.addEventListener("focusin", (event) =>
