@@ -809,6 +809,94 @@ it.for(["default", "short"] as const)(
   },
 );
 
+it.for(["before", "after", "earlier"] as const)(
+  "publishes the serving profile during a held admission rebuild (%s)",
+  async (timing, { signal }) => {
+    const agentDir = fixture.state.agentDir("first");
+    const updating = createDeferredCore();
+    let watching = false;
+    await withInheritedProjection(
+      signal,
+      {
+        deferred: "first",
+        onProjection: (dir) => {
+          if (watching && dir === agentDir) {
+            updating.resolve();
+          }
+        },
+      },
+      async ({ releaseStartup, profile, releaseProjection, snapshot, admission }) => {
+        if (timing === "after") {
+          await releaseStartup();
+        }
+        using builds = vi.spyOn(runtimeBuild, "startSerializedSnapshotBuildBatch");
+        let observer: Promise<void> | undefined;
+        if (timing === "earlier") {
+          observer = profile("observer");
+          void observer.catch(() => {});
+        }
+        const first = profile("first");
+        void first.catch(() => {});
+        const hold = createDeferredCore();
+        const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
+          path.join(agentDir, "models.json"),
+          () => hold.promise,
+        );
+        watching = true;
+        const finishing = releaseProjection();
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(
+              updating.promise,
+              finishing,
+              "Expected a deferred profile rebuild",
+            ),
+            signal,
+          );
+          const previous = snapshot("observer");
+          if (timing === "after") {
+            expect(previous).toBeDefined();
+          }
+          if (!observer) {
+            observer = profile("observer");
+            void observer.catch(() => {});
+          }
+          expect(snapshot("observer")).toBeUndefined();
+          if (timing !== "after") {
+            await releaseStartup();
+          }
+          await nextEventLoopTurn();
+          expect(
+            builds.mock.calls.filter(
+              ([candidates, , timeout]) =>
+                timeout === 120_000 &&
+                candidates.length === 1 &&
+                candidates[0]?.input.agentId === "observer",
+            ),
+          ).toHaveLength(1);
+          if (timing === "earlier") {
+            // This build completed under adoption. Grace must release it without a second build.
+            expect(snapshot("observer")).toBeDefined();
+          }
+          await Promise.all([observer, expectDispatch(signal, "observer")]);
+          expect(snapshot("observer")).toBeDefined();
+          expect(snapshot("observer")).not.toBe(previous);
+          expect(snapshot("first")).toBeUndefined();
+          expect(admission()?.code).toBe("agent-database-inspection-pending");
+        } finally {
+          hold.resolve();
+          await Promise.all([writer, finishing]);
+          await Promise.allSettled([first, observer]);
+        }
+        await first;
+        expect(admission()).toBeUndefined();
+        await expectDispatch(signal, "first");
+        await expectDispatch(signal, "observer");
+      },
+    );
+  },
+);
+
 it.for(["before", "after"] as const)(
   "rejects a profile change %s grace when its deferred owner times out",
   async (timing, { signal }) => {

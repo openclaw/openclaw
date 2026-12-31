@@ -899,6 +899,11 @@ async function drainPendingAuthMutations(
         );
       }
     },
+    onComponentPublished: () => {
+      if (completing?.degraded && pendingModelRuntimeReplacement === completing) {
+        notifyPreparedModelRuntimePublication({ phase: "published" });
+      }
+    },
     commit: () => commit?.(componentFailure),
     onOwnerFailure: (error) => {
       const refreshError = toStringifiedError(error);
