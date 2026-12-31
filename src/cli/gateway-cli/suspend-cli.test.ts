@@ -120,7 +120,15 @@ const expectMalformed = async (opts: Parameters<typeof suspend>[0], counts: numb
   const mocks = [callGateway, sleep, runtime.log, runtime.writeJson, runtime.exit];
   expect(mocks.map((fn) => vi.mocked(fn).mock.calls.length)).toEqual(counts);
 };
-const bad: unknown[] = [null, undefined, [], {}, { status: "unknown" }, { status: "ready" }];
+const bad: unknown[] = [
+  null,
+  undefined,
+  [],
+  {},
+  { status: "unknown" },
+  { status: "ready" },
+  { status: "draining" },
+];
 const badRows = [
   ...bad,
   { ...readyResult, expiresAtMs: 1e20 },
@@ -130,6 +138,7 @@ const badRows = [
   { ...busyResult, activeCount: -1 },
   { ...busyResult, blockers: [null] },
   { ...busyResult, retryAfterMs: "bad" },
+  { ...busyResult, retryAfterMs: 50.5 },
   { status: "busy", reason: "active-work", retryAfterMs: 200, activeCount: 1 },
 ].flatMap((r) => [false, true].map((json) => ({ json, r })));
 it.each(badRows)("rejects malformed suspend replies (%j)", async ({ json, r }) => {
@@ -140,6 +149,21 @@ it("rejects a malformed reply after an initial busy poll", async () => {
   callGateway.mockResolvedValueOnce(busyResult).mockResolvedValueOnce({ status: "ready" });
   mockClock();
   await expectMalformed({ json: true, waitSeconds: "2" }, [2, 1, 0, 0, 0]);
+});
+it("keeps draining errors for valid draining receipts and settles interrupted malformed non-ready replies quietly", async () => {
+  callGateway.mockResolvedValueOnce({ ...readyResult, status: "draining", extra: 1 });
+  await expect(suspend({})).rejects.toThrow("Gateway suspension unexpectedly entered drain mode");
+  const scope = new AsyncWorkScope();
+  callGateway.mockImplementationOnce(async () => {
+    scope.beginClose();
+    return { status: "busy" };
+  });
+  await scope.run(() => suspend({ json: true, waitSeconds: 30 }));
+  expect(
+    [runtime.log, runtime.error, runtime.writeJson, runtime.exit].every(
+      (f) => !vi.mocked(f).mock.calls.length,
+    ),
+  ).toBe(true);
 });
 const futureBlocker = { kind: "future-work", count: 1, message: "1 active request" };
 const extraReady = { ...readyResult, suspensionId: "😀".repeat(128), extra: 1 };

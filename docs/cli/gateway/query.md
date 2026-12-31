@@ -354,9 +354,9 @@ with run IDs and session keys. Stopping the command with Ctrl+C does not undo a
 suspension that already succeeded. If the Gateway confirms the suspension, the
 CLI prints the ID so you can resume.
 
-If the CLI can't confirm the suspension, it exits with code `1` and the Gateway
-may still be suspended. If you set `--request-id`, retry with the same ID.
-Otherwise, contact the Gateway admin.
+If the Gateway returns a malformed reply that can't confirm the suspension, the
+CLI exits with code `1` and the Gateway may still be suspended. If you set
+`--request-id`, retry with the same ID. Otherwise, contact the Gateway admin.
 
 ### `gateway resume <suspensionId>`
 
