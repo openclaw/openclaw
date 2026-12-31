@@ -9,6 +9,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
+import {
+  resolveSkillCommandInvocation,
+  skillCommandsToExplicitSelections,
+} from "../discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
@@ -18,6 +23,7 @@ import { closeSkillsWatchers } from "./refresh.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
+  resolveExplicitSkillResource,
 } from "./resources.js";
 
 const releases: (() => void | Promise<void>)[] = [];
@@ -144,18 +150,22 @@ it("reserves delivery slots for prompted and explicit skills before additional d
   for (let index = 0; index < 257; index++) {
     await writeSkill(`guide-${String(index).padStart(3, "0")}`);
   }
-  const hidden = await writeSkill(
+  await writeSkill(
     "zz-explicit",
     "---\ndescription: Explicit procedure\ndisable-model-invocation: true\n---\n# Explicit\n",
   );
   const config = {
     skills: { limits: { maxSkillsInPrompt: 1, maxSkillsLoadedPerSource: 300 } },
   };
-  const snapshot = await buildSkillSnapshot(workspace, {
-    entries: loadWorkspaceSkills(workspace, { workspaceOnly: true, config }),
-    config,
+  const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true, config });
+  const snapshot = await buildSkillSnapshot(workspace, { entries, config });
+  const invocation = resolveSkillCommandInvocation({
+    commandBodyNormalized: "/zz_explicit",
+    skillCommands: buildWorkspaceSkillCommandSpecs(workspace, { entries, config }),
   });
-  const delivery = await prepare(snapshot, [selected("zz-explicit", hidden)]);
+  assert(invocation);
+  const selections = skillCommandsToExplicitSelections([invocation.command]);
+  const delivery = await prepare(snapshot, selections);
   expect(delivery?.skills).toHaveLength(256);
   expect(delivery?.skills.find((skill) => skill.name === "guide-000")).toMatchObject({
     modelVisible: true,
@@ -165,7 +175,7 @@ it("reserves delivery slots for prompted and explicit skills before additional d
   });
   expect(delivery?.skills.some((skill) => skill.name === "guide-256")).toBe(false);
   await fs.rm(path.join(workspace, "skills", "guide-001"), { recursive: true });
-  const refreshed = await prepare(snapshot, [selected("zz-explicit", hidden)]);
+  const refreshed = await prepare(snapshot, selections);
   expect(refreshed?.skills).toHaveLength(256);
   expect(refreshed?.skills.some((skill) => skill.name === "guide-255")).toBe(true);
 });
@@ -461,6 +471,16 @@ it("delivers admitted instructions without a folder and bounds optional metadata
   expect(snapshot.resolvedSkills).toEqual([]);
   expect(snapshot.discoverySkills?.some((skill) => skill.name === oversizedName)).toBe(true);
   expect(snapshot.discoverySkills?.some((skill) => skill.filePath === oversizedFile)).toBe(true);
+  const manualFile = path.join(directory, "manual-guide.md");
+  await fs.writeFile(manualFile, markdown);
+  expect(
+    await resolveExplicitSkillResource({ name: "manual_guide", path: manualFile }),
+  ).toMatchObject({
+    name: "manual-guide",
+    filePath: manualFile,
+    baseDir: "",
+    readContent: markdown,
+  });
   await fs.rm(directory, { recursive: true });
   const initial = (await prepare(snapshot))!;
   expect(initial.skills.map((skill) => skill.name)).toEqual(names);

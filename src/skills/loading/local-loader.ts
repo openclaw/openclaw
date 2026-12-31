@@ -215,7 +215,6 @@ function readSkillFileSync(params: {
 export function loadSingleSkillDirectory(params: {
   skillDir: string;
   fileName?: string;
-  fallbackName?: string;
   source: string;
   rootRealPath: string;
   readDir?: string;
@@ -234,10 +233,15 @@ export function loadSingleSkillDirectory(params: {
     return null;
   }
   const readFilePath = path.join(params.readDir ?? params.skillDir, params.fileName ?? "SKILL.md");
+  const instructionsOnly =
+    params.fileName !== undefined && !isDirectorySkillInstruction(params.fileName);
+  const fallbackName = instructionsOnly
+    ? path.basename(skillFilePath, path.extname(skillFilePath)).trim()
+    : path.basename(params.skillDir).trim();
   const file = readSkillFileSync({
     rootRealPath: params.rootRealPath,
     filePath: readFilePath,
-    fallbackName: params.fallbackName ?? path.basename(params.skillDir).trim(),
+    fallbackName,
     maxBytes: params.maxBytes,
     pluginSkill: params.source === "openclaw-extra",
     nameQuery: params.nameQuery,
@@ -248,10 +252,6 @@ export function loadSingleSkillDirectory(params: {
     return null;
   }
   const { raw } = file;
-  const instructionsOnly =
-    params.fileName !== undefined && !isDirectorySkillInstruction(params.fileName);
-
-  const fallbackName = params.fallbackName ?? path.basename(params.skillDir).trim();
   const filePath = path.resolve(skillFilePath);
   const baseDir = instructionsOnly ? "" : path.resolve(params.skillDir);
   let loaded = localSkillContentCache.get(raw);

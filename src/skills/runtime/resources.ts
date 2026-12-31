@@ -89,7 +89,6 @@ export async function resolveExplicitSkillResource(
     skillDir,
     rootRealPath,
     fileName: path.basename(selection.path),
-    fallbackName: selection.name,
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
