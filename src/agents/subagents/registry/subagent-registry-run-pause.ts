@@ -130,10 +130,11 @@ export async function claimSubagentYieldInRuns(params: {
   if (params.hasPendingWork()) {
     return "pending-work";
   }
+  if (expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren()) {
+    return "task-children-pending";
+  }
   if (!params.waitForMessage) {
-    return expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren()
-      ? "task-children-pending"
-      : "nothing-pending";
+    return "nothing-pending";
   }
   const assertCurrent = () => {
     params.assertCurrent();

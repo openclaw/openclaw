@@ -1180,91 +1180,112 @@ describe("requester settle wake product flow", () => {
   });
 
   describe("nested requester yield partition (#207095)", () => {
-    it("re-pauses an adopted nested turn so the last partition delivers the final answer", async () => {
-      await activateRegistry();
+    it.each([
+      ["plain", {}],
+      ["message", { waitFor: "message" }],
+    ] as const)(
+      "re-pauses an adopted nested turn so the last partition delivers the final answer (%s re-yield)",
+      async (_name, reYieldArgs) => {
+        await activateRegistry();
 
-      const nested = visibleChild("nested-b");
-      await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
-      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-a-turn").execute(
-        "outer-yield",
-        {},
-      );
-      await settleTurn("requester-a-turn", [nested], true);
+        const nested = visibleChild("nested-b");
+        await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
+        await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-a-turn").execute(
+          "outer-yield",
+          {},
+        );
+        await settleTurn("requester-a-turn", [nested], true);
 
-      const nestedFixture = createRequesterWakeSessionFixture({
-        requesterSessionKey: nested.childSessionKey,
-        getSessionStore: () => sessionStore,
-        getSessionStorePath: () => sessionStorePath,
-      });
-      const first = visibleChild("c1");
-      await nestedFixture.spawnVisibleChild({ ...first, requesterTurnRunId: nested.runId });
-      const second = visibleChild("c2");
-      await nestedFixture.spawnVisibleChild({ ...second, requesterTurnRunId: nested.runId });
-      const yieldNestedTurn = async (runId: string, toolCallId: string) => {
-        const tool = createSessionsYieldTool({
-          sessionId: `sess-${nested.runId}`,
-          claimYield: createRequesterYieldCallback({
-            requesterSessionKey: nested.childSessionKey,
-            requesterAgentId: "main",
-            requesterTurnRunId: runId,
+        const nestedFixture = createRequesterWakeSessionFixture({
+          requesterSessionKey: nested.childSessionKey,
+          getSessionStore: () => sessionStore,
+          getSessionStorePath: () => sessionStorePath,
+        });
+        const first = visibleChild("c1");
+        await nestedFixture.spawnVisibleChild({ ...first, requesterTurnRunId: nested.runId });
+        const second = visibleChild("c2");
+        await nestedFixture.spawnVisibleChild({ ...second, requesterTurnRunId: nested.runId });
+        const yieldNestedTurn = async (
+          runId: string,
+          toolCallId: string,
+          args: { waitFor?: "message" } = {},
+        ) => {
+          const tool = createSessionsYieldTool({
+            sessionId: `sess-${nested.runId}`,
+            claimYield: createRequesterYieldCallback({
+              requesterSessionKey: nested.childSessionKey,
+              requesterAgentId: "main",
+              requesterTurnRunId: runId,
+            }),
+            onYield: () => {},
+          });
+          const result = await tool.execute(toolCallId, args);
+          expect(result?.details).toMatchObject({ status: "yielded" });
+          if (args.waitFor) {
+            expect(result?.details).toMatchObject({
+              note: expect.stringContaining('waitFor: "message" was not applied'),
+            });
+          }
+          lifecycleHandler?.({
+            stream: "lifecycle",
+            runId,
+            seq: 1,
+            ts: Date.now(),
+            sessionKey: nested.childSessionKey,
+            data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
+          });
+        };
+        await yieldNestedTurn(nested.runId, "nested-first-yield");
+        await nestedFixture.settleTurn(nested.runId, [first, second], true);
+        await flushAsync();
+
+        emitCompleted(first.runId, first.childSessionKey, "first partition result");
+        await flushOwnedWork();
+        const partialWake = getRequesterWakeCalls().find((call) =>
+          call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
+        );
+        expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
+
+        const adoptedRunId = "run-nested-b-adopted";
+        expect(
+          await registry.adoptPausedSubagentRunForFollowUp({
+            childSessionKey: nested.childSessionKey,
+            runId: adoptedRunId,
+            task: "First partition settled; second still running",
           }),
-          onYield: () => {},
-        });
-        const result = await tool.execute(toolCallId, {});
-        expect(result?.details).toMatchObject({ status: "yielded" });
-        lifecycleHandler?.({
-          stream: "lifecycle",
-          runId,
-          seq: 1,
-          ts: Date.now(),
-          sessionKey: nested.childSessionKey,
-          data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
-        });
-      };
-      await yieldNestedTurn(nested.runId, "nested-first-yield");
-      await nestedFixture.settleTurn(nested.runId, [first, second], true);
-      await flushAsync();
+        ).toBe(true);
+        await yieldNestedTurn(adoptedRunId, "nested-re-yield", reYieldArgs);
+        await flushOwnedWork();
+        expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
+        expect(subagentRuns.get(adoptedRunId)?.waitForMessage).toBeUndefined();
+        expect(
+          getRequesterWakeCalls().filter((call) =>
+            call.params?.message?.includes("paused awaiting a continuation"),
+          ),
+        ).toEqual([]);
+        expect(resolveSubagentYieldWaitSource(subagentRuns.get(adoptedRunId)!)).toBe("waiting");
 
-      emitCompleted(first.runId, first.childSessionKey, "first partition result");
-      await flushOwnedWork();
-      const partialWake = getRequesterWakeCalls().find((call) =>
-        call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
-      );
-      expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
+        emitCompleted(second.runId, second.childSessionKey, "second partition result");
+        await flushOwnedWork();
+        const finalRunId = "run-nested-b-final";
+        expect(
+          await registry.adoptPausedSubagentRunForFollowUp({
+            childSessionKey: nested.childSessionKey,
+            runId: finalRunId,
+            task: "Both partitions settled",
+          }),
+        ).toBe(true);
+        emitCompleted(finalRunId, nested.childSessionKey, "final answer");
+        await flushOwnedWork();
 
-      const adoptedRunId = "run-nested-b-adopted";
-      expect(
-        await registry.adoptPausedSubagentRunForFollowUp({
-          childSessionKey: nested.childSessionKey,
-          runId: adoptedRunId,
-          task: "First partition settled; second still running",
-        }),
-      ).toBe(true);
-      await yieldNestedTurn(adoptedRunId, "nested-re-yield");
-      await flushOwnedWork();
-      expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
-      expect(resolveSubagentYieldWaitSource(subagentRuns.get(adoptedRunId)!)).toBe("waiting");
-
-      emitCompleted(second.runId, second.childSessionKey, "second partition result");
-      await flushOwnedWork();
-      const finalRunId = "run-nested-b-final";
-      expect(
-        await registry.adoptPausedSubagentRunForFollowUp({
-          childSessionKey: nested.childSessionKey,
-          runId: finalRunId,
-          task: "Both partitions settled",
-        }),
-      ).toBe(true);
-      emitCompleted(finalRunId, nested.childSessionKey, "final answer");
-      await flushOwnedWork();
-
-      expect(subagentRuns.get(finalRunId)?.execution.status).toBe("terminal");
-      const outerWakes = getRequesterWakeCalls().filter((call) =>
-        call.params?.idempotencyKey?.includes(`:${MAIN_REQUESTER_SESSION_KEY}:`),
-      );
-      expect(outerWakes).toHaveLength(1);
-      expect(outerWakes[0]?.params?.message).toContain("final answer");
-    });
+        expect(subagentRuns.get(finalRunId)?.execution.status).toBe("terminal");
+        const outerWakes = getRequesterWakeCalls().filter((call) =>
+          call.params?.idempotencyKey?.includes(`:${MAIN_REQUESTER_SESSION_KEY}:`),
+        );
+        expect(outerWakes).toHaveLength(1);
+        expect(outerWakes[0]?.params?.message).toContain("final answer");
+      },
+    );
   });
 
   registerRequesterWakeSettlementBoundaryTests({
