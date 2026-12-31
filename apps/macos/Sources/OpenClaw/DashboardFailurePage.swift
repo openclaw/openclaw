@@ -53,8 +53,6 @@ enum DashboardFailurePage {
             primaryButton: button)
     }
 
-    /// A newer sign-in for the same Gateway (another window or Settings) revokes
-    /// this one with `CancellationError`, which has no readable description.
     static func signInError(_ error: Error) -> String {
         error is CancellationError ? String(localized: "Sign-in cancelled. Try again.") : error.localizedDescription
     }
