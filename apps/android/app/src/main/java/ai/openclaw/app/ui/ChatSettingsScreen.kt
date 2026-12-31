@@ -33,6 +33,7 @@ internal fun ChatSettingsScreen(
   val connected by viewModel.isConnected.collectAsState()
   val endPull by viewModel.chatEndPullEnabled.collectAsState()
   val destination by viewModel.chatEndPullDestination.collectAsState()
+  val gateways by viewModel.pairedGateways.collectAsState()
   SettingsRefreshOnConnect(connected, viewModel::refreshChatVerbosity)
 
   SettingsPage(title = SettingsRoute.Chat.title.resolveNativeTextResource(), onBack = onBack) {
@@ -42,8 +43,8 @@ internal fun ChatSettingsScreen(
       SettingsSwitchRow(nativeString("Wrap code lines"), wrapCode, viewModel::setChatWrapCodeLines)
       SettingsSwitchRow(nativeString("Task progress"), taskProgress, viewModel::setChatTaskProgressVisible)
     }
-    SettingsGroup(nativeString("Messages")) {
-      VerbosityRow(viewModel, connected) { onOpenRoute(SettingsRoute.Verbosity) }
+    if (connected || gateways.isNotEmpty()) {
+      SettingsGroup(nativeString("Messages")) { VerbosityRow(viewModel, connected, onOpenRoute) }
     }
     SettingsGroup {
       SettingsSwitchRow(
@@ -127,20 +128,18 @@ internal fun endPullLabel(destination: ChatEndPullDestination): String =
 private fun VerbosityRow(
   viewModel: MainViewModel,
   connected: Boolean,
-  onClick: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
 ) {
   val state by viewModel.chatVerbosity.collectAsState()
-  val gateways by viewModel.pairedGateways.collectAsState()
   val name = settingsGatewayName(viewModel)
   val value = state.value
-  if (!connected && gateways.isEmpty()) return
   when {
     !connected -> {
-      GatewayOfflineStatus(viewModel)
+      GatewayOfflineStatus(viewModel) { onOpenRoute(SettingsRoute.Gateway) }
     }
 
     value != null -> {
-      SettingsRow(SettingsRoute.Verbosity.title.resolveNativeTextResource(), detail = name, value = verbosityLabel(value), onClick = onClick)
+      SettingsRow(SettingsRoute.Verbosity.title.resolveNativeTextResource(), detail = name, value = verbosityLabel(value), onClick = { onOpenRoute(SettingsRoute.Verbosity) })
     }
 
     state.failed -> {

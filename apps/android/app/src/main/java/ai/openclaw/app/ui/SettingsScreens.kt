@@ -75,7 +75,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Profile -> ProfileSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Chat -> ChatSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.EndPullShortcut -> EndPullShortcutSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Verbosity -> VerbositySettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Verbosity -> VerbositySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Voice -> VoiceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenPhoneCapabilities = { onOpenRoute(SettingsRoute.PhoneCapabilities) })
     SettingsRoute.Agents -> AgentsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.ProvidersModels -> ProvidersModelsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
