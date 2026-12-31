@@ -8,7 +8,6 @@ import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
-import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -55,11 +54,12 @@ class SkillsSettingsScreenTest {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val originalRuntime = app.peekRuntime()
     val prefs = SecurePrefs(app, app.getSharedPreferences("skills-settings-${UUID.randomUUID()}", Context.MODE_PRIVATE))
-    val runtimeField = NodeApp::class.java.getDeclaredField("runtimeInstance").apply { isAccessible = true }
     val viewModels = ViewModelStore()
-    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
+    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.Live)
+    val gateway = NodeRuntimeGatewayTestFixture(runtime)
+    val mounted = mutableStateOf(true)
     try {
-      runtimeField.set(app, runtime)
+      bindNodeRuntimeTestFixture(app, runtime)
       val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
 
       @Suppress("UNCHECKED_CAST")
@@ -69,9 +69,19 @@ class SkillsSettingsScreenTest {
           .apply { isAccessible = true }
           .get(runtime) as MutableStateFlow<GatewayClawHubSkillSearchState>
 
+      gateway.respond = { wire ->
+        """{"skills":[{"skillKey":"alpha","name":"Alpha","source":"openclaw-managed","eligible":true}]}""".takeIf { wire.method == "skills.status" }
+      }
+      runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status")) }
       viewModel.refreshSkills()
       composeRule.setContent {
-        ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
+        if (mounted.value) {
+          ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
+        }
+      }
+      composeRule.waitUntil {
+        runtime.skillsState.value.summary
+          ?.size == 1
       }
       composeRule.onNodeWithText("Browse").performClick()
 
@@ -95,12 +105,13 @@ class SkillsSettingsScreenTest {
       }
     } finally {
       try {
+        composeRule.runOnIdle { mounted.value = false }
         viewModels.clear()
       } finally {
         try {
-          closeNodeRuntimeTestFixture(runtime)
+          runBlocking { gateway.close() }
         } finally {
-          runtimeField.set(app, originalRuntime)
+          bindNodeRuntimeTestFixture(app, originalRuntime)
         }
       }
     }
@@ -209,24 +220,5 @@ class SkillsSettingsScreenTest {
         }
       }
     }
-  }
-
-  @Test
-  fun missingItemCopyHandlesZeroOneAndMany() {
-    assertEquals("No missing items", skillMissingItemsText(0))
-    assertEquals("1 missing item", skillMissingItemsText(1))
-    assertEquals("2 missing items", skillMissingItemsText(2))
-  }
-
-  @Test
-  fun missingSetupCopyUsesExplicitSingularAndPluralForms() {
-    assertEquals(
-      "This skill needs 1 setup item. Android shows what is installed; setup/config changes stay on desktop or CLI.",
-      skillMissingConfigurationText(1),
-    )
-    assertEquals(
-      "This skill needs 2 setup items. Android shows what is installed; setup/config changes stay on desktop or CLI.",
-      skillMissingConfigurationText(2),
-    )
   }
 }

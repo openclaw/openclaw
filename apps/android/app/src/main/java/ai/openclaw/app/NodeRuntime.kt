@@ -226,6 +226,8 @@ private const val CRON_JOBS_MAX_PAGES = 100
 private const val CRON_JOBS_MAX_COUNT = CRON_JOBS_PAGE_SIZE * CRON_JOBS_MAX_PAGES
 private const val USAGE_INCOMPLETE_RETRY_DELAY_MS = 5_000L
 private const val USAGE_INCOMPLETE_RETRY_LIMIT = 3
+private const val SKILL_READBACK_DELAY_MS = 400L
+private const val SKILL_READBACK_LIMIT = 6
 private const val OperatorAdminScope = "operator.admin"
 private const val OperatorPairingScope = "operator.pairing"
 private const val OperatorReadScope = "operator.read"
@@ -1310,6 +1312,11 @@ class NodeRuntime internal constructor(
   private var usageIncompleteRetryJob: Job? = null
   private val skillsSummary = GatewaySummaryOwner<List<GatewaySkillSummary>>()
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
+  private val _skillsAgentId = MutableStateFlow<String?>(null)
+
+  val skillsAgentId: StateFlow<String?> = _skillsAgentId.asStateFlow()
+  private val _gatewayHostPlatform = MutableStateFlow<String?>(null)
+  val gatewayHostPlatform: StateFlow<String?> = _gatewayHostPlatform.asStateFlow()
   private val _sessionCatalogAvailable = MutableStateFlow(false)
   val sessionCatalogAvailable: StateFlow<Boolean> = _sessionCatalogAvailable.asStateFlow()
 
@@ -1916,6 +1923,8 @@ class NodeRuntime internal constructor(
       usageSummary.reset()
     }
     skillsSummary.reset()
+    _skillsAgentId.value = null
+    _gatewayHostPlatform.value = null
     synchronized(gatewayDataScopeLock) {
       chatSelectionSeq.incrementAndGet()
       sessionCatalogRefreshSeq.incrementAndGet()
@@ -8177,14 +8186,36 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private suspend fun refreshSkillsFromGateway(): List<GatewaySkillSummary>? =
-    refreshGatewaySummary(
+  private suspend fun refreshSkillsFromGateway(): List<GatewaySkillSummary>? {
+    val agentId = resolveAgentIdFromMainSessionKey(chat.sessionKey.value) ?: chat.sessionOwnerAgentId.value ?: gatewayDefaultAgentId.value
+    synchronized(gatewayDataScopeLock) {
+      if (_skillsAgentId.value != agentId) skillsSummary.reset()
+      _skillsAgentId.value = agentId
+    }
+    return refreshGatewaySummary(
       summary = skillsSummary,
       failureText = nativeText("Could not load skills."),
     ) { gatewayScope ->
-      val root = requestGatewayObject(gatewayScope, "skills.status", "{}")
-      parseSkillSummaries(root?.get("skills") as? JsonArray)
+      val root = requestGatewayObject(gatewayScope, "skills.status", skillsStatusParams(agentId))
+      parseSkillSummaries(root?.get("skills") as? JsonArray).also { skills ->
+        if (skills.any { it.availability == GatewaySkillAvailability.WrongPlatform }) scope.launch { refreshGatewayHostPlatform(gatewayScope) }
+      }
     }
+  }
+
+  /** The host system only explains a mismatch, so a Gateway that withholds it still lists every skill. */
+  private suspend fun refreshGatewayHostPlatform(gatewayScope: GatewayDataScope) {
+    if (_gatewayHostPlatform.value != null) return
+    val platform =
+      try {
+        parseGatewayHostPlatform(json.parseToJsonElement(requestGatewayData(gatewayScope, "system-presence", "{}")).asArrayOrNull())
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        null
+      }
+    publishGatewayData(gatewayScope) { _gatewayHostPlatform.value = platform }
+  }
 
   private suspend fun setSkillEnabledOnGateway(
     skillKey: String,
@@ -8205,7 +8236,12 @@ class NodeRuntime internal constructor(
     }
     try {
       requestGatewayData(gatewayScope, "skills.update", skillEnabledParams(skillKey, enabled))
-      refreshSkillsFromGateway()
+      // The Gateway confirms the change before it reloads its settings, so the first list can still be the old one.
+      repeat(SKILL_READBACK_LIMIT) { attempt ->
+        if (attempt > 0) delay(SKILL_READBACK_DELAY_MS)
+        val skill = refreshSkillsFromGateway()?.firstOrNull { it.skillKey == skillKey }
+        if (skill == null || skill.disabled != enabled) return
+      }
     } catch (err: CancellationException) {
       throw err
     } catch (_: Throwable) {
