@@ -145,6 +145,11 @@ it.each([
     (caught: unknown) => caught,
   );
   expect(error).toBeInstanceOf(Error);
+  expect(error instanceof Error ? error.message : undefined).toBe(
+    platform === "darwin"
+      ? "cannot read managed Codex preferences for an isolated selection probe"
+      : "managed Codex configuration prevents an isolated selection probe",
+  );
   expect(error instanceof InstalledCodexProbeError ? error.reason : undefined).toBe(
     platform === "darwin" ? undefined : "managed-requirements",
   );
