@@ -117,9 +117,7 @@ export async function revealOriginalMessage(
           return;
         }
         waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
-        if (waitingForHistoryRetry) {
-          pane.revealHistoryRetry();
-        } else if (route && !state.lastError) {
+        if (!waitingForHistoryRetry && route && !state.lastError) {
           state.lastError = t("chat.messages.originalUnavailable");
         }
         return;

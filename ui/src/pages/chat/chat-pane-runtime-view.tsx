@@ -480,6 +480,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           };
         });
         let opened: ReturnType<typeof selection>;
+        let revealedRetry: typeof runtime.history.olderError;
         createEffect(
           () => {
             const layout = frame();
@@ -514,16 +515,21 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
               target.location.pathname === window.location.pathname &&
               target.location.search === window.location.search
             ) {
-              const waitingForRetry =
-                target.transcript === state?.currentSessionId &&
-                runtime.history.olderError?.retryMessage;
-              if (
-                target.id !== opened?.id ||
-                target.transcript !== opened.transcript ||
+              const previousTarget = opened;
+              const sameMessage =
+                target.id === previousTarget?.id && target.transcript === previousTarget.transcript;
+              const failure =
+                target.transcript === state?.currentSessionId ? runtime.history.olderError : null;
+              if (sameMessage && failure?.retryMessage) {
+                if (!next.followingPassage && revealedRetry !== failure) {
+                  revealedRetry = failure;
+                  runtime.revealHistoryRetry();
+                }
+              } else if (
+                !sameMessage ||
                 (!next.followingPassage &&
-                  !waitingForRetry &&
-                  (target.location.pathname !== opened.location.pathname ||
-                    target.passage !== opened.passage))
+                  (target.location.pathname !== previousTarget.location.pathname ||
+                    target.passage !== previousTarget.passage))
               ) {
                 void runtime.openReplyMessage(target.id, new URL(window.location.href));
               }
