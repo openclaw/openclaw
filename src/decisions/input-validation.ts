@@ -1,3 +1,4 @@
+import { supportsDecisionStateType } from "./capabilities.js";
 import { DecisionContractError } from "./contract-error.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 import {
@@ -10,11 +11,18 @@ import {
 } from "./validation-common.js";
 
 const MAX_JSON_BYTES = decisionJsonLimits.maxBytes;
-const MAX_IMAGE_BYTES = 4 * 1_048_576;
-const MAX_ENVELOPE_BYTES = 4 * Math.ceil(MAX_IMAGE_BYTES / 3) + MAX_JSON_BYTES + 256;
+const MAX_INLINE_MEDIA_BYTES = 4 * 1_048_576;
+const MAX_ENVELOPE_BYTES = 4 * Math.ceil(MAX_INLINE_MEDIA_BYTES / 3) + MAX_JSON_BYTES + 256;
 
-function imageSize(dataUri: string): number {
-  const prefix = /^data:image\/(?:png|jpeg|webp);base64,/.exec(dataUri);
+const inlineMediaPrefixes = {
+  image: /^data:image\/(?:png|jpeg|webp);base64,/,
+  audio: /^data:audio\/(?:wav|mp3|mpeg|aiff|aac|ogg|flac|m4a|opus|webm|l16|alaw|mulaw);base64,/,
+  video: /^data:video\/(?:mp4|mpeg|mov|avi|webm|wmv|x-flv|3gpp);base64,/,
+  document: /^data:application\/pdf;base64,/,
+};
+
+function inlineMediaSize(type: keyof typeof inlineMediaPrefixes, dataUri: string): number {
+  const prefix = inlineMediaPrefixes[type].exec(dataUri);
   if (!prefix) {
     throw new DecisionContractError();
   }
@@ -34,7 +42,20 @@ function imageSize(dataUri: string): number {
   return (encoded.length / 4) * 3 - padding;
 }
 
-export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV2 {
+type DecisionBatchValidationOptions = {
+  capabilities: Parameters<typeof supportsDecisionStateType>[0];
+};
+
+// Keep the unary predicate usable as a narrowing callback to Array.filter/every.
+export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV2;
+export function validateDecisionBatchV2(
+  batch: unknown,
+  options: DecisionBatchValidationOptions,
+): batch is DecisionBatchV2;
+export function validateDecisionBatchV2(
+  batch: unknown,
+  options?: DecisionBatchValidationOptions,
+): batch is DecisionBatchV2 {
   const shape = finiteJson(batch, {
     maxBytes: MAX_ENVELOPE_BYTES,
     maxDepth: decisionJsonLimits.maxDepth + 1,
@@ -65,7 +86,12 @@ export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV
     if (!hasOnlyDecisionFields(state, ["type", "value"]) || !Object.hasOwn(state, "value")) {
       throw new DecisionContractError();
     }
-  } else if (state.type === "image") {
+  } else if (
+    state.type === "image" ||
+    state.type === "audio" ||
+    state.type === "video" ||
+    state.type === "document"
+  ) {
     if (
       !hasOnlyDecisionFields(state, ["type", "dataUri", "text"]) ||
       typeof state.dataUri !== "string" ||
@@ -73,7 +99,7 @@ export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV
     ) {
       throw new DecisionContractError();
     }
-    oversized = imageSize(state.dataUri) > MAX_IMAGE_BYTES;
+    oversized = inlineMediaSize(state.type, state.dataUri) > MAX_INLINE_MEDIA_BYTES;
   } else if (state.type === "list") {
     if (!hasOnlyDecisionFields(state, ["type", "items"]) || !Array.isArray(state.items)) {
       throw new DecisionContractError();
@@ -126,15 +152,15 @@ export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV
       throw new DecisionContractError();
     }
   }
-  const jsonEnvelope =
-    state.type === "image"
-      ? { ...batch, state: { ...state, dataUri: "" } }
-      : state.type === "text" || state.type === "json"
-        ? { state: state.type === "text" ? state.text : state.value, questions: batch.questions }
-        : batch;
+  const jsonEnvelope = Object.hasOwn(state, "dataUri")
+    ? { ...batch, state: { ...state, dataUri: "" } }
+    : state.type === "text" || state.type === "json"
+      ? { state: state.type === "text" ? state.text : state.value, questions: batch.questions }
+      : batch;
   return (
     !oversized &&
     questions.length <= 400 &&
+    (!options?.capabilities || supportsDecisionStateType(options.capabilities, state.type)) &&
     finiteJson(jsonEnvelope, { rejectProxies: true }) === "valid"
   );
 }

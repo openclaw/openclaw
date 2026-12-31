@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -115,7 +114,7 @@ export async function readUpdateStateDatabaseSizes(
       const result = await withUpdateStateInspectionWork(
         () =>
           runUtf8CommandWithTimeout(script.argv, {
-            cwd: os.tmpdir(),
+            cwd: options.stagingRoot,
             input: JSON.stringify({ files: batch }),
             baseEnv: options.sourceEnv,
             env: { XDG_CACHE_HOME: options.stagingRoot },

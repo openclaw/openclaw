@@ -30,7 +30,10 @@ import type {
 } from "./session-transcript-mutation.types.js";
 import type { SessionLifecycleRevisionExpectation } from "./session-transcript-turn-lifecycle.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import {
+  sameExactTranscriptEntryAnchor,
+  type TranscriptEntryAnchor,
+} from "./transcript-entry-anchor.js";
 import {
   assertOwnedTranscriptWriteCommit,
   captureOwnedTranscriptWriteAssertion,
@@ -207,7 +210,7 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
         const active = readActiveTranscriptEntryAnchor(anchor);
         if (
           options.active === "exact"
-            ? !isDeepStrictEqual(active, anchor)
+            ? !sameExactTranscriptEntryAnchor(active, anchor)
             : active?.rawSeq !== anchor.rawSeq
         ) {
           throw new SessionTranscriptWriterClaimReboundError();

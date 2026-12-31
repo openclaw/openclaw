@@ -181,7 +181,9 @@ describe("requester-admitted scheduled commands across a Gateway restart", () =>
       await fixture.cron.run(id, "force");
       expect(fixture.scheduledResults[1]).toMatchObject({
         status: "error",
-        error: expect.stringMatching(/^I did not (start this request|run this automation)\./),
+        error: expect.stringMatching(
+          /^OpenClaw did not (start this request|run this automation)\./,
+        ),
         executionStarted: false,
       });
       expect((await fixture.readJobs())[0]?.state.pluginCommandBinding?.hostProcessId).toBe(

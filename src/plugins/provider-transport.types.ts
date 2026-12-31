@@ -8,7 +8,7 @@ import type {
   ProviderPrepareExtraParamsContext,
 } from "./provider-runtime.types.js";
 
-export type ProviderCreateStreamFnContext = ProviderNormalizeResolvedModelContext & {
+export type ProviderCreateStreamFnContext = Omit<ProviderNormalizeResolvedModelContext, "phase"> & {
   requestAuth?: {
     version: 1;
     resolve(params: { signal?: AbortSignal }): Promise<{ apiKey: string; assertCurrent(): void }>;

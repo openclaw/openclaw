@@ -93,16 +93,26 @@ const SessionsPatchMutationProperties = {
   ),
 };
 
+const ExpectedSidebarParent = Type.Optional(
+  Type.Union([
+    NonEmptyString,
+    Type.Null(),
+    closedObject({ hiddenAt: Type.Number({ minimum: 0 }) }),
+  ]),
+);
+
 const SessionSidebarAncestorExpectationSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: NonEmptyString,
   expectedSidebarRoot: Type.Boolean(),
+  expectedSidebarParentKey: ExpectedSidebarParent,
   expectedCategory: Type.Union([SessionLabelString, Type.Null()]),
 });
 
 const SessionOrganizationExpectations = {
   expectedSidebarRoot: Type.Optional(Type.Boolean()),
+  expectedSidebarParentKey: ExpectedSidebarParent,
   expectedCategory: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
   expectedArchived: Type.Optional(Type.Boolean()),
   expectedSidebarAncestors: Type.Optional(
@@ -120,6 +130,7 @@ export const SessionPermissionNarrowingPatchFields = [
 ] as const satisfies readonly (keyof Static<typeof SessionsPatchParamsSchema>)[];
 
 export const SessionsPatchParamsSchema = closedObject({
+  sidebarParentKey: Type.Optional(NonEmptyString),
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -170,7 +181,30 @@ const SessionsPatchManyOutcomeIdentitySchema = {
   agentId: Type.Optional(NonEmptyString),
 };
 
+const count = Type.Integer({ minimum: 0 });
+const AutomationPauseSchema = Type.Union([
+  closedObject({ status: Type.Literal("skipped"), reason: Type.Literal("requires-admin") }),
+  closedObject({ status: Type.Literal("failed"), reason: Type.Literal("list") }),
+  closedObject({ status: Type.Literal("completed"), retired: Type.Optional(count), paused: count }),
+  closedObject({
+    status: Type.Literal("skipped"),
+    reason: Type.Literal("changed"),
+    retired: Type.Optional(count),
+    paused: count,
+    skipped: count,
+  }),
+  closedObject({
+    status: Type.Literal("failed"),
+    reason: Type.Literal("update"),
+    retired: Type.Optional(count),
+    paused: count,
+    skipped: count,
+    failures: closedObject({ enabled: count, disabled: count, unknown: count }),
+  }),
+]);
+
 export const SessionsPatchManyResultSchema = closedObject({
+  automationPause: Type.Optional(AutomationPauseSchema),
   outcomes: Type.Array(
     Type.Union([
       closedObject({

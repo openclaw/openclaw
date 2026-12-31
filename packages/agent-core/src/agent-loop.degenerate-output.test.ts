@@ -151,10 +151,10 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
     let whitespaceSent = 0;
     let whitespacePublished = 0;
     let requests = 0;
-    const chunksPerBatch = 200;
-    let previousBatchEnd = 0;
-    let previousBatchPublished = Promise.withResolvers<void>();
+    const chunksPerBatch = 8;
+    const whitespace = "\n    ".repeat(1_500);
     const closed = Promise.withResolvers<void>();
+    const publishedPrefix = Promise.withResolvers<void>();
     let stalled: Error | undefined;
     let streaming = Promise.resolve();
     await withServer(
@@ -173,20 +173,20 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
           makeCompletionsChunk({ role: "assistant", ...delta("Checking the status.") }),
         );
         streaming = (async () => {
-          for (let index = 0; whitespaceSent < 20_000 && !res.destroyed; index += 1) {
-            writeSse(res, makeCompletionsChunk(delta(index % 2 ? "    " : "\n")));
-            whitespaceSent += index % 2 ? 4 : 1;
-            if ((index + 1) % chunksPerBatch === 0) {
-              if (whitespacePublished < previousBatchEnd) {
-                await Promise.race([previousBatchPublished.promise, closed.promise]);
+          for (let index = 0; whitespaceSent < whitespace.length && !res.destroyed; index += 1) {
+            if (whitespaceSent === 4_095) {
+              await Promise.race([publishedPrefix.promise, closed.promise]);
+              if (res.destroyed) {
+                break;
               }
-              previousBatchEnd = whitespaceSent;
-              previousBatchPublished = Promise.withResolvers<void>();
             }
-          }
-          if (!res.destroyed) {
-            writeSse(res, makeCompletionsChunk({}, "stop"));
-            res.end("data: [DONE]\n\n");
+            const end = whitespaceSent === 4_095 ? 4_096 : whitespaceSent + 65;
+            const part = whitespace.slice(whitespaceSent, end);
+            writeSse(res, makeCompletionsChunk(delta(part)));
+            whitespaceSent += part.length;
+            if ((index + 1) % chunksPerBatch === 0) {
+              await setImmediate();
+            }
           }
         })();
       },
@@ -205,8 +205,8 @@ describe("whitespace-only text and reasoning through Chat Completions", () => {
             const update = event.assistantMessageEvent;
             if (update.type === "text_delta" || update.type === "thinking_delta") {
               whitespacePublished += update.delta.length - update.delta.trimEnd().length;
-              if (whitespacePublished >= previousBatchEnd) {
-                previousBatchPublished.resolve();
+              if (whitespacePublished === 4_095) {
+                publishedPrefix.resolve();
               }
             }
           },

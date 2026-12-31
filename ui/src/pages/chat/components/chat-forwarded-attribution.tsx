@@ -14,7 +14,7 @@ import { readAutomationRun } from "../chat-turn-boundary.ts";
 
 registerChatMessageMetadataEnglish();
 
-export type ForwardedAttributionOptions = ForwardedAvatarOptions & {
+type ForwardedAttributionOptions = ForwardedAvatarOptions & {
   mainKey?: string;
   basePath?: string;
   updateCount?: number;
@@ -22,10 +22,12 @@ export type ForwardedAttributionOptions = ForwardedAvatarOptions & {
   displayFacts?: ChatDisplayFacts;
 };
 
-type ForwardedGroup = Pick<MessageGroup, "senderSession"> & Partial<Pick<MessageGroup, "messages">>;
+type ForwardedGroup = Pick<MessageGroup, "senderSession" | "recipientSession"> &
+  Partial<Pick<MessageGroup, "messages">>;
 
 function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOptions) {
-  const sourceSessionKey = group.senderSession?.sessionKey;
+  const peer = group.recipientSession ?? group.senderSession;
+  const sourceSessionKey = peer?.sessionKey;
   const sourceParsed = sourceSessionKey ? parseAgentSessionKey(sourceSessionKey) : null;
   const sourceCronRun = /^cron:([^:]+):run:([^:]+)$/u.exec(sourceParsed?.rest ?? "");
   const automation = readAutomationRun(group.messages?.[0]?.message);
@@ -46,7 +48,7 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     sourceParsed && opts.mainKey && sourceParsed.rest === opts.mainKey,
   );
   const sourceLabel =
-    group.senderSession?.label ??
+    peer?.label ??
     (cronJobId
       ? t("chat.messages.forwardedAutomation")
       : sourceIsMainSession
@@ -132,18 +134,20 @@ export function ForwardedAttribution(props: {
     );
   };
   const from = () =>
-    props.options.updateCount === undefined
-      ? t("chat.messages.forwardedFrom")
-      : t(
-          props.options.updateCount === 1
-            ? "chat.messages.interSessionUpdateFrom"
-            : "chat.messages.interSessionUpdatesFrom",
-          { count: String(props.options.updateCount) },
-        );
+    props.group.recipientSession
+      ? t("chat.messages.replyTo")
+      : props.options.updateCount === undefined
+        ? t("chat.messages.forwardedFrom")
+        : t(
+            props.options.updateCount === 1
+              ? "chat.messages.interSessionUpdateFrom"
+              : "chat.messages.interSessionUpdatesFrom",
+            { count: String(props.options.updateCount) },
+          );
   return (
     <span class="chat-reply-attribution chat-reply-attribution--forwarded">
       <span class="chat-reply-attribution__icon" aria-hidden="true">
-        <Icon name="forward" />
+        <Icon name={props.group.recipientSession ? "cornerUpLeft" : "forward"} />
       </span>{" "}
       <Show
         when={source().linkableSourceKey}

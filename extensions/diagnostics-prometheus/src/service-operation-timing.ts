@@ -106,7 +106,7 @@ export function recordOperationTimingEvent(
     case "queue.lane.enqueue":
     case "queue.lane.dequeue": {
       const lane =
-        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|dreaming-narrative|voice|talk|workboard|facetime)(?=:|$)/.exec(
+        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|voice|talk|workboard|facetime)(?=:|$)/.exec(
           evt.lane.trim(),
         )?.[1] ?? "unknown";
       const labels = { lane };
@@ -406,6 +406,13 @@ export function recordOperationTimingEvent(
         return;
       }
       if (evt.phase === "response" && (evt.outcome === "ok" || evt.outcome === "error")) {
+        if (evt.outcome === "error") {
+          store.counter(
+            "openclaw_gateway_rpc_failures_total",
+            "Gateway RPC error responses sent, by method and error code.",
+            { method: evt.method, error_code: evt.errorCode ?? "other" },
+          );
+        }
         if (
           evt.outcome === "ok" &&
           evt.firstResponse !== false &&
@@ -455,6 +462,13 @@ export function recordOperationTimingEvent(
               "Successful chat history requests by request shape and response outcome.",
               historyLabels,
             );
+            if (history.resetReason) {
+              store.counter(
+                "openclaw_chat_history_resets_total",
+                "Successful chat history replies that made the client reload, by request shape and reason.",
+                { shape: history.shape, reason: history.resetReason },
+              );
+            }
           }
           if (evt.responseBytes !== undefined) {
             store.counter(

@@ -41,6 +41,7 @@ describe.each(["sqlite", "postgres"] as const)("%s worktree backup discovery", (
   const fixture = useMixedAgentPair(engine, engine);
   it.skipIf(engine === "postgres" && !mixedAgentConnection)(
     "retains pending publication in one read generation and includes recovering custody",
+    { tags: engine === "postgres" ? ["postgres-backup"] : [] },
     async () => {
       const state = { root: fixture.root, env: process.env };
       const live = record(state.root, "live");

@@ -405,6 +405,11 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     };
     getPluginInstance(record)?.admitFactory(inspectedFactory, "tool");
     const verifyRead = opts?.verifyRead;
+    const commands = normalizeStringEntries(opts?.nodeToolOffer?.commands);
+    const platform = normalizeOptionalString(opts?.nodeToolOffer?.platform)?.toLowerCase();
+    const nodeToolOffer = commands.length
+      ? Object.freeze({ commands: Object.freeze(commands), ...(platform ? { platform } : {}) })
+      : undefined;
     registry.tools.push({
       ...createRegistration(record, {
         factory: inspectedFactory,
@@ -417,6 +422,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         workspaceAccess:
           opts?.workspaceAccess ?? (typeof tool !== "function" && !versioned ? "execute" : true),
         ...(promptGuidance ? { promptGuidance } : {}),
+        ...(nodeToolOffer ? { nodeToolOffer } : {}),
         origin: record.origin,
       }),
       declaredNames,
@@ -595,7 +601,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
         ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
-      ...(hookName === "session_end" && conversationAccessAllowed
+      ...(PLUGIN_HOOK_METADATA[hookName].conversationContent && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
         : {}),
       source: record.source,

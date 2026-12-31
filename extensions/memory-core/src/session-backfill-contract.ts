@@ -3,7 +3,6 @@ export type MemorySessionBackfillOptions = {
   from?: string;
   to?: string;
   limitDays?: number;
-  rem?: boolean;
   apply?: boolean;
   rollback?: boolean;
   archiveFiles?: string[];
@@ -11,17 +10,11 @@ export type MemorySessionBackfillOptions = {
 };
 
 export function assertSessionBackfillRollbackOptions(
-  opts: Pick<
-    MemorySessionBackfillOptions,
-    "rollback" | "apply" | "rem" | "from" | "to" | "archiveFiles"
-  >,
+  opts: Pick<MemorySessionBackfillOptions, "rollback" | "apply" | "from" | "to" | "archiveFiles">,
 ): void {
-  if (
-    opts.rollback &&
-    (opts.apply || opts.rem || opts.from || opts.to || opts.archiveFiles?.length)
-  ) {
+  if (opts.rollback && (opts.apply || opts.from || opts.to || opts.archiveFiles?.length)) {
     throw new Error(
-      "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
+      "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
     );
   }
 }
@@ -43,17 +36,13 @@ export type SessionBackfillResult = {
   agentId: string;
   workspaceDir: string;
   applied: boolean;
-  rem: boolean;
   days: SessionBackfillDay[];
   candidateCount: number;
   stagedEntries: number;
-  writtenDiaryEntries: number;
-  replacedDiaryEntries: number;
   legacyProgress?: Array<{ source: string; firstLine: number; count: number }>;
   batchCount?: number;
   batches?: SessionBackfillBatchProgress[];
   rollback?: {
-    removedDiaryEntries: number;
     removedStagedEntries: number;
   };
 };
@@ -67,3 +56,13 @@ export type SessionBackfillExecution = {
   result: SessionBackfillResult;
   continuation: SessionBackfillContinuation;
 };
+
+export function sessionBackfillCliJson(result: SessionBackfillResult) {
+  return {
+    ...result,
+    rem: false,
+    writtenDiaryEntries: 0,
+    replacedDiaryEntries: 0,
+    ...(result.rollback ? { rollback: { ...result.rollback, removedDiaryEntries: 0 } } : {}),
+  };
+}

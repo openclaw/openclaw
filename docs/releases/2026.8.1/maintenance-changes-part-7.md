@@ -314,7 +314,7 @@ Maintenance changes 4,513 to 5,264 of 6,016. See [Maintainer and Internal Change
 - Offer OCM installation during release validation [#126019](https://github.com/openclaw/openclaw/pull/126019)
 - Revert provider request-acceptance changes [#126021](https://github.com/openclaw/openclaw/pull/126021)
 - Remove a brittle OpenAI Realtime status assumption [#126025](https://github.com/openclaw/openclaw/pull/126025)
-- fix(ci): preserve current Kova gate failures [#126034](https://github.com/openclaw/openclaw/pull/126034)
+- fix(ci): preserve current external performance evaluator gate failures [#126034](https://github.com/openclaw/openclaw/pull/126034)
 - Make Skill Workshop visual proof capture opt-in [#126051](https://github.com/openclaw/openclaw/pull/126051)
 - Consolidate meeting and media-provider family helpers [#126053](https://github.com/openclaw/openclaw/pull/126053)
 - Streamline beta release validation setup [#126055](https://github.com/openclaw/openclaw/pull/126055)

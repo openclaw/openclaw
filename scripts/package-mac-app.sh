@@ -454,6 +454,9 @@ else
     @executable_path/../Frameworks/libswiftCompatibilitySpan.dylib \
     "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT"
 fi
+if [[ "$BUILD_CONFIG" == "release" ]]; then
+  /usr/bin/strip -S "$APP_ROOT"/Contents/MacOS/*
+fi
 
 SPARKLE_FRAMEWORK_PRIMARY="$(sparkle_framework_for_arch "$PRIMARY_ARCH")"
 echo "✨ Embedding Sparkle.framework"

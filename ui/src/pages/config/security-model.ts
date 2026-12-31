@@ -23,7 +23,7 @@ export type GatewayNetworkAccess =
     }
   | { kind: "custom" | "via" | "reportedTailnet" | "reportedHost"; host: string };
 
-export type SecurityLiveFacts = {
+type SecurityLiveFacts = {
   configLoaded?: boolean;
   authMode?: string | null;
   connectedHost?: string | null;
@@ -32,8 +32,12 @@ export type SecurityLiveFacts = {
   execApprovalDefaults?: ExecApprovalDefaults | null;
 };
 
-const EXEC_SECURITY_ORDER: readonly ExecSecurity[] = ["deny", "allowlist", "full"];
-const EXEC_ASK_ORDER: readonly ExecAsk[] = ["off", "on-miss", "always"];
+const EXEC_SECURITY_ORDER: readonly string[] = [
+  "deny",
+  "allowlist",
+  "full",
+] satisfies ExecSecurity[];
+const EXEC_ASK_ORDER: readonly string[] = ["off", "on-miss", "always"] satisfies ExecAsk[];
 const REQUESTED_EXEC_DEFAULTS = { security: "full", ask: "off" } as const;
 
 const EXEC_MODE_POLICIES: Record<string, { security: ExecSecurity; ask: ExecAsk }> = {
@@ -130,14 +134,14 @@ function resolveNetworkAccess(
   return { kind: bind === "loopback" ? "loopback" : "default" };
 }
 
-function stricterOf<T extends string>(order: readonly T[], left: T, right: string): T {
-  const rightIndex = order.indexOf(right as T);
-  return rightIndex >= 0 && rightIndex < order.indexOf(left) ? (right as T) : left;
+function stricterSecurityOf(left: string, right: string): string {
+  const rightIndex = EXEC_SECURITY_ORDER.indexOf(right);
+  return rightIndex >= 0 && rightIndex < EXEC_SECURITY_ORDER.indexOf(left) ? right : left;
 }
 
-function widerAskOf(left: ExecAsk, right: string): ExecAsk {
-  const rightIndex = EXEC_ASK_ORDER.indexOf(right as ExecAsk);
-  return rightIndex > EXEC_ASK_ORDER.indexOf(left) ? (right as ExecAsk) : left;
+function widerAskOf(left: string, right: string): string {
+  const rightIndex = EXEC_ASK_ORDER.indexOf(right);
+  return rightIndex > EXEC_ASK_ORDER.indexOf(left) ? right : left;
 }
 
 export function resolveGatewayExecPolicy(
@@ -153,11 +157,11 @@ export function resolveGatewayExecPolicy(
   if (mode && !modePolicy) {
     return mode;
   }
-  const security = (modePolicy?.security ??
-    (normalizeOptionalString(exec.security) || REQUESTED_EXEC_DEFAULTS.security)) as ExecSecurity;
-  const ask = (modePolicy?.ask ??
-    (normalizeOptionalString(exec.ask) || REQUESTED_EXEC_DEFAULTS.ask)) as ExecAsk;
-  const effectiveSecurity = stricterOf(EXEC_SECURITY_ORDER, security, host.security);
+  const security =
+    modePolicy?.security ??
+    (normalizeOptionalString(exec.security) || REQUESTED_EXEC_DEFAULTS.security);
+  const ask = modePolicy?.ask ?? (normalizeOptionalString(exec.ask) || REQUESTED_EXEC_DEFAULTS.ask);
+  const effectiveSecurity = stricterSecurityOf(security, host.security);
   const effectiveAsk = widerAskOf(ask, host.ask);
   if (mode && effectiveSecurity === security && effectiveAsk === ask) {
     return mode;

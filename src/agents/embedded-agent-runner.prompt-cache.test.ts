@@ -140,7 +140,7 @@ it.for(cases)(
           pluginDir,
           apiKey: "synthetic-cache-proof",
           input: ["text", "image"],
-          tools: ["cache_probe", "cache_fixture__probe", "message"],
+          tools: ["read", "cache_probe", "cache_fixture__probe", "message"],
           modelSettings: {
             params: { transport: "sse", openaiWsWarmup: false, cacheRetention: "short" },
           },
@@ -305,6 +305,16 @@ it.for(cases)(
           for (turn = 1; turn <= 11; turn++) {
             signal.throwIfAborted();
             requestsThisTurn = 0;
+            const instructionRevision =
+              (route === "responses" || route === "in-history") && turn >= 4 ? 2 : 1;
+            if (turn === 1 || (turn === 4 && instructionRevision === 2)) {
+              await fs.writeFile(
+                path.join(state.workspaceDir, "AGENTS.md"),
+                `# Rules\n- Synthetic workspace rule ${instructionRevision}\n`,
+              );
+            }
+            const toolListRevision =
+              (route === "responses" || route === "in-history") && turn >= 6 ? 2 : 1;
             if (turn === 3) {
               const runtime = peekSessionMcpRuntime({ sessionKey });
               expect(runtime).toBeDefined();
@@ -352,8 +362,6 @@ it.for(cases)(
             const transcriptPrompt = provenance
               ? RUNTIME_EVENT_USER_PROMPT
               : `visible turn ${turn}`;
-            const instructionRevision =
-              (route === "responses" || route === "in-history") && turn >= 4 ? 2 : 1;
             const admission = prepareSystemAgentRunAdmission(
               config,
               runId,
@@ -416,7 +424,10 @@ it.for(cases)(
                 modelSelectionLocked: true,
                 codeModeOverride: false,
                 thinkLevel: "off",
-                toolsAllow: ["cache_probe", "cache_fixture__probe", "message"],
+                toolsAllow:
+                  toolListRevision === 2
+                    ? ["read", "cache_probe", "message"]
+                    : ["read", "cache_probe", "cache_fixture__probe", "message"],
                 runId,
                 timeoutMs: turn === 1 ? FIRST_TURN_TIMEOUT_MS : 20_000,
                 prompt: provenance
@@ -489,6 +500,28 @@ it.for(cases)(
             65_536,
           );
           expect(historyAt(8)).toContain("Synthetic child verification completed");
+          if (route === "responses" || route === "in-history") {
+            const updates = (value: number) =>
+              requests
+                .find((request) => request.turn === value)!
+                .prefix.history.filter((segment) => segment.includes("System prompt update."));
+            expect(requests[0]!.prefix.system, "the skill catalog renders").toContain(
+              "synthetic skill revision 1",
+            );
+            expect(updates(3), "no update before the edit").toEqual([]);
+            const [edit] = updates(4);
+            expect(edit, "workspace edit arrives in history").toContain(
+              "Synthetic workspace rule 2",
+            );
+            expect(edit, "skill change arrives in history").toContain("synthetic skill revision 2");
+            expect(updates(5), "an intact history is not sent the update again").toEqual(
+              updates(4),
+            );
+            expect(updates(6).length, "tool-list change arrives in history").toBe(
+              updates(5).length + 1,
+            );
+            expect(requests.at(-1)!.prefix.system).toContain("Synthetic workspace rule 1");
+          }
           const recoveredMcpResult = await peekSessionMcpRuntime({ sessionKey })!.callTool(
             "cache_fixture",
             "probe",

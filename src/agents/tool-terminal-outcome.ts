@@ -7,20 +7,36 @@ import {
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
+  isMissingCatalogTarget,
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
-import type { ToolErrorSummary } from "./tool-error-summary.js";
+import {
+  observeCronExecRecovery,
+  resolveCronExecDenial,
+  type ToolErrorSummary,
+} from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
+import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
 
 const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
+
+function isToolDiscovery(toolName: string): boolean {
+  const name = normalizeToolPolicyName(stripOpenClawMcpToolPrefix(toolName));
+  return name === TOOL_SEARCH_RAW_TOOL_NAME || name === TOOL_DESCRIBE_RAW_TOOL_NAME;
+}
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
@@ -44,9 +60,11 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
 
 export function createToolTerminalObserver(
   runId: string,
+  cronWork?: RunModelWorkState,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
+  let pendingCatalogMiss: ToolErrorSummary | undefined;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
@@ -102,14 +120,16 @@ export function createToolTerminalObserver(
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
     const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
-    if (
-      !preservesFailure &&
-      observation.outcome === "success" &&
-      executionStarted &&
-      requestId &&
-      (receipt?.state === undefined || receipt.state === "published")
-    ) {
-      unresolvedPublications.delete(requestId);
+    if (!preservesFailure && observation.outcome === "success" && executionStarted) {
+      if (cronWork) {
+        observeCronExecRecovery(cronWork, observation.toolName, details);
+      }
+      if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
+        unresolvedPublications.delete(requestId);
+      }
+      if (pendingCatalogMiss && !isToolDiscovery(observation.toolName)) {
+        pendingCatalogMiss = undefined;
+      }
     }
     if (!preservesFailure && observation.outcome === "failure") {
       const mutatingAction = executionStarted && mutation.mutatingAction;
@@ -143,8 +163,17 @@ export function createToolTerminalObserver(
         executionStarted,
         mutatingAction,
       };
+      if (cronWork) {
+        const denial = resolveCronExecDenial(failure);
+        if (denial) {
+          cronWork.pendingCronExecDenial = denial;
+          cronWork.cronExecRecoveryReceipts = undefined;
+        }
+      }
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
+      } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
+        pendingCatalogMiss = failure;
       } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
@@ -167,7 +196,8 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
-    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
+    const unresolved =
+      unresolvedPublications.values().next().value ?? lastToolError ?? pendingCatalogMiss;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,

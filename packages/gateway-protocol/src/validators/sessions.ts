@@ -166,6 +166,10 @@ export const validateSessionMemberSetAccessParams = createProtocolValidator(
   S.SessionMemberSetAccessParamsSchema,
   Checks.isSessionMemberSetAccessParams,
 );
+export const validateSessionMemberToolGrantRevokeParams = createProtocolValidator(
+  S.SessionMemberToolGrantRevokeParamsSchema,
+  Checks.isSessionMemberToolGrantRevokeParams,
+);
 export const validateSessionMemberRemoveParams = createProtocolValidator(
   S.SessionMemberRemoveParamsSchema,
   Checks.isSessionMemberRemoveParams,
@@ -333,6 +337,15 @@ export const validateSessionsGroupsMutationResult = createProtocolValidator(
 export const validateSessionsCompactParams = createProtocolValidator(
   S.SessionsCompactParamsSchema,
   Checks.isSessionsCompactParams,
+);
+export const validateSandboxRecreateParams = createProtocolValidator(
+  S.SandboxRecreateParamsSchema,
+  Checks.isSandboxRecreateParams,
+);
+
+export const validateSessionsForceKillParams = createProtocolValidator(
+  S.SessionsForceKillParamsSchema,
+  Checks.isSessionsForceKillParams,
 );
 export const validateSessionsBranchesListParams = createProtocolValidator(
   S.SessionsBranchesListParamsSchema,

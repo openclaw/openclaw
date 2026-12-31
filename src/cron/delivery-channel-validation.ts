@@ -152,7 +152,14 @@ export async function assertValidCronAnnounceDelivery(params: {
     });
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
-      channel: resolveAnnounceValidationChannel(failureDestination),
+      channel:
+        resolveAnnounceValidationChannel(failureDestination) ??
+        (params.delivery &&
+        params.delivery.mode !== "webhook" &&
+        !failureDestination.to &&
+        Object.hasOwn(failureDestination, "threadId")
+          ? resolveAnnounceValidationChannel(params.delivery)
+          : undefined),
       field: "delivery.failureDestination.channel",
     });
   }

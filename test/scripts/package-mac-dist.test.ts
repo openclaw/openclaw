@@ -97,8 +97,8 @@ function fixtureFiles(root: string) {
   };
 }
 
-function packageFixture(fakeTools: boolean) {
-  const files = fixtureFiles(checkpointDirs.make("openclaw-dist-"));
+function packageFixture(fakeTools: boolean, prefix = "openclaw-dist-") {
+  const files = fixtureFiles(checkpointDirs.make(prefix));
   const { root } = files;
   const tools = files.file("tools");
   const scripts = files.file("scripts");
@@ -117,20 +117,21 @@ function packageFixture(fakeTools: boolean) {
     const target = path.join(scripts, file);
     copyFileSync(path.join("scripts", file), target);
     if (fakeTools) {
+      const toolCommand = (name: string) => `'${path.join(tools, name).replaceAll("'", "'\\''")}'`;
       writeFileSync(
         target,
         readFileSync(target, "utf8")
-          .replaceAll("/usr/bin/codesign", path.join(tools, "codesign"))
-          .replaceAll("/usr/bin/lipo", path.join(tools, "lipo"))
-          .replaceAll("/usr/libexec/PlistBuddy", path.join(tools, "PlistBuddy")),
+          .replaceAll("/usr/bin/codesign", toolCommand("codesign"))
+          .replaceAll("/usr/bin/lipo", toolCommand("lipo"))
+          .replaceAll("/usr/libexec/PlistBuddy", toolCommand("PlistBuddy")),
       );
     }
   }
   return { ...files, tools, scripts };
 }
 
-function makeCheckpointFixture() {
-  const f = packageFixture(true);
+function makeCheckpointFixture(prefix?: string) {
+  const f = packageFixture(true, prefix);
   const { root, tools } = f;
   const fake = path.join(tools, "fake");
   writeFileSync(
@@ -184,21 +185,47 @@ elif name == "hdiutil":
         sys.exit("hdiutil: attach failed - Resource temporarily unavailable")
     elif args[0] == "attach":
         mount = pathlib.Path(args[args.index("-mountpoint") + 1])
+        if (root / "pre-existing-mount").exists():
+            mount = root / "existing-mount"
+            mount.mkdir(exist_ok=True)
         with zipfile.ZipFile(root / "dist/macos-notarization-recovery/app.zip") as z: z.extractall(mount)
+        attached.write_text(args[-1])
+        (root / "attached-mount").write_text(str(mount))
+        print("/dev/disk8\\tApple_partition_scheme\\t")
+        print("/dev/disk8s1\\tApple_HFS\\t" + str(mount))
     elif args[0] == "info":
         devices = ["/dev/disk8", "/dev/disk8s1", "/dev/disk11", "/dev/disk11s1"]
-        images = [{"image-path": attached.read_text(), "system-entities": [{"dev-entry": d} for d in devices]}] if attached.exists() else []
+        entities = [{"dev-entry": d} for d in devices]
+        mount = root / "attached-mount"
+        if mount.exists(): entities[1]["mount-point"] = mount.read_text()
+        images = [{"image-path": attached.read_text(), "system-entities": entities}] if attached.exists() else []
         sys.stdout.buffer.write(plistlib.dumps({"images": images}))
-    elif args[:2] == ["detach", "-quiet"]:
+    elif args[0] == "detach":
+        target = next(arg for arg in args[1:] if not arg.startswith("-"))
+        by_device = target in ("/dev/disk8", "/dev/disk8s1")
+        if not by_device and (root / "detach-mount-missing").exists():
+            sys.exit("hdiutil: detach failed - No such file or directory")
         if (root / "detach-fails").exists(): sys.exit(1)
-        attached.unlink()
-    else:
         busy = root / "detach-busy"
         if busy.exists() and ("-force" not in args or busy.read_text() == "persistent"):
             sys.exit("hdiutil: couldn't eject disk5 - Resource busy")
-        shutil.rmtree(pathlib.Path(args[1]) / "OpenClaw.app")
+        mount = root / "attached-mount"
+        if mount.exists():
+            if not by_device: assert target == mount.read_text()
+            shutil.rmtree(pathlib.Path(mount.read_text()) / "OpenClaw.app")
+            mount.unlink()
+        attached.unlink(missing_ok=True)
 elif name == "audit-async-sleep-frames.py":
     if (root / "reject-audit").exists(): sys.exit("async frame allocation is undersized")
+    if (root / "reassign-audit-device").exists() and (root / "attached-mount").exists():
+        image = (root / "reassign-audit-device").read_text()
+        (root / "reassign-audit-device").unlink()
+        previous = pathlib.Path((root / "attached-mount").read_text())
+        replacement = root / "replacement-mount"
+        replacement.mkdir()
+        shutil.move(str(previous / "OpenClaw.app"), str(replacement / "OpenClaw.app"))
+        (root / "attached-mount").write_text(str(replacement))
+        (root / "attached-image").write_text(image)
 elif name == "notarize-mac-artifact.sh":
     artifact = pathlib.Path(args[-1])
     if artifact.suffix == ".dmg":
@@ -354,27 +381,74 @@ it.each([false, true])("cleans failed audit mounts (detach fails: %s)", (detachF
   }
 });
 
-it.each(["recoverable", "persistent"])("handles a %s busy retained DMG audit mount", (busy) => {
+it.each(["recoverable", "persistent", "unrecognized-path"])(
+  "handles %s detachment of a retained DMG audit mount",
+  (busy) => {
+    const f = makeCheckpointFixture();
+    expectSuccess(f.run("--checkpoint-only"));
+    f.write(busy === "unrecognized-path" ? "detach-mount-missing" : "detach-busy", busy);
+
+    const resumed = f.run("--resume-notarization");
+    if (busy !== "persistent") {
+      expectSuccess(resumed);
+      expect(f.exists("attached-image")).toBe(false);
+      expect(readdirSync(f.file("dist")).filter((name) => name.startsWith(".notary-dmg."))).toEqual(
+        [],
+      );
+      expect(f.read("dist/OpenClaw-2026.8.2.dmg")).toBe("dmgsignedstapled");
+    } else {
+      expectFailure(resumed, "Resource busy");
+      expect(f.events()).not.toContain("notarize-mac-artifact.sh");
+      f.expectFiles(false, "dist/OpenClaw-2026.8.2.dmg");
+    }
+    expect(f.json("dist/macos-notarization-recovery/manifest.json").completed).toBe(
+      busy !== "persistent",
+    );
+  },
+);
+
+it("preserves a pre-existing mount when the retained DMG does not attach at the audit path", () => {
   const f = makeCheckpointFixture();
   expectSuccess(f.run("--checkpoint-only"));
-  f.write("detach-busy", busy);
+  f.write("pre-existing-mount", "");
+  f.write("detach-busy", "recoverable");
 
   const resumed = f.run("--resume-notarization");
-  if (busy === "recoverable") {
-    expectSuccess(resumed);
-    expect(readdirSync(f.file("dist")).filter((name) => name.startsWith(".notary-dmg."))).toEqual(
-      [],
-    );
-    expect(f.read("dist/OpenClaw-2026.8.2.dmg")).toBe("dmgsignedstapled");
-  } else {
-    expectFailure(resumed, "Resource busy");
-    expect(f.events()).not.toContain("notarize-mac-artifact.sh");
-    f.expectFiles(false, "dist/OpenClaw-2026.8.2.dmg");
-  }
-  expect(f.json("dist/macos-notarization-recovery/manifest.json").completed).toBe(
-    busy === "recoverable",
-  );
+
+  expectFailure(resumed, "retained DMG did not mount at");
+  expect(f.exists("attached-image")).toBe(true);
+  expect(f.exists("existing-mount/OpenClaw.app")).toBe(true);
+  expect(f.events()).not.toContain("hdiutil detach");
+  expect(f.events()).not.toContain("notarize-mac-artifact.sh");
 });
+
+it.runIf(process.platform !== "win32").each([
+  { name: "backslashes", character: "\\" },
+  { name: "tabs", character: "\t" },
+])("preserves literal $name in the audit mount path", ({ character }) => {
+  const f = makeCheckpointFixture(`openclaw-dist-${character}test-`);
+  expectSuccess(f.run("--checkpoint-only"));
+  expectSuccess(f.run("--resume-notarization"));
+  expect(f.exists("attached-image")).toBe(false);
+});
+
+it.each(["replacement", "retained"])(
+  "leaves a %s image alone after the audit device is reassigned",
+  (kind) => {
+    const f = makeCheckpointFixture();
+    const image =
+      kind === "retained" ? path.join(f.checkpoint, "app.dmg") : f.file("replacement.dmg");
+    expectSuccess(f.run("--checkpoint-only"));
+    f.write("reassign-audit-device", image);
+
+    expectSuccess(f.run("--resume-notarization"));
+
+    expect(f.exists("attached-image")).toBe(true);
+    expect(f.read("attached-image")).toBe(image);
+    expect(f.exists("replacement-mount/OpenClaw.app")).toBe(true);
+    expect(f.events()).not.toContain("hdiutil detach");
+  },
+);
 
 function distributionSeed(arch: string) {
   const existing = distributionSeeds.get(arch);

@@ -11,6 +11,7 @@ import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts
 import { stopChild } from "../lib/gateway-bench-child.ts";
 import { buildGatewayBenchChildArgs } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
 
@@ -103,10 +104,7 @@ async function durablePayloads(env: NodeJS.ProcessEnv) {
 async function freePort() {
   for (let attempt = 0; attempt < 100; attempt++) {
     const reservation = createServer();
-    await new Promise<void>((resolve, reject) => {
-      reservation.once("error", reject);
-      reservation.listen(0, "127.0.0.1", resolve);
-    });
+    await listenOnLoopback(reservation);
     const address = reservation.address();
     assert(address && typeof address !== "string");
     await new Promise<void>((resolve, reject) => {

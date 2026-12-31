@@ -16,6 +16,7 @@ export type DraftGatewaySnapshot = Readonly<{
   }>;
   agentsHydrated: boolean;
   runtimeId: string;
+  agentId?: string;
 }>;
 
 export type DraftPreferenceOptions = {

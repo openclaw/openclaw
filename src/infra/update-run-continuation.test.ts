@@ -36,7 +36,7 @@ const identity = (pid: number, parentPid: number, startedAt: number) => ({
   startTimeResolutionMicros: 1,
   exited: false,
 });
-const driver = (pid: number, startedAt = repairStart) => ({
+const driver = (pid: number, startedAt: number) => ({
   host: hostname(),
   pid,
   startIdentity: String(startedAt),

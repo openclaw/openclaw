@@ -658,6 +658,39 @@ describe("openai-completions stop-reason tool-call guard", () => {
     expect(eventTypes.filter((type) => type === "thinking_end")).toHaveLength(1);
   });
 
+  const signature = "opaque-signature";
+  it.each([
+    ["openai", { extra_content: { google: { thought_signature: signature } } }],
+    ["google", { provider_specific_fields: { thought_signature: signature } }],
+    ["openai", { thought_signature: '{"opaque":"signed"}' }],
+    ["openai", { function: { thought_signature: "opaque" } }],
+  ] as const)("replays the streamed signature field on %s: %j", async (provider, fields) => {
+    const route = { ...createModel(8192), provider };
+    const call = {
+      index: 0,
+      id: "call_1",
+      type: "function" as const,
+      ...fields,
+      function: { name: "lookup", arguments: "{}", ...("function" in fields && fields.function) },
+    };
+    mockChunksRef.chunks = [deltaChunk({ tool_calls: [call] }), makeFinishChunk("tool_calls")];
+
+    const tools = [{ name: "lookup", description: "Lookup", parameters: { type: "object" } }];
+    const assistant = await request(route, { ...context, tools }).result();
+    const { messages } = await capturePayload(route, {
+      tools,
+      messages: [
+        ...context.messages,
+        assistant,
+        makeTextToolResult("call_1", "lookup", "ok", false, 3),
+      ],
+    });
+    const { index: _, ...expected } = call;
+    expect(messages).toContainEqual(
+      expect.objectContaining({ role: "assistant", tool_calls: [expected] }),
+    );
+  });
+
   it("attaches encrypted reasoning details to the matching streamed tool call", async () => {
     const detail = { type: "reasoning.encrypted", id: "call_1", data: "encrypted" };
     mockChunksRef.chunks = [

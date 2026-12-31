@@ -96,6 +96,7 @@ export function resetAuthProfileFailureState(
   return {
     ...existing,
     errorCount: 0,
+    signInRejected: undefined,
     ...clearedWindows,
     ...(isBlockScopedToDifferentModel(existing, successfulModel)
       ? {
@@ -387,13 +388,19 @@ export function getStoredRateLimitReset(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
+  resolveAccountProfileIds?: () => readonly string[],
 ): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
   const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
   return rateLimitResetAt === undefined
     ? {}
     : {
         rateLimitResetAt,
-        rateLimitAccounts: resolveRateLimitAccountResets(store, profileIds, model),
+        rateLimitAccounts: resolveRateLimitAccountResets(
+          store,
+          profileIds,
+          model,
+          resolveAccountProfileIds,
+        ),
       };
 }
 
@@ -408,6 +415,7 @@ function resolveRateLimitAccountResets(
   store: AuthProfileStore,
   profileIds: readonly string[],
   model: string,
+  resolveAccountProfileIds?: () => readonly string[],
 ): RateLimitAccountResets | undefined {
   const now = Date.now();
   const ids = [...new Set(profileIds)];
@@ -416,11 +424,14 @@ function resolveRateLimitAccountResets(
   }
   let earliest: RateLimitAccountReset | undefined;
   let latest: RateLimitAccountReset | undefined;
-  for (const [index, id] of ids.toSorted((a, b) => a.localeCompare(b)).entries()) {
+  const accountIds = (resolveAccountProfileIds?.() ?? ids).toSorted((a, b) => a.localeCompare(b));
+  for (const id of ids.toSorted((a, b) => a.localeCompare(b))) {
+    const account = accountIds.indexOf(id) + 1;
     const usage = readAuthProfileUsageStats(store, id);
     const stats = usage && selectModelCooldown(usage, model);
     const at = stats?.cooldownUntil;
     if (
+      !account ||
       !stats ||
       !at ||
       at <= now ||
@@ -433,11 +444,28 @@ function resolveRateLimitAccountResets(
     ) {
       return undefined;
     }
-    const reset = { account: index + 1, at };
+    const reset = { account, at };
     earliest = !earliest || at < earliest.at ? reset : earliest;
     latest = !latest || at > latest.at ? reset : latest;
   }
   return earliest && latest && latest.at - earliest.at >= 60_000 ? { earliest, latest } : undefined;
+}
+
+export function hasPermanentSignInFailure(stats?: ProfileUsageStats): boolean {
+  return (
+    stats?.signInRejected === true ||
+    stats?.disabledReason === "auth_permanent" ||
+    stats?.cooldownReason === "auth_permanent"
+  );
+}
+
+export function hasRejectedSetupSignIn(store: AuthProfileStore, profileId: string): boolean {
+  const profile = store.profiles[profileId];
+  return (
+    profile?.type === "api_key" &&
+    Boolean(profile.setup) &&
+    store.usageStats?.[profileId]?.signInRejected === true
+  );
 }
 
 export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): boolean {
@@ -466,6 +494,9 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
     }
     for (const fields of expiryWindows) {
       if (expired(stats[fields[0]])) {
+        if (hasPermanentSignInFailure(stats)) {
+          stats.signInRejected = true;
+        }
         for (const field of fields) {
           stats[field] = undefined;
         }

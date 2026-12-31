@@ -39,8 +39,12 @@ export function buildCommonCommandRunParams(
     modelHasVision: params.modelHasVision,
     model: params.modelOverride,
     modelRoutingProvenance: params.modelRoutingProvenance,
+    ...(Object.hasOwn(params, "preparedModelProfile")
+      ? { preparedModelProfile: params.preparedModelProfile }
+      : {}),
     thinkLevel: params.resolvedThinkLevel,
     thinkingExplicit: params.thinkingExplicit,
+    thinkingTurnExplicit: params.thinkingTurnExplicit,
     fastMode: params.fastMode,
     fastModeStartedAtMs: params.fastModeStartedAtMs,
     fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
@@ -80,6 +84,7 @@ export function buildCommonCommandRunParams(
     oneShotCliRun: params.opts.oneShotCliRun,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     suppressNextUserMessagePersistence: params.suppressPromptPersistenceOnRetry === true,

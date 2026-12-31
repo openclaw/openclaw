@@ -17,6 +17,7 @@ import {
   createXaiRealtimeVoiceProviderMetadata,
   createXaiVideoGenerationProviderMetadata,
   normalizeXaiRealtimeTranscriptionProviderConfig,
+  resolveXaiTranscriptionLocality,
 } from "./capability-provider-metadata-factory.js";
 import { createLazyXaiRealtimeVoiceBridge } from "./realtime-voice-lazy.js";
 import { createXaiSpeechProviderMetadata } from "./speech-provider-metadata-factory.js";
@@ -197,6 +198,9 @@ export function createLazyXaiRealtimeTranscriptionProvider(
   );
   return {
     ...createXaiRealtimeTranscriptionProviderMetadata(context),
+    get local() {
+      return resolveXaiTranscriptionLocality();
+    },
     createSession: (req) => {
       normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       return createLazyXaiRealtimeTranscriptionSession(req, loadProvider);

@@ -1,7 +1,7 @@
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { CapiSessionOptions, CreateSessionOptions } from "@microsoft/copilot-sdk";
 import { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AttemptParamsLike } from "./attempt-types.js";
-import type { CopilotModelProviderInput } from "./provider-bridge.js";
+import type { CopilotModelProviderInput, ResolvedCopilotProvider } from "./provider-bridge.js";
 
 type ModelSelectionContext = Pick<
   Parameters<typeof buildAgentRuntimePlan>[0],
@@ -22,7 +22,7 @@ export function resolveCopilotReasoningEffort(
 export function resolveCopilotSessionModel(
   model: Pick<CopilotModelProviderInput, "id" | "provider" | "params">,
   context: ModelSelectionContext,
-): Pick<SessionConfig, "model" | "capi"> {
+): { model: string; capi?: CapiSessionOptions } {
   if (
     model.provider.trim().toLowerCase() !== "github-copilot" ||
     model.id.toLowerCase() !== "fusion"
@@ -47,4 +47,27 @@ export function resolveCopilotSessionModel(
     throw new Error('[copilot] fusionTier must be "standard", "high", or "max"');
   }
   return { model: "fusion", capi: { fusionTier } };
+}
+
+export function buildCopilotSessionRouting(params: {
+  selection: ReturnType<typeof resolveCopilotSessionModel>;
+  provider: ResolvedCopilotProvider;
+  reasoningEffort?: AttemptParamsLike["reasoningEffort"];
+  gitHubToken?: string;
+  telemetryEnabled?: boolean;
+}): Pick<CreateSessionOptions, "model" | "github" | "inference"> {
+  const { provider, selection, reasoningEffort, gitHubToken, telemetryEnabled } = params;
+  const byok = provider.mode === "byok";
+  return {
+    model: byok ? `${provider.provider.name}/${provider.model.id}` : selection.model,
+    github: {
+      ...(byok ? { capi: { enabled: false } } : { capi: selection.capi }),
+      ...(!byok && gitHubToken ? { token: gitHubToken } : {}),
+      telemetryEnabled,
+    },
+    inference: {
+      reasoningEffort,
+      ...(byok ? { providers: [provider.provider], models: [provider.model] } : {}),
+    },
+  };
 }

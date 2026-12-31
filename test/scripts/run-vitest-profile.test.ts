@@ -17,6 +17,7 @@ import { repoRoot, scriptFiles, waitAtGate } from "./run-vitest.test-support.js"
 import { createScriptTestHarness } from "./test-helpers.js";
 
 describe("scripts/run-vitest-profile", () => {
+  const controlUiSettingsTestName = "resolves items and other anchors";
   const { trackTempDir } = createScriptTestHarness();
   const lifetime = createFixtureLifetime();
   const { createTempDir } = lifetime;
@@ -73,6 +74,19 @@ describe("scripts/run-vitest-profile", () => {
     return { code: result.status, output };
   }
 
+  function runRepositoryProfile(
+    root: string,
+    signal: AbortSignal,
+    args: string[],
+    env?: NodeJS.ProcessEnv,
+  ) {
+    return runProfileProcess(profileArgs(root, "runner", ...args), repoRoot, signal, {
+      HOME: root,
+      USERPROFILE: root,
+      ...env,
+    });
+  }
+
   it("defaults profile output outside the repo", () => {
     const outputDir = trackTempDir(resolveVitestProfileDir({ mode: "main", outputDir: "" }));
 
@@ -99,33 +113,34 @@ describe("scripts/run-vitest-profile", () => {
         preload,
         `import fs from 'node:fs';
 import {getVitestWorkerDescriptor} from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-descriptor.mts")).href)};
+if(process.argv[1]?.endsWith('run-vitest-profile-child.mts')){
+  fs.writeFileSync(${JSON.stringify(path.join(root, "native.json"))},JSON.stringify([
+    process.env.RAYON_NUM_THREADS,process.env.TOKIO_WORKER_THREADS
+  ]));
+}
 process.on('exit',()=>{
   const owner=getVitestWorkerDescriptor();
   if(owner) fs.appendFileSync(${JSON.stringify(owners)},JSON.stringify(owner)+'\\n');
 });`,
       );
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
+      const result = await runRepositoryProfile(
+        root,
+        signal,
+        [
           "--api.port",
           "0",
           "--expect.requireAssertions",
           "src/shared/control-ui-settings/index.test.ts",
           "-ut",
-          "resolves items, former IDs and other anchors",
+          controlUiSettingsTestName,
           "--maxWorkers",
           "1",
           "--reporter",
           "json",
           "--outputFile",
           report,
-        ),
-        repoRoot,
-        signal,
+        ],
         {
-          HOME: root,
-          USERPROFILE: root,
           OPENCLAW_VITEST_RUNTIME: "bun",
           OPENCLAW_TEST_PROJECTS_TIMINGS: "1",
           OPENCLAW_TEST_PROJECTS_TIMINGS_PATH: timings,
@@ -138,6 +153,7 @@ process.on('exit',()=>{
         numPassedTests: 1,
         numFailedTests: 0,
       });
+      expect(scriptFiles(root).json("native.json")).toEqual(["1", "1"]);
       const descriptors: Array<{ directory: string }> = scriptFiles(root).jsonLines("owners.jsonl");
       expect(descriptors.length).toBeGreaterThan(0);
       for (const owner of descriptors) {
@@ -231,18 +247,14 @@ registerHooks({load(url,context,next){
         preload,
         `if(process.argv.includes('--profile-defaults')) await new Promise(resolve=>setTimeout(resolve,1500));`,
       );
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
-          "src/shared/control-ui-settings/index.test.ts",
-          "--testNamePattern=resolves items, former IDs and other anchors",
-        ),
-        repoRoot,
+      const result = await runRepositoryProfile(
+        root,
         signal,
+        [
+          "src/shared/control-ui-settings/index.test.ts",
+          `--testNamePattern=${controlUiSettingsTestName}`,
+        ],
         {
-          HOME: root,
-          USERPROFILE: root,
           OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "1000",
           NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
         },
@@ -259,13 +271,12 @@ registerHooks({load(url,context,next){
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-native-pair-");
       const report = path.join(root, "report.json");
-      const targets = ["packages/net-policy/src/ip.test.ts", "src/acp/secret-file.test.ts"];
-      const result = await runProfileProcess(
-        profileArgs(root, "runner", ...targets, "--reporter=json", `--outputFile=${report}`),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root },
-      );
+      const targets = ["packages/net-policy/src/ip.test.ts", "src/acp/runtime/errors.test.ts"];
+      const result = await runRepositoryProfile(root, signal, [
+        ...targets,
+        "--reporter=json",
+        `--outputFile=${report}`,
+      ]);
       expect(result.code, result.output).toBe(0);
       expect(result.output).not.toContain("[test] starting");
       const results = JSON.parse(fs.readFileSync(report, "utf8"));
@@ -283,18 +294,11 @@ registerHooks({load(url,context,next){
   ])("keeps native exclusions when %s belongs to another project", (target, { signal }) =>
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-effective-project-");
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
-          "packages/net-policy/src/ip.test.ts",
-          target,
-          `--exclude=${target}`,
-        ),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root },
-      );
+      const result = await runRepositoryProfile(root, signal, [
+        "packages/net-policy/src/ip.test.ts",
+        target,
+        `--exclude=${target}`,
+      ]);
       expect(result.code, result.output).toBe(0);
       expect(result.output).toMatch(/[1-9]\d* passed/u);
       expect(result.output).not.toContain("[test] starting");
@@ -307,17 +311,10 @@ registerHooks({load(url,context,next){
   it("normalizes native backslash file filters before planning", ({ signal }) =>
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-backslash-");
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
-          "src\\shared\\control-ui-settings\\index.test.ts",
-          "--testNamePattern=resolves items, former IDs and other anchors",
-        ),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root },
-      );
+      const result = await runRepositoryProfile(root, signal, [
+        "src\\shared\\control-ui-settings\\index.test.ts",
+        `--testNamePattern=${controlUiSettingsTestName}`,
+      ]);
       expect(result.code, result.output).toBe(0);
       expect(result.output).toContain("[test] starting");
       expect(result.output).toMatch(/[1-9]\d* passed/u);
@@ -344,18 +341,16 @@ registerHooks({load(url,context,next){
   return next(url,context);
 }});`,
       );
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
+      const result = await runRepositoryProfile(
+        root,
+        signal,
+        [
           "src/shared/control-ui-settings/index.test.ts",
           "src/commands/health-format.test.ts",
           "missing-profile-target.test.ts",
           "--help",
-        ),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+        ],
+        { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
       );
       expect(result.code, result.output).toBe(0);
       expect(result.output).toContain("Usage:");
@@ -398,12 +393,10 @@ registerHooks({load(url,context,next){
   ])("honors native $flag for a missing file", ({ flag, code }, { signal }) =>
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-no-tests-");
-      const result = await runProfileProcess(
-        profileArgs(root, "runner", "packages/net-policy/src/missing-profile-target.test.ts", flag),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root },
-      );
+      const result = await runRepositoryProfile(root, signal, [
+        "packages/net-policy/src/missing-profile-target.test.ts",
+        flag,
+      ]);
       expect(result.code, result.output).toBe(code);
       expect(result.output).toContain("No test files found");
       expect(result.output).not.toContain("[test] explicit test target matched no test files");
@@ -416,16 +409,9 @@ registerHooks({load(url,context,next){
       const target = "src/node-host/node-worker-bundle-installer.test.ts";
       const exclude = path.join(root, "exclude.json");
       fs.writeFileSync(exclude, JSON.stringify([target]));
-      const result = await runProfileProcess(
-        profileArgs(root, "runner", target),
-        repoRoot,
-        signal,
-        {
-          HOME: root,
-          USERPROFILE: root,
-          OPENCLAW_VITEST_EXTRA_EXCLUDE_FILE: exclude,
-        },
-      );
+      const result = await runRepositoryProfile(root, signal, [target], {
+        OPENCLAW_VITEST_EXTRA_EXCLUDE_FILE: exclude,
+      });
       expect(result.code, result.output).toBe(0);
       expect(result.output).toContain("No test files found");
     }));
@@ -435,12 +421,9 @@ registerHooks({load(url,context,next){
       const root = createTempDir("oc-profile-include-selection-");
       const include = path.join(root, "include.json");
       fs.writeFileSync(include, JSON.stringify(["packages/net-policy/src/ip.test.ts"]));
-      const result = await runProfileProcess(
-        profileArgs(root, "runner", "src/acp/secret-file.test.ts"),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root, OPENCLAW_VITEST_INCLUDE_FILE: include },
-      );
+      const result = await runRepositoryProfile(root, signal, ["src/acp/runtime/errors.test.ts"], {
+        OPENCLAW_VITEST_INCLUDE_FILE: include,
+      });
       expect(result.code, result.output).toBe(1);
       expect(result.output).toContain("No test files found");
       expect(result.output).not.toContain("[test] starting");
@@ -458,11 +441,11 @@ registerHooks({load(url,context,next){
   return next(url,context);
 }});`,
       );
-      const result = await runProfileProcess(
-        profileArgs(root, "runner", "ui/src/pages/logs/filter-status.e2e.test.ts"),
-        repoRoot,
+      const result = await runRepositoryProfile(
+        root,
         signal,
-        { HOME: root, USERPROFILE: root, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+        ["ui/src/pages/logs/filter-status.e2e.test.ts"],
+        { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
       );
       expect(result.code, result.output).toBe(1);
       expect(result.output).toContain("use an explicit --config");
@@ -489,23 +472,35 @@ cp.spawn=function(command,args,options){
   }
   return spawn.call(this,command,args,options);
 };
-syncBuiltinESMExports();`,
+syncBuiltinESMExports();
+if(process.argv[1]===${JSON.stringify(path.join(repoRoot, "scripts/lib/vitest-worker-compiler.mts"))}) {
+  const {fixtureSourceFileFilter,registerFixtureSourceTransform}=await import(${JSON.stringify(new URL("./fixtures/ci-fixture-runtime.cjs", import.meta.url).href)});
+  const entries=${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-build-entries.mts")).href)};
+  const declarations=${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-declarations.mts")).href)};
+  registerFixtureSourceTransform({
+    name:'routed-profile-compiler',
+    filter:fixtureSourceFileFilter([entries,declarations]),
+    transform(url) {
+      const original=JSON.stringify(url+'?fixture-original');
+      return 'export * from '+original+';import * as original from '+original+';'+(url===entries
+        ? 'export const vitestWorkerBuildEntries={"logging/diagnostic-cpu-profile":original.vitestWorkerBuildEntries["logging/diagnostic-cpu-profile"]};'+
+          'export const preservedModuleBuildSources=original.preservedModuleBuildSources.filter(source=>source==="src/infra/runtime-process-entrypoints.ts");'
+        : 'export const vitestWorkerDeclarationEntries={"infra/runtime-process-entrypoints":original.vitestWorkerDeclarationEntries["infra/runtime-process-entrypoints"],"logging/diagnostic-profile-runtime.test-support":original.vitestWorkerDeclarationEntries["logging/diagnostic-profile-runtime.test-support"]};');
+    }
+  });
+}`,
         );
-        const result = await runProfileProcess(
-          profileArgs(
-            root,
-            "runner",
+        const result = await runRepositoryProfile(
+          root,
+          signal,
+          [
             "src/logging/diagnostic-cpu-profile.test.ts",
             "--testNamePattern",
             "captures a real profile with the current runtime without opening a listener",
             "--maxWorkers",
             "1",
-          ),
-          repoRoot,
-          signal,
+          ],
           {
-            HOME: root,
-            USERPROFILE: root,
             NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
           },
         );
@@ -556,23 +551,16 @@ syncBuiltinESMExports();`,
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-line-");
       const report = path.join(root, "report.json");
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
-          "packages/net-policy/src/ip.test.ts",
-          "packages/net-policy/src/ipv4.test.ts:5",
-          "--maxWorkers",
-          "1",
-          "--reporter",
-          "json",
-          "--outputFile",
-          report,
-        ),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root },
-      );
+      const result = await runRepositoryProfile(root, signal, [
+        "packages/net-policy/src/ip.test.ts",
+        "packages/net-policy/src/ipv4.test.ts:5",
+        "--maxWorkers",
+        "1",
+        "--reporter",
+        "json",
+        "--outputFile",
+        report,
+      ]);
       expect(result.code, result.output).toBe(0);
       const results = scriptFiles(root).json("report.json").testResults as Array<{
         name: string;
@@ -596,19 +584,12 @@ syncBuiltinESMExports();`,
       const root = createTempDir("oc-profile-separator-");
       const report = path.join(root, "report.json");
       fs.writeFileSync(report, "previous report");
-      const result = await runProfileProcess(
-        profileArgs(
-          root,
-          "runner",
-          "packages/net-policy/src/ip.test.ts",
-          "--",
-          "--reporter=json",
-          `--outputFile=${report}`,
-        ),
-        repoRoot,
-        signal,
-        { HOME: root, USERPROFILE: root },
-      );
+      const result = await runRepositoryProfile(root, signal, [
+        "packages/net-policy/src/ip.test.ts",
+        "--",
+        "--reporter=json",
+        `--outputFile=${report}`,
+      ]);
       expect(result.code, result.output).toBe(0);
       expect(fs.readFileSync(report, "utf8")).toBe("previous report");
     }));
@@ -629,13 +610,11 @@ syncBuiltinESMExports();`,
   process.exit(0);
 }`,
         );
-        const result = await runProfileProcess(
-          profileArgs(root, "runner", "src/shared/control-ui-settings/index.test.ts", option),
-          repoRoot,
+        const result = await runRepositoryProfile(
+          root,
           signal,
+          ["src/shared/control-ui-settings/index.test.ts", option],
           {
-            HOME: root,
-            USERPROFILE: root,
             NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
           },
         );

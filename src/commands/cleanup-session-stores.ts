@@ -3,27 +3,32 @@ import type { RuntimeEnv } from "../runtime.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { shortenHomePath } from "../utils.js";
 
-export async function removeAgentSessionStores(
+export async function prepareAgentSessionCleanup(
   cfg: OpenClawConfig,
-  runtime: RuntimeEnv,
-  dryRun: boolean,
-  skippedPaths: readonly string[] = [],
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
-  const { previewSessionStoreReset, resetSessionStore } =
-    await import("../config/sessions/session-accessor.sqlite-reset.js");
+) {
   const { prepareSessionStoreTargetInventory } =
     await import("../config/sessions/session-store-target-inventory.js");
-  const { prepareSessionStoreTargetInventoryRead } =
-    await import("../config/sessions/session-store-target-runtime.js");
   const { listConfiguredSessionStoreAgentIds } =
     await import("../config/sessions/targets-configured-agents.js");
-  const request = prepareSessionStoreTargetInventory(
+  return prepareSessionStoreTargetInventory(
     cfg,
     listConfiguredSessionStoreAgentIds(cfg),
     env,
     "recovery",
   );
+}
+
+export async function removeAgentSessionStores(
+  request: Awaited<ReturnType<typeof prepareAgentSessionCleanup>>,
+  runtime: RuntimeEnv,
+  dryRun: boolean,
+  skippedPaths: readonly string[] = [],
+): Promise<void> {
+  const { previewSessionStoreReset, resetSessionStore } =
+    await import("../config/sessions/session-accessor.sqlite-reset.js");
+  const { prepareSessionStoreTargetInventoryRead } =
+    await import("../config/sessions/session-store-target-runtime.js");
   const targets = await prepareSessionStoreTargetInventoryRead(request).withRead(
     async ({ agents }) =>
       agents.flatMap(({ result, reads }) =>

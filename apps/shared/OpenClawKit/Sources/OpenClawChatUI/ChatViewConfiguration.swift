@@ -1,8 +1,18 @@
 import SwiftUI
 
+#if os(iOS)
+public struct OpenClawChatPluginTile {
+    let content: @MainActor (String, String) -> AnyView
+
+    public init(content: @escaping @MainActor (String, String) -> AnyView) {
+        self.content = content
+    }
+}
+#endif
+
 extension EnvironmentValues {
     #if os(iOS)
-    @Entry public var openClawChatPluginTile: (@MainActor (String, String) -> AnyView)?
+    @Entry public var openClawChatPluginTile: OpenClawChatPluginTile?
     #endif
     @Entry public var openClawChatIsObscured: Bool = false
     @Entry public var openClawChatWrapCodeLines: Bool = false
@@ -42,6 +52,28 @@ final class ChatTranscriptRoom {
 }
 
 #if os(iOS)
+struct ChatSlashPanelAnchor: PreferenceKey {
+    struct Presentation {
+        let editor: Anchor<CGRect>
+        let composer: OpenClawChatComposer
+    }
+
+    struct Value {
+        var panel: Presentation?
+        var pills: Anchor<CGRect>?
+    }
+
+    static var defaultValue: Value {
+        Value()
+    }
+
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.panel = next.panel ?? value.panel
+        value.pills = next.pills ?? value.pills
+    }
+}
+
 struct ChatKeyboardDismissArea: UIViewRepresentable {
     final class Area: UIView {
         override func layoutSubviews() {
@@ -74,14 +106,14 @@ struct ChatSafeAreaBar<Bar: View>: ViewModifier {
 
 extension OpenClawChatComposer {
     func focusDraft() {
-        guard self.isComposerEnabled, self.interactionEnabled else { return }
+        guard self.canEditDraft, self.interactionEnabled else { return }
         self.isFocused = true
     }
 }
 
 /// Only an explicitly requested draft takes focus, after the covering drawer finishes closing.
 struct ChatNewDraftFocus: ViewModifier {
-    @Environment(\.openClawChatIsObscured) private var isObscured
+    @OpenClawChatObscured private var isObscured
     let composer: OpenClawChatComposer
 
     func body(content: Content) -> some View {
@@ -192,9 +224,11 @@ struct ChatLoadFailure: Equatable {
 
     let errorText: String
     let reason: Reason
+    let catchingUp: Bool
 
-    init(errorText: String, error: any Error) {
+    init(errorText: String, error: any Error, catchingUp: Bool = false) {
         self.errorText = errorText
+        self.catchingUp = catchingUp
         self.reason = Self.timedOut(error) ? .timedOut : .unrecognized
     }
 

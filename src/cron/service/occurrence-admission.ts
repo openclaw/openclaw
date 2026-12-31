@@ -1,3 +1,4 @@
+import { CronHostRefusalError, cronHostRefusal } from "../host-refusal.js";
 import {
   buildScheduledParentPauseNotice,
   type ScheduledOccurrence,
@@ -20,6 +21,18 @@ export async function admitCronOccurrence(
     return unadmittedScheduledOccurrence("occurrence admission is not configured");
   }
   return await state.deps.admitScheduledOccurrence({ job });
+}
+
+export async function refuseGuestOccurrence(
+  occurrence: ScheduledOccurrence,
+  agentId: string,
+): Promise<CronJobExecutionResult | undefined> {
+  try {
+    (await occurrence.admitGuest?.(agentId))?.release();
+    return undefined;
+  } catch (error) {
+    return cronHostRefusal(new CronHostRefusalError(error));
+  }
 }
 
 export function resolvePausedOccurrence(

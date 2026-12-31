@@ -27,10 +27,17 @@ type ResolveCronTarget = (opts?: {
 export async function admitGatewayCronOccurrence(
   job: CronStoredJob,
   resolveAgent: (requested?: string | null) => { agentId: string; cfg: OpenClawConfig },
+  resolveGatewayContext?: import("./server-methods/types.js").GatewayContextResolver,
 ) {
   const { agentId, cfg } = resolveAgent(job.agentId);
   const { admitScheduledOccurrence } = await import("../cron/execution-context-admission.js");
-  return await admitScheduledOccurrence({ cfg, job, agentId, trigger: "cron" });
+  return await admitScheduledOccurrence({
+    cfg,
+    job,
+    agentId,
+    trigger: "cron",
+    resolveGatewayContext,
+  });
 }
 
 export async function runGatewayCronSessionEvent(

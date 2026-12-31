@@ -4,7 +4,8 @@ import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { collectGarbage } from "../lib/gc-settling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -78,17 +79,10 @@ function holdDispatchRequest(signal: AbortSignal): () => unknown {
   };
 }
 
-async function collect() {
-  for (let pass = 0; pass < 4; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
-
 for (let index = 0; index < 100; index++) {
   abortFromCallerContext(createOwner(index), 64);
 }
-await collect();
+await collectGarbage(4);
 const before = process.memoryUsage();
 const hostLoadBefore = loadavg();
 const held: Array<() => unknown> = [];
@@ -111,11 +105,10 @@ const wallMs = performance.now() - started;
 const cpu = process.cpuUsage(cpuBefore);
 let sampledBytes: number | undefined;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
-await collect();
+await collectGarbage(4);
 const after = process.memoryUsage();
 const retainedPayloads = payloads.filter((payload) => payload.deref() !== undefined).length;
 for (const readReason of held) {

@@ -48,7 +48,10 @@ import {
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import { recordModelFallbackStop as recordLightweightStop } from "./model-fallback-stop.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimePluginGenerationSupersededError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "./prepared-model-runtime-admission-errors.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -537,6 +540,53 @@ describe("terminal fallback diagnostics", () => {
     () => createAgentRunDirectAbortError("rpc"),
   ])("does not replay a terminal timeout or direct abort", async (make) => {
     await expectTerminalStop(make());
+  });
+  it.each(["direct", "cause", "aggregate"] as const)(
+    "reports a superseded plugin generation through %s without retrying or logging private details",
+    async (wrapper) => {
+      await withStopDiagnostics(async (capture, warn) => {
+        const rejection = new PreparedModelRuntimePluginGenerationSupersededError(
+          "private-agent-directory",
+          "generation_mismatch",
+        );
+        const error =
+          wrapper === "cause"
+            ? new Error("lane task error", { cause: rejection })
+            : wrapper === "aggregate"
+              ? new AggregateError([rejection], "lane task error")
+              : rejection;
+        await expectTerminalStop(error);
+        await capture.flush();
+        const records = capture.records.filter(
+          (record) => record.attributes?.event === "model_fallback_chain_stopped",
+        );
+        expect(records).toHaveLength(1);
+        expect(records[0]?.attributes).toMatchObject({
+          reason: "local_runtime_coordination",
+          pluginGenerationFailure: "generation_mismatch",
+        });
+        expect(warn).toHaveBeenCalledOnce();
+        expect(String(warn.mock.calls[0]?.[0])).toContain(
+          "pluginGenerationFailure=generation_mismatch",
+        );
+        expect(JSON.stringify([records, warn.mock.calls])).not.toContain("private-agent-directory");
+      });
+    },
+  );
+  it("omits unexpected plugin failure values from stop diagnostics", async () => {
+    await withStopDiagnostics(async (capture, warn) => {
+      const error = new PreparedModelRuntimePluginGenerationSupersededError(
+        "private-agent-directory",
+        "owner_missing",
+      );
+      Object.assign(error, { pluginGenerationFailure: "private-error-detail" });
+      await expectTerminalStop(error);
+      await capture.flush();
+      expect(warn).toHaveBeenCalledOnce();
+      expect(JSON.stringify([capture.records, warn.mock.calls])).not.toContain(
+        "private-error-detail",
+      );
+    });
   });
   it("preserves an idle-breaker result without reporting fallback success or trying another model", async () => {
     await withStopDiagnostics(async (capture) => {

@@ -55,16 +55,25 @@ struct DashboardHTTPFixtureTests {
         })
         defer { raw.stop() }
         try Self.receiveWhileBlockingMainActor(fixture: raw, session: session, expectedBody: Data("raw".utf8))
+
+        let article = try await DashboardArticleFixture.server()
+        defer { article.stop() }
+        try Self.receiveWhileBlockingMainActor(
+            fixture: article,
+            session: session,
+            expectedBody: Data("<!doctype html><title>Plain</title>".utf8),
+            path: "/plain")
     }
 
     private static func receiveWhileBlockingMainActor(
         fixture: DashboardHTTPFixture,
         session: URLSession,
-        expectedBody: Data) throws
+        expectedBody: Data,
+        path: String = "/") throws
     {
         let completed = DispatchSemaphore(value: 0)
         let servedResponse = Mutex(false)
-        let task = session.dataTask(with: fixture.url()) { data, response, error in
+        let task = session.dataTask(with: fixture.url(path)) { data, response, error in
             servedResponse.withLock {
                 $0 = error == nil && (response as? HTTPURLResponse)?.statusCode == 200 && data == expectedBody
             }
@@ -73,7 +82,7 @@ struct DashboardHTTPFixtureTests {
         task.resume()
         // No actor suspension: accept/read/write must finish on the transport queue.
         try #require(completed.wait(timeout: .now() + 5) == .success)
-        #expect(servedResponse.withLock { $0 })
+        try #require(servedResponse.withLock { $0 })
     }
 
     private static func makeSession() -> URLSession {

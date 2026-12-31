@@ -159,6 +159,34 @@ export function registerSharedClientManagedFallbackTests(params: {
       await clearSharedCodexAppServerClientAndWait({ exitTimeoutMs: 25, forceKillDelayMs: 5 });
     });
 
+    it("keeps the installed binary when its caller goes stale only during startup", async () => {
+      let stale = false;
+      const cancelled = new Error("caller lifecycle changed");
+      const startSpy = vi
+        .spyOn(CodexAppServerClient, "start")
+        .mockImplementationOnce(async (_options, assertCurrent) => {
+          stale = true;
+          await assertCurrent?.();
+          throw new Error("unexpected startup");
+        });
+
+      const acquire = createIsolatedCodexAppServerClient({
+        startOptions: selectInstalledCodex(),
+        timeoutMs: 1_000,
+        assertCurrent: () => {
+          if (stale) {
+            stale = false;
+            throw cancelled;
+          }
+        },
+      });
+
+      await expect(acquire).rejects.toThrow("caller lifecycle changed");
+      expect(startSpy).toHaveBeenCalledOnce();
+      expect(params.warn).not.toHaveBeenCalledWith(expect.stringContaining("failed to start"));
+      expect(installedState.selected?.command).toBe(installedCommand);
+    });
+
     it("keeps the installed binary when its handshake matches the selection", async () => {
       const installed = createClientHarness();
       vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(installed.client);

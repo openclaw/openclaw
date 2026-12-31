@@ -94,6 +94,11 @@ struct ChatRunBlockingFailureTests {
         #endif
     }
 
+    @Test func `a stopped reply that could not be saved is its own cause`() throws {
+        let chat = try self.event(#""stopReason":"aborted-partial-persistence-failed","errorMessage":"Not saved""#)
+        #expect(ChatRunBlockingFailure(chat) == .replyNotSaved)
+    }
+
     @Test func `another client's chat error is not taken for this client's failed run`() throws {
         let viewModel = OpenClawChatViewModel(
             sessionKey: "main",

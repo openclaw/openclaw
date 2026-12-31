@@ -459,7 +459,10 @@ describe("provider-catalog-live-runtime", () => {
         features: ["reasoning"],
       },
       { id: "inactive-chat", object: "model", active: false },
+      { id: "disabled-chat", object: "model", active: true, enabled: false },
+      { id: "unavailable-chat", object: "model", enabled: true, available: false },
       { id: "archived-chat", object: "model", archived: true },
+      { id: "deprecated-live-chat", object: "model", archived: false, deprecated: true },
       { id: "deprecated-chat", object: "model", deprecated: true },
       {
         id: "fim-only",

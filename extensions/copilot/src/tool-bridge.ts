@@ -1,28 +1,26 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  convertMcpCallToolResult,
-  type Tool as SdkTool,
-  type ToolInvocation,
-  type ToolResultObject,
-} from "@github/copilot-sdk";
+import type { Tool as SdkTool, ToolInvocation, ToolResultObject } from "@microsoft/copilot-sdk";
 import type {
   AnyAgentTool,
   EmbeddedRunAttemptParamsV2,
   SandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
-  applyEmbeddedAttemptToolsAllow,
   buildEmbeddedAttemptToolRunContext,
   extractToolErrorMessage,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
   isSubagentSessionKey,
   isToolResultError,
-  resolveEmbeddedAttemptToolConstructionPlan,
   sanitizeToolResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  applyEmbeddedToolGrant,
+  resolveHostToolConstructionPlan,
+  type ToolGrantOptions,
   boundAgentHarnessToolResult,
+  presentAgentHarnessToolError,
+  presentAgentHarnessToolErrorResult,
   getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
   readToolExecutionRefusal,
@@ -32,10 +30,11 @@ import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/er
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { isRawCopilotModelRun } from "./attempt-mode.js";
+import { loadCopilotSdk } from "./sdk-loader.js";
 
-type CreateOpenClawCodingTools =
-  (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
-type OpenClawCodingToolsOptions = NonNullable<Parameters<CreateOpenClawCodingTools>[0]>;
+type OpenClawCodingToolsOptions = Parameters<
+  NonNullable<EmbeddedRunAttemptParamsV2["hostCapabilities"]["createToolSurfaceAsync"]>
+>[0];
 type CatalogExecuteParams = Parameters<
   NonNullable<AgentHarnessToolSurfaceRuntime["toolSearchCatalogExecutor"]>
 >[0];
@@ -49,7 +48,8 @@ interface CopilotSessionHolder {
 }
 
 type CopilotToolAttemptParams = Partial<Omit<EmbeddedRunAttemptParamsV2, "hostCapabilities">> &
-  Pick<EmbeddedRunAttemptParamsV2, "hostCapabilities">;
+  Pick<EmbeddedRunAttemptParamsV2, "hostCapabilities"> &
+  ToolGrantOptions;
 
 type CopilotToolCompletion = {
   toolName: string;
@@ -115,14 +115,16 @@ export async function createCopilotToolBridge(
   }
 
   const attemptParams = input.attemptParams;
-  const toolPlan = resolveEmbeddedAttemptToolConstructionPlan({
+  const toolPlan = resolveHostToolConstructionPlan({
     disableTools: attemptParams.disableTools,
     forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
     isRawModelRun: isRawCopilotModelRun(attemptParams),
-    toolsAllow: buildEmbeddedAttemptToolRunContext({
-      ...attemptParams,
-      forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
-    }).runtimeToolAllowlist,
+    toolsAllow:
+      attemptParams.exactToolGrant ??
+      buildEmbeddedAttemptToolRunContext({
+        ...attemptParams,
+        forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
+      }).runtimeToolAllowlist,
   });
   if (!toolPlan.constructTools) {
     return { codeModeEngaged: false, promptToolPolicy: EMPTY_PROMPT_TOOL_POLICY, sourceTools: [] };
@@ -151,14 +153,16 @@ export async function createCopilotToolBridge(
     sessionKey: attemptParams.sessionKey,
     scheduledToolPolicy: attemptParams.scheduledToolPolicy,
     sourceReplyDeliveryMode: attemptParams.sourceReplyDeliveryMode,
-    toolsAllow: attemptParams.toolsAllow,
+    toolsAllow: attemptParams.exactToolGrant ?? attemptParams.toolsAllow,
     trigger: attemptParams.trigger,
   });
   const toolOptions = await buildOpenClawCodingToolsOptions(
     input,
     {
       ...toolPlan,
-      runtimeToolAllowlist: toolSurfaceRuntime.runtimeToolAllowlist,
+      runtimeToolAllowlist: Array.isArray(toolSurfaceRuntime.runtimeToolAllowlist)
+        ? toolSurfaceRuntime.runtimeToolAllowlist
+        : toolSurfaceRuntime.runtimeToolAllowlist?.allow,
     },
     toolSurfaceRuntime,
   );
@@ -172,7 +176,7 @@ export async function createCopilotToolBridge(
   }
   const sourceTools = await createToolSurfaceAsync(toolOptions, bindingOptions);
 
-  const allowedSourceTools = applyEmbeddedAttemptToolsAllow(
+  const allowedSourceTools = applyEmbeddedToolGrant(
     sourceTools,
     toolSurfaceRuntime.runtimeToolAllowlist,
     { toolMeta: getPluginToolMeta },
@@ -230,14 +234,18 @@ export async function createCopilotToolBridge(
     promptToolPolicy: {
       requireExplicitMessageTarget: toolOptions.requireExplicitMessageTarget,
       apply: (params: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
-        const result = compactedTools.promptToolPolicy.apply({
-          ...params,
-          toolsAllow: buildEmbeddedAttemptToolRunContext({
-            ...attemptParams,
-            toolsAllow: params.toolsAllow,
-            forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
-          }).runtimeToolAllowlist,
-        });
+        const result = compactedTools.promptToolPolicy.apply(
+          attemptParams.exactToolGrant
+            ? { toolsAllow: params.toolsAllow }
+            : {
+                ...params,
+                toolsAllow: buildEmbeddedAttemptToolRunContext({
+                  ...attemptParams,
+                  toolsAllow: params.toolsAllow,
+                  forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
+                }).runtimeToolAllowlist,
+              },
+        );
         return {
           tools: result.tools.map((tool) =>
             convertOpenClawToolToSdkTool(
@@ -260,8 +268,19 @@ export async function createCopilotToolBridge(
 
 async function buildOpenClawCodingToolsOptions(
   input: CopilotToolBridgeInput,
-  toolPlan: ReturnType<typeof resolveEmbeddedAttemptToolConstructionPlan>,
-  toolSurfaceRuntime?: AgentHarnessToolSurfaceRuntime,
+  toolPlan: Pick<
+    ReturnType<typeof resolveHostToolConstructionPlan>,
+    "includeCoreTools" | "codingToolConstructionPlan"
+  > &
+    Pick<OpenClawCodingToolsOptions, "runtimeToolAllowlist">,
+  toolSurfaceRuntime?: Pick<
+    AgentHarnessToolSurfaceRuntime,
+    | "config"
+    | "includeToolSearchControls"
+    | "toolSearchConfig"
+    | "toolSearchCatalogRef"
+    | "toolSearchCatalogExecutor"
+  >,
 ): Promise<OpenClawCodingToolsOptions> {
   const a = input.attemptParams;
 
@@ -283,7 +302,6 @@ async function buildOpenClawCodingToolsOptions(
   return {
     agentId: input.agentId,
     policyAgentId: a.sandboxAgentId ?? input.agentId,
-    spillOwner: resolveCopilotSpillOwner(input),
     ...buildEmbeddedAttemptToolRunContext(a),
     exec: {
       ...a.execOverrides,
@@ -413,13 +431,39 @@ function convertOpenClawToolToSdkTool(
       error: errorMessage,
       startedAt,
     });
-    return createFailureResult(message, error);
+    return createFailureResult(
+      presentAgentHarnessToolError({
+        toolName: sourceTool.name,
+        toolCallId: invocation.toolCallId,
+        text: message,
+        error,
+      }),
+      error,
+    );
   };
   const executeOnce = async (
     args: unknown,
     invocation: ToolInvocation,
   ): Promise<ToolResultObject> => {
     const startedAt = Date.now();
+    let sdk;
+    try {
+      sdk = await loadCopilotSdk();
+      if (typeof sdk.convertMcpCallToolResult !== "function") {
+        throw new Error(
+          "@microsoft/copilot-sdk is missing convertMcpCallToolResult. Reinstall @openclaw/copilot.",
+        );
+      }
+    } catch (error) {
+      return failureResult(
+        args,
+        invocation,
+        startedAt,
+        toCopilotToolError(error).message,
+        error,
+        false,
+      );
+    }
     if (input.attemptParams.abortSignal?.aborted) {
       const error = new Error("[copilot-tool-bridge] aborted before execution");
       return failureResult(args, invocation, startedAt, error.message, error, false);
@@ -465,8 +509,13 @@ function convertOpenClawToolToSdkTool(
     );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
-    const sdkResult = convertMcpCallToolResult({
-      content: result.content,
+    const modelResult = presentAgentHarnessToolErrorResult(
+      rawResult,
+      { toolName: sourceTool.name, toolCallId: invocation.toolCallId },
+      result,
+    );
+    const sdkResult = sdk.convertMcpCallToolResult({
+      content: modelResult.content,
       isError: resultIsError,
     });
     const resultError = resultIsError ? extractToolErrorMessage(sanitizedResult) : undefined;

@@ -11,6 +11,7 @@ export type {
   ModelCatalogScope,
   ModelCatalogTarget,
   ModelsSnapshotEvent,
+  NegotiatedModelsSnapshotEvent,
 } from "./model-catalog-publication.js";
 export * from "./terminal-validators.js";
 export {

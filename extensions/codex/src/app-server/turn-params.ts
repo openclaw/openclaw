@@ -15,16 +15,19 @@ import {
   type CodexProjectedImageGroup,
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
-import type {
-  CodexSandboxPolicy,
-  CodexTurnEnvironmentParams,
-  CodexTurnStartParams,
-  CodexUserInput,
+import type { CodexDynamicToolBridge } from "./dynamic-tools.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  type CodexSandboxPolicy,
+  type CodexTurnEnvironmentParams,
+  type CodexTurnStartParams,
+  type CodexUserInput,
 } from "./protocol.js";
 import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
+import { codexUserMessageId } from "./run-attempt-prompt-continuity.js";
 import {
   CODEX_NATIVE_PERSONALITY_NONE,
   resolveCodexAppServerRequestModelSelection,
@@ -88,6 +91,7 @@ export async function buildTurnStartParams(
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
     messageToolAvailable?: boolean;
+    taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
     historyProvenancePrefix?: string;
   },
@@ -140,6 +144,13 @@ export async function buildTurnStartParams(
           requireExplicitMessageTarget: options.requireExplicitMessageTarget,
           messageToolFinalByDefault: params.messageToolFinalByDefault,
         }),
+        ...flattenCodexDynamicToolFunctions(options.taskSuggestionTools?.specs)
+          .filter(({ name }) => name === "suggest_task" || name === "dismiss_task")
+          .map(({ name }) =>
+            options.taskSuggestionTools?.callableTools.some((tool) => tool.name === name)
+              ? `${name}: available.`
+              : `${name}: unavailable. Do not call it, even if listed.`,
+          ),
       ].join("\n"),
     },
   };
@@ -149,19 +160,28 @@ export async function buildTurnStartParams(
       value: JSON.stringify({ sender: currentSender }),
     };
   }
+  const audio = await params.hostCapabilities.prepareInputAudio?.();
+  const prompt = options.promptText ?? params.prompt;
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
+  const recorder = params.userTurnTranscriptRecorder;
+  const message = recorder?.getPersistedMessage?.() ?? recorder?.message;
   return {
     threadId: options.threadId,
+    clientUserMessageId: codexUserMessageId(message) ?? null,
     ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
     input: [
       ...buildCodexUserInput(
-        options.promptText ?? params.prompt,
+        audio?.length && !prompt ? undefined : prompt,
         params.images,
         options.contextImageGroups,
         options.historyProvenancePrefix ??
           (params.trigger === "user" ? buildCodexHistoryProvenancePrefix(params) : undefined),
       ),
+      ...(audio ?? []).map(({ mimeType, data }) => ({
+        type: "audio" as const,
+        url: `data:${mimeType};base64,${data}`,
+      })),
       ...(options.explicitSkillInputs ?? []),
     ],
     additionalContext,

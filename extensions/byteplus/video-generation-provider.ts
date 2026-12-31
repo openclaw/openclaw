@@ -91,6 +91,7 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         enabled: true,
         maxVideos,
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         ...imageToVideoCapabilities,
       },
       videoToVideo: {
@@ -231,6 +232,7 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         fetchFn,
         provider: "byteplus",
+        taskId,
         label: "BytePlus generated video download",
         requestFailedMessage: "BytePlus generated video download failed",
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

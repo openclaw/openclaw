@@ -18,8 +18,8 @@ import {
   type MailboxMessage,
   type SignedStatement,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createOwnerApproval, type OwnerApproval } from "./owner-approval.ts";
 import type { OpenClawIdPeopleLink, OpenClawIdRecoveryUse } from "./types.ts";
 
@@ -633,9 +633,7 @@ describe("local original-D SAS approval", () => {
 
 describe("owner approval across transport failures", () => {
   const unavailable = () =>
-    new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "Owner-device mail could not be delivered",
+    gatewayRequestError("UNAVAILABLE", "Owner-device mail could not be delivered", {
       retryable: true,
     });
   const admitOnSubmit = (f: Awaited<ReturnType<typeof setup>>) => {
@@ -766,10 +764,10 @@ describe("owner approval across transport failures", () => {
     const original = f.request.getMockImplementation()!;
     f.request.mockImplementation(async (...args) => {
       if (args[1].operation === "receive") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Only an active owner device can use device mail",
-        });
+        throw gatewayRequestError(
+          "INVALID_REQUEST",
+          "Only an active owner device can use device mail",
+        );
       }
       return original(...args);
     });

@@ -294,6 +294,14 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       "NON_BLOCKING",
       true,
     ],
+    ["gemini-live-1", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
+    [
+      "models/gemini-live-1",
+      { thinkingLevel: "medium", enableAffectiveDialog: true },
+      { thinkingLevel: "MEDIUM" },
+      "NON_BLOCKING",
+      false,
+    ],
     ["gemini-4-live", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
     [
       "gemini-4-live",
@@ -406,7 +414,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       const provider = build();
       expect(provider.defaultModel).toBe("gemini-3.1-flash-live-preview");
       expect(provider.models).toEqual(
-        expect.arrayContaining(["gemini-4-live", "gemini-4-live-translate"]),
+        expect.arrayContaining(["gemini-live-1", "gemini-4-live", "gemini-4-live-translate"]),
       );
       for (const surface of ["gateway-relay", "browser-session"] as const) {
         const capabilities = (model: string) =>
@@ -558,6 +566,139 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       initialMessage: { setup: { model: "models/gemini-live-2.5-flash-preview" } },
     });
   });
+
+  it.each(["Kore", "Aoede"])(
+    "carries the %s generated conversation voice through relay and browser setup",
+    async (defaultVoice) => {
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("unexpected network"));
+      const alternate = defaultVoice !== "Kore";
+      if (alternate) {
+        vi.resetModules();
+        vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
+          type ProfileModule = typeof import("./model-profiles/realtime-conversation.generated.js");
+          const actual = await importOriginal<ProfileModule>();
+          return {
+            ...actual,
+            GOOGLE_REALTIME_CONVERSATION_DEFAULTS: {
+              ...actual.GOOGLE_REALTIME_CONVERSATION_DEFAULTS,
+              voice: defaultVoice,
+            },
+          };
+        });
+      }
+      try {
+        const provider = alternate
+          ? (await import("./realtime-voice-provider.js")).buildGoogleRealtimeVoiceProvider()
+          : buildGoogleRealtimeVoiceProvider();
+        const fixtures: {
+          providerConfig: GoogleLiveBridgeParams["providerConfig"] & { model?: string };
+          voice?: string;
+        }[] = [
+          { providerConfig: {}, voice: defaultVoice },
+          { providerConfig: { model: "gemini-live-1" }, voice: defaultVoice },
+          { providerConfig: { model: "gemini-4-live" }, voice: defaultVoice },
+          { providerConfig: { voice: "", speakerVoice: "  " }, voice: defaultVoice },
+          { providerConfig: { voice: " Puck " }, voice: "Puck" },
+          { providerConfig: { voice: "Puck", speakerVoice: " Charon " }, voice: "Charon" },
+          { providerConfig: { model: "gemini-4-live-translate" } },
+          {
+            providerConfig: { model: "models/gemini-4-live-translate", voice: "Puck" },
+            voice: "Puck",
+          },
+        ];
+        const speechPath = "speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName";
+        const tokenConfigPath = "config.liveConnectConstraints.config";
+        for (const fixture of fixtures) {
+          const providerConfig = { apiKey: "profile-fixture-key", ...fixture.providerConfig };
+          const model = fixture.providerConfig.model ?? "gemini-3.1-flash-live-preview";
+          const bridge = provider.createBridge({
+            providerConfig,
+            audioFormat: PCM,
+            onAudio: vi.fn(),
+            onClearAudio: vi.fn(),
+          });
+          try {
+            await bridge.connect();
+            expect(connection().model).toBe(model);
+            activate();
+            const samples = Buffer.from(Array.from({ length: 480 }, (_, i) => i % 251));
+            session.sendRealtimeInput.mockClear();
+            bridge.sendAudio(samples);
+            expect(session.sendRealtimeInput).toHaveBeenCalledTimes(1);
+            const sent = session.sendRealtimeInput.mock.calls[0]?.[0]?.audio;
+            expect(sent.mimeType).toBe("audio/pcm;rate=16000");
+            const frame = Buffer.from(sent.data, "base64");
+            expect(frame.length).toBeGreaterThan(0);
+            expect(frame).toEqual(resamplePcm(samples, 24_000, 16_000).subarray(0, frame.length));
+            if (fixture.voice === undefined) {
+              expect(connection().config).not.toHaveProperty("speechConfig");
+            } else {
+              expect(connection().config).toHaveProperty(speechPath, fixture.voice);
+            }
+          } finally {
+            await bridge.close();
+          }
+          const browser = await provider.createBrowserSession?.({
+            providerConfig: {
+              ...providerConfig,
+              model: model.includes("translate") ? "gemini-4-live" : "gemini-4-live-translate",
+            },
+            model,
+          });
+          const token = createTokenMock.mock.lastCall?.[0];
+          expect(token).toHaveProperty("config.liveConnectConstraints.model", model);
+          expect(browser).toMatchObject({
+            provider: "google",
+            model,
+            transport: "provider-websocket",
+            protocol: "google-live-bidi",
+            audio: {
+              inputEncoding: "pcm16",
+              inputSampleRateHz: 16_000,
+              outputEncoding: "pcm16",
+              outputSampleRateHz: 24_000,
+            },
+          });
+          if (fixture.voice === undefined) {
+            expect(token).not.toHaveProperty(`${tokenConfigPath}.speechConfig`);
+            expect(browser).not.toHaveProperty("voice");
+          } else {
+            expect(token).toHaveProperty(`${tokenConfigPath}.${speechPath}`, fixture.voice);
+            expect(browser).toHaveProperty("voice", fixture.voice);
+          }
+        }
+        for (const model of ["gemini-4-live", "gemini-4-live-translate"]) {
+          for (const voice of ["Fenrir", ""]) {
+            const browser = await provider.createBrowserSession?.({
+              providerConfig: {
+                apiKey: "profile-fixture-key",
+                model,
+                voice: "Puck",
+                speakerVoice: "Charon",
+              },
+              voice,
+            });
+            const token = createTokenMock.mock.lastCall?.[0];
+            if (voice) {
+              expect(token).toHaveProperty(`${tokenConfigPath}.${speechPath}`, voice);
+              expect(browser).toHaveProperty("voice", voice);
+            } else {
+              expect(token).not.toHaveProperty(`${tokenConfigPath}.speechConfig`);
+              expect(browser).not.toHaveProperty("voice");
+            }
+          }
+        }
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        if (alternate) {
+          vi.doUnmock("./model-profiles/realtime-conversation.generated.js");
+          vi.resetModules();
+        }
+      }
+    },
+  );
 
   it("builds thinking config per model family", () => {
     expect(buildThinkingConfig({}, EXTENDED)).toBeUndefined();

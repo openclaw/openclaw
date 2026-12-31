@@ -23,6 +23,13 @@ export function isSqliteTranscriptMutationConflict(error: unknown): boolean {
   );
 }
 
+export class SessionForkTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionForkTooLargeError";
+  }
+}
+
 export class SessionEntryLifecycleUpsertConflictError extends Error {
   constructor(readonly sessionKey: string) {
     super(`Session entry changed before lifecycle upsert for ${sessionKey}`);

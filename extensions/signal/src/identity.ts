@@ -47,6 +47,11 @@ export function formatSignalSenderId(sender: SignalSender): string {
 
 export const formatSignalSenderDisplay = formatSignalSenderId;
 
+export function formatSignalSenderAliasIds(sender: SignalSender): string[] | undefined {
+  const uuid = sender.kind === "phone" ? sender.aliases?.uuid : undefined;
+  return uuid ? [`uuid:${uuid}`] : undefined;
+}
+
 export function formatSignalPairingIdLine(sender: SignalSender): string {
   if (sender.kind === "phone") {
     return `Your Signal number: ${sender.e164}`;

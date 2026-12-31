@@ -19,6 +19,7 @@ afterEach(() => files.clear());
 
 const root = new URL("../../", import.meta.url);
 const manifestPath = "extensions/fixture/openclaw.plugin.json";
+const packageUrl = new URL("extensions/fixture/package.json", root).href;
 const groupSource = "extensions/fixture/model-profiles/group.yml";
 const otherSource = "extensions/fixture/model-profiles/other.yml";
 const tablePath = "src/plugins/provider-manifest-defaults.generated.ts";
@@ -60,6 +61,7 @@ function fixture(laterLevel = "medium") {
     );
   }
   files.set(new URL(manifestPath, root).href, JSON.stringify(manifest, null, "\t") + "\n\n");
+  files.set(packageUrl, JSON.stringify({ openclaw: { extensions: ["./index.ts"] } }));
   return manifest;
 }
 
@@ -97,8 +99,26 @@ it.each(["low", "medium"])(
   },
 );
 
+it("keeps the source catalog path alongside its nested CommonJS package entry", async () => {
+  const manifest = { ...fixture(), providerCatalogEntry: "./src/provider.catalog.ts" };
+  files.set(new URL(manifestPath, root).href, JSON.stringify(manifest));
+  files.set(
+    packageUrl,
+    JSON.stringify({
+      type: "module",
+      openclaw: { extensions: ["./index.ts"], build: { runtimeFormat: "cjs" } },
+    }),
+  );
+  const outputs = await generateModelProfileModules([other]);
+  expect(outputs.get(manifestPath)).toBe(JSON.stringify(manifest));
+  const table = outputs.get(tablePath);
+  expect(table).toContain('providerCatalogEntry: "./src/provider.catalog.ts"');
+  expect(table).toContain('packagedProviderCatalogEntry: "./dist/src/provider.catalog.cjs"');
+});
+
 it("projects the exact manifest-only row without adding a catalog entry", async () => {
   const manifest = { ...fixture(), providerCatalogEntry: undefined };
+  files.delete(packageUrl);
   const rows = manifest.modelCatalog.providers.fixture.models;
   rows.push({ ...expectDefined(rows[0], "first model"), id: "first-preview" });
   rows.push({ ...expectDefined(rows[0], "first model"), id: "First" });
@@ -272,6 +292,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "fixture/group",
     pluginId: "fixture",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "fixture",
     model: "first",
     defaultThinkingLevel: "high",
@@ -280,6 +301,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "fixture/other",
     pluginId: "fixture",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "partner",
     model: "first",
     defaultThinkingLevel: "medium",

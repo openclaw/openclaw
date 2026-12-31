@@ -76,13 +76,24 @@ describe("matrixMessageActions", () => {
     const property = expect.objectContaining({ description: expect.stringContaining(hint) });
     expect(listSchemas(enabled?.schema)).toContainEqual({
       actions: gate === "reactions" ? ["react", "reactions"] : [],
-      properties: Object.fromEntries(keys.map((key) => [key, property])),
+      properties: expect.objectContaining(Object.fromEntries(keys.map((key) => [key, property]))),
     });
     for (const action of actions) {
       expect(enabled?.actions).toContain(action);
       expect(disabled?.actions).not.toContain(action);
     }
     expect(listSchemas(disabled?.schema).some((s) => keys[0] in s.properties)).toBe(false);
+    if (gate === "messages") {
+      expect(listSchemas(enabled?.schema)).toContainEqual(
+        expect.objectContaining({
+          properties: expect.objectContaining({
+            pageToken: expect.objectContaining({
+              description: expect.stringContaining("nextPageToken unchanged"),
+            }),
+          }),
+        }),
+      );
+    }
     if (gate === "reactions") {
       expect(matrixMessageActions.supportsAction?.({ action: "emoji-list" } as never)).toBe(true);
     }
