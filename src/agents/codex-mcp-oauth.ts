@@ -294,6 +294,7 @@ async function forward(
   let admission = signal;
   let body: string | undefined;
   let initializing = false;
+  let statefulToolCall = false;
   if (req.method === "POST") {
     if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       res.writeHead(415).end();
@@ -312,6 +313,7 @@ async function forward(
     const method = "method" in parsed.data ? parsed.data.method : undefined;
     initializing = method === "initialize";
     if (method === "tools/call") {
+      statefulToolCall = Boolean(req.headers["mcp-session-id"]);
       admission = AbortSignal.any([signal, AbortSignal.timeout(config.requestTimeoutMs)]);
     }
   } else if (req.method !== "GET" && req.method !== "DELETE") {
@@ -381,6 +383,15 @@ async function forward(
     signal,
     mode: "same-origin",
   });
+  if (statefulToolCall && response.status === 404) {
+    await response.body?.cancel();
+    res
+      .writeHead(502, { "content-type": "text/plain; charset=utf-8" })
+      .end(
+        "The MCP server returned 404. Check the tool outcome before reconnecting. The call was not retried.",
+      );
+    return;
+  }
   for (const name of [
     "content-type",
     "mcp-session-id",

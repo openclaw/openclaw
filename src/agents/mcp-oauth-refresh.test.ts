@@ -182,11 +182,12 @@ describe("MCP OAuth provider", () => {
         const { endpoint, authorization } = await project();
         expect(endpoint).not.toBe(url);
         expect(authorization).not.toBe("Bearer first");
-        const send = (target = endpoint, credential = authorization, size = 0) =>
+        const send = (target = endpoint, credential = authorization, size = 0, stateful = false) =>
           fetch(target, {
             method: "POST",
             headers: {
               authorization: credential,
+              ...(stateful ? { "mcp-session-id": "fixture" } : {}),
               "content-type": "application/json",
               accept: "text/event-stream, application/json",
               cookie: "not-upstream",
@@ -376,6 +377,13 @@ describe("MCP OAuth provider", () => {
         });
         recreated.dispose();
         expect((await send(pending.endpoint, pending.authorization)).status).toBe(403);
+        expect(calls).toHaveLength(12);
+        status = 404;
+        const expired = await send(current.endpoint, current.authorization, 0, true);
+        expect(expired.status).toBe(502);
+        expect(await expired.text()).toContain("The call was not retried");
+        expect((await send(current.endpoint, current.authorization)).status).toBe(404);
+        expect(calls).toHaveLength(14);
         client.abort();
         expect(
           await send(current.endpoint, current.authorization).then(
@@ -383,7 +391,7 @@ describe("MCP OAuth provider", () => {
             () => false,
           ),
         ).toBe(false);
-        expect(calls).toHaveLength(12);
+        expect(calls).toHaveLength(14);
       } finally {
         client.abort();
         secondClient.abort();
