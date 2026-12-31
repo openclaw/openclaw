@@ -1029,6 +1029,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
+    learningEffectsVerified?: boolean;
     previousAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
@@ -1265,7 +1266,14 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (params.hadPotentialSideEffects) {
+  if (
+    params.hadPotentialSideEffects &&
+    !(
+      params.learningEffectsVerified &&
+      isJobEnabled(params.job) &&
+      params.job.state.pacedNextRunAtMs !== undefined
+    )
+  ) {
     const guidance =
       "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
     alert.payload.text = `${alert.payload.text}\n${guidance}`;
@@ -1299,6 +1307,7 @@ export function finalizeCronFailureNotifications(
       interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
       hadPotentialSideEffects?: boolean;
+      learningEffectsVerified?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -1361,6 +1370,7 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
+      learningEffectsVerified: params.result.learningEffectsVerified,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

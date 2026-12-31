@@ -230,6 +230,7 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
 export function classifyRateLimitWindow(
   message: string | Pick<FailoverSignal, "message" | "errorType"> | undefined,
   nowMs = Date.now(),
+  options?: { preferLongWindow?: boolean },
 ): RateLimitWindow {
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
     return { kind: "long" };
@@ -241,6 +242,9 @@ export function classifyRateLimitWindow(
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterSeconds = retryTextSeconds(raw, nowMs);
 
+  if (options?.preferLongWindow && hasLongWindowRateLimitEvidence(raw)) {
+    return { kind: "long" };
+  }
   if (retryAfterSeconds !== undefined) {
     return retryAfterSeconds > MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS
       ? { kind: "long" }

@@ -208,6 +208,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       await restarted.run(id, "due");
       if (minutes === 10) {
         expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+        expect(sendCronFailureAlert.mock.calls[0]?.[0].text).not.toContain("it was not retried");
       }
     }
     expect(run).toHaveBeenCalledTimes(5);
@@ -232,7 +233,13 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     ["oversized request", () => throttle(tpm.replace("36153", "40000001"))],
   ] as const)("pauses learning on %s without safe replay", async (kind, failure) => {
     const run = vi.fn(async () => failure());
-    const { cron, id } = await runLearning(run);
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => undefined,
+    );
+    const { cron, id } = await runLearning(run, {
+      cronConfig: { failureAlert: { enabled: true, after: 1, cooldownMs: 0 } },
+      sendCronFailureAlert,
+    });
     const saved = await cron.readJob(id);
     vi.setSystemTime(FIRST_RUN_AT + MINUTE);
     await cron.run(id, "due");
@@ -243,6 +250,8 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     expect(saved?.state.lastError).toContain("Provider refused the request");
     if (kind === "possible write" || kind === "uncertain after checkpoint") {
       expect(saved?.state.lastError).toContain("Verify earlier writes");
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      expect(sendCronFailureAlert.mock.calls[0]?.[0].text).toContain("it was not retried");
     }
   });
 

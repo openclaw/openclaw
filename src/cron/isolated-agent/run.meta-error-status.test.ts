@@ -621,6 +621,16 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     { kind: "assistant-payload", hadPotentialSideEffects: true },
     { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
     { kind: "plan-quota", hadPotentialSideEffects: false },
+    {
+      kind: "daily-quota",
+      hadPotentialSideEffects: false,
+      message: "Daily request limit exceeded. Please retry in 30s.",
+    },
+    {
+      kind: "wrapped-daily-quota",
+      hadPotentialSideEffects: false,
+      message: "Daily request limit exceeded. Please retry in 30s.",
+    },
     { kind: "wrapped-plan-quota", hadPotentialSideEffects: false },
     ...perMinuteRefusals.map(({ kind, message }) => ({
       kind,
