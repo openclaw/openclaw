@@ -290,6 +290,7 @@ export function createSlackDurableIngress(
       let releaseSession: (() => void) | undefined;
       let releaseChannel: (() => void) | undefined;
       let routedSession: string | undefined;
+      let retainedAbortSignal = lifecycle.abortSignal;
       let adoptOnCompletion = false;
       const settleSession = () => {
         adoptOnCompletion = false;
@@ -299,7 +300,7 @@ export function createSlackDurableIngress(
         releaseBuffer?.(false);
         settleSession();
         releaseChannel?.();
-        lifecycle.abortSignal.removeEventListener("abort", settleTurn);
+        retainedAbortSignal.removeEventListener("abort", settleTurn);
       };
       const settleRoutedTurn = async (settle: () => void | Promise<void>) => {
         try {
@@ -323,7 +324,7 @@ export function createSlackDurableIngress(
             activeChannelTurns.delete(laneKey);
           }
         });
-        lifecycle.abortSignal.addEventListener("abort", settleTurn, { once: true });
+        retainedAbortSignal.addEventListener("abort", settleTurn, { once: true });
       };
       const deferBeforeRouting = () => {
         lifecycle.abortSignal.throwIfAborted();
@@ -357,14 +358,21 @@ export function createSlackDurableIngress(
           releaseBuffer?.(true);
           lifecycle.onAdoptionFinalizing();
         },
-        onSessionRouted: async (sessionKey, onWaiting) => {
+        onSessionRouted: async (sessionKey, onWaiting, abortSignal = lifecycle.abortSignal) => {
           if (routedSession !== undefined) {
             if (routedSession !== sessionKey) {
               throw new Error("Slack ingress session ownership changed after routing.");
             }
             return;
           }
-          lifecycle.abortSignal.throwIfAborted();
+          abortSignal.throwIfAborted();
+          if (retainedAbortSignal !== abortSignal) {
+            retainedAbortSignal.removeEventListener("abort", settleTurn);
+            retainedAbortSignal = abortSignal;
+            if (releaseChannel) {
+              retainedAbortSignal.addEventListener("abort", settleTurn, { once: true });
+            }
+          }
           routedSession = sessionKey;
           adoptOnCompletion = true;
           const previousTurn = activeSessionTurns.get(sessionKey);
@@ -387,7 +395,7 @@ export function createSlackDurableIngress(
           }
           monitor.requestDrain();
           await previousTurn;
-          lifecycle.abortSignal.throwIfAborted();
+          abortSignal.throwIfAborted();
         },
         onAdopted: () =>
           settleRoutedTurn(async () => {

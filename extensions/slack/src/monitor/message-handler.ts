@@ -174,6 +174,7 @@ export function createSlackMessageHandler(params: {
             .filter((completion) => completion !== undefined);
           const retry = entries.find((entry) => entry.retry)?.retry;
           let admittedContext = retry?.runtimeContext;
+          let routingLifecycle: SlackIngressTurnLifecycle | undefined;
           try {
             await Promise.all(
               withdrawn.map(async (entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
@@ -230,7 +231,9 @@ export function createSlackMessageHandler(params: {
               let latestSurviving: (typeof entries)[number] | undefined;
               for (const entry of entries) {
                 if (isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal)) {
-                  await entry.opts.turnAdoptionLifecycle?.onCancelled?.();
+                  if (entry.opts.turnAdoptionLifecycle !== routingLifecycle) {
+                    await entry.opts.turnAdoptionLifecycle?.onCancelled?.();
+                  }
                   continue;
                 }
                 const replayKey = buildSlackMessageDispatchReplayKey({
@@ -378,14 +381,24 @@ export function createSlackMessageHandler(params: {
                   return dispatchBatch();
                 }
                 if (batch) {
-                  await lastLifecycle?.onSessionRouted?.(
+                  routingLifecycle ??= lastLifecycle;
+                  await routingLifecycle?.onSessionRouted?.(
                     prepared.route.sessionKey,
                     batch.onAdoptionFinalizing,
+                    batch.abortSignal,
                   );
                 } else {
                   await lastLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
                 }
                 admissionLifecycle.abortSignal.throwIfAborted();
+                if (
+                  surviving.some((entry) =>
+                    isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal),
+                  )
+                ) {
+                  releaseClaims();
+                  return dispatchBatch();
+                }
                 const deferredHeartbeatIntervals = [
                   turnAdoptionLifecycle?.deferredHeartbeatIntervalMs,
                   admissionLifecycle.deferredHeartbeatIntervalMs,

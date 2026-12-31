@@ -489,6 +489,78 @@ describe("createSlackMessageHandler", () => {
     });
   });
 
+  it.for([0, 1])(
+    "keeps the session reservation when waiting member %s is deleted",
+    async (deleted) => {
+      await withDurableDms(async ({ flush, ingress, receive, receiveDm, queue }) => {
+        const parentStarted = createDeferred<void>();
+        const releaseParent = createDeferred<void>();
+        const rebuilding = createDeferred<void>();
+        const releaseRebuild = createDeferred<void>();
+        const laterDelivered = createDeferred<void>();
+        const texts = ["first", "last"];
+        const timestamps = ["3.0", "3.1"];
+        const survivor = texts[1 - deleted]!;
+        const delivered: Array<{ text?: string; id?: string }> = [];
+        prepareMock.mockImplementation(async (params) => {
+          const prepared = await prepareTextBatch(params);
+          if (prepared.ctxPayload.BodyForAgent === survivor) {
+            rebuilding.resolve();
+            await releaseRebuild.promise;
+          }
+          return prepared;
+        });
+        dispatchMock.mockImplementation(async (turn) => {
+          if (turn.ctxPayload.BodyForAgent === "slow") {
+            parentStarted.resolve();
+            await releaseParent.promise;
+          }
+          await turn.turnAdoptionLifecycle?.onAdopted();
+          delivered.push({ text: turn.ctxPayload.BodyForAgent, id: turn.ctxPayload.MessageSid });
+          if (turn.ctxPayload.BodyForAgent === "later") {
+            laterDelivered.resolve();
+          }
+        });
+        try {
+          await receiveDm("slow", "2.0", { thread_ts: "1.0" });
+          await flush("2.0");
+          await parentStarted.promise;
+          await receiveDm("first", timestamps[0]!);
+          await receiveDm("last", timestamps[1]!);
+          await flush(...timestamps);
+          await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(2));
+          await receiveDm("later", "4.0", { thread_ts: "1.1" });
+          await flush("4.0");
+          await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(3));
+          const notification = createReceiverEvent("delete-session-waiter");
+          notification.body.event = {
+            type: "message",
+            subtype: "message_deleted",
+            channel: "D_TEST",
+            deleted_ts: timestamps[deleted]!,
+          };
+          await receive(notification);
+          await vi.waitFor(async () =>
+            expect((await queue.listClaims()).some((row) => row.id === texts[deleted])).toBe(false),
+          );
+          releaseParent.resolve();
+          await Promise.race([rebuilding.promise, laterDelivered.promise]);
+          expect(delivered).toEqual([{ text: "slow", id: "2.0" }]);
+        } finally {
+          releaseParent.resolve();
+          releaseRebuild.resolve();
+        }
+        await ingress.waitForIdle();
+        expect(delivered).toEqual([
+          { text: "slow", id: "2.0" },
+          { text: survivor, id: timestamps[1 - deleted] },
+          { text: "later", id: "4.0" },
+        ]);
+        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+      });
+    },
+  );
+
   it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
     const now = Date.now.bind(Date);
     let clockOffset = 0;
