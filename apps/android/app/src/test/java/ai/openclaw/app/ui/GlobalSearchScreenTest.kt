@@ -103,6 +103,18 @@ class GlobalSearchScreenTest {
   }
 
   @Test
+  @Config(qualifiers = "w1000dp-h800dp-mdpi")
+  fun wideSearchLeavesTheDrawerUsable() =
+    withShell(HomeDestination.Connect) { _, _ ->
+      val drawer = hasAnyAncestor(hasTestTag("sidebar-permanent"))
+      composeRule.onNode(hasContentDescription(nativeString("Search")) and drawer).performClick()
+      composeRule.onNodeWithTag("search-results").assertIsDisplayed()
+      composeRule.onNode(hasText(nativeString("Usage")) and drawer).performClick()
+      composeRule.onNodeWithTag("search-results").assertDoesNotExist()
+      composeRule.onNodeWithText(nativeString("Provider limits and quota health.")).assertIsDisplayed()
+    }
+
+  @Test
   fun pageSearchFindsAvailablePagesByNameOrCategory() {
     assertTrue(searchPages("", desktopObserveAvailable = true).isEmpty())
     val workspace = searchPages(nativeString("Workspace").uppercase(), desktopObserveAvailable = false)
