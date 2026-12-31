@@ -156,8 +156,8 @@ the deferred-tool prompt section, with the exact catalog ID and a compact input 
 The model can call `dispatch_action` with a listed ID directly. Rows without an input
 signature, and rows ending in `[instructions]`, need `tool_describe` first.
 
-MCP names and descriptions are untrusted text that the model reads. OpenClaw labels and shortens
-them but cannot judge what they say. Connect only MCP servers you trust.
+The model reads MCP names and descriptions. OpenClaw shortens them but cannot judge what they
+say. Connect only MCP servers you trust.
 
 The directory is limited to 4,096 bytes (about 1,000 tokens). When it is full, large servers appear as
 a count, such as `- github server: 40 tools, names omitted`.

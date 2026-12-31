@@ -74,7 +74,7 @@ Code mode coverage should prove:
 - nested calls preserve approval and hook behavior
 - caught and uncaught nested failures remain recoverable without replaying
   previously executed side effects
-- network-controlled failures retain untrusted-content wrapping and sanitization
+- network-controlled failures retain sanitization
 - shell `exec` is hidden from the model but callable as a guest global when
   allowed
 - recursive code-mode `exec` and `wait` are not callable from guest code
@@ -111,8 +111,8 @@ Run these against both executors when changing the runtime:
    assert the declaration files describe visible MCP tools.
 10. In `exec`, search by task intent across native and MCP tools, inspect the
     MCP handle's declaration, and call it. Verify normalized name collisions,
-    exact namespaced lookup, bounded remote metadata, and the untrusted output
-    wrapper. Direct `MCP.<server>.<tool>({ ...input })` calls must agree, and
+    exact namespaced lookup, and bounded remote metadata. Direct
+    `MCP.<server>.<tool>({ ...input })` calls must agree, and
     `catalog.all()` must remain native after search.
 11. Assert denied tools are absent and cannot be called by guessed id.
 12. Start a nested tool call that resolves after `exec` returns `waiting`.

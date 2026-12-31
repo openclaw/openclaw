@@ -221,7 +221,7 @@ client does not activate a Worker route or add a model, tariff, or `x_search` to
 
 Queries accept `query` and `count` (1–10). xAI returns an answer and ignores `count`,
 matching its native web-search consumer. Catalog and search responses are bounded,
-cancellation is propagated, and result text is marked as untrusted web content.
+and cancellation is propagated.
 
 Perplexity Search sends only `query` and `max_results`, without a model or Agent
 API fallback. Queries must also fit 8192 UTF-8 bytes. Its ordered result window
