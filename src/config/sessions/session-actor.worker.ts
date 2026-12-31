@@ -251,9 +251,9 @@ export function createSessionActorWorker(
       }
       working.hot.writeToken = pendingToken;
       if (stageResidentState(database, working)) {
-        publication.actorPostimages = new Map([
-          [sessionKey, { ...working.hot, entry: postimage.entry }],
-        ]);
+        const actorPostimages = new Map(publication.actorPostimages);
+        actorPostimages.set(sessionKey, { ...working.hot, entry: postimage.entry });
+        publication.actorPostimages = actorPostimages;
       }
     };
     return {

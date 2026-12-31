@@ -92,7 +92,7 @@ export type SessionEntryPatchReduction = Omit<
 
 export type SessionEntryPatchGroupCommitted = {
   kind: "session-entry-patch-group";
-  patches: Array<Omit<SessionEntryPatchCommitted, "publication">>;
+  patches: Array<Omit<SessionEntryPatchCommitted, "publication"> & { published?: true }>;
   publication?: SessionEntryReplacementPublication;
 };
 

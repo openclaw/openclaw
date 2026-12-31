@@ -296,7 +296,6 @@ export async function runGroupedSqliteSessionWrite<Member, T>(
     caller: "session-entry.patch.group";
     diagnostics?: SqliteSessionWriteDiagnostics;
     reentrant?: boolean;
-    signal?: AbortSignal;
   },
 ): Promise<T> {
   const writer = options.reentrant ? "foreground-reentrant" : "foreground";
@@ -315,7 +314,6 @@ export async function runGroupedSqliteSessionWrite<Member, T>(
           caller: options.caller,
           timing,
           reentrant: options.reentrant,
-          signal: options.signal,
         },
       ),
   );

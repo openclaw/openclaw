@@ -162,6 +162,61 @@ export function readSessionEntryPatchSnapshot(
       );
 }
 
+function executeSessionEntryPatchReduction(
+  database: OpenClawAgentDatabase,
+  input: SessionEntryPatchReduction,
+  options: {
+    consumePendingReset?: boolean;
+    providerReviewMutation?: boolean;
+    workerGuard?: { conversation?: SessionEntryPatchReduction["conversation"] };
+    assertCommitAllowed?: () => void;
+  },
+  params?: {
+    skipCanonicalKeyValidation?: boolean;
+    onFreshSnapshot?: (fresh: ReturnType<typeof readSessionEntryPatchSnapshot>) => void;
+  },
+):
+  | {
+      matched: false;
+    }
+  | {
+      matched: true;
+      mutation: ReturnType<typeof writeSessionEntryPatchInDatabase>;
+      lifecycleEffects?: SessionEntryPatchCommitted["lifecycleEffects"];
+    } {
+  if (input.validateCanonicalKeys && !params?.skipCanonicalKeyValidation) {
+    assertCanonicalSqliteSessionKeysCurrent(database);
+  }
+  const fresh = readSessionEntryPatchSnapshot(database, input.selection, true);
+  params?.onFreshSnapshot?.(fresh);
+  const existing = fresh[0]?.entry;
+  const writeBase = existing ?? input.fallbackEntry;
+  if (!writeBase) {
+    return { matched: false };
+  }
+  let lifecycleEffects: SessionEntryPatchCommitted["lifecycleEffects"];
+  const writeIntent: SessionEntryPatchWriteIntent = {};
+  const next = projectSessionEntryPatch({
+    ...input,
+    writeIntent,
+    existing,
+    writeBase,
+    operation: input.operation,
+    onLifecycleProjection: (effects) => {
+      lifecycleEffects = effects;
+    },
+  });
+  const mutation = writeSessionEntryPatchInDatabase(database, {
+    ...writeIntent,
+    sessionKey: input.sessionKey,
+    fresh,
+    writeBase,
+    next,
+    options,
+  });
+  return { matched: true, mutation, lifecycleEffects };
+}
+
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
   { writeTransaction, admit }: AgentWorkerOperationContext,
@@ -214,40 +269,38 @@ export function commitSessionEntryPatch(
       let mutation;
       let lifecycleEffects: SessionEntryPatchCommitted["lifecycleEffects"];
       if ("operation" in input) {
-        if (input.validateCanonicalKeys) {
-          assertCanonicalSqliteSessionKeysCurrent(database);
-        }
-        const fresh = readSessionEntryPatchSnapshot(database, input.selection, true);
-        if (input.ensureIdentitySource) {
-          const target =
-            input.selection.kind === "target"
-              ? input.selection.target
-              : {
-                  canonicalKey: input.selection.sessionKey,
-                  storeKeys: [input.selection.sessionKey],
-                };
-          if (
-            target.canonicalKey !== input.sessionKey ||
-            ![target.canonicalKey, ...target.storeKeys].includes(
-              input.ensureIdentitySource.sessionKey,
-            )
-          ) {
-            throw new Error("Entry ensure authority belongs to another session target");
-          }
-          const sourceKey = fresh[0]?.sessionKey ?? input.sessionKey;
-          authority = readSessionPendingInputAuthorityFactsInTransaction(
-            database,
-            sourceKey,
-            input.ensureIdentitySource.agentId,
-            new Map([[sourceKey, fresh[0]?.entry]]),
-          );
-        }
-        const existing = fresh[0]?.entry;
-        if (reuseEntry && fresh[0]?.sessionKey === input.sessionKey) {
-          previousEntry = existing;
-        }
-        const writeBase = existing ?? input.fallbackEntry;
-        if (!writeBase) {
+        const reduced = executeSessionEntryPatchReduction(database, input, options, {
+          onFreshSnapshot(fresh) {
+            if (input.ensureIdentitySource) {
+              const target =
+                input.selection.kind === "target"
+                  ? input.selection.target
+                  : {
+                      canonicalKey: input.selection.sessionKey,
+                      storeKeys: [input.selection.sessionKey],
+                    };
+              if (
+                target.canonicalKey !== input.sessionKey ||
+                ![target.canonicalKey, ...target.storeKeys].includes(
+                  input.ensureIdentitySource.sessionKey,
+                )
+              ) {
+                throw new Error("Entry ensure authority belongs to another session target");
+              }
+              const sourceKey = fresh[0]?.sessionKey ?? input.sessionKey;
+              authority = readSessionPendingInputAuthorityFactsInTransaction(
+                database,
+                sourceKey,
+                input.ensureIdentitySource.agentId,
+                new Map([[sourceKey, fresh[0]?.entry]]),
+              );
+            }
+            if (reuseEntry && fresh[0]?.sessionKey === input.sessionKey) {
+              previousEntry = fresh[0]?.entry;
+            }
+          },
+        });
+        if (!reduced.matched) {
           result = {
             kind: "session-entry-patch",
             entry: null,
@@ -255,25 +308,8 @@ export function commitSessionEntryPatch(
           };
           return transferSessionEntryWorkerCandidate(database, admit, result);
         }
-        const writeIntent: SessionEntryPatchWriteIntent = {};
-        const next = projectSessionEntryPatch({
-          ...input,
-          writeIntent,
-          existing,
-          writeBase,
-          operation: input.operation,
-          onLifecycleProjection: (effects) => {
-            lifecycleEffects = effects;
-          },
-        });
-        mutation = writeSessionEntryPatchInDatabase(database, {
-          ...writeIntent,
-          sessionKey: input.sessionKey,
-          fresh,
-          writeBase,
-          next,
-          options,
-        });
+        mutation = reduced.mutation;
+        lifecycleEffects = reduced.lifecycleEffects;
       } else {
         mutation = applySessionEntryPatchInDatabase(database, {
           ...input,
@@ -370,40 +406,23 @@ export function commitSessionEntryPatchGroup(
               if (!predicate.matches) {
                 return { kind: "session-entry-patch", entry: null, applied: false };
               }
-              if (input.validateCanonicalKeys && !validatedCanonicalKeys) {
-                assertCanonicalSqliteSessionKeysCurrent(database);
-                validatedCanonicalKeys = true;
-              }
-              const fresh = readSessionEntryPatchSnapshot(database, input.selection, true);
-              const existing = fresh[0]?.entry;
-              const writeBase = existing ?? input.fallbackEntry;
-              if (!writeBase) {
-                return { kind: "session-entry-patch", entry: null, applied: false };
-              }
-              let lifecycleEffects: SessionEntryPatchCommitted["lifecycleEffects"];
-              const writeIntent: SessionEntryPatchWriteIntent = {};
-              const next = projectSessionEntryPatch({
-                ...input,
-                writeIntent,
-                existing,
-                writeBase,
-                operation: input.operation,
-                onLifecycleProjection: (effects) => {
-                  lifecycleEffects = effects;
-                },
-              });
-              const mutation = writeSessionEntryPatchInDatabase(database, {
-                ...writeIntent,
-                sessionKey: input.sessionKey,
-                fresh,
-                writeBase,
-                next,
-                options: {
+              const reduced = executeSessionEntryPatchReduction(
+                database,
+                input,
+                {
                   consumePendingReset: input.consumePendingReset,
                   providerReviewMutation: input.providerReviewMutation,
                   workerGuard: { conversation: input.conversation },
                 },
-              });
+                { skipCanonicalKeyValidation: validatedCanonicalKeys },
+              );
+              if (input.validateCanonicalKeys) {
+                validatedCanonicalKeys = true;
+              }
+              if (!reduced.matched) {
+                return { kind: "session-entry-patch", entry: null, applied: false };
+              }
+              const { mutation, lifecycleEffects } = reduced;
               for (const [key, entry] of mutation.identity?.previous ?? []) {
                 if (!previous.has(key)) {
                   previous.set(key, entry);
@@ -422,6 +441,7 @@ export function commitSessionEntryPatchGroup(
                 kind: "session-entry-patch",
                 ...(input.returnEntry === false ? {} : { entry: mutation.entry }),
                 applied: mutation.applied,
+                ...(mutation.identity ? { published: true as const } : {}),
                 lifecycleEffects,
                 transcriptPredicate:
                   mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId

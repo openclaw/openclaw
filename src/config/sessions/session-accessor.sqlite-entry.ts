@@ -490,6 +490,7 @@ async function patchSqliteSessionEntrySnapshot(
   const groupReduction =
     reduction &&
     useWorker &&
+    !options.signal &&
     !params.sharedWriteReserved &&
     !options.retainedExecution &&
     !creatingExecution &&
@@ -509,7 +510,6 @@ async function patchSqliteSessionEntrySnapshot(
         operationLabel: params.operationLabel,
         caller: params.caller,
         reentrant: reentrantWrite,
-        signal: options.signal,
         reduction: groupReduction,
         assertCurrent: () => assertCurrent?.(),
         assertCommitAllowed: options.assertCommitAllowed,

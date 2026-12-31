@@ -70,6 +70,70 @@ type SessionEntryPatchResult = {
   writtenSource?: AgentDatabaseExecutionFileIdentity;
 };
 
+export function tryResolveResidentNoopSessionEntryPatch(params: {
+  identity: AgentDatabaseExecutionFileIdentity;
+  reduction: SessionEntryPatchReduction;
+  assertCurrent: () => void;
+  assertCommitAllowed?: () => void;
+  shouldCommit?: () => boolean;
+  guard?: SessionEntryPatchGuard;
+  hasSource?: boolean;
+  hasObservers?: boolean;
+}):
+  | { resolved: true; entry: Readonly<SessionEntry> | null }
+  | {
+      resolved: false;
+      resident?: ReturnType<typeof readSessionActorEntryFacts>;
+      retainedEntry?: SessionEntry;
+    } {
+  const { reduction } = params;
+  const resident = readSessionActorEntryFacts({
+    database: params.identity,
+    sessionKey: reduction.sessionKey,
+  });
+  const retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
+  if (
+    retainedEntry &&
+    reduction.preserveActivity &&
+    reduction.operation.kind !== "public-fields" &&
+    reduction.selection.kind === "entry" &&
+    collectSessionEntryLookupKeys(reduction.sessionKey).length === 1 &&
+    !reduction.consumePendingReset &&
+    !reduction.providerReviewMutation &&
+    !reduction.shouldCommitIf &&
+    !reduction.conversation &&
+    !reduction.ensureIdentitySource &&
+    !params.hasSource &&
+    !params.hasObservers
+  ) {
+    const writeIntent: SessionEntryPatchWriteIntent = {};
+    const next = projectSessionEntryPatch({
+      ...reduction,
+      writeIntent,
+      existing: retainedEntry,
+      writeBase: retainedEntry,
+    });
+    if (
+      !writeIntent.invalidateArchiveUndo &&
+      !writeIntent.shellCallMutation &&
+      (!next || sqliteSessionEntriesEqual(next, retainedEntry))
+    ) {
+      params.assertCurrent();
+      params.assertCommitAllowed?.();
+      params.guard?.assertCurrent?.();
+      params.guard?.assertMutationAllowed?.();
+      if (params.shouldCommit?.() === false) {
+        return { resolved: true, entry: null };
+      }
+      return {
+        resolved: true,
+        entry: reduction.returnEntry === false ? null : structuredClone(retainedEntry),
+      };
+    }
+  }
+  return { resolved: false, resident, retainedEntry };
+}
+
 export async function patchSessionEntryInWorker(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
@@ -257,54 +321,37 @@ export async function patchSessionEntryInWorker(params: {
         prepared.sources = sourceChecks.map((check) => check.predicate);
         source.assertCurrent();
       }
-      const resident = readSessionActorEntryFacts({
-        database: identity,
-        sessionKey: prepared.sessionKey,
-      });
-      retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
-      if (
-        retainedEntry &&
-        "operation" in prepared &&
-        prepared.preserveActivity &&
-        prepared.operation.kind !== "public-fields" &&
-        prepared.selection.kind === "entry" &&
-        collectSessionEntryLookupKeys(prepared.sessionKey).length === 1 &&
-        !prepared.consumePendingReset &&
-        !prepared.providerReviewMutation &&
-        !prepared.shouldCommitIf &&
-        !prepared.conversation &&
-        !prepared.ensureIdentitySource &&
-        !sourceChecks.length &&
-        !source?.workspaceEvidence?.length &&
-        !source?.readCustody?.length &&
-        !source?.nativeSource &&
-        !params.onCommitted &&
-        !params.onCommittedSource
-      ) {
-        const writeIntent: SessionEntryPatchWriteIntent = {};
-        const next = projectSessionEntryPatch({
-          ...prepared,
-          writeIntent,
-          existing: retainedEntry,
-          writeBase: retainedEntry,
+      let resident: ReturnType<typeof readSessionActorEntryFacts>;
+      if ("operation" in prepared) {
+        const fastPath = tryResolveResidentNoopSessionEntryPatch({
+          identity,
+          reduction: prepared,
+          assertCurrent: params.assertCurrent,
+          assertCommitAllowed: () => {
+            params.assertCommitAllowed?.();
+            source?.assertCurrent();
+          },
+          shouldCommit: params.shouldCommit,
+          guard: params.guard,
+          hasSource: Boolean(
+            sourceChecks.length ||
+            source?.workspaceEvidence?.length ||
+            source?.readCustody?.length ||
+            source?.nativeSource,
+          ),
+          hasObservers: Boolean(params.onCommitted || params.onCommittedSource),
         });
-        if (
-          !writeIntent.invalidateArchiveUndo &&
-          !writeIntent.shellCallMutation &&
-          (!next || sqliteSessionEntriesEqual(next, retainedEntry))
-        ) {
-          params.assertCurrent();
-          params.assertCommitAllowed?.();
-          params.guard?.assertCurrent?.();
-          source?.assertCurrent();
-          params.guard?.assertMutationAllowed?.();
-          if (params.shouldCommit?.() === false) {
-            return { entry: null };
-          }
-          return {
-            entry: prepared.returnEntry === false ? null : structuredClone(retainedEntry),
-          };
+        if (fastPath.resolved) {
+          return { entry: fastPath.entry };
         }
+        resident = fastPath.resident;
+        retainedEntry = fastPath.retainedEntry;
+      } else {
+        resident = readSessionActorEntryFacts({
+          database: identity,
+          sessionKey: prepared.sessionKey,
+        });
+        retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
       }
       if (retainedEntry && resident) {
         prepared.retainedEntry = {
