@@ -127,13 +127,21 @@ function formatSlackApprover(resolvedBy?: string | null): string | null {
   return trimmed ? escapeSlackMrkdwn(trimmed) : null;
 }
 
-function buildSlackMetadataContextBlock(lines: readonly string[]): SlackBlock | undefined {
+function buildSlackMetadataContextBlock(
+  lines: readonly string[],
+  reviewedFields?: PendingApprovalView["metadata"],
+): SlackBlock | undefined {
   const visibleLineCount =
     lines.length > SLACK_CONTEXT_ELEMENTS_MAX ? SLACK_CONTEXT_ELEMENTS_MAX - 1 : lines.length;
-  const elements = lines.slice(0, visibleLineCount).map((line) => ({
-    type: "mrkdwn" as const,
-    text: truncateSlackText(line, SLACK_TEXT_OBJECT_MAX, "preserve"),
-  }));
+  const elements = lines.slice(0, visibleLineCount).map((line, index) => {
+    const field = reviewedFields?.[index];
+    return field?.label === "CWD"
+      ? { type: "plain_text" as const, text: `CWD: ${field.value}`, emoji: false }
+      : {
+          type: "mrkdwn" as const,
+          text: truncateSlackText(line, SLACK_TEXT_OBJECT_MAX, "preserve"),
+        };
+  });
   if (lines.length > SLACK_CONTEXT_ELEMENTS_MAX) {
     elements.push({
       type: "mrkdwn",
@@ -259,7 +267,10 @@ function buildSlackApprovalPayload(
     ),
     buildSlackApprovalSection(`${bodyLabel}\n${renderBody(bodyPreview)}`),
   ];
-  const metadataBlock = buildSlackMetadataContextBlock(metadataLines);
+  const metadataBlock = buildSlackMetadataContextBlock(
+    metadataLines,
+    loginNonce ? metadata : undefined,
+  );
   if (metadataBlock) {
     blocks.push(metadataBlock);
   }

@@ -312,6 +312,24 @@ describe("exec approval signed agent runtime", () => {
             runId: record.request.runId,
           },
         });
+        if (method === "approval.resolve") {
+          const read = expectDefined(handlers["approval.get"], "unified lookup");
+          for (const includeReviewEvidence of [false, true]) {
+            const respond = vi.fn();
+            await read({
+              req: { type: "req", method: "approval.get", id: "read" },
+              params: { id: record.id, includeReviewEvidence },
+              client,
+              respond,
+              context: createContext(),
+              isWebchatConnect: () => false,
+            });
+            const [ok, result] = expectDefined(respond.mock.calls[0], "lookup response");
+            expect(ok).toBe(true);
+            expect(result.approval.presentation).not.toHaveProperty("cwd");
+            expect(result.reviewEvidence).toBe(includeReviewEvidence && complete ? cwd : undefined);
+          }
+        }
         const decide = async (reviewed: boolean, decision = "allow-once") => {
           const params = {
             id: record.id,

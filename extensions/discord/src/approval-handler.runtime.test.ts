@@ -40,6 +40,7 @@ async function buildExecApprovalPayloadText(
   >[0]["cfg"] = {},
   warningText?: string,
   login = false,
+  cwd?: string,
 ): Promise<string> {
   const pending = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
     ...handlerContext,
@@ -54,7 +55,7 @@ async function buildExecApprovalPayloadText(
       title: "Exec Approval Required",
       commandText,
       expiresAtMs: 1_000,
-      metadata: [],
+      metadata: cwd ? [{ label: "CWD", value: cwd }] : [],
       warningText,
       actions: login
         ? [
@@ -165,6 +166,15 @@ describe("discordApprovalNativeRuntime", () => {
       }
     },
   );
+
+  it("keeps the full literal directory in a reviewed login", async () => {
+    const root = "/work/" + "a".repeat(210);
+    const cwd = root + "/![report](prod)";
+    const login = await buildExecApprovalPayloadText("echo ok", {}, undefined, true, cwd);
+    expect(login).toContain(JSON.stringify(root + "/\\!\\[report\\]\\(prod\\)").slice(1, -1));
+    const ordinary = await buildExecApprovalPayloadText("echo ok", {}, undefined, false, cwd);
+    expect(ordinary).toContain(cwd);
+  });
 
   it.each([false, true])(
     "bounds long exec warnings and keeps only usable actions (login %s)",

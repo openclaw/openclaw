@@ -251,6 +251,24 @@ async function resolveLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
   return resolution?.execution.resolvedPath && !resolution.policyBlocked ? resolution : undefined;
 }
 
+async function prepareLoginLauncher(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const resolution = await resolveLoginLauncher(argv, cwd, env);
+  if (!resolution) {
+    return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  resolution.shellLaunch = await resolveExternalLaunchers({ argv, cwd, env, shellCommand: false });
+  const prepared = await prepareSystemRunExecutableIdentityBinding({
+    segments: [{ argv, raw: argv.join(" "), resolution }],
+    env,
+    cwd,
+    shellCommand: false,
+  });
+  if (!prepared.ok) {
+    return prepared;
+  }
+  return { ...prepared, execution: resolution.shellLaunch.launchers[0] ?? resolution.execution };
+}
+
 export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   payload?: SystemRunMutableFileBindingCommand;
@@ -294,17 +312,7 @@ export async function prepareLoginOperation(params: {
       }
     }
   }
-  const resolution = await resolveLoginLauncher(argv, cwd, env);
-  if (!resolution) {
-    return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
-  }
-  resolution.shellLaunch = await resolveExternalLaunchers({ argv, cwd, env, shellCommand: false });
-  const prepared = await prepareSystemRunExecutableIdentityBinding({
-    segments: [{ argv, raw: argv.join(" "), resolution }],
-    env,
-    cwd,
-    shellCommand: false,
-  });
+  const prepared = await prepareLoginLauncher(argv, cwd, env);
   if (!prepared.ok) {
     return prepared;
   }
@@ -354,7 +362,7 @@ export async function prepareLoginOperation(params: {
         ? prepared.binding.operands.find((operand) => !operand.executable)?.snapshot
         : undefined,
     rule,
-    execution: resolution.shellLaunch.launchers[0] ?? resolution.execution,
+    execution: prepared.execution,
   };
 }
 
@@ -824,7 +832,15 @@ async function prepareMutableFileBindingsForArgv(params: {
         return payload;
       }
       if (payload?.ok && payload.snapshot) {
-        operands.push({
+        const launcher = await prepareLoginLauncher(
+          bindingArgv,
+          params.cwd ?? process.cwd(),
+          params.env ?? process.env,
+        );
+        if (!launcher.ok) {
+          return launcher;
+        }
+        operands.push(...launcher.binding.operands, {
           kind: "mutable",
           argv: bindingArgv,
           snapshot: payload.snapshot,

@@ -263,7 +263,7 @@
     {"surface":"operation","key":"control-ui.idle-socket","unit":"ms","fallback":33000,"locations":["src/gateway/control-ui-bootstrap.ts:124"]},
     {"surface":"operation","key":"control-ui.opening-history","unit":"ms","fallback":30000,"locations":["src/gateway/control-ui-bootstrap.ts:125"]},
     {"surface":"operation","key":"conversation-label","unit":"ms","fallback":15000,"locations":["src/auto-reply/reply/conversation-label-generator.ts:306"]},
-    {"surface":"operation","key":"exec.companion-probe","unit":"ms","fallback":1000,"locations":["src/infra/exec-host.ts:93"]},
+    {"surface":"operation","key":"exec.companion-probe","unit":"ms","fallback":1000,"locations":["src/infra/exec-host.ts:96"]},
     {"surface":"operation","key":"exec.node-prepare","unit":"ms","fallback":15000,"locations":["src/agents/exec-tool-timeout.ts:58"]},
     {"surface":"operation","key":"gateway.chat-history-wait","unit":"ms","fallback":3000,"locations":["src/gateway/server-methods/chat-send-admission.ts:636"]},
     {"surface":"operation","key":"gateway.cloud-backend-check","unit":"ms","fallback":30000,"locations":["src/plugins/worker-profile-suggestions.ts:91"]},

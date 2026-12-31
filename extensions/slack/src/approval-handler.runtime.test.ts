@@ -260,6 +260,24 @@ function findApprovalMrkdwn(payload: SlackPayload, prefix: string): string {
 }
 
 describe("slackApprovalNativeRuntime", () => {
+  it("keeps the directory literal in a reviewed login", async () => {
+    const cwd = "/work/`report`/<!here>";
+    const payload = await buildPendingPayload({
+      approvalKind: "exec",
+      approvalId: "req-directory",
+      commandText: "echo ok",
+      login: true,
+      metadata: [{ label: "CWD", value: cwd }],
+    });
+    const context = payload.blocks?.find((block) => block.type === "context");
+    expect(context?.elements).toContainEqual({
+      type: "plain_text",
+      text: "CWD: " + cwd,
+      emoji: false,
+    });
+    expect(payload.text).not.toContain("<!here>");
+  });
+
   it.each([false, true])(
     "bounds long exec warnings and keeps only usable actions (login %s)",
     async (login) => {

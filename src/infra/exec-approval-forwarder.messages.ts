@@ -16,7 +16,7 @@ import {
   buildSystemAgentApprovalResolvedText,
   SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT,
 } from "../plugin-sdk/approval-terminal.js";
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
+import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import { summarizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
@@ -85,8 +85,9 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
     field: "cwd" | "nodeId" | "host" | "agentId" | "security" | "ask",
     label: string,
   ) => {
-    if (request.request[field]) {
-      lines.push(`${label}: ${request.request[field]}`);
+    const value = request.request[field];
+    if (value) {
+      lines.push(`${label}: ${reviewed && field === "cwd" ? formatInlineCodeSpan(value) : value}`);
     }
   };
   appendField("cwd", "CWD");

@@ -22,13 +22,24 @@ struct ExecApprovalScopeTests {
         """#
         let decoded = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(payload, approvalID: "scope-approval")
         let pending = try #require(decoded)
+        #expect(pending.reviewDecisions == [.deny])
+        let evidence = payload.replacingOccurrences(
+            of: #""approval":"#, with: #""reviewEvidence":"/work/dev","approval":"#)
+        let privatePrompt = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+            evidence, approvalID: "scope-approval")
+        let prompt = try #require(privatePrompt)
+        for invalid in [" ", "…[truncated]"] {
+            let rejected = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                evidence.replacingOccurrences(of: "/work/dev", with: invalid), approvalID: "scope-approval")
+            #expect(rejected?.reviewDecisions == [.deny])
+        }
         let live = try #"""
         {"id":"scope-approval","commandText":"echo ok","warningText":\#(Self.warningJSON),
         "host":"node","nodeId":"node-lab-east","agentId":"main","expiresAtMs":200,
         "loginOperation":"\#(String(repeating: "a", count: 64))","cwd":"/work/dev",
         "allowedDecisions":["allow-once","allow-always","deny"]}
         """#
-        let prompt = pending.withLoginDirectory(from: Data(live.utf8))
+        #expect(pending.withLoginDirectory(from: Data(live.utf8)).loginCwd == prompt.loginCwd)
         #expect(ApprovalOrigin(prompt: prompt).rows.contains { $0.value == "/work/dev" })
         #expect(prompt.reviewDecisions == [.deny, .allowAlways, .allowOnce])
         for key in ["scope-approval", "echo ok", "node-lab-east", "main", "/work/dev", "200"] {
@@ -55,9 +66,10 @@ struct ExecApprovalScopeTests {
         }
         #expect(LiveActivityCoordinator.approvalInput(restored).allowedDecisions == ["deny"])
         let decodedOrdinary = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
-            payload.replacingOccurrences(of: Self.warningJSON, with: #""Other warning""#),
+            evidence.replacingOccurrences(of: Self.warningJSON, with: #""Other warning""#),
             approvalID: "scope-approval")
         let ordinary = try #require(decodedOrdinary)
+        #expect(ordinary.loginCwd == nil)
         #expect(ordinary.cardDecisions == [.deny, .allowOnce])
         #expect(LiveActivityCoordinator.approvalInput(ordinary).allowedDecisions.contains("allow-once"))
     }

@@ -11,7 +11,7 @@ import {
   validateApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
-import { loginReviewError } from "../../infra/exec-approvals-core.js";
+import { loginReviewError, resolveLoginReview } from "../../infra/exec-approvals-core.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
@@ -297,13 +297,21 @@ export function createApprovalHandlers(
       const approval = includeParticipation
         ? revealed
         : approvalSnapshotForReleasedClient(revealed);
-      const reviewEvidence =
-        rawParams.includeReviewEvidence &&
-        creator !== false &&
-        approval.status === "pending" &&
-        approval.presentation.kind === "plugin"
-          ? live?.pluginReviewEvidence
-          : undefined;
+      let reviewEvidence: string | undefined;
+      if (rawParams.includeReviewEvidence && creator !== false && approval.status === "pending") {
+        if (approval.presentation.kind === "plugin") {
+          reviewEvidence = live?.pluginReviewEvidence;
+        } else if (approval.presentation.kind === "exec") {
+          const exec = params.execApprovalManager.getLiveSnapshot(approval.id);
+          if (
+            exec &&
+            exec.expiresAtMs === approval.expiresAtMs &&
+            resolveLoginReview({ ...exec.request, expiresAtMs: exec.expiresAtMs })
+          ) {
+            reviewEvidence = exec.request.cwd ?? undefined;
+          }
+        }
+      }
       respond(
         true,
         {

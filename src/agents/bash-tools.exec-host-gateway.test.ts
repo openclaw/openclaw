@@ -1365,15 +1365,18 @@ describe("processGatewayAllowlist", () => {
   describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     "login-shell script",
     () => {
-      const command = "/bin/bash -lc ./report.sh";
-      async function withLoginShellScript(run: (workdir: string, script: string) => Promise<void>) {
+      const scriptCommand = (inner: string) => `/bin/bash -lc '${inner}'`;
+      async function withLoginShellScript(
+        run: (workdir: string, script: string) => Promise<void>,
+        inner = "./report.sh",
+      ) {
         const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-gateway-login-script-"));
         const script = path.join(workdir, "report.sh");
         try {
           fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
           mockAllowlist({
             segments: [
-              { raw: command, resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] },
+              { raw: scriptCommand(inner), resolution: null, argv: ["/bin/bash", "-lc", inner] },
             ],
             segmentSatisfiedBy: [],
           });
@@ -1385,6 +1388,7 @@ describe("processGatewayAllowlist", () => {
 
       it("requires informed renewal of a legacy exact-command marker", () =>
         withLoginShellScript(async (workdir) => {
+          const command = scriptCommand("./report.sh");
           mockExactTrust(command);
           await expect(runGatewayAllowlist({ command, workdir })).rejects.toThrow(
             "Review this login operation interactively",
@@ -1392,32 +1396,46 @@ describe("processGatewayAllowlist", () => {
           expectNoCalls(commitAuthorizationMock, runExecProcessMock);
         }));
 
-      it("refuses an inline login script changed during one-time review", () =>
-        withLoginShellScript(async (workdir, script) => {
-          durableApprovalMock.mockReturnValue(false);
-          requiresApprovalMock.mockReturnValue(true);
-          mockHostPolicy({ hostAsk: "on-miss" });
-          approvalDecisionMock.mockImplementation(async () => {
-            fs.writeFileSync(script, "#!/bin/sh\necho mutated\n");
-            return "allow-once";
-          });
-          mockCompletedProcess(completedOutcome("approved"), "sess-login-script");
+      it.each(["script", "interpreter"])(
+        "refuses a login %s changed during one-time review",
+        (target) => {
+          const inner = target === "script" ? "./report.sh" : "./sh ./report.sh";
+          const command = scriptCommand(inner);
+          return withLoginShellScript(async (workdir, script) => {
+            const interpreter = path.join(workdir, "sh");
+            if (target === "interpreter") {
+              fs.copyFileSync("/bin/sh", interpreter);
+              fs.chmodSync(interpreter, 0o700);
+            }
+            durableApprovalMock.mockReturnValue(false);
+            requiresApprovalMock.mockReturnValue(true);
+            mockHostPolicy({ hostAsk: "on-miss" });
+            approvalDecisionMock.mockImplementation(async () => {
+              fs.writeFileSync(
+                target === "script" ? script : interpreter,
+                "#!/bin/sh\necho mutated\n",
+              );
+              return "allow-once";
+            });
+            mockCompletedProcess(completedOutcome("approved"), "sess-login-script");
 
-          await runDetached({ command, workdir });
-          expect(pendingResultMock).toHaveBeenCalledWith(
-            expect.objectContaining({
-              command,
-              warningText: expect.stringContaining("even if what runs at startup changes."),
-              loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
-              allowedDecisions: ["allow-once", "deny"],
-            }),
-          );
-          await waitForFollowup();
-          expect(requireSentFollowupText()).toContain(
-            "approval script operand changed before execution",
-          );
-          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
-        }));
+            await runDetached({ command, workdir });
+            expect(pendingResultMock).toHaveBeenCalledWith(
+              expect.objectContaining({
+                command,
+                warningText: expect.stringContaining("even if what runs at startup changes."),
+                loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
+                allowedDecisions: ["allow-once", "deny"],
+              }),
+            );
+            await waitForFollowup();
+            expect(requireSentFollowupText()).toContain(
+              "approval script operand changed before execution",
+            );
+            expectNoCalls(commitAuthorizationMock, runExecProcessMock);
+          }, inner);
+        },
+      );
     },
   );
 

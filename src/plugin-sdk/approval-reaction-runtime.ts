@@ -13,7 +13,7 @@ import {
   type ExecApprovalReplyDecision,
 } from "../infra/exec-approval-reply.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
+import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import type {
   ApprovalResolveResult,
   resolveApprovalOverGateway,
@@ -363,7 +363,9 @@ function buildApprovalReactionPromptText(params: {
     const info: string[] = [];
     if (view.cwd) {
       const cwd = sanitizeForPromptLiteral(view.cwd);
-      info.push(`**CWD:** ${reviewed ? cwd : formatApprovalDisplayPath(cwd)}`);
+      info.push(
+        `**CWD:** ${reviewed ? formatInlineCodeSpan(cwd) : formatApprovalDisplayPath(cwd)}`,
+      );
     }
     if (view.host) {
       info.push(`**Host:** ${view.host}`);

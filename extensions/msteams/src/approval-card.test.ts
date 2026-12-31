@@ -157,6 +157,7 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
       ...view,
       approvalKind: "exec",
       warningText,
+      metadata: [...view.metadata, { label: "CWD", value: "/work/![report](dev)" }],
       actions: view.actions.map((a) => ({
         label: a.label,
         decision: a.decision,
@@ -174,6 +175,10 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
   });
   expect(JSON.stringify(offer)).toContain(warningText.split("\n\n")[0]);
   expect(JSON.stringify(offer)).not.toContain("lets this agent repeat");
+  expect(offer.card.body).toContainEqual({
+    type: "RichTextBlock",
+    inlines: [{ type: "TextRun", text: "CWD: /work/![report](dev)" }],
+  });
   expect(offer.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(offer.actionTokens[1]).not.toHaveProperty("reviewedOperation");
 });

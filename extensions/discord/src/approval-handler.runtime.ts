@@ -217,7 +217,15 @@ function createApprovalContainer(
   if (metadata.length) {
     components.push({
       type: ComponentType.TextDisplay,
-      content: metadata.map((item) => `- ${item.label}: ${item.value}`).join("\n"),
+      content: metadata
+        .map(({ label, value }) => {
+          const text =
+            loginNonce && label === "CWD"
+              ? formatDiscordApprovalDisplayValue(value, Infinity)
+              : value;
+          return `- ${label}: ${text}`;
+        })
+        .join("\n"),
     });
   }
   if (pending) {

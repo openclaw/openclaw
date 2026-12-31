@@ -5,6 +5,7 @@ import {
   resolveMatrixApprovalReactionTargetWithPersistence,
   unregisterMatrixApprovalReactionTargetsForApproval,
 } from "./approval-reactions.js";
+import { markdownToMatrixHtml } from "./matrix/format.js";
 
 const { sendSingleTextMessage, sendMessage, reactMessage, repairDirectRooms } = vi.hoisted(() => ({
   sendSingleTextMessage: vi.fn(),
@@ -299,36 +300,51 @@ describe("matrixApprovalNativeRuntime", () => {
   );
 });
 
-it("keeps Matrix reaction metadata deny-only alongside the reviewed command", async () => {
-  const warningText =
-    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
-  const request = {
-    ...handlerContext.request,
-    request: { ...handlerContext.request.request, loginOperation: "a".repeat(64), warningText },
-  };
-  const payload = await matrixApprovalNativeRuntime.presentation.buildPendingPayload({
-    ...handlerContext,
-    request,
-    approvalKind: "exec",
-    nowMs: 100,
-    view: {
-      ...execView,
-      commandText: "echo " + "x".repeat(5_000) + " end",
-      host: "node",
-      nodeId: "node-east",
-      warningText,
-      actions: [
-        ...execView.actions,
-        { decision: "deny", label: "Deny", command: "/approve req-1 deny", style: "danger" },
-      ],
-    },
-  });
-  expect(payload.text).toContain(warningText.split("\n\n")[0]);
-  expect(payload.text).not.toContain("lets this agent repeat");
-  const [details, action] = payload.text.split("/approve --reviewed-login req-1 allow-once");
-  expect(action).toBeDefined();
-  expect(details).toContain(" end");
-  expect(details).toContain("Node: node-east");
-  expect(payload.allowedDecisions).toEqual(["deny"]);
-  expect(JSON.stringify(payload.extraContent)).not.toContain("allow-once");
-});
+it.each(["/work/![report](dev)", "/work/![report](prod)", undefined])(
+  "limits reactions to denial and requires a literal directory to review %s",
+  async (cwd) => {
+    const warningText =
+      "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+    const request = {
+      ...handlerContext.request,
+      request: {
+        ...handlerContext.request.request,
+        cwd,
+        loginOperation: "a".repeat(64),
+        warningText,
+      },
+    };
+    const payload = await matrixApprovalNativeRuntime.presentation.buildPendingPayload({
+      ...handlerContext,
+      request,
+      approvalKind: "exec",
+      nowMs: 100,
+      view: {
+        ...execView,
+        commandText: "echo " + "x".repeat(5_000) + " end",
+        host: "node",
+        nodeId: "node-east",
+        cwd,
+        warningText,
+        actions: [
+          ...execView.actions,
+          { decision: "deny", label: "Deny", command: "/approve req-1 deny", style: "danger" },
+        ],
+      },
+    });
+    expect(payload.text).toContain(warningText.split("\n\n")[0]);
+    expect(payload.text).not.toContain("lets this agent repeat");
+    expect(payload.allowedDecisions).toEqual(["deny"]);
+    expect(JSON.stringify(payload.extraContent)).not.toContain("allow-once");
+    if (!cwd) {
+      expect(payload.text).toContain("Review the full request");
+      expect(payload.text).not.toContain("allow-once");
+      return;
+    }
+    expect(markdownToMatrixHtml(payload.text)).toContain(cwd);
+    const [details, action] = payload.text.split("/approve --reviewed-login req-1 allow-once");
+    expect(action).toBeDefined();
+    expect(details).toContain(" end");
+    expect(details).toContain("Node: node-east");
+  },
+);

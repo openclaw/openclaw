@@ -128,11 +128,24 @@ export function buildMSTeamsPendingApprovalCard(params: {
       data: { openclawAction: "approval", token },
     };
   });
+  const metadata = display?.metadata ?? view.metadata;
+  const directory = display && metadata.find((field) => field.label === "CWD");
   const remainingSeconds = Math.max(0, Math.ceil((view.expiresAtMs - nowMs) / 1000));
   const body = [
     ...buildCardHeading(`${kindLabel} Approval Required`, `Expires in ${remainingSeconds}s`),
     ...buildApprovalSubject(view, display),
-    buildApprovalMetadata(view.approvalId, display?.metadata ?? view.metadata),
+    buildApprovalMetadata(
+      view.approvalId,
+      metadata.filter((field) => field !== directory),
+    ),
+    ...(directory
+      ? [
+          {
+            type: "RichTextBlock",
+            inlines: [{ type: "TextRun", text: `CWD: ${directory.value}` }],
+          },
+        ]
+      : []),
   ];
   return {
     card: buildAdaptiveCard(body, actions),

@@ -12,7 +12,7 @@ import type {
   MessagePresentationButton,
 } from "../interactive/payload.js";
 import { formatHumanList } from "../shared/human-list.js";
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
+import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import { formatApprovalDisplayPath } from "./approval-display-paths.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
@@ -403,7 +403,9 @@ export function buildExecApprovalPendingReplyPayload(
     info.push(`Node: ${params.nodeId}`);
   }
   if (params.cwd) {
-    info.push(`CWD: ${review ? params.cwd : formatApprovalDisplayPath(params.cwd)}`);
+    info.push(
+      `CWD: ${review ? formatInlineCodeSpan(params.cwd) : formatApprovalDisplayPath(params.cwd)}`,
+    );
   }
   if (params.scope) {
     info.push(

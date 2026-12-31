@@ -44,8 +44,7 @@ function escapeDiscordApprovalDisplayCharacter(character: string): string {
   return DISCORD_MARKDOWN_META_CHARACTERS.has(character) ? `\\${character}` : character;
 }
 
-export function formatDiscordApprovalDisplayValue(value: string): string {
-  const limit = 200;
+export function formatDiscordApprovalDisplayValue(value: string, limit = 200): string {
   let escaped = "";
   let bounded = "";
   for (const character of value) {

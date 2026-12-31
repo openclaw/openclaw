@@ -9706,19 +9706,19 @@ extension NodeAppModel {
         do {
             let payloadJSON = try rpcFamily == .legacy
                 ? Self.encodePayload(ExecApprovalGetParams(id: approvalId))
-                : Self.encodePayload(ApprovalGetParams(id: approvalId))
+                : Self.encodePayload(ApprovalGetParams(id: approvalId, includereviewevidence: true))
             let response = try await operatorGateway.request(
                 method: rpcFamily == .legacy ? "exec.approval.get" : "approval.get",
                 paramsJSON: payloadJSON,
                 timeoutSeconds: 12,
                 ifCurrentRoute: context.route)
-            guard await self.isCurrentGatewaySessionRoute(
+            guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
                 context,
                 shouldContinue: shouldContinue)
             else {
                 return .failed(message: "route_changed")
             }
-            var outcome = try rpcFamily == .legacy
+            let outcome = try rpcFamily == .legacy
                 ? Self.decodeLegacyExecApprovalGet(
                     response,
                     approvalId: approvalId,
@@ -9727,18 +9727,6 @@ extension NodeAppModel {
                     response,
                     approvalId: approvalId,
                     gatewayStableID: context.gatewayStableID)
-            if case let .loaded(prompt) = outcome, prompt.requiresLoginReview {
-                let detail = rpcFamily == .legacy ? response : try? await self.operatorGateway.request(
-                    method: "exec.approval.get",
-                    paramsJSON: payloadJSON,
-                    timeoutSeconds: 12,
-                    ifCurrentRoute: context.route)
-                guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
-                    context,
-                    shouldContinue: shouldContinue)
-                else { return .failed(message: "route_changed") }
-                if let detail { outcome = .loaded(prompt.withLoginDirectory(from: detail)) }
-            }
             return self.recordCanonicalExecApprovalFetchOutcome(outcome, fence: readbackFence)
         } catch is CancellationError {
             return .failed(message: "route_changed")
@@ -9775,12 +9763,15 @@ extension NodeAppModel {
             let result = try JSONDecoder().decode(ApprovalGetResult.self, from: response)
             switch result.approval {
             case let .pending(snapshot):
-                guard let prompt = Self.makeExecApprovalPrompt(
+                guard var prompt = Self.makeExecApprovalPrompt(
                     from: snapshot,
                     expectedApprovalID: approvalId,
                     gatewayStableID: gatewayStableID)
                 else {
                     return .failed(message: "invalid_prompt_payload")
+                }
+                if prompt.requiresLoginReview {
+                    prompt.loginCwd = ExecLoginReview.directory(result.reviewevidence)
                 }
                 return .loaded(prompt)
             case .allowed, .denied, .expired, .cancelled:
@@ -9810,7 +9801,7 @@ extension NodeAppModel {
         else {
             return .failed(message: "invalid_prompt_payload")
         }
-        return .loaded(prompt)
+        return .loaded(prompt.requiresLoginReview ? prompt.withLoginDirectory(from: response) : prompt)
     }
 
     func dismissPendingExecApprovalPrompt() {
@@ -11230,12 +11221,10 @@ extension NodeAppModel {
         approvalID: String,
         gatewayStableID: String = "test-gateway") throws -> ExecApprovalPrompt?
     {
-        let result = try JSONDecoder().decode(ApprovalGetResult.self, from: Data(json.utf8))
-        guard case let .pending(snapshot) = result.approval else { return nil }
-        return self.makeExecApprovalPrompt(
-            from: snapshot,
-            expectedApprovalID: approvalID,
-            gatewayStableID: gatewayStableID)
+        guard case let .loaded(prompt) = self.decodeUnifiedExecApprovalGet(
+            Data(json.utf8), approvalId: approvalID, gatewayStableID: gatewayStableID)
+        else { return nil }
+        return prompt
     }
 
     static func _test_decodeUnifiedExecApprovalResolution(
