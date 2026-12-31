@@ -266,20 +266,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return no("proof-required");
   }
-  if (
-    snapshot.changeRequestedAt ||
-    snapshot.reviews.some(
-      (review) =>
-        review.state === "CHANGES_REQUESTED" &&
-        !snapshot.reviews.some(
-          (later) =>
-            (later.author?.id ?? later.user?.id) === (review.author?.id ?? review.user?.id) &&
-            later.state === "APPROVED" &&
-            time(later.submittedAt ?? later.submitted_at) >
-              time(review.submittedAt ?? review.submitted_at),
-        ),
-    )
-  ) {
+  if (snapshot.changeRequestedAt) {
     return no("changes-requested");
   }
   if (!snapshot.checkRollup) {

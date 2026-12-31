@@ -52,6 +52,7 @@ export function snapshotOf(
   number: number,
   kind?: "issue" | "pull-request",
   inspectChecks?: boolean,
+  reviewScope?: "current-head" | "all-heads",
 ): Promise<Record<string, unknown>>;
 export function snapshotAfterComment(
   comment: unknown,

@@ -1316,7 +1316,6 @@ async function applyCapacityAdmission({
     return;
   }
   if (!["opened", "reopened"].includes(context.payload.action)) {
-    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
     return;
   }
   const reconcile = async (reason) => {
@@ -1336,7 +1335,7 @@ async function applyCapacityAdmission({
     await reconcile(decision.reason);
     return;
   }
-  if (decision.status === "exempt") {
+  if (decision.status === "exempt" && !decision.candidate) {
     return;
   }
   const episode = capacityEpisode(decision.candidate);
@@ -1355,7 +1354,7 @@ async function applyCapacityAdmission({
     await reconcile("Out-of-order or changed admission event; the existing PR stays open.");
     return;
   }
-  if (decision.status === "admit") {
+  if (decision.status === "admit" || decision.status === "exempt") {
     await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
     await github.rest.issues.createComment({
       ...context.repo,

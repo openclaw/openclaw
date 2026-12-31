@@ -169,7 +169,7 @@ function hasReviewHandoff(pr, timeline) {
   );
 }
 
-async function outstandingChangeRequests(io, pr, reviews, timeline) {
+async function outstandingChangeRequests(io, pr, reviews, timeline, reviewScope) {
   const dismissals = new Map();
   for (const event of timeline) {
     const dismissed = event.dismissed_review;
@@ -185,7 +185,7 @@ async function outstandingChangeRequests(io, pr, reviews, timeline) {
     const { author, commit_id, submittedAt, id } = review;
     const at = time(submittedAt);
     if (
-      commit_id !== pr.head.sha ||
+      (reviewScope !== "all-heads" && commit_id !== pr.head.sha) ||
       author?.__typename !== "User" ||
       !Number.isSafeInteger(author.id) ||
       author.id <= 0 ||
@@ -221,6 +221,9 @@ async function outstandingChangeRequests(io, pr, reviews, timeline) {
       continue;
     }
     const permission = await repositoryPermission(io, login);
+    if (!permission && reviewScope === "all-heads") {
+      throw new Error("Incomplete reviewer authority");
+    }
     if (!permission?.writer || permission.id !== id) {
       continue;
     }
@@ -961,6 +964,7 @@ export async function snapshotOf(
   number,
   kind = "pull-request",
   inspectChecks = true,
+  reviewScope = "current-head",
 ) {
   const get = () =>
     io.call(
@@ -1084,7 +1088,7 @@ export async function snapshotOf(
     ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
     : {};
   const changeRequests = checkReview
-    ? await outstandingChangeRequests(io, pr, reviews, timeline)
+    ? await outstandingChangeRequests(io, pr, reviews, timeline, reviewScope)
     : [];
   const { data: observed } = await get();
   const unstable =

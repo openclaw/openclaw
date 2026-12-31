@@ -10,10 +10,10 @@ import {
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
 import { quotaReadiness } from "./maintainer-handoff.mjs";
 
-export const ACTIVE_PR_LIMIT = 20;
-export const PROTECTED_PR_LIMIT = 10;
-export const CAPACITY_LABEL = "r: too-many-prs";
-export const CAPACITY_OVERRIDE = "r: too-many-prs-override";
+const ACTIVE_PR_LIMIT = 20;
+const PROTECTED_PR_LIMIT = 10;
+const CAPACITY_LABEL = "r: too-many-prs";
+const CAPACITY_OVERRIDE = "r: too-many-prs-override";
 
 export function capacityEpisode(snapshot) {
   const events = snapshot.timeline.filter((event) => event.event === "reopened");
@@ -33,6 +33,28 @@ export function capacityEpisode(snapshot) {
 
 export function admittedCapacity(snapshot) {
   const episode = capacityEpisode(snapshot);
+  if (
+    episode &&
+    snapshot.timeline.some(
+      (event) =>
+        event.event === "labeled" &&
+        time(event.created_at) >= episode.at &&
+        (event.label?.name === CAPACITY_OVERRIDE ||
+          cheapProtection(
+            {
+              ...snapshot.pr,
+              state: "open",
+              merged: false,
+              locked: false,
+              author_association: "NONE",
+              labels: [event.label?.name ?? ""],
+            },
+            "capacity",
+          ) === "protected-label"),
+    )
+  ) {
+    return true;
+  }
   return Boolean(
     episode &&
     snapshot.comments.some(
@@ -50,7 +72,7 @@ export function admittedCapacity(snapshot) {
   );
 }
 
-export function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
+function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   const candidate = snapshots.find((snapshot) => snapshot.pr.number === candidateNumber);
   if (
     !candidate ||
@@ -118,7 +140,7 @@ export function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   };
 }
 
-export async function capacityExemption(github, context, pr) {
+async function capacityExemption(github, context, pr) {
   const login = pr.user?.login;
   if (!login) {
     throw new Error("Missing author identity");
@@ -236,17 +258,45 @@ export async function readContributorCapacity({
   now = Date.now(),
 }) {
   try {
-    if (await capacityExemption(github, context, candidate)) {
-      return { status: "exempt" };
-    }
     const io = reader(github, checksGithub, context, 4500);
+    if (await capacityExemption(github, context, candidate)) {
+      if (!labelsOf(candidate).includes(CAPACITY_OVERRIDE)) {
+        return { status: "exempt" };
+      }
+      const snapshot = await snapshotOf(
+        github,
+        checksGithub,
+        io,
+        candidate.number,
+        "pull-request",
+        false,
+      );
+      const episode = capacityEpisode(snapshot);
+      if (
+        !episode ||
+        snapshot.unstable ||
+        snapshot.historyProtection ||
+        snapshot.activityProtection
+      ) {
+        throw new Error("Incomplete exempt admission evidence");
+      }
+      return { status: "exempt", candidate: snapshot, episode: episode.key };
+    }
     const inventory = await authorInventory(io, context, candidate.user);
     if (!inventory.some((item) => item.number === candidate.number)) {
       throw new Error("Candidate is missing from the open author inventory");
     }
     const snapshots = [];
     for (const item of inventory) {
-      const snapshot = await snapshotOf(github, checksGithub, io, item.number);
+      const snapshot = await snapshotOf(
+        github,
+        checksGithub,
+        io,
+        item.number,
+        "pull-request",
+        true,
+        "all-heads",
+      );
       if (
         snapshot.pr.head?.sha !== item.headRefOid ||
         snapshot.pr.updated_at !== item.updatedAt ||
@@ -276,6 +326,12 @@ export async function readContributorCapacity({
 }
 
 export function capacityNotice(decision, admitted = false) {
+  if (decision.status === "exempt") {
+    return `This submission is admitted under the existing contributor-capacity override. Removing the override does not revoke this admission; future submissions and reopenings are checked again.
+
+<!-- barnacle-capacity:v1 item=${decision.candidate.pr.number} episode=${decision.episode} admitted -->
+`;
+  }
   const counts = `${decision.open} open PRs: ${decision.active}/${ACTIVE_PR_LIMIT} active, ${decision.protected}/${PROTECTED_PR_LIMIT} protected maintainer-ready, ${decision.available} active slots available.`;
   const guidance =
     "Protected slots go to the oldest verified current-commit handoffs with passing checks and accepted proof (or an accepted waiver), with no contributor action outstanding. Drafts and PRs awaiting CI, proof or changes still count as active. Keep finished fixes open while maintainers review them. Resolve outstanding work or ask maintainers in #clawtributors about a coordinated exception.";

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   runBarnacleAutoResponse,
@@ -7,7 +8,6 @@ import {
 import { reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
 import { quotaReadiness } from "../../scripts/github/maintainer-handoff.mjs";
 import {
-  evaluateCapacity,
   labelContributorCapacity,
   readContributorCapacity,
 } from "../../scripts/github/pr-capacity.mjs";
@@ -158,7 +158,11 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
       },
       checks: {
         listForRef: async ({ ref }) =>
-          data({ check_runs: entries.find((item) => item.pr.head.sha === ref)?.runs ?? [] }),
+          data({
+            check_runs: [...state.values()]
+              .filter((item) => item.pr.head.sha === ref)
+              .flatMap((item) => item.runs),
+          }),
       },
       actions: { listWorkflowRunsForRepo: async () => data({ workflow_runs: [], total_count: 0 }) },
       repos: {
@@ -260,14 +264,14 @@ describe("protected contributor capacity", () => {
     [25, 10, 15, 5],
     [30, 15, 20, 0],
   ]) {
-    it(`${open} open / ${ready} ready counts ${active} active and ${available} available`, () => {
-      const decision = evaluateCapacity(inventory(open, ready), open, NOW);
+    it(`${open} open / ${ready} ready counts ${active} active and ${available} available`, async () => {
+      const decision = await harness(inventory(open, ready)).read();
       assert.equal(decision.active, active);
       assert.equal(decision.available, available);
       assert.equal(decision.protected, Math.min(ready, 10));
     });
   }
-  it("protects the oldest ready handoffs with a PR-number tie break", () => {
+  it("protects the oldest ready handoffs with a PR-number tie break", async () => {
     const items = inventory(16, 15).toReversed();
     const earlier = items.find((item) => item.pr.number === 15);
     earlier.comments[0].body = earlier.comments[0].body.replaceAll("2026-12-20", "2026-12-19");
@@ -276,7 +280,7 @@ describe("protected contributor capacity", () => {
       event.created_at = "2026-12-19T00:00:00Z";
     });
     assert.deepEqual(
-      evaluateCapacity(items, 16, NOW).protectedNumbers,
+      (await harness(items, 16).read()).protectedNumbers,
       [15, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     );
   });
@@ -368,11 +372,14 @@ describe("protected contributor capacity", () => {
       assert.equal(quotaReadiness(s, NOW).state, "not-ready");
     });
   }
-  it("withholds the entire allowance when evidence is incomplete", () => {
-    const items = inventory(21, 8);
-    items[0].historyProtection = "incomplete";
-    assert.equal(evaluateCapacity(items, 21, NOW).status, "reconcile");
+  it("withholds the entire allowance when evidence is incomplete", async () => {
+    const h = harness(inventory(21, 8));
+    h.github.rest.checks.listForRef = async () => {
+      throw new Error("incomplete checks");
+    };
+    assert.equal((await h.read()).status, "reconcile");
   });
+
   it("uses the same live decision in labeler and Barnacle and closes only the new PR", async () => {
     const h = harness(inventory(21));
     await h.label();
@@ -590,5 +597,118 @@ describe("protected contributor capacity", () => {
       "clawsweeper-verdict:needs-changes",
     );
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+  });
+
+  for (const [role, reviewHead, expected] of [
+    ["read", HEAD, "admitted"],
+    ["write", HEAD, "closed"],
+    ["write", "c".repeat(40), "closed"],
+    [null, HEAD, "reconcile"],
+  ]) {
+    it(`uses authenticated ${role ?? "unavailable"} reviewer authority on ${reviewHead.slice(0, 1)}`, async () => {
+      const h = harness(inventory(21, 1));
+      h.state
+        .get(1)
+        .reviews.push({
+          id: "review-node",
+          databaseId: 9000,
+          submittedAt: "2026-12-21T00:00:00Z",
+          state: "CHANGES_REQUESTED",
+          commit: { oid: reviewHead },
+          author: { __typename: "User", id: 900, login: "reviewer" },
+        });
+      h.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => {
+        if (username === "reviewer" && role === null) {
+          throw Object.assign(new Error("Unavailable"), { status: 403 });
+        }
+        return {
+          data: {
+            permission: username === "reviewer" ? role : "read",
+            role_name: username === "reviewer" ? role : "read",
+            user: { id: username === "reviewer" ? 900 : 123 },
+          },
+        };
+      };
+      await h.run();
+      assert.deepEqual(closed(h), expected === "closed" ? [21] : []);
+      if (expected === "admitted") {
+        assert.ok(h.writes.some((write) => write.body?.includes("1/10 protected")));
+      }
+      if (expected === "reconcile") {
+        assert.ok(h.messages.some((message) => message.includes("Incomplete reviewer authority")));
+      }
+    });
+  }
+  it("preserves an exempt admission after the override is removed and opened is replayed", async () => {
+    const h = harness(inventory(21));
+    h.state.get(21).pr.labels.push({ name: "r: too-many-prs-override" });
+    await h.run();
+    assert.ok(
+      h.writes.some((write) => write.body?.includes("existing contributor-capacity override")),
+    );
+    h.state.get(21).pr.labels = [];
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.equal(h.writes.filter((write) => write.method === "comment").length, 1);
+  });
+  it("does not replay an old admission after a manual hold is removed", async () => {
+    const h = harness(inventory(21));
+    const target = h.state.get(21);
+    target.pr.labels.push({ name: "hold" });
+    target.timeline.push({
+      id: 901,
+      event: "labeled",
+      label: { name: "hold" },
+      actor: author,
+      created_at: at(30),
+    });
+    await h.run();
+    assert.deepEqual(h.writes, []);
+    target.pr.labels = [];
+    target.timeline.push({
+      id: 902,
+      event: "unlabeled",
+      label: { name: "hold" },
+      actor: author,
+      created_at: at(31),
+    });
+    await h.run();
+    assert.deepEqual(closed(h), []);
+  });
+  it("gives open and reopen workflow runs independent pending concurrency slots", () => {
+    const workflow = readFileSync(
+      new URL("../../.github/workflows/auto-response.yml", import.meta.url),
+      "utf8",
+    );
+    const group = workflow.split("\n").find((line) => line.trimStart().startsWith("group:"));
+    assert.ok(group.includes('contains(fromJSON(\'["opened","reopened"]\'), github.event.action)'));
+    assert.ok(group.includes("format('admission-{0}', github.run_id)"));
+    assert.ok(workflow.includes("cancel-in-progress: false"));
+  });
+
+  it("leaves an in-flight admission label to the labeler and still cleans stale labels on sync", async () => {
+    const h = harness(inventory(21));
+    await h.label();
+    await runBarnacleAutoResponse({
+      github: h.github,
+      context: {
+        repo,
+        payload: {
+          action: "labeled",
+          label: { name: "r: too-many-prs" },
+          pull_request: structuredClone(h.state.get(21).pr),
+        },
+      },
+      core: h.core,
+      expectedAppId: 2729701,
+    });
+    assert.ok(h.state.get(21).pr.labels.some((label) => label.name === "r: too-many-prs"));
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+    const existing = harness(inventory(21), 1, "synchronize");
+    existing.state.get(1).pr.labels.push({ name: "r: too-many-prs" });
+    await existing.label();
+    assert.deepEqual(existing.state.get(1).pr.labels, []);
+    assert.deepEqual(closed(existing), []);
   });
 });
