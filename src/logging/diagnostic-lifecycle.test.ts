@@ -25,6 +25,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { expectCallCount as expectCalls } from "../test-utils/mock-call-assertions.js";
+import { emitMessageProcessedDiagnosticEvent } from "./diagnostic-message-content.js";
 import * as runActivity from "./diagnostic-run-activity.js";
 import {
   getDiagnosticSessionState,
@@ -161,6 +162,24 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
 });
 
 const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
+
+it("retains an explicitly captured trace for a processed message", async () => {
+  const events: DiagnosticEventPayload[] = [];
+  cleanups.push(onDiagnosticEvent((event) => events.push(event)));
+  const captured = createDiagnosticTraceContext();
+  const active = createDiagnosticTraceContext();
+  runWithDiagnosticTraceContext(active, () =>
+    emitMessageProcessedDiagnosticEvent({
+      channel: "test",
+      outcome: "completed",
+      trace: captured,
+    }),
+  );
+  await waitForDiagnosticEventsDrained();
+  expect(events.filter((event) => event.type === "message.processed")).toMatchObject([
+    { trace: captured },
+  ]);
+});
 
 it("bounds captured content and preserves ingesting-agent attribution on dispatch", () => {
   setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });

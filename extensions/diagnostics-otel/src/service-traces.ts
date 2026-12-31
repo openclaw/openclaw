@@ -474,19 +474,22 @@ export function createDiagnosticsTraceRuntime(
       const agentId = note?.agentId && normalizeDiagnosticValue(note.agentId);
       const attrs = agentId ? {} : (turn.attributes ?? {});
       const reported = note?.outcome ?? attrs["openclaw.outcome"];
-      const reason = note ? note.reason : attrs["openclaw.reason"];
-      const interrupted = aborted && reported === "skipped" && reason === "reply_operation_aborted";
-      const outcome = failed && !interrupted ? "error" : (reported ?? "completed");
+      const reportedReason = note ? note.reason : attrs["openclaw.reason"];
+      const interrupted =
+        aborted &&
+        (reported === undefined ||
+          (reported === "skipped" && reportedReason === "reply_operation_aborted"));
+      const outcome =
+        failed && !interrupted ? "error" : interrupted ? "skipped" : (reported ?? "completed");
+      const reason =
+        interrupted && reported === undefined ? "reply_operation_aborted" : reportedReason;
       attrs["openclaw.outcome"] = outcome;
-      if (outcome === reported && typeof reason === "string" && reason) {
+      if ((outcome === reported || interrupted) && typeof reason === "string" && reason) {
         attrs["openclaw.reason"] = normalizeDiagnosticValue(reason);
       } else {
         delete attrs["openclaw.reason"];
       }
       const errorType = note?.errorType && normalizeDiagnosticValue(note.errorType);
-      if (agentId) {
-        attrs["openclaw.agent"] = agentId;
-      }
       if (errorType) {
         attrs["error.type"] = errorType;
       }

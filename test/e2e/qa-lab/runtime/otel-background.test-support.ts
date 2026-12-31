@@ -24,6 +24,7 @@ import {
   ReplySessionInitConflictError,
   runWithSessionInitConflictRetry,
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
+import { bindRequesterProfile } from "../../../../src/auto-reply/requester-profile.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import { createChannelPartialDeliveryError } from "../../../../src/channels/turn/partial-delivery-error.js";
 import {
@@ -32,6 +33,7 @@ import {
   getRuntimeConfigSourceSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../../../src/config/runtime-snapshot.js";
+import { OperatorRefusalError } from "../../../../src/gateway/operator-refusal.js";
 import { createAbortError } from "../../../../src/infra/abort-signal.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -586,6 +588,8 @@ export async function sendOtelChannelReply(
     | "failed-after-processing"
     | "reset"
     | "early-reset"
+    | "early-reset-no-note"
+    | "early-restart-no-note"
     | "restart"
     | "settlement-after-skip"
     | "adapter-abort"
@@ -594,7 +598,8 @@ export async function sendOtelChannelReply(
     | "deferred-after-error"
     | "reported-error"
     | "recovered"
-    | "refused",
+    | "refused"
+    | "refusal-thrown",
 ) {
   if (phase === "untracked") {
     await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
@@ -613,14 +618,52 @@ export async function sendOtelChannelReply(
     recordInboundSession: async () => {},
     runDispatch: async () => {
       const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+      if (phase === "early-reset-no-note" || phase === "early-restart-no-note") {
+        throwIfDispatchInterrupted(
+          phase === "early-reset-no-note"
+            ? createAgentRunDirectAbortError("reset")
+            : createAgentRunRestartAbortError(),
+        );
+      }
       if (phase === "early-reset") {
         noteDispatchProcessedOutcome({ outcome: "skipped", reason: "reply_operation_aborted" });
         throwIfDispatchInterrupted(createAgentRunDirectAbortError("reset"));
       }
-      if (phase === "refused") {
-        await deliverTestPayload(channel);
-        noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
-        return result;
+      if (phase === "refused" || phase === "refusal-thrown") {
+        const { dispatchInboundMessageWithBufferedDispatcher } =
+          await import("../../../../src/auto-reply/dispatch.js");
+        const ctx = finalizeInboundContext({
+          SessionKey: phase === "refusal-thrown" ? undefined : sessionKey,
+          Provider: channel,
+          Surface: channel,
+          ChatType: "direct",
+          SenderId: "sender",
+          Body: "Synthetic request",
+        });
+        if (phase === "refused") {
+          bindRequesterProfile(ctx, {
+            id: "synthetic-profile",
+            displayName: null,
+            operatorAuthority: { state: "denied", refusal: "role-denies" },
+            isCurrent: () => true,
+          });
+        }
+        return dispatchInboundMessageWithBufferedDispatcher({
+          ctx,
+          cfg: {},
+          dispatcherOptions: {
+            deliver: async () => {
+              await deliverTestPayload(channel);
+            },
+          },
+          ...(phase === "refusal-thrown"
+            ? {
+                replyResolver: async () => {
+                  throw new OperatorRefusalError("role-denies");
+                },
+              }
+            : {}),
+        });
       }
       const lifecycle = createDiagnosticMessageLifecycle({
         enabled: true,

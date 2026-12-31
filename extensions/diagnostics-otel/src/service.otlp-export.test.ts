@@ -1088,23 +1088,26 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
-test.each(["reset", "restart", "early-reset"] as const)(
-  "preserves a skipped channel turn on %s",
-  async (phase) => {
-    await startOtelService({ traces: true });
-    await expect(sendOtelChannelReply("telegram", phase)).rejects.toMatchObject({
-      name: "AbortError",
-    });
-    await waitForDiagnosticEventsDrained();
-    expect(sdk.exporter.getFinishedSpans()).toMatchObject([
-      {
-        name: "openclaw.message.processed",
-        status: { code: SpanStatusCode.UNSET },
-        attributes: { "openclaw.outcome": "skipped", "openclaw.reason": "reply_operation_aborted" },
-      },
-    ]);
-  },
-);
+test.each([
+  "reset",
+  "restart",
+  "early-reset",
+  "early-reset-no-note",
+  "early-restart-no-note",
+] as const)("preserves a skipped channel turn on %s", async (phase) => {
+  await startOtelService({ traces: true });
+  await expect(sendOtelChannelReply("telegram", phase)).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  await waitForDiagnosticEventsDrained();
+  expect(sdk.exporter.getFinishedSpans()).toMatchObject([
+    {
+      name: "openclaw.message.processed",
+      status: { code: SpanStatusCode.UNSET },
+      attributes: { "openclaw.outcome": "skipped", "openclaw.reason": "reply_operation_aborted" },
+    },
+  ]);
+});
 
 test.each([
   ["failed", "dispatch failed"],
@@ -1244,8 +1247,9 @@ test.each([
     const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
     expect(turn).toMatchObject({
       status: { code: SpanStatusCode.ERROR },
-      attributes: { "openclaw.outcome": "error", "openclaw.agent": "alice" },
+      attributes: { "openclaw.outcome": "error" },
     });
+    expect(turn?.attributes["openclaw.agent"]).toBeUndefined();
     expect(turn?.attributes["error.type"]).toBe(errorType);
     expect(turn?.attributes["openclaw.reason"]).toBe(
       errorType ? undefined : "question-response-rejected",
@@ -1434,6 +1438,19 @@ test("links a delivered refusal to the error reported by dispatch", async () => 
   expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
 });
 
+test("links a delivered operator refusal exception to a skipped turn", async () => {
+  await startOtelService({ traces: true });
+  await sendOtelChannelReply("telegram", "refusal-thrown");
+  const spans = sdk.exporter.getFinishedSpans();
+  const turn = spans.find((span) => span.name === "openclaw.message.processed");
+  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+  expect(turn).toMatchObject({
+    status: { code: SpanStatusCode.UNSET },
+    attributes: { "openclaw.outcome": "skipped", "openclaw.reason": "operator_refused" },
+  });
+  expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+});
+
 test("keeps a propagated remote parent on delivery failure", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   const remote = parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`);
@@ -1457,6 +1474,31 @@ test("keeps a propagated remote parent on delivery failure", async () => {
   });
   expect(spans[0]?.attributes["openclaw.parent_missing"]).toBeUndefined();
 });
+
+test.each(["local", "remote"] as const)(
+  "distinguishes an unexported local child from a propagated %s parent",
+  async (origin) => {
+    await startOtelService({ traces: true });
+    const parent =
+      origin === "local"
+        ? createDiagnosticTraceContext()
+        : parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`)!;
+    const child = createChildDiagnosticTraceContext(parent);
+    await runWithDiagnosticTraceContext(child, async () => {
+      emit({
+        type: "message.delivery.error",
+        channel: "telegram",
+        deliveryKind: "text",
+        errorCategory: "timeout",
+        durationMs: 1,
+      });
+      await waitForDiagnosticEventsDrained();
+    });
+    const [span] = sdk.exporter.getFinishedSpans();
+    expect(span?.parentSpanContext?.spanId).toBe(origin === "remote" ? SPAN_ID : undefined);
+    expect(span?.attributes["openclaw.parent_missing"]).toBe(origin === "local" ? true : undefined);
+  },
+);
 
 test.each(["internal logger", "public event"] as const)(
   "groups early, live and deferred Dashboard labels under chat.send (%s)",

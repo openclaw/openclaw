@@ -117,14 +117,16 @@ export async function withReplyDispatcher<T>(params: {
     run = { error };
   }
   let taskFailed = false;
+  let settled = false;
   try {
     const receipt = await settle(params, () => {
       taskFailed = true;
     });
+    settled = true;
     params.onSettledReceipt?.(receipt);
   } catch (error) {
     if ("value" in run) {
-      if (taskFailed) {
+      if (taskFailed || settled) {
         noteDispatchProcessedOutcome({ outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" });
       } else {
         noteDeliverySettlementFailure();

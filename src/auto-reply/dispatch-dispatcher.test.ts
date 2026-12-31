@@ -5,7 +5,9 @@ import {
   registerReplyDispatcherSettledTask,
   settleReplyDispatcher as settleSourceDispatcher,
   waitForReplyDispatcherSettlement,
+  withReplyDispatcher,
 } from "./dispatch-dispatcher.js";
+import { withDispatchProcessedOutcomeSink } from "./reply/dispatch-processed-outcome.js";
 import {
   attachReplyDispatchUndeliveredFallback,
   captureReplyDispatchDeliveryOutcome,
@@ -80,3 +82,41 @@ it("observes the SDK enqueue and sends a source-owned alternative only after pro
   await expect(capture.promise).resolves.toBe("delivered");
   expect(attempted).toEqual(["Primary reply", "Known-unsent alternative"]);
 });
+
+it.each([false, true])(
+  "preserves dispatch failure precedence when the receipt observer throws (run fails: %s)",
+  async (runFails) => {
+    const observed = new Error("receipt observer failed");
+    const original = new Error("dispatch failed");
+    const sent: string[] = [];
+    const sink: Parameters<typeof withDispatchProcessedOutcomeSink>[1] = {};
+    const dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        sent.push(payload.text ?? "");
+        return { visibleReplySent: true };
+      },
+    });
+    await expect(
+      withDispatchProcessedOutcomeSink(
+        () =>
+          withReplyDispatcher({
+            dispatcher,
+            run: async () => {
+              dispatcher.sendFinalReply({ text: "Synthetic reply" });
+              if (runFails) {
+                throw original;
+              }
+            },
+            onSettledReceipt: () => {
+              throw observed;
+            },
+          }),
+        sink,
+      ),
+    ).rejects.toBe(runFails ? original : observed);
+    expect(sent).toEqual(["Synthetic reply"]);
+    expect(sink.current).toEqual(
+      runFails ? undefined : { outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" },
+    );
+  },
+);

@@ -28,7 +28,11 @@ export function emitMessageProcessedDiagnosticEvent(
   const hasContent = messageContent !== undefined && Object.keys(messageContent).length > 0;
   const { userPrompt: _userPrompt, finalResponse: _finalResponse, ...event } = params;
   emitInternalDiagnosticEvent(
-    { type: "message.processed" as const, ...event, trace: markParticipantProcessingReported() },
+    {
+      type: "message.processed" as const,
+      ...event,
+      trace: markParticipantProcessingReported() ?? event.trace,
+    },
     hasContent ? { messageContent } : undefined,
   );
 }
