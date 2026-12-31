@@ -1,10 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createApiKeyCredential,
+  createAuthProfileStoreFixture,
+} from "../agents/auth-profiles/credential-fixtures.test-support.js";
+import { prepareSharedAuthStoreOwnershipForNative } from "../agents/auth-profiles/path-resolve.native.js";
+import {
+  clearRuntimeAuthProfileStoreSnapshots,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../agents/auth-profiles/runtime-snapshots.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { formatAudioTranscriptForAgent } from "../plugin-sdk/media-understanding-runtime.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { applyMediaUnderstanding } from "./apply.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
@@ -106,6 +116,73 @@ describe("audio preflight attachment handoff", () => {
       expect(transcript).toBe("The meeting starts at nine.");
     });
   });
+
+  afterEach(clearRuntimeAuthProfileStoreSnapshots);
+
+  it.each([
+    {
+      name: "only the chat's agent has the pinned login",
+      logins: ["analyst"],
+      expected: "analyst",
+    },
+    { name: "the default agent has it too", logins: ["analyst", "ops"], expected: undefined },
+    { name: "no agent has it", logins: [], expected: undefined },
+    { name: "the login isn't pinned", logins: ["analyst"], pinned: false, expected: undefined },
+  ])(
+    "picks the login folder for a voice note when $name",
+    async ({ logins, pinned = true, expected }) => {
+      await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
+        const agentDir = (id: string) => path.join(dir, "agents", id, "agent");
+        const media = await audioFiles(dir, ["voice.wav"]);
+        const loginDirs: Array<string | undefined> = [];
+        await withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
+          prepareSharedAuthStoreOwnershipForNative();
+          for (const id of logins) {
+            setRuntimeAuthProfileStoreSnapshot(
+              createAuthProfileStoreFixture({
+                "fixture:stt": createApiKeyCredential("fixture", `${id}-key`),
+              }),
+              agentDir(id),
+            );
+          }
+          await transcribeFirstAudio({
+            ctx: { Body: "<media:audio>", SessionKey: "agent:analyst:telegram:direct:42", media },
+            cfg: {
+              plugins: { enabled: false },
+              agents: {
+                ownership: "explicit",
+                defaults: { systemAgent: { agentId: "ops" } },
+                entries: { ops: {}, analyst: {} },
+              },
+              tools: {
+                media: {
+                  models: [
+                    {
+                      provider: "fixture",
+                      model: "audio",
+                      profile: pinned ? "fixture:stt" : undefined,
+                      capabilities: ["audio"],
+                    },
+                  ],
+                },
+              },
+            },
+            providers: {
+              fixture: {
+                id: "fixture",
+                capabilities: ["audio"],
+                transcribeAudioWithContext: async (request) => {
+                  loginDirs.push(request.agentDir);
+                  return { ok: true, value: { text: "hello" } };
+                },
+              },
+            },
+          });
+        });
+        expect(loginDirs).toEqual([expected && agentDir(expected)]);
+      });
+    },
+  );
 
   it.each<[string, AudioConfig["attachments"], boolean, string]>([
     ["default selection", undefined, false, "Body"],

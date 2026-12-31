@@ -54,6 +54,7 @@ import {
   buildTelegramGroupPeerId,
   buildTelegramThreadParams,
   getTelegramTextParts,
+  isCaptionlessTelegramAudio,
   joinTelegramTextParts,
   hasBotMention,
   resolveTelegramPrimaryMedia,
@@ -112,6 +113,23 @@ function resolveAlbumMediaNoun(kinds: ReadonlySet<TelegramMediaKind>): string {
   }
   const [kind] = kinds;
   return kind ? ALBUM_MEDIA_NOUNS[kind] : "attachments";
+}
+
+export function toTelegramInboundMediaRef(
+  msg: Message,
+  media: NonNullable<Awaited<ReturnType<typeof resolveMedia>>>,
+): TelegramMediaRef {
+  return {
+    path: media.path,
+    contentType: media.contentType,
+    ...(media.fileName ? { fileName: media.fileName } : {}),
+    kind: media.kind,
+    fileUniqueId: media.fileUniqueId,
+    ...(msg.voice && media.fileUniqueId === msg.voice.file_unique_id
+      ? { durationMs: msg.voice.duration * 1000 }
+      : {}),
+    stickerMetadata: media.stickerMetadata,
+  };
 }
 
 export function createTelegramInboundMedia({
@@ -173,11 +191,7 @@ export function createTelegramInboundMedia({
         ? threadSpec.id
         : undefined;
     const textParts = getTelegramTextParts(msg);
-    const documentMime = msg.document?.mime_type?.split(";")[0]?.trim().toLowerCase();
-    const mayNeedDownload =
-      !textParts.text.trim() &&
-      Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"));
-    if (!isGroup || !hasInboundMedia(msg) || mayNeedDownload) {
+    if (!isGroup || !hasInboundMedia(msg) || isCaptionlessTelegramAudio(msg)) {
       return "process";
     }
     const sessionState = await resolveTelegramSessionState({
@@ -429,15 +443,7 @@ export function createTelegramInboundMedia({
         }
         if (media) {
           await recordMessageResolvedMedia({ msg, media, botUserId: ctx.me?.id });
-          allMedia.push({
-            path: media.path,
-            contentType: media.contentType,
-            ...(media.fileName ? { fileName: media.fileName } : {}),
-            kind: media.kind,
-            fileUniqueId: media.fileUniqueId,
-            stickerMetadata: media.stickerMetadata,
-            sourceMessageId,
-          });
+          allMedia.push({ ...toTelegramInboundMediaRef(msg, media), sourceMessageId });
           selection.set(sourceMessageId, msg);
         } else {
           allMedia.push({

@@ -1127,7 +1127,7 @@ describe("gatherDaemonStatus", () => {
     const writer = new DatabaseSync(file);
     const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
     try {
-      const foundVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+      const foundVersion = OPENCLAW_STATE_SCHEMA_VERSION + 2;
       writer.exec(`
         PRAGMA journal_mode = WAL;
         PRAGMA wal_autocheckpoint = 0;
@@ -1158,7 +1158,7 @@ describe("gatherDaemonStatus", () => {
     const database = new DatabaseSync(databasePath);
     try {
       database.exec(`
-          PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};
+          PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};
           CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
           INSERT INTO schema_meta VALUES ('primary', '9999.1.1');
         `);
@@ -1184,7 +1184,7 @@ describe("gatherDaemonStatus", () => {
     const output = error.mock.calls.flat().join("\n");
     expect(snapshot).not.toHaveBeenCalled();
     expect(output).toContain("Gateway refused startup");
-    expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+    expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
     expect(output).toContain(`this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}`);
     expect(output).toContain("was written by OpenClaw 9999.1.1");
     expect(output).toContain(`Refused by OpenClaw ${VERSION}`);
