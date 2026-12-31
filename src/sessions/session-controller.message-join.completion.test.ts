@@ -4,6 +4,7 @@ import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js"
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
 import { withImageCompletionSteering } from "../agents/image-completion-steering.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { withMessageInjectionAdmission } from "../auto-reply/reply/message-injection-authority.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../auto-reply/reply/reply-tool-authority-inbound.js";
@@ -54,6 +55,7 @@ type Case = {
   unattested?: true;
   controlUi?: true;
   operator?: "owner" | "member";
+  allowedModels?: string[];
 };
 
 const webchatBob: Case = {
@@ -141,6 +143,16 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     "owner in web chat guides a public announce",
     "accepted",
     { controlUi: true, operator: "owner", sourceTool: "subagent_announce" },
+  ],
+  [
+    "owner whose role allows the active model guides a completion",
+    "accepted",
+    { controlUi: true, operator: "owner", allowedModels: ["openai/*"] },
+  ],
+  [
+    "owner whose role denies the active model keeps a followup",
+    "deferred",
+    { controlUi: true, operator: "owner", allowedModels: ["anthropic/*"] },
   ],
   [
     "member in web chat keeps a followup",
@@ -322,6 +334,10 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
               "operator.write",
               ...(c.operator === "owner" ? ["operator.admin"] : []),
             ],
+            modelPolicy: prepareOperatorModelPolicy({
+              cfg,
+              policy: c.allowedModels && { allow: c.allowedModels },
+            }),
           })
         : undefined;
       const incoming: typeof run = {

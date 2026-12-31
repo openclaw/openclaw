@@ -643,7 +643,7 @@ export function prepareReplyToolAuthority(
         const projected = projectInput(caller, continuationKind !== undefined);
         const policyInputs = projected === snapshot ? [snapshot] : [snapshot, projected];
         const callerModelPolicy =
-          caller && "kind" in caller && !continuationKind
+          caller && "kind" in caller && (!continuationKind || continuationKind === "owner-guidance")
             ? caller.caller.operatorAuthority?.modelPolicy
             : undefined;
         const assertCallerCurrent = () => {
