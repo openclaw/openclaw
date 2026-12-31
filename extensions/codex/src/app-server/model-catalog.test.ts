@@ -2,7 +2,8 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodexAppServerModelCatalog } from "./model-catalog.js";
-import { listAllCodexAppServerModels } from "./models.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
+import { listAllCodexAppServerModels, readModelListResult } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
 import { withCodexAppServerJsonClient } from "./request.js";
 import {
@@ -67,7 +68,7 @@ const catalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1")
 
 function mockDiscovery(
   account: () => unknown = () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }),
-  config: { model_catalog_json?: string } = {},
+  config: Record<string, unknown> = {},
 ) {
   rpc.request.mockImplementation(async ({ method }) =>
     method === "config/read" ? { config, origins: {} } : account(),
@@ -388,6 +389,70 @@ describe("Codex app-server model catalog", () => {
       expect.soft(Reflect.get(row!, catalogProfile), `${workspace}/${userId}`).toBe(expected);
     }
   });
+
+  it.each([
+    { name: "managed OpenAI API key", config: {}, bound: true, expected: true },
+    { name: "unbound API key", config: {}, bound: false, expected: false },
+    {
+      name: "pinned catalog",
+      config: { model_catalog_json: "/fixture/models.json" },
+      bound: true,
+      expected: false,
+    },
+    {
+      name: "custom upstream",
+      config: { openai_base_url: "https://example.test/v1" },
+      bound: true,
+      expected: false,
+    },
+  ])(
+    "records native speed tiers only for a bound platform account ($name)",
+    async ({ config, bound, expected }) => {
+      if (bound) {
+        profiles.store.profiles["openai:work"] = {
+          type: "api_key",
+          provider: "openai",
+          key: "synthetic-work-key",
+        };
+      }
+      mockDiscovery(undefined, config);
+      listModelsMock.mockResolvedValue(
+        readModelListResult({
+          data: [
+            {
+              ...createModelFixture("synthetic-sol"),
+              additionalSpeedTiers: ["fast", "ultrafast"],
+              serviceTiers: [
+                { id: "priority", name: "Fast", description: "Fixture" },
+                { id: "ultrafast", name: "Ultrafast", description: "Fixture" },
+              ],
+            },
+          ],
+          nextCursor: null,
+        }),
+      );
+      const result = await createCodexAppServerModelCatalog("codex").load(catalogParams, undefined);
+      const outcome = result.outcomes?.[0];
+      if (expected) {
+        expect(outcome).toMatchObject({
+          status: "ready",
+          profileId: "openai:work",
+          modelServiceTiers: [
+            {
+              modelId: "synthetic-sol",
+              runtimeId: "codex",
+              api: "openai-responses",
+              baseUrl: "https://api.openai.com/v1",
+              serviceTiers: ["priority", "ultrafast"],
+            },
+          ],
+        });
+      } else {
+        expect(outcome?.status).toBe("ready");
+        expect(outcome?.modelServiceTiers).toBeUndefined();
+      }
+    },
+  );
 
   it("keeps a pinned text-only catalog independent of the account used to read it", async () => {
     profiles.store = {
