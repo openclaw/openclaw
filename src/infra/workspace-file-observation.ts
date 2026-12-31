@@ -5,23 +5,23 @@ import type {
   FsSafeWorkspaceObservationReply,
   WorkspaceObservationRoot,
 } from "./fs-safe-copy-worker-contract.js";
-import { resolveAbsolutePathForRead, root, type Root } from "./fs-safe.js";
+import { resolveAbsolutePathForRead, root } from "./fs-safe.js";
+import { withWorkerFsSafeNativeMode } from "./worker-fs-safe.js";
 
-export async function probeWorkspaceFile(
-  params: { rootDir?: string; rootIdentity?: WorkspaceObservationRoot; path: string },
-  preparedRoot?: Root,
-) {
+async function probeWorkspaceFile(params: {
+  rootDir?: string;
+  rootIdentity?: WorkspaceObservationRoot;
+  path: string;
+}) {
   try {
     const outside = params.rootDir === undefined;
     const file = outside
       ? (await resolveAbsolutePathForRead(params.path, { symlinks: "follow" })).canonicalPath
       : params.path;
-    const workspace =
-      preparedRoot ??
-      (await root(params.rootDir ?? path.dirname(file), {
-        hardlinks: outside ? "allow" : "reject",
-        symlinks: "reject",
-      }));
+    const workspace = await root(params.rootDir ?? path.dirname(file), {
+      hardlinks: outside ? "allow" : "reject",
+      symlinks: "reject",
+    });
     if (params.rootIdentity) {
       const { exactIdentity } = await workspace.stat(".");
       if (
@@ -42,11 +42,34 @@ export async function probeWorkspaceFile(
   }
 }
 
+function workspaceProbeExpired(deadline: number | undefined) {
+  return deadline !== undefined && deadline <= performance.timeOrigin + performance.now();
+}
+
+export function serveWorkspaceFileProbes() {
+  process.on("message", (command: FsSafeWorkspaceObservationCommand) => {
+    if (command.type !== "probe-workspace-file") {
+      return;
+    }
+    if (workspaceProbeExpired(command.deadline)) {
+      process.send?.({ type: command.type, retryable: true });
+      return;
+    }
+    void withWorkerFsSafeNativeMode(command.nativeMode, () => probeWorkspaceFile(command))
+      .then((stat) => process.send?.({ type: command.type, stat }))
+      .catch(() => {
+        process.exitCode = 1;
+        process.disconnect?.();
+      });
+  });
+}
+
 export async function observeWorkspacePath(
   command: FsSafeWorkspaceObservationCommand,
 ): Promise<FsSafeWorkspaceObservationReply> {
   if (command.type === "probe-workspace-file") {
-    return { type: command.type, stat: await probeWorkspaceFile(command) };
+    const { probeInSeparateProcess } = await import("./workspace-file-probe-process.js");
+    return probeInSeparateProcess(command);
   }
   const { deadline } = command;
   const remaining = Math.floor(deadline - (performance.timeOrigin + performance.now()));

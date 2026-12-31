@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
+import { resolveInlineProviderApiKeyUsageId } from "../../agents/auth-profiles/usage-state.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -7,6 +8,7 @@ import { ContextPreparationTimeoutError } from "../../agents/failover/local-prep
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { assertInlineProviderApiKeyUsable } from "../../agents/model-auth-provider-config.js";
 import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
@@ -103,6 +105,38 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   expect(
     knownReply(error, { Provider: "webchat", Surface: "webchat", ChatType: "direct" }),
   ).toMatchObject({ text: reply.text, isError: true });
+});
+
+it("names the inline API key pause instead of the generic failure", () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  try {
+    const usageId = resolveInlineProviderApiKeyUsageId("litellm");
+    const store = {
+      version: 1,
+      profiles: {},
+      usageStats: {
+        [usageId]: { disabledUntil: 1_150_000, disabledReason: "billing" as const },
+      },
+    };
+    let error: unknown;
+    try {
+      assertInlineProviderApiKeyUsable({ store, provider: "litellm" });
+    } catch (err) {
+      error = err;
+    }
+    expect(knownReply(error)).toMatchObject({
+      text: "⚠️ This API key is paused. Please try again in about 3 minutes.",
+      isError: true,
+    });
+    expect(
+      buildExternalRunFailureReply(
+        { message: String(error), error },
+        { includeDetails: true, shouldSurfaceToControlUi: true },
+      ),
+    ).toMatchObject({ isGenericRunnerFailure: false, summaryAsTitle: true });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows a trusted terminal notice in Control UI and chat without diagnostics", () => {

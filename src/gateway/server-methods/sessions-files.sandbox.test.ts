@@ -838,8 +838,17 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             inventory.mockImplementation(execEmptySandboxContainerInventory);
             const saved = `${shared.sandboxWorkspaceDir}-saved`;
             await fs.rename(shared.sandboxWorkspaceDir, saved);
-            await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");
             try {
+              await fs.mkdir(shared.sandboxWorkspaceDir);
+              await write(shared.sandboxWorkspaceDir, "replacement.txt", "replacement bytes");
+              const replacement = await ok(
+                "stat",
+                { sessionKey: adminKey, files: [{ path: "./replacement.txt" }] },
+                admin,
+              );
+              expect(replacement.files).toEqual([{ path: "./replacement.txt", status: "missing" }]);
+              await fs.rm(shared.sandboxWorkspaceDir, { recursive: true });
+              await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");
               await expect(openAppFile("host-only.txt")).rejects.toThrow(
                 "File is missing, unsafe, or too large",
               );
@@ -858,7 +867,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
               ).rejects.toThrow(/must be a real directory/u);
             } finally {
-              await fs.unlink(shared.sandboxWorkspaceDir);
+              await fs.rm(shared.sandboxWorkspaceDir, { recursive: true, force: true });
               await fs.rename(saved, shared.sandboxWorkspaceDir);
             }
             await expectContent("shared.txt", "shared bytes", admin, adminKey);
