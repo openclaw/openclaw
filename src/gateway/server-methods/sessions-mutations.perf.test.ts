@@ -499,7 +499,11 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
         client: humanClient(),
       } as never);
       const outcomes = targets.map(({ key }) => ({ ok: true, key }));
-      expect(respond).toHaveBeenCalledWith(true, { outcomes }, undefined);
+      expect(respond).toHaveBeenCalledWith(
+        true,
+        { outcomes, automationPause: { status: "completed", paused: 0 } },
+        undefined,
+      );
       expect(statements.counts).toEqual({
         "whole-store-projection": 0,
         "transcript-full-hydration": 0,

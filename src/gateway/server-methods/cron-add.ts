@@ -12,6 +12,7 @@ import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
+import { CronJobConfigRevisionConflictError } from "../../cron/config-revision.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import type { CronDeliveryChannelRead } from "../../cron/delivery-target-validation.js";
@@ -57,6 +58,7 @@ import {
   respondInvalidCronParams,
   respondRefusedCronAgent,
 } from "./cron-job-access.js";
+import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
@@ -392,6 +394,10 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     }
     if (err instanceof AutomationEditError) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, err.message));
+      return;
+    }
+    if (err instanceof CronJobConfigRevisionConflictError) {
+      respondCronJobConfigRevisionConflict(respond, err);
       return;
     }
     if (

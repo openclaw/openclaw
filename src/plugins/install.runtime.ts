@@ -1,4 +1,4 @@
-export { resolveArchiveKind } from "../infra/archive.js";
+export { resolveArchiveKind, resolvePackedRootDir } from "../infra/archive.js";
 export { pathExists as fileExists, root } from "../infra/fs-safe.js";
 export { resolveExistingInstallPath, withExtractedArchiveRoot } from "../infra/install-flow.js";
 export {

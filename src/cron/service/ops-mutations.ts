@@ -209,13 +209,26 @@ export async function add(
     const normalizedInput = normalizedId ? { ...input, id: normalizedId } : input;
     const configuredChannels = await resolveConfiguredChannelsForValidation(state);
     source.assertCurrent();
+    const matchingJobIds = opts?.matchesExisting
+      ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
+      : undefined;
+    const matches =
+      declarationKey && !opts?.keepDeclarationFor
+        ? state.store?.jobs.filter(
+            (job) =>
+              job.declarationKey === declarationKey &&
+              (!matchingJobIds || matchingJobIds.includes(job.id)),
+          )
+        : undefined;
+    const declared = matches?.length === 1 ? matches[0] : undefined;
+    const hasAlertAccount = [declared?.failureAlert, normalizedInput.failureAlert].some(
+      (alert) => alert && alert.accountId,
+    );
     const mutation: CronJobMutation = {
       kind: "add",
       createdAtMs: opts?.streamExecApproval?.createdAtMs,
       input: { ...normalizedInput, id: normalizedId ?? crypto.randomUUID() },
-      matchingJobIds: opts?.matchesExisting
-        ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
-        : undefined,
+      matchingJobIds,
       options: {
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
@@ -238,7 +251,17 @@ export async function add(
       mutation,
       configuredChannels,
       deliveryChannel: opts?.deliveryChannel,
-      prepareDelivery(previousJob, nextJob) {
+      deliveryRead:
+        declared && hasAlertAccount
+          ? prepareLastCronChannel(
+              state,
+              declared,
+              { delivery: normalizedInput.delivery },
+              { sessionTarget: declared.sessionTarget, sessionKey: declared.sessionKey },
+            )
+          : undefined,
+      prepareDelivery(storedJob, nextJob, lastChannel) {
+        const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
         mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },
       validateJob: opts?.validateJob,
@@ -352,7 +375,12 @@ export async function removeStaleJobFamily(
   });
 }
 
-function prepareLastCronChannel(state: CronServiceState, job: CronStoredJob, patch: CronJobPatch) {
+function prepareLastCronChannel(
+  state: CronServiceState,
+  job: CronStoredJob,
+  patch: CronJobPatch,
+  session: Parameters<typeof resolveCronDeliverySessionKey>[0] = job,
+) {
   const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
   const defaults = resolveCronDeliveryDefaultsScope(state.deps.cronConfig, job, defaultAgentId);
   if (
@@ -364,7 +392,7 @@ function prepareLastCronChannel(state: CronServiceState, job: CronStoredJob, pat
   }
   const route = {
     agentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId),
-    sessionKey: resolveCronDeliverySessionKey(job),
+    sessionKey: resolveCronDeliverySessionKey(session),
   };
   return {
     job,
@@ -419,6 +447,7 @@ async function prepareUpdate(params: {
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
       watchedCommandExited: opts?.watchedCommandExited,
+      retireTemporary: opts?.retireTemporary,
       offerOwnerProfileId: opts?.offerOwnerProfileId,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
       reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,

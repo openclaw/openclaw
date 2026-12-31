@@ -175,7 +175,7 @@ export async function inspectManualRunPreflight(
   ) {
     return { ok: true, ran: false, reason: "not-due" };
   }
-  if (blockedByOpenClawIdReset(state, job)) {
+  if (job.state.retiredAtMs !== undefined || blockedByOpenClawIdReset(state, job)) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   assertCronHostExecutionAllowed(state, job);
