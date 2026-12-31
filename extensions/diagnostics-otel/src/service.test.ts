@@ -2614,6 +2614,25 @@ describe("diagnostics-otel service", () => {
     expect(contextCall?.[2]?.spanContext?.spanId).toBe(runSpanId);
   });
 
+  test("keeps the delivery parent when the default trace URL becomes explicit", async () => {
+    const { sendOtelChannelReply } =
+      await import("../../../test/e2e/qa-lab/runtime/otel-background.test-support.js");
+    const { service, ctx } = await startServiceFixture(["traces"], (initial) => {
+      delete initial.config.diagnostics?.otel?.endpoint;
+    });
+    expect(firstExporterOptions(exporters.traces.ctor).url).toBeUndefined();
+    await sendOtelChannelReply("telegram", "late", {
+      when: "after",
+      run: () => {
+        ctx.config.diagnostics!.otel!.tracesEndpoint = "http://localhost:4318/v1/traces";
+        return service.start(ctx);
+      },
+    });
+    expect(startedSpanParentContexts("openclaw.message.delivery")).toEqual([
+      spanByName("openclaw.message.processed").spanContext(),
+    ]);
+  });
+
   test("parents multi-batch late delivery spans from the retained message context", async () => {
     await startServiceFixture(["traces", "metrics"]);
 

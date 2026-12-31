@@ -204,6 +204,8 @@ function publicExporterEventForHealth(event: PublicExporterHealthUpdate): Public
 }
 
 function traceRouteKey(url: string | undefined, headers: Record<string, string> | undefined) {
+  const destination = new URL(url ?? "http://localhost:4318/v1/traces");
+  destination.hash = "";
   const effective = {
     ...otelCore.parseKeyPairsIntoRecord(otelCore.getStringFromEnv("OTEL_EXPORTER_OTLP_HEADERS")),
     ...otelCore.parseKeyPairsIntoRecord(
@@ -217,7 +219,10 @@ function traceRouteKey(url: string | undefined, headers: Record<string, string> 
     fields.set(name.toLowerCase(), value);
   }
   return sha256Hex(
-    JSON.stringify([url, [...fields].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]),
+    JSON.stringify([
+      destination.href,
+      [...fields].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ]),
   );
 }
 
