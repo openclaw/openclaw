@@ -978,7 +978,7 @@ describe("createVerifiedSqliteSnapshot", () => {
     `;
     execSource(`
       PRAGMA page_size = 4096;
-      CREATE TABLE events(session_id INTEGER, seq INTEGER);
+      CREATE TABLE events(session_id INTEGER, seq INTEGER, _RowId_ INTEGER);
       WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
         INSERT INTO events(session_id, seq) SELECT i % 3000, i / 3000 FROM sample;
       ${indexes}
@@ -993,7 +993,7 @@ describe("createVerifiedSqliteSnapshot", () => {
     expect(memory).not.toHaveBeenCalled();
     memory.mockReturnValueOnce({ availableBytes: 2 ** 30, limitBytes: 2 ** 31 });
     expect(cache()).toBe(-16384);
-    expect(cache()).toBe(-65536);
+    expect(cache(), "a declared _RowId_ leaves other physical row aliases available").toBe(-65536);
 
     for (const edge of ["session_id < 6", "session_id >= 2994"]) {
       execSource(`UPDATE events SET rowid = 1000000 + seq + session_id * 96 WHERE ${edge}`);
@@ -1016,12 +1016,13 @@ describe("createVerifiedSqliteSnapshot", () => {
     expect(cache()).toBe(-16384);
     execSource(`
       DROP TABLE events;
-      CREATE TABLE events(session_id INTEGER, seq INTEGER, _RowId_ INTEGER);
+      CREATE TABLE events(session_id INTEGER, seq INTEGER, _RowId_ INTEGER, RowID INTEGER, OID INTEGER);
       WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
-        INSERT INTO events SELECT i / 96, i % 96, 1 + i / 96 + (i % 96) * 3000 FROM sample;
+        INSERT INTO events SELECT i / 96, i % 96, id, id, id
+        FROM (SELECT i, 1 + i / 96 + (i % 96) * 3000 AS id FROM sample);
       ${indexes}
     `);
-    expect(cache()).toBe(-16384);
+    expect(cache(), "declared columns shadow all three physical row aliases").toBe(-16384);
   });
 
   it("validates source and transformed isolated snapshot", async () => {

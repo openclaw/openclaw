@@ -27,7 +27,11 @@ import {
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyCopyInProcess,
 } from "./sqlite-readonly-location.js";
-import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
+import {
+  quoteSqliteIdentifier,
+  resolveSqliteRowidAlias,
+  sqliteIndexHintSql,
+} from "./sqlite-schema-sql.js";
 import { copyFileExclusive } from "./sqlite-snapshot-exclusive-copy.js";
 import {
   assertExpectedContent,
@@ -119,11 +123,7 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
       index.columns.some(
         (column, i) =>
           terms[i]?.name !== column || terms[i]?.desc !== 0 || terms[i]?.coll !== "BINARY",
-      ) ||
-      database
-        .prepare(`PRAGMA main.table_xinfo(${table})`)
-        .all()
-        .some((row) => String(row.name).toLowerCase() === "_rowid_")
+      )
     ) {
       return false;
     }
@@ -131,9 +131,14 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
       .prepare(`PRAGMA main.index_list(${table})`)
       .all()
       .filter((row) => row.partial === 0);
-    if (!fullIndexes.some((row) => row.name === index.name)) {
+    const alias = resolveSqliteRowidAlias(
+      database.prepare(`PRAGMA main.table_xinfo(${table})`).all(),
+    );
+    if (!alias || !fullIndexes.some((row) => row.name === index.name)) {
       return false;
     }
+    const row = quoteSqliteIdentifier(alias);
+    const hint = sqliteIndexHintSql(name);
     const pageKiBPerRow = fullIndexes.length * 4;
     const minRows = Math.ceil((SNAPSHOT_CACHE_KIB * 1.5) / pageKiBPerRow);
     const maxRows = Math.floor(SNAPSHOT_INDEX_CACHE_KIB / pageKiBPerRow);
@@ -142,7 +147,7 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
       const order = keys.map((key) => `${key} COLLATE BINARY ${direction}`).join(", ");
       const rows = database
         .prepare(
-          `SELECT _rowid_ AS id FROM main.${table} INDEXED BY ${name} ORDER BY ${order} LIMIT ${INDEX_SAMPLE_STEPS + 1}`,
+          `SELECT ${row} AS id FROM main.${table} ${hint} ORDER BY ${order} LIMIT ${INDEX_SAMPLE_STEPS + 1}`,
         )
         .all();
       const spans = sampleInterleavedSpans(rows, direction, minRows, maxRows);
@@ -150,7 +155,7 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
         return false;
       }
       const live = database.prepare(
-        `SELECT 1 FROM main.${table} NOT INDEXED WHERE _rowid_ >= ? AND _rowid_ < ? LIMIT 1 OFFSET ?`,
+        `SELECT 1 FROM main.${table} NOT INDEXED WHERE ${row} >= ? AND ${row} < ? LIMIT 1 OFFSET ?`,
       );
       return [spans[0], spans[Math.floor(spans.length / 2)], spans.at(-1)].every(
         (span) => span && live.get(...span, minRows - 1),

@@ -7,7 +7,7 @@ import {
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import type { SqliteSchemaCatalog, SqliteSchemaSource } from "./sqlite-schema-catalog-types.js";
-import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
+import { quoteSqliteIdentifier, resolveSqliteRowidAlias } from "./sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 type TableListRow = {
@@ -67,7 +67,6 @@ export type SqliteStrictMigrationResult = {
 
 const DEFAULT_STRICT_MIGRATION_BUSY_TIMEOUT_MS = 5_000;
 const STRICT_MIGRATION_TABLE_PREFIX = "__openclaw_strict_migration_";
-const SQLITE_ROWID_ALIASES = ["_rowid_", "rowid", "oid"] as const;
 
 export function readMainTableList(
   db: DatabaseSync,
@@ -132,12 +131,7 @@ function resolveTableRowidModel(
   ) {
     return { alias: null, storage: "integer-primary-key" };
   }
-  const declaredNames = new Set(
-    columns.flatMap((column) =>
-      typeof column.name === "string" ? [column.name.toLowerCase()] : [],
-    ),
-  );
-  const alias = SQLITE_ROWID_ALIASES.find((candidate) => !declaredNames.has(candidate)) ?? null;
+  const alias = resolveSqliteRowidAlias(columns);
   if (!alias) {
     throw new Error(
       `SQLite table ${tableName} shadows every rowid alias; its implicit rowids cannot be migrated safely`,
