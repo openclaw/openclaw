@@ -262,19 +262,22 @@ export async function streamAgentResponse(
       }),
     );
     let restored: Context["messages"] | undefined;
-    for (let offset = 1; offset <= converted.length; offset++) {
-      const original = messages.at(-offset);
-      const row = converted.at(-offset);
+    let index = 0;
+    for (const original of messages) {
+      if (original.role !== "user") {
+        continue;
+      }
+      while (index < converted.length && converted[index]?.role !== "user") {
+        index++;
+      }
+      const row = converted[index++];
       if (
-        original?.role !== "user" ||
         !original.operatorMessage?.turnScoped ||
         !original.runtimeContext ||
         row?.role !== "user" ||
-        row.timestamp !== original.timestamp
+        row.timestamp !== original.timestamp ||
+        (row.operatorMessage && row.runtimeContext)
       ) {
-        break;
-      }
-      if (row.operatorMessage && row.runtimeContext) {
         continue;
       }
       if (
@@ -286,10 +289,10 @@ export async function streamAgentResponse(
           row.content.map((block) => block.text).join("") === original.content
         )
       ) {
-        break;
+        continue;
       }
       restored ??= converted.slice();
-      restored[converted.length - offset] = {
+      restored[index - 1] = {
         ...row,
         operatorMessage: original.operatorMessage,
         runtimeContext: original.runtimeContext,

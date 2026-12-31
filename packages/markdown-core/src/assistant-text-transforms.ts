@@ -416,7 +416,10 @@ function stripStructuredTracePayloads(
     const opening = match[0].search(/[[{]/);
     const prefix = opening < 0 ? match[0] : match[0].slice(0, opening);
     const label = prefix.trim().replace(INTERNAL_TRACE_LINE_RE, "").trim();
-    if (label && !/^[\w.-]+$/.test(label)) {
+    if (
+      label &&
+      !/^(?:[\w.-]+|(?:[\w.-]+\s+)?(?:args|arguments|parameters|input)\s*[:=])$/i.test(label)
+    ) {
       continue;
     }
     const from = match.index + prefix.length;

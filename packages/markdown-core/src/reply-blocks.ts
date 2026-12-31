@@ -318,7 +318,7 @@ export function assembleReplyBlocks(
     separators = replyBlockSeparators(source, remainingFromLast, startsItem);
   }
   const blocks = source.some((part) => part.includes("["))
-    ? stripBlockToolResults(source, separators)
+    ? stripBlockToolResults(source, separators, startsItem)
     : source;
   if (blocks !== source) {
     separators = replyBlockSeparators(blocks, remainingFromLast, startsItem);
@@ -386,23 +386,30 @@ export function joinSelectedReplyBlocks<T>(
     joinReplyBlocks(parts, undefined, (at) =>
       startsReplyItem(selected, index - parts.length + at, itemId),
     );
+  const flush = () => {
+    const group = joinGroup();
+    groups.push(
+      enforceFinalTag && index < selected.length && group.includes("<")
+        ? splitTrailingBlockTagFragment(group, buildCodeSpanIndex(group).isInside).text
+        : group,
+    );
+    parts = [];
+  };
   for (const block of content) {
     const next = selected[index];
+    if (
+      parts.length &&
+      (next !== block || (enforceFinalTag && startsReplyItem(selected, index, itemId)))
+    ) {
+      flush();
+    }
     if (next !== undefined && next === block) {
       parts.push(text(next));
       index++;
-    } else if (parts.length) {
-      const group = joinGroup();
-      groups.push(
-        enforceFinalTag && index < selected.length && group.includes("<")
-          ? splitTrailingBlockTagFragment(group, buildCodeSpanIndex(group).isInside).text
-          : group,
-      );
-      parts = [];
     }
   }
   if (parts.length) {
-    groups.push(joinGroup());
+    flush();
   }
   return groups.filter(Boolean).join("\n");
 }

@@ -285,7 +285,7 @@ describe("agent loop repeat guard", () => {
     });
   });
 
-  it.each(["default", "model-roles", "transform"])(
+  it.each(["default", "model-roles", "transform", "standard-fields"])(
     "recovers without replaying a blocked call after a different tool or a poll (%s)",
     async (converter) => {
       const executed: string[] = [];
@@ -296,7 +296,17 @@ describe("agent loop repeat guard", () => {
       const { agent, requests } = captureAgent(
         [makeTool("check", executed), { ...makeTool("wait", executed), repeatable: true }],
         {
-          convertToLlm: converter === "model-roles" ? modelRoles : undefined,
+          convertToLlm:
+            converter === "standard-fields"
+              ? (messages) =>
+                  modelRoles(messages).map((row): Message =>
+                    row.role === "user"
+                      ? { role: row.role, content: row.content, timestamp: row.timestamp }
+                      : row,
+                  )
+              : converter === "model-roles"
+                ? modelRoles
+                : undefined,
           transformContext:
             converter === "transform" ? async (messages) => modelRoles(messages) : undefined,
         },

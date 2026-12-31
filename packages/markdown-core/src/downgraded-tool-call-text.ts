@@ -138,6 +138,7 @@ export function toolResultSpans(raw: string) {
 export function stripBlockToolResults(
   blocks: readonly string[],
   separators: readonly string[],
+  startsItem?: (index: number) => boolean,
 ): readonly string[] {
   const raw = blocks.join("");
   if (!/\[Tool Result for ID/i.test(raw)) {
@@ -199,9 +200,13 @@ export function stripBlockToolResults(
       continue;
     }
     const headerEnd = start + match[0].length;
-    const structured = structuredResultEnd(source, headerEnd);
+    let structured = structuredResultEnd(source, headerEnd);
     const through = structured ?? headerEnd;
     while (index + 1 < ends.length && (ends[index] ?? 0) < through) {
+      if ((ends[index] ?? 0) >= headerEnd && startsItem?.(index + 1)) {
+        structured = null;
+        break;
+      }
       index++;
     }
     hidden.push({ start, end: resultEnd(source, headerEnd, ends[index] ?? through, structured) });

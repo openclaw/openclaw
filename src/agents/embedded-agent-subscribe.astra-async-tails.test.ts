@@ -1838,18 +1838,41 @@ it.each<{
     recover,
     delivered: [answer],
   })),
-  ...[true, false].map((sameItem) => ({
-    text: ["<fi", "nal>Done.</final>"].map((text, index) => ({
-      type: "text" as const,
-      text,
-      textSignature: JSON.stringify({
-        v: 1,
-        phase: "final_answer",
-        id: sameItem ? "message" : "message-" + index,
-      }),
-    })),
-    recover: !sameItem,
-    delivered: [sameItem ? "Done." : answer],
+  ...[true, false].flatMap((sameItem) => {
+    const signed = (parts: string[]) =>
+      parts.map((text, index) => ({
+        type: "text" as const,
+        text,
+        textSignature: JSON.stringify({
+          v: 1,
+          phase: "final_answer",
+          id: sameItem ? "message" : "message-" + index,
+        }),
+      }));
+    const json = '{"counter":"B"}';
+    const tagged = (parts: string[]) => ({
+      text: signed(parts),
+      recover: !sameItem,
+      delivered: [sameItem ? "Done." : answer],
+    });
+    return [
+      tagged(["<fi", "nal>Done.</final>"]),
+      tagged(["<final", ">Done.</final>"]),
+      {
+        text: signed(["[Tool Result for ID lookup]", json]),
+        enforce: false,
+        recover: sameItem,
+        delivered: [sameItem ? answer : json],
+      },
+    ];
+  }),
+  ...[true, false].map((recover) => ({
+    text:
+      'Tool call: exec arguments: {\n "query":"internal output"\n}' +
+      (recover ? "" : "\n" + answer),
+    enforce: false,
+    recover,
+    delivered: [answer],
   })),
   {
     text: 'Tool call: lookup\n  [{"query":"internal output"}]',
