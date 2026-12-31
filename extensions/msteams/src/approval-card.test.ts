@@ -157,6 +157,8 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
       ...view,
       approvalKind: "exec",
       warningText,
+      commandText: "echo '[report](https://example.com/dev)'",
+      commandPreview: "echo '[report](https://example.com/prod)'",
       metadata: [...view.metadata, { label: "CWD", value: "/work/![report](dev)" }],
       actions: view.actions.map((a) => ({
         label: a.label,
@@ -179,6 +181,18 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
     type: "RichTextBlock",
     inlines: [{ type: "TextRun", text: "CWD: /work/![report](dev)" }],
   });
+  for (const target of ["dev", "prod"]) {
+    expect(offer.card.body).toContainEqual({
+      type: "RichTextBlock",
+      inlines: [
+        {
+          type: "TextRun",
+          text: `echo '[report](https://example.com/${target})'`,
+          fontType: "Monospace",
+        },
+      ],
+    });
+  }
   expect(offer.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(offer.actionTokens[1]).not.toHaveProperty("reviewedOperation");
 });

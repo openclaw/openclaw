@@ -52,6 +52,10 @@ function buildApprovalSubject(
   }
   if (view.approvalKind === "exec") {
     const warning = view.phase === "pending" ? (display?.warningText ?? view.warningText) : null;
+    const command = (text: string) =>
+      display
+        ? { type: "RichTextBlock", inlines: [{ type: "TextRun", text, fontType: "Monospace" }] }
+        : { type: "TextBlock", text, fontType: "Monospace", wrap: true };
     return [
       ...(warning
         ? [
@@ -65,11 +69,11 @@ function buildApprovalSubject(
           ]
         : []),
       { type: "TextBlock", text: "Command", weight: "Bolder", wrap: true },
-      { type: "TextBlock", text: view.commandText, fontType: "Monospace", wrap: true },
+      command(view.commandText),
       ...(view.commandPreview && view.commandPreview !== view.commandText
         ? [
             { type: "TextBlock", text: "Preview", weight: "Bolder", wrap: true },
-            { type: "TextBlock", text: view.commandPreview, fontType: "Monospace", wrap: true },
+            command(view.commandPreview),
           ]
         : []),
     ];

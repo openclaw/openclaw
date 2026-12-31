@@ -35,7 +35,7 @@ function luminance(color: RenderedColor) {
   return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue);
 }
 
-function mountApproval(warningText?: string, always = false) {
+function mountApproval(warningText?: string, always = false, loginCwd?: string) {
   const resolveApproval = vi.fn(async () => {});
   const approval: PendingApprovalSnapshot = {
     id: "exec:readable-approval",
@@ -57,6 +57,7 @@ function mountApproval(warningText?: string, always = false) {
         read: () => ({
           resolutionOrigin: "observed",
           requestError: null,
+          loginCwd,
           pluginReviewEvidence: null,
           systemAgentEvidence: null,
           systemAgentEvidenceUnavailable: false,
@@ -87,6 +88,20 @@ it.each([true, false])(
     expect(warning.querySelector("b")).toBeNull();
   },
 );
+
+it("shows repeated and trailing spaces in a login directory", () => {
+  const cwd = "/work/report  dev ";
+  const { view } = mountApproval(undefined, false, cwd);
+  const directory = view.getByText(/report/);
+  const quoted = JSON.stringify(cwd);
+  expect(directory.textContent).toBe(quoted);
+  const range = document.createRange();
+  for (const offset of [quoted.indexOf("  ") + 1, quoted.lastIndexOf(" ")]) {
+    range.setStart(directory.firstChild!, offset);
+    range.setEnd(directory.firstChild!, offset + 1);
+    expect(range.getBoundingClientRect().width).toBeGreaterThan(1);
+  }
+});
 
 it("leaves other warning text alone", () => {
   const warning = "Check the details.\n\nAlways allow is unavailable.";

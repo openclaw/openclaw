@@ -235,22 +235,17 @@ enum ExecLoginApproval {
     {
         if self.applies(to: command) {
             let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
-            guard depth == 0, let shell = outer.last?.argv,
-                  let script = ExecCommandResolution.literalShellScriptArgv(shell) else { return outer }
+            guard let shell = outer.last?.argv,
+                  let script = ExecCommandResolution.literalShellScriptArgv(shell, allowDispatch: depth > 0)
+            else { return outer }
             let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
             return inner.isEmpty ? [] : outer + inner
         }
         let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
         for step in nested where step != command {
             guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return [] }
-            var words = step[...]
-            while let name = words.first, name == "command" || name == "exec" {
-                words = words.dropFirst()
-                if name == "command" { words = words.drop(while: { $0 == "-p" }) }
-                if words.first == "--" { words = words.dropFirst() }
-                if name == "exec" { break }
-            }
-            guard let target = self.launchers(command: Array(words), cwd: cwd, env: env, depth: depth + 1)
+            let words = ExecCommandResolution.unwrappingShellDispatch(step)
+            guard let target = self.launchers(command: words, cwd: cwd, env: env, depth: depth + 1)
             else { continue }
             guard nested.count == 1, !target.isEmpty else { return [] }
             let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
@@ -319,7 +314,13 @@ enum ExecLoginApproval {
             guard let index = launchers.firstIndex(where: { $0.argv == outer }),
                   let real = ExecCommandResolution.existingApprovalPath(path),
                   let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
-            identities.insert([NSNull(), real, hash], at: index + 1)
+            var operand = index + 1
+            if launchers.dropFirst(operand).dropLast().contains(where: { self.applies(to: $0.argv ?? []) }) {
+                let interpreter = identities.removeLast()
+                identities.insert(interpreter, at: operand)
+                operand += 1
+            }
+            identities.insert([NSNull(), real, hash], at: operand)
         }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }

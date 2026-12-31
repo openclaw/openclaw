@@ -280,6 +280,33 @@ class GatewayExecApprovalRuntimeTest {
   }
 
   @Test
+  fun reviewsLoginFromTheCanonicalResponseWithoutALegacyLookup() =
+    runBlocking {
+      val gateway = createGateway(unifiedMethods)
+      val runtime = gateway.runtime
+      val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val pending = unifiedGet("pending", null).replace("\"warningText\":null", "\"warningText\":$warning")
+      val cwd = "/work/report  dev "
+      gateway.respond = { request ->
+        when (request.method) {
+          "approval.get" -> pending.replaceFirst("{", """{"reviewEvidence":"$cwd",""")
+          "approval.resolve" -> unifiedResolve(applied = true, status = "allowed", decision = "allow-once")
+          else -> null
+        }
+      }
+      invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
+      waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
+      val offer = runtime.execApprovalInbox.value.approvals.single()
+      assertEquals(cwd, offer.cwd)
+      assertEquals("true", gateway.request("approval.get").params["includeReviewEvidence"].toString())
+      assertTrue("allow-once" in offer.localDecisions)
+      runtime.resolveExecApproval(offer.id, "allow-once", offer)
+      waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
+      assertEquals(listOf("approval.get", "approval.resolve"), approvalRequests(gateway).map { it.method })
+      assertEquals("dynamic-login", gateway.request("approval.resolve").params["reviewedOperation"]?.jsonPrimitive?.content)
+    }
+
+  @Test
   fun loginReviewUsesOnlyTheMatchingLiveDirectory() =
     runBlocking {
       val gateway = createGateway(unifiedMethods + "exec.approval.get")

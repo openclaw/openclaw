@@ -164,13 +164,27 @@ it("shows only the matching private login directory and keeps denial and retry a
     cwd: "/work/dev",
   };
   let current = detail;
+  let evidence: string | undefined = "/work/report  dev ";
   const request = vi.fn<GatewayRequestHandler>(async (method) => {
     if (method === "approval.resolve") {
       return allowed();
     }
-    return method === "approval.get" ? get(pending) : current;
+    if (method === "approval.get") {
+      return evidence === undefined ? get(pending) : { ...get(pending), reviewEvidence: evidence };
+    }
+    return current;
   });
   const { page } = await createPage(request, operator());
+  await waitForSolid(() => expect(page.textContent).toContain("/work/report  dev "));
+  expect(decision(page).disabled).toBe(false);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["approval.get"]);
+  evidence = "/work/…[truncated]";
+  refresh();
+  await settle(page, 4);
+  expect(decision(page)).toBeNull();
+  expect(decision(page, "deny").disabled).toBe(false);
+  evidence = undefined;
+  refresh();
   await waitForSolid(() => expect(page.textContent).toContain("/work/dev"));
   expect(decision(page).disabled).toBe(false);
   for (const change of [

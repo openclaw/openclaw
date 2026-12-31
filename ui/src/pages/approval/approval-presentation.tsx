@@ -168,7 +168,9 @@ function renderMetaRow(label: string, value?: string | null) {
     <div class="approval-page__meta-row">
       <dt>{label}</dt>
       <dd title={value}>
-        <bdi dir="ltr">{value}</bdi>
+        <bdi dir="ltr" style={{ "white-space": "break-spaces" }}>
+          {value}
+        </bdi>
       </dd>
     </div>
   ) : null;
@@ -220,7 +222,10 @@ function renderApprovalPresentation(
         <dl class="approval-page__meta">
           {renderMetaRow(t("execApproval.labels.host"), approvalHostLabel(presentation.host))}
           {renderMetaRow(t("approvalPage.nodeLabel"), presentation.nodeId)}
-          {renderMetaRow(t("execApproval.labels.directory"), loginCwd)}
+          {renderMetaRow(
+            t("execApproval.labels.directory"),
+            loginCwd?.includes(" ") ? JSON.stringify(loginCwd) : loginCwd,
+          )}
         </dl>
       </>
     );

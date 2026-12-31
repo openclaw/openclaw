@@ -130,20 +130,22 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test(arguments: ["direct", "nested", "inline"])
+    @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch"])
     func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("report.sh")
         let shell = dir.appendingPathComponent("bash")
-        if mode == "inline" {
+        if mode.contains("inline") || mode == "nested-dispatch" {
             try FileManager.default.copyItem(atPath: "/bin/bash", toPath: shell.path)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
         }
         let command = switch mode {
         case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
         case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]
+        case "nested-inline": ["/bin/sh", "-c", "/bin/bash -lc '\(shell.path) \(file.path)'"]
+        case "nested-dispatch": ["/bin/sh", "-c", "/bin/bash -lc 'command \(shell.path) \(file.path)'"]
         default: ["/bin/bash", "-l", file.path]
         }
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
@@ -157,7 +159,7 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation() == reviewed)
         try Data("echo second".utf8).write(to: file)
         #expect(operation() != reviewed)
-        if mode == "inline" {
+        if mode.contains("inline") || mode == "nested-dispatch" {
             try Data("echo first".utf8).write(to: file)
             #expect(operation() == reviewed)
             try Data("echo replacement".utf8).write(to: shell)

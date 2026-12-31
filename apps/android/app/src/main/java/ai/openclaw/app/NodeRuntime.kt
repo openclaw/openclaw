@@ -8728,14 +8728,14 @@ class NodeRuntime internal constructor(
     createdAtMs: Long?,
   ): GatewayExecApprovalSnapshot {
     val method = methodsSnapshot.approvalRpcFamily.method("get")
+    val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
     val response =
       requestGatewayApprovalData(
         gatewayScope = gatewayScope,
         methodsSnapshot = methodsSnapshot,
         method = method,
-        paramsJson = buildGatewayExecApprovalGetParams(id).toString(),
+        paramsJson = buildGatewayExecApprovalGetParams(id, canonical).toString(),
       )
-    val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
     val snapshot =
       if (canonical) {
         parseGatewayExecApprovalGetPayload(response, json, expectedId = id)
@@ -8745,6 +8745,7 @@ class NodeRuntime internal constructor(
     if (snapshot !is GatewayExecApprovalSnapshot.Pending || !snapshot.summary.reviewsLogin()) return snapshot
     val detail =
       if (canonical) {
+        if (snapshot.summary.cwd != null || gatewayAdvertisesMethod("exec.approval.get") != true) return snapshot
         try {
           requestGatewayApprovalData(gatewayScope, methodsSnapshot, "exec.approval.get", buildGatewayExecApprovalGetParams(id).toString())
         } catch (err: CancellationException) {

@@ -372,7 +372,7 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
               : [],
           host: normalizeOptionalString(request.host),
           nodeId: normalizeOptionalString(request.nodeId),
-          cwd: normalizeOptionalString(request.cwd),
+          cwd: typeof request.cwd === "string" && request.cwd.trim() ? request.cwd : undefined,
           envKeys: Array.isArray(request.envKeys)
             ? request.envKeys.filter((key): key is string => typeof key === "string")
             : undefined,
@@ -822,7 +822,8 @@ export function registerExecApprovalsCli(program: Command) {
           );
           if (entry.metadata) {
             for (const { label, value } of entry.metadata) {
-              defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(value)}`);
+              const text = label === "CWD" && value.includes(" ") ? JSON.stringify(value) : value;
+              defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(text)}`);
             }
             const recovery = "Review the full request in OpenClaw to approve.";
             const warning = entry.warningText;

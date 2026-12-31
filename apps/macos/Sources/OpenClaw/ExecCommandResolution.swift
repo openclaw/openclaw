@@ -226,11 +226,23 @@ struct ExecCommandResolution {
             options: .regularExpression) != nil
     }
 
-    static func literalShellScriptArgv(_ command: [String]) -> [String]? {
+    static func unwrappingShellDispatch(_ step: [String]) -> [String] {
+        var words = step[...]
+        while let name = words.first, name == "command" || name == "exec" {
+            words = words.dropFirst()
+            if name == "command" { words = words.drop(while: { $0 == "-p" }) }
+            if words.first == "--" { words = words.dropFirst() }
+            if name == "exec" { break }
+        }
+        return Array(words)
+    }
+
+    static func literalShellScriptArgv(_ command: [String], allowDispatch: Bool) -> [String]? {
         let flags = ExecShellWrapperParser.posixInlineFlags
         guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true),
               self.isStaticShellPayload(text) else { return nil }
-        let words = self.tokenizeShellWords(text)
+        let payload = self.tokenizeShellWords(text)
+        let words = allowDispatch ? self.unwrappingShellDispatch(payload) : payload
         guard let executable = words.first,
               ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable))
         else { return nil }

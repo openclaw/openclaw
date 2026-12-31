@@ -252,7 +252,7 @@ describe("exec approvals pending and resolve CLI", () => {
                 host: "node",
                 nodeId,
                 unavailableDecisions: index === 1 ? ["allow-always"] : [],
-                cwd: "/work",
+                cwd: ["/work/report dev", "/work/report  dev ", "/work"][index],
                 envKeys: ["LANG"],
                 scope: { kind: "standing-grant", automation: "Nightly report", command: "private" },
               },
@@ -267,7 +267,8 @@ describe("exec approvals pending and resolve CLI", () => {
     expectOutput(
       "Node: node-2",
       "Host: node",
-      "CWD: /work",
+      'CWD: "/work/report dev"',
+      'CWD: "/work/report  dev "',
       "LANG",
       "Nightly report",
       "PGPASSWORD=***",
@@ -277,6 +278,12 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(output?.match(/The same command can behave/g)).toHaveLength(3);
     expect(output?.match(/lets this agent repeat/g)).toHaveLength(1);
     expect(output?.match(/Review the full request/g)).toHaveLength(1);
+    await runApprovalsCommand(["approvals", "pending", "--json"]);
+    expect(writtenJson().approvals).toContainEqual(
+      expect.objectContaining({
+        metadata: expect.arrayContaining([{ label: "CWD", value: "/work/report  dev " }]),
+      }),
+    );
     expect(output).toContain("startup.\nAdditional check");
     expect(output).not.toContain("\\u{A}");
     expect(runtimeOutput()).not.toContain("private");
