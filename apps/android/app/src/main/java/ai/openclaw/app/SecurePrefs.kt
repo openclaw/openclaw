@@ -72,24 +72,9 @@ data class GatewayCredentials(
     )
 }
 
-internal val defaultSidebarVisiblePages = listOf("home", "threads", "skills", "work")
-internal val defaultSidebarPageOrder =
-  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "terminal", "desktop")
-
-internal fun sanitizeSidebarPageOrder(pageIds: List<String>): List<String> {
-  val knownIds = defaultSidebarPageOrder.toSet()
-  val supplied =
-    pageIds.map(String::trim).filter { it in knownIds }.distinct()
-  return supplied + defaultSidebarPageOrder.filterNot(supplied::contains)
-}
-
-internal fun sanitizeSidebarVisiblePages(pageIds: List<String>): List<String> {
-  val knownIds = defaultSidebarPageOrder.toSet()
-  val supplied = pageIds.map(String::trim).filter { it in knownIds }.distinct()
-  // The sidebar UI refuses to unpin its final page. An empty persisted set can
-  // therefore only come from corrupt or external state and recovers to defaults.
-  return supplied.ifEmpty { defaultSidebarVisiblePages }
-}
+internal val defaultSidebarPages = listOf("threads", "automations", "usage")
+private val previousSidebarPages = listOf("threads", "skills", "work")
+private val previousSidebarOrder = previousSidebarPages + listOf("agents", "automations", "usage", "terminal", "desktop")
 
 class SecurePrefs(
   context: Context,
@@ -353,11 +338,8 @@ class SecurePrefs(
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
 
-  private val _sidebarPageOrder = MutableStateFlow(sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey)))
-  val sidebarPageOrder: StateFlow<List<String>> = _sidebarPageOrder
-
-  private val _sidebarVisiblePages = MutableStateFlow(sanitizeSidebarVisiblePages(loadStringList(sidebarVisiblePagesKey)))
-  val sidebarVisiblePages: StateFlow<List<String>> = _sidebarVisiblePages
+  private val _sidebarPages = MutableStateFlow(loadSidebarPages())
+  val sidebarPages: StateFlow<List<String>> = _sidebarPages
 
   fun setLastDiscoveredStableId(value: String) = _lastDiscoveredStableId.persistString("gateway.lastDiscoveredStableID", value.trim())
 
@@ -1401,9 +1383,19 @@ class SecurePrefs(
 
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
 
-  fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))
+  fun setSidebarPages(pageIds: List<String>) {
+    val pages = pageIds.distinct()
+    val stored = listOf("home") + pages
+    persistStringList(sidebarPageOrderKey, stored)
+    persistStringList(sidebarVisiblePagesKey, stored)
+    _sidebarPages.value = pages
+  }
 
-  fun setSidebarVisiblePages(pageIds: List<String>) = _sidebarVisiblePages.persistStringList(sidebarVisiblePagesKey, sanitizeSidebarVisiblePages(pageIds))
+  private fun loadSidebarPages(): List<String> {
+    if (!plainPrefs.contains(sidebarPageOrderKey) && !plainPrefs.contains(sidebarVisiblePagesKey)) return defaultSidebarPages
+    val visible = (loadStringList(sidebarVisiblePagesKey) - "settings").ifEmpty { previousSidebarPages }
+    return (loadStringList(sidebarPageOrderKey) + previousSidebarOrder + visible).distinct().filter { it in visible && it != "home" }
+  }
 
   private fun MutableStateFlow<Boolean>.persistBoolean(
     key: String,

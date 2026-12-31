@@ -90,8 +90,8 @@ class CommandPaletteLogicTest {
     val pageDescription = nativeString("Provider limits and quota health.")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
-      composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
-      composeRule.onNodeWithText(page).performScrollTo().performClick()
+      composeRule.onNodeWithText(nativeString("More")).performClick()
+      composeRule.onNode(hasText(page) and hasAnyAncestor(hasTestTag("sidebar-pages-sheet"))).performScrollTo().performClick()
       composeRule.onNodeWithText(pageDescription).assertIsDisplayed()
       assertRuntimeUnchanged()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }

@@ -477,32 +477,6 @@ class RootScreenFoldTest {
   }
 
   @Test
-  fun sidebarLongPressDragReordersPages() {
-    withRoot(completed = true, destination = HomeDestination.Chat) { model ->
-      model.setSidebarPageOrder(listOf("agents"))
-      model.setSidebarVisiblePages(model.sidebarPageOrder.value)
-      composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
-      val row = composeRule.onNode(hasText("Agents") and hasAnyAncestor(hasTestTag("sidebar-drawer")))
-      val initialOrder = model.sidebarPageOrder.value
-      row.performTouchInput {
-        down(center)
-        advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1L)
-        moveBy(Offset(0f, 1f))
-        moveBy(Offset(0f, 60f))
-      }
-      val firstOrder = composeRule.runOnIdle { model.sidebarPageOrder.value }
-      assertTrue("Accept the first held move", firstOrder.indexOf("agents") > initialOrder.indexOf("agents"))
-      composeRule.onRoot().performTouchInput {
-        moveBy(Offset(0f, 60f))
-        up()
-      }
-      composeRule.runOnIdle {
-        assertTrue("A held gesture can reorder more than once", model.sidebarPageOrder.value.indexOf("agents") > firstOrder.indexOf("agents"))
-      }
-    }
-  }
-
-  @Test
   fun sidebarSessionLongPressDragRequestsPinOnRelease() {
     val pinRequests = Collections.synchronizedList(mutableListOf<JsonObject>())
     var restoreRequest: () -> Unit = {}
@@ -574,8 +548,7 @@ class RootScreenFoldTest {
   @Test
   fun tabletopKeepsNativeDrawerDragsAndPredictiveBackAcrossPositiveRelocation() {
     withRoot(completed = true, destination = HomeDestination.Chat) { model ->
-      model.setSidebarPageOrder(listOf("agents"))
-      model.setSidebarVisiblePages(model.sidebarPageOrder.value)
+      model.setSidebarPages(listOf("agents"))
       composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
       val sheet = composeRule.onNodeWithTag("sidebar-drawer")
       val original = windowBounds(sheet)
@@ -664,7 +637,8 @@ class RootScreenFoldTest {
 
   @Test
   fun tabletopKeepsTheSidebarScrollPosition() {
-    withRoot(completed = true, destination = HomeDestination.Chat) {
+    withRoot(completed = true, destination = HomeDestination.Chat) { model ->
+      model.setSidebarPages(SidebarDestination.entries.map { it.stableId })
       emit(listOf(testFold(Rect(0, 400, view.width, 420))))
       composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
       composeRule.onNodeWithText("Recent").performScrollTo()
@@ -963,22 +937,11 @@ class RootScreenFoldTest {
   }
 
   @Test
-  fun permanentTransitionCancelsHeldSidebarDragAndRestoresCompactDrawerGestures() {
-    withRoot(completed = true) { model ->
+  fun permanentTransitionRestoresCompactDrawerGestures() {
+    withRoot(completed = true) {
       for (expandedWindow in listOf(false, true)) {
         composeRule.onNodeWithTag("sidebar-open-settings").performClick()
-        val order = model.sidebarPageOrder.value
-        composeRule.onNode(hasText("Home") and hasAnyAncestor(hasTestTag("sidebar-drawer"))).performTouchInput {
-          down(center)
-          advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1L)
-          moveBy(Offset(0f, 1f))
-        }
         setPermanentSidebar(expandedWindow, visible = true)
-        composeRule.onRoot().performTouchInput {
-          moveBy(Offset(0f, 130f))
-          up()
-        }
-        composeRule.runOnIdle { assertEquals("A stale drag must not reorder the new host", order, model.sidebarPageOrder.value) }
         setPermanentSidebar(expandedWindow, visible = false)
         composeRule.onNodeWithTag("sidebar-open-settings").performClick()
         composeRule.onNodeWithTag("sidebar-new-chat").assertIsDisplayed()
