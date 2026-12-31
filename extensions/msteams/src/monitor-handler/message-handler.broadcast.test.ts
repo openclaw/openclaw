@@ -189,7 +189,9 @@ describe("Teams group chat broadcast routing", () => {
     const preferred = await sendMessage(both.config.broadcast, group);
     expect(preferred.turns.map((turn) => turn.agentId)).toEqual(["helper"]);
     const fallback = await sendMessage(both.config.broadcast, { id, conversationType });
-    expect(fallback.turns.map((turn) => turn.agentId).toSorted()).toEqual(["helper", "main"]);
+    expect(
+      fallback.turns.map((turn) => turn.agentId ?? "").toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["helper", "main"]);
   });
 
   it("leaves bound DM and channel broadcast keys for their existing runtime lookup", async () => {
