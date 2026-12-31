@@ -114,8 +114,11 @@ it.each([
   ["data:image/png;base64,AA==", undefined],
   ["/api/chat/media/outgoing/main/attachment-1/full", undefined],
   [`/tmp/media/${UUID}.png`, undefined],
+  [`media://inbound/file_1---${UUID}.jpg`, "file_1.jpg"],
+  [`media://inbound/${UUID}.jpg`, undefined],
 ])("names an image from its source %s only when the basename is readable", (url, name) => {
   expect(transcriptImageName({ url })).toBe(name);
+  expect(transcriptImageName({ artifactId: "photo", inboundOriginal: url })).toBe(name);
 });
 
 it("labels rows by filename but keeps the description and download title searchable", () => {
