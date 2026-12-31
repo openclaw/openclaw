@@ -2985,6 +2985,7 @@ class ChatController internal constructor(
   suspend fun startNewChatAwait(
     worktree: Boolean = false,
     catalogId: String? = null,
+    onSelected: () -> Unit = {},
   ): Boolean {
     val createContext = currentCoroutineContext()
     createContext.ensureActive()
@@ -3058,6 +3059,7 @@ class ChatController internal constructor(
             rememberSelection = true,
           ).also {
             if (focusNewChatOnSuccess && createdKey != parentKey) newChatFocusGeneration = chatSelectionGeneration.value
+            if (createdKey != parentKey) onSelected()
           }
         } ?: return false
       bootstrap(sessionKey = createdKey, generation = generation).await()

@@ -2,6 +2,9 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayClawHubRelease
 import ai.openclaw.app.GatewayClawHubReleaseStage
+import ai.openclaw.app.CLAWHUB_SKILL_GATEWAY_UNAVAILABLE
+import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.GatewayClawHubInstallReview
 import ai.openclaw.app.GatewayClawHubSkillSearchState
 import ai.openclaw.app.GatewayClawHubSkillSummary
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -113,6 +116,7 @@ internal fun SkillsSettingsScreen(
   val agentId by viewModel.skillsAgentId.collectAsState()
   val agents by viewModel.gatewayAgents.collectAsState()
   val hostPlatform by viewModel.gatewayHostPlatform.collectAsState()
+  val openingChat by viewModel.chatSessionCreating.collectAsState()
   val gatewayName = settingsGatewayName(viewModel)
   val agentName = agents.firstOrNull { it.id == agentId }?.name?.takeIf(String::isNotBlank) ?: agentId ?: nativeString("this agent")
   val isConnected = connection.isConnected
@@ -148,7 +152,10 @@ internal fun SkillsSettingsScreen(
       connection = connection,
       gatewayName = gatewayName,
       agentName = agentName,
+      agent = agents.firstOrNull { it.id == agentId },
       hostPlatform = hostPlatform,
+      openingChat = openingChat,
+      onOpenChat = viewModel::startNewChatWithDraft,
       canManageSkills = canManageSkills,
       isMutating = skillKey in skillMutationKeys,
       onSkillEnabledChange = viewModel::setSkillEnabled,
@@ -383,7 +390,10 @@ private fun SkillDetailScreen(
   connection: GatewayConnectionDisplay,
   gatewayName: String,
   agentName: String,
+  agent: GatewayAgentSummary?,
   hostPlatform: String?,
+  openingChat: Boolean,
+  onOpenChat: (String, () -> Unit) -> Unit,
   canManageSkills: Boolean,
   isMutating: Boolean,
   onSkillEnabledChange: (String, Boolean) -> Unit,
@@ -394,8 +404,20 @@ private fun SkillDetailScreen(
 ) {
   BackHandler(onBack = onBack)
   var expanded by rememberSaveable(skillKey) { mutableStateOf(false) }
+  var trying by rememberSaveable(skillKey) { mutableStateOf(false) }
+  val canTry = connection.isConnected && skill?.availability == GatewaySkillAvailability.Ready
+  if (trying && canTry) {
+    TrySkillScreen(skill.name, agentName, agent, openingChat, onOpenChat, onBack = { trying = false })
+    return
+  }
+  val footer: (@Composable () -> Unit)? =
+    if (canTry) {
+      { ClawPrimaryButton(nativeString("Try in chat"), { trying = true }, Modifier.catalogSoleAction(), icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat)) }
+    } else {
+      null
+    }
 
-  CatalogPage(title = skill?.name ?: skillKey, onNavigate = onBack) {
+  CatalogPage(title = skill?.name ?: skillKey, onNavigate = onBack, footer = footer) {
     when {
       !connection.isConnected -> {
         CatalogDisconnected(gatewayName, connection, onReconnect, { onOpenRoute(SettingsRoute.Gateway) })
@@ -483,6 +505,53 @@ private fun SkillDetailScreen(
       else -> {
         CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("Skill unavailable"), nativeString("Installed skills"), onAction = onBack)
       }
+    }
+  }
+}
+
+@Composable
+private fun TrySkillScreen(
+  skillName: String,
+  agentName: String,
+  agent: GatewayAgentSummary?,
+  opening: Boolean,
+  onOpenChat: (String, () -> Unit) -> Unit,
+  onBack: () -> Unit,
+) {
+  BackHandler(onBack = onBack)
+  var failed by remember { mutableStateOf(false) }
+  val prompt = nativeString("Use the \$skill skill.", skillName)
+  CatalogPage(
+    title = nativeString("Try in chat"),
+    onNavigate = onBack,
+    footer = {
+      ClawTextButton(nativeString("Cancel"), onBack)
+      ClawPrimaryButton(
+        nativeString("Open chat"),
+        onClick = {
+          failed = false
+          onOpenChat(prompt) { failed = true }
+        },
+        enabled = !opening,
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat),
+        loading = opening,
+      )
+    },
+  ) {
+    CatalogIntro(
+      title = agentName,
+      detail = nativeString("New chat · Suggested message"),
+      leading = agent?.let { { AgentPickerAvatar(it, size = 38) } },
+    )
+    CatalogPanel {
+      Text(prompt, Modifier.padding(12.dp), style = ClawTheme.type.body.copy(lineHeight = 25.sp), color = ClawTheme.colors.text)
+    }
+    if (failed) {
+      CatalogStatus(
+        text = nativeString("Couldn’t open a new chat. Try again."),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+        status = ClawStatus.Danger,
+      )
     }
   }
 }
