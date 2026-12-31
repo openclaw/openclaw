@@ -829,7 +829,9 @@ export class ConversationScribeWork {
       const priorPartial = window.cursor?.partialBefore;
       if (priorPartial !== undefined && window.oldestThrough >= priorPartial) {
         throw new Error(
-          "No additional unread pages of this planned source match the proposed partial checkpoint. Nothing was published.",
+          `No additional unread pages before partialBefore: ${priorPartial}. Nothing was published. ` +
+            `Continue sessions_history for this chat at offset: ${window.nextOffset}. ` +
+            "Keep the lessons from this read and finish only after reaching older messages or the end of the chat.",
         );
       }
       return {

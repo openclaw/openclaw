@@ -258,14 +258,22 @@ function respond(res: ServerResponse, status: number, message: string): void {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Content-Security-Policy", OAUTH_PAGE_CSP);
+  const page =
+    status === 410
+      ? { heading: "Check your sign-in status in OpenClaw", message }
+      : status >= 400
+        ? {
+            heading: "Sign-in didn’t complete",
+            message: `${message} Return to OpenClaw to try again.`,
+          }
+        : {
+            heading: "Sign-in response received",
+            message: "You can close this tab and return to OpenClaw for the sign-in result.",
+          };
   res.end(
     renderOAuthPage({
       title: "Provider sign-in",
-      heading: status >= 400 ? "Sign-in didn’t complete" : "Sign-in response received",
-      message:
-        status >= 400
-          ? `${message} Return to OpenClaw to try again.`
-          : "You can close this tab and return to OpenClaw for the sign-in result.",
+      ...page,
       state: status >= 400 ? "error" : undefined,
     }),
   );

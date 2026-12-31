@@ -261,14 +261,41 @@ it("settles unchanged rows when a run finishes after the replacement snapshot", 
   }));
 
 it("retains the interrupted source across shutdown only within the same pending continuation", () => {
-  const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
+  const previousTrace = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+  const currentTrace = "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01";
+  const entry = {
+    resumeAfterRestart: { scope: "first", sourceRunId: "original", traceparent: previousTrace },
+  };
   try {
     setScope("first");
-    expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
+    expect(createLiveRestartResumeMarker(entry, {})).toMatchObject({
+      sourceRunId: "original",
+      traceparent: previousTrace,
+    });
+    expect(
+      createLiveRestartResumeMarker(entry, { sourceRunId: "original", traceparent: currentTrace })
+        .traceparent,
+    ).toBe(currentTrace);
+    expect(
+      createLiveRestartResumeMarker(entry, { sourceRunId: "unrelated", traceparent: currentTrace })
+        .traceparent,
+    ).toBe(previousTrace);
     const active = { ...entry, lifecycleRunId: "replacement" };
     expect(
       createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
     ).toBeUndefined();
+    expect(
+      createLiveRestartResumeMarker(active, {
+        sourceRunId: "original",
+        traceparent: previousTrace,
+      }),
+    ).not.toHaveProperty("traceparent");
+    expect(
+      createLiveRestartResumeMarker(active, {
+        sourceRunId: "replacement",
+        traceparent: currentTrace,
+      }),
+    ).toMatchObject({ sourceRunId: "replacement", traceparent: currentTrace });
     expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
       "replacement",
     );

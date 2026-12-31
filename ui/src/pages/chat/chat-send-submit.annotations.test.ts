@@ -103,22 +103,25 @@ describe("handleSendChat browser annotation context", () => {
   );
 
   it.each(["/btw", "/side"])(
-    "sends the question and image together on %s and keeps both for retry on failure",
+    "sends images and files together on %s and keeps them for retry on failure",
     async (command) => {
-      const chatMessage = `${command} Describe this image`;
+      const chatMessage = `${command} Compare these files`;
       const { attachments, dataUrls } = createDeliveryAttachmentBatch();
       const openSessionCompanion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
       const host = makeChatHost({
         requestHandlers: {},
         chatMessage,
-        chatAttachments: [attachments[0]!],
+        chatAttachments: attachments,
         openSessionCompanion,
       });
       await handleSendChat(host);
       expect(host.chatMessage).toBe(chatMessage);
-      expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(dataUrls[0]);
+      expect(host.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(dataUrls);
       await handleSendChat(host);
-      const turn = ["Describe this image", [expect.objectContaining({ dataUrl: dataUrls[0] })]];
+      const turn = [
+        "Compare these files",
+        dataUrls.map((dataUrl) => expect.objectContaining({ dataUrl })),
+      ];
       expect(openSessionCompanion.mock.calls).toEqual([turn, turn]);
       expect(host.chatMessage).toBe("");
       expect(host.chatAttachments).toEqual([]);

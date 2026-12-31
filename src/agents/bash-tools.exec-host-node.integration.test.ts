@@ -1122,6 +1122,22 @@ it("lets a companion finish approval without extending the five-second command",
   );
   expect(run?.[2].timeoutMs).toBe(30_000);
   expect(run?.[1].timeoutMs).toBe(35_000);
+
+  const message = "Exec policy unavailable: Cannot admit exec.approvals.get";
+  companion.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "UNAVAILABLE", reason: "approval-read-failed", message },
+  });
+  const failed = await execute({ timeoutSec: 5 });
+  expect(failed.details).toMatchObject({
+    status: "failed",
+    code: "SYSTEM_RUN_DENIED",
+    reason: "approval-read-failed",
+    nodeInvokeFailure: { message },
+    aggregated: expect.stringContaining("The command did not start"),
+  });
+  expect(failed.content[0]).toMatchObject({ text: expect.stringContaining(message) });
+  expect(companion).toHaveBeenCalledTimes(2);
 });
 
 it("keeps ordinary node timeouts when background is requested", async () => {
