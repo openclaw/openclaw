@@ -1653,9 +1653,6 @@ merge_outcome_comment_body() {
   fi
   method=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .method) || return 1
   route=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .route) || return 1
-  if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
-    printf 'Merged; native checkout, local refs, workflow binding and original remote branch retained. Cleanup was not performed.\n\n'
-  fi
   case "$route:$method" in
     admin:*)
       if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e 'has("priorCiAdmin")' >/dev/null; then

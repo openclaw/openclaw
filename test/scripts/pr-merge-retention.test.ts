@@ -85,6 +85,7 @@ describePosix("native merge resource retention", () => {
     f.bindWorkflow();
     expectExit(f.retain());
     expect(f.record()).toMatchObject({ version: 2, phase: "retained", head: f.head });
+    expect(f.state().comments[0]?.body).toMatch(/^Merged via squash\.\n/);
     expect(existsSync(f.worktree)).toBe(true);
     expect(f.git(["rev-parse", "pr-123-prep"])).toBe(f.head);
     expect(f.git(["--git-dir=" + f.remote, "rev-parse", "topic"])).toBe(f.head);
