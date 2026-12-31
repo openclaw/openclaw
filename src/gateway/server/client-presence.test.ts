@@ -126,7 +126,7 @@ describe("live person presence timing", () => {
     if (!options.deferAdmission) {
       expect(handler.setClient(client)).toBe(true);
     }
-    return { client, handler, socket, email };
+    return { client, handler, socket };
   }
 
   function personTimes(entry: ReturnType<typeof listSystemPresence>[number] | undefined) {

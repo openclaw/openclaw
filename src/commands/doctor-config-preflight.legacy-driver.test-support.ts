@@ -458,7 +458,7 @@ export function registerLegacyHeartbeatDriverTests() {
           expect(result.code, output).toBe(0);
           if (!repair) {
             expect(output.replaceAll("│", " ").replace(/\s+/gu, " ")).toContain(
-              "Retired heartbeat configuration after ordinary automation data was verified.",
+              "Moved legacy heartbeat settings to Automations after verifying the converted automation data.",
             );
           }
           expect(output).toContain("Heartbeat delivery changed");

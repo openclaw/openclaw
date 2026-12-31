@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { resolveEffectiveRunTerminalReplyExpectation } from "../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -9,12 +10,22 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { markMcpLoopbackToolCallStarted } from "../gateway/mcp-http.loopback-runtime.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+} from "./cli-output.test-helpers.js";
 import { supervisorSpawnMock, type createManagedRun } from "./cli-runner.test-support.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "./cli-session.js";
+import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { FailoverError, hasModelFallbackStop } from "./failover-error.js";
 import { extractStoredAssistantText } from "./tools/chat-history-text.js";
@@ -58,6 +69,128 @@ export function registerCliReplyCompletionTests({
     input.onStdout?.(
       `${JSON.stringify({ type: "result", session_id: "claude-session", result })}\n`,
     );
+
+  it.each([
+    { name: "owed", succeeds: true },
+    { name: "optional", succeeds: true },
+    { name: "empty target", args: { target: "", final: undefined }, succeeds: true },
+    { name: "whitespace", args: { target: " " }, text: " no_reply ", succeeds: true },
+    {
+      name: "direct alias",
+      args: { to: "user:123" },
+      params: { sessionKey: "agent:main:discord:direct:123", currentChannelId: "user:123" },
+      succeeds: true,
+    },
+    {
+      name: "default progress",
+      args: { final: undefined },
+      params: { messageToolFinalByDefault: false },
+    },
+    { name: "progress", args: { final: false } },
+    { name: "elsewhere", args: { target: "channel:other" } },
+    { name: "partial" },
+    { name: "pending" },
+    { name: "subagent", params: { sessionKey: "agent:main:subagent:child" } },
+    { name: "child lane", params: { lane: "subagent" } },
+    { name: "private", params: { privateCompletion: true } },
+    {
+      name: "MCP",
+      params: { inputProvenance: { kind: "internal_system", sourceTool: "exec", mcpTask: true } },
+    },
+    { name: "automatic", params: { sourceReplyDeliveryMode: "automatic" } },
+    {
+      name: "restart",
+      params: {
+        inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+        execCompletion: undefined,
+      },
+    },
+    { name: "empty output", text: "" },
+    { name: "blank output", text: "  " },
+  ] as const)(
+    "settles a Discord exec send before NO_REPLY ($name)",
+    async ({
+      name,
+      args,
+      params,
+      text,
+      succeeds,
+    }: {
+      name: string;
+      args?: Record<string, unknown>;
+      params?: Partial<RunCliAgentParams>;
+      text?: string;
+      succeeds?: boolean;
+    }) => {
+      const owner = createExecRequestOwner({ runId: "original" });
+      owner.unansweredUserReply = name !== "optional";
+      const inputProvenance = { kind: "internal_system", sourceTool: "exec" } as const;
+      const terminalReplyExpectation = resolveEffectiveRunTerminalReplyExpectation({
+        inputProvenance,
+        terminalReplyExpectation: "optional",
+        internalEventExecution: {
+          execRequestOwners: [owner],
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+        },
+      });
+      expect(terminalReplyExpectation).toBe(name === "optional" ? "optional" : "result-required");
+      const context = createContext({
+        sessionKey: "agent:main:discord:channel:room",
+        messageChannel: "discord",
+        currentChannelId: "channel:room",
+        sourceReplyDeliveryMode: "message_tool_only",
+        execCompletion: true,
+        inputProvenance,
+        terminalReplyExpectation,
+        ...params,
+      });
+      context.reusableCliSession = { mode: "reuse", sessionId: "claude-session" };
+      context.backendResolved.config.output = "jsonl";
+      supervisorSpawnMock.mockImplementationOnce(async (input) => {
+        const send = { action: "send", message: "Done", final: true, ...args };
+        if (name === "pending") {
+          captureMessage(
+            input,
+            { action: "send", message: "Working", final: false },
+            { status: "sent" },
+          );
+        }
+        const current = name !== "elsewhere" && name !== "partial";
+        captureMessage(
+          input,
+          send,
+          name === "pending"
+            ? { details: { status: "pending" } }
+            : {
+                details: {
+                  sourceReplyRoute: current ? "current-source" : undefined,
+                  messageDelivery: {
+                    status: "settled",
+                    partialDelivery: name === "partial",
+                    sourceReplyDelivered: current,
+                    createdThreadIds: [],
+                  },
+                },
+              },
+        );
+        emitResult(input, text);
+        return makeManagedRun();
+      });
+
+      const result = await run(context);
+      expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+      if (succeeds) {
+        expect(result.didDeliverSourceReplyViaMessageTool).toBe(true);
+        expect(result.messagingToolSentTargets?.[0]?.sourceReplyFinal).toBe(true);
+        expect(resolveSourceReplyDelivery(result)).toBe("delivered");
+        expect(result.payloads).toBeUndefined();
+        expect(result.meta.error).toBeUndefined();
+      } else {
+        expect(result.meta.error).toMatchObject({ kind: "incomplete_turn", fallbackSafe: false });
+      }
+    },
+  );
 
   it("recognizes a WhatsApp LID media delivery before NO_REPLY", async () => {
     const { createChannelHandler } = await import("../infra/outbound/deliver-channel.js");
@@ -533,6 +666,80 @@ export function registerCliReplyCompletionTests({
     expect(transcriptTexts).toEqual([progress, answer]);
     expect(result.payloads?.map((payload) => payload.text)).toContain(answer);
   });
+
+  it.each(["mcp__openclaw__web_fetch", "WebSearch"])(
+    "marks saved replies after %s until the next turn",
+    async (toolName) => {
+      const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+        buildAnthropicCliBackend: () => CliBackendPlugin;
+      }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+      const sessionKey = "agent:main:cli-web-reply";
+      const { dir, sessionTarget } = createSessionFixture({ sessionKey });
+      const frame = (uuid: string, type: "assistant" | "user", block: Record<string, unknown>) =>
+        `${JSON.stringify({ type, uuid, session_id: "claude-session", message: { id: uuid, role: type, content: [block] } })}\n`;
+      const line = (event: unknown) => `${JSON.stringify(event)}\n`;
+      const said = (id: string, text: string) => [
+        line(claudeMessageStart(id)),
+        line(claudeTextDelta(text)),
+        frame(id, "assistant", { type: "text", text }),
+        line(claudeMessageStop()),
+      ];
+      const unsaved = (id: string, text: string, toolId: string, name: string) =>
+        [
+          claudeMessageStart(id),
+          claudeTextDelta(text),
+          claudeBlockStart({ type: "tool_use", id: toolId, name, input: {} }, 1),
+          claudeBlockStop(1),
+          claudeMessageStop(),
+        ].map(line);
+      const turn = async (runId: string, ...frames: string[]) => {
+        const context = createContext({
+          sessionKey,
+          runId,
+          ...sessionParams(sessionTarget, dir),
+          persistAssistantTranscript: true,
+        });
+        context.backendResolved.config.output = "jsonl";
+        context.backendResolved.projectNativeToolAuthority =
+          buildAnthropicCliBackend().projectNativeToolAuthority;
+        context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+        supervisorSpawnMock.mockImplementationOnce(async (input) => {
+          frames.forEach((frameLine) => input.onStdout?.(frameLine));
+          return makeManagedRun();
+        });
+        await run(context);
+      };
+      const result = (text: string) =>
+        `${JSON.stringify({ type: "result", session_id: "claude-session", result: text })}\n`;
+      await turn(
+        "web",
+        ...said("before", "Opening the page."),
+        ...unsaved("web-call", "Checking the docs.", "web-1", toolName),
+        frame("page", "user", { type: "tool_result", tool_use_id: "web-1", content: "Page text" }),
+        ...unsaved("local-call", "The docs agree.", "read-1", "Read"),
+        frame("file", "user", { type: "tool_result", tool_use_id: "read-1", content: "Notes" }),
+        ...said("after", "The page says hello."),
+        result("The page says hello."),
+      );
+      await turn("ordinary", ...said("next", "Teal it is."), result("Teal it is."));
+
+      const replies = (await readTranscriptMessages(sessionTarget)).filter(
+        (message) => isRecord(message) && message.role === "assistant",
+      );
+      expect(
+        replies.map((message) => [
+          asOptionalRecord(message)?.content,
+          asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.turnTainted,
+        ]),
+      ).toEqual([
+        [[expect.objectContaining({ text: "Opening the page." })], undefined],
+        [[expect.objectContaining({ text: "Checking the docs." })], undefined],
+        [[expect.objectContaining({ text: "The docs agree." })], true],
+        [[expect.objectContaining({ text: "The page says hello." })], true],
+        [[expect.objectContaining({ text: "Teal it is." })], undefined],
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "requires a real child result even when continuation custody is %s",

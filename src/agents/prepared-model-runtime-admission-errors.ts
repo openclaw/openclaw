@@ -1,4 +1,7 @@
-import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
+import {
+  PluginInstanceUnavailableError,
+  PluginInventoryRetiredError,
+} from "../plugins/plugin-instance-error.js";
 
 export class PreparedModelRuntimeOwnerNotPublishedError extends Error {
   readonly admissionBlocked: boolean;
@@ -30,6 +33,20 @@ export class PreparedModelRuntimePublicationSupersededError extends PreparedMode
   readonly code = PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE;
 }
 
+export type PreparedPluginGenerationFailure =
+  | "owner_missing"
+  | "refresh_required"
+  | "generation_mismatch";
+
+export class PreparedModelRuntimePluginGenerationSupersededError extends PreparedModelRuntimePublicationSupersededError {
+  constructor(
+    agentDir: string,
+    readonly pluginGenerationFailure: PreparedPluginGenerationFailure,
+  ) {
+    super(`prepared model runtime plugin generation was superseded for ${agentDir}`);
+  }
+}
+
 export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedModelRuntimePublicationSupersededError {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), {
@@ -38,6 +55,15 @@ export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedMo
         cause instanceof PreparedModelRuntimeOwnerNotPublishedError && cause.admissionBlocked,
     });
   }
+}
+
+export function preparedModelRuntimeSupersededBeforeRequest(
+  error: unknown,
+): PreparedModelRuntimeSupersededBeforeRequestError | undefined {
+  return isPreparedModelRuntimePublicationSupersededError(error) ||
+    error instanceof PluginInventoryRetiredError
+    ? new PreparedModelRuntimeSupersededBeforeRequestError(error)
+    : undefined;
 }
 
 const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_MESSAGE_RE =

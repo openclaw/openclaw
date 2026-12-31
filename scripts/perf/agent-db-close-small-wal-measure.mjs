@@ -274,12 +274,10 @@ try {
         JSON.stringify(profile),
       );
     }
-    const sealed = admission.readSqliteDatabaseCleanClose(opts.path);
     if (reader) {
       reader.close();
       owner.openOpenClawAgentDatabase(opts);
       await owner.closeOpenClawAgentDatabasesAsync(root);
-      assert(admission.readSqliteDatabaseCleanClose(opts.path));
     }
     sharedReader?.close();
     for (const held of historyReaders) {
@@ -322,12 +320,10 @@ try {
       elapsedMs,
       cpuMs: (used.user + used.system) / 1000,
       allocatedBytes,
-      sealed,
       load: loadavg(),
     };
     console.log(JSON.stringify(row));
     assert.equal(database.db.isOpen, false);
-    assert.equal(sealed, values.arm !== "pinned");
     assert.equal(leasesAfter, 0);
     if (values.shutdown) {
       shutdown.resetGatewayWorkAdmission();

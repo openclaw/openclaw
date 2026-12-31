@@ -20,6 +20,7 @@ import {
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { ExitError } from "../runtime.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -137,10 +138,7 @@ const createRuntime = () => ({
 const runDoctor = () => runDoctorHealthFlow(createRuntime(), { nonInteractive: true });
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 beforeEach(async () => {
   const control = path.join(dirs.make("doctor-update-coordinator-"), "control");

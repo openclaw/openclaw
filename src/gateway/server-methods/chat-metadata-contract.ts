@@ -4,16 +4,19 @@ import type { ChatAccountSelection } from "../../../packages/gateway-protocol/sr
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
+import type { GatewayTurnModel } from "../session-turn-model.types.js";
 
 export const chatMetadataSessionFields = [
   "sessionId",
   "lifecycleRevision",
   "sessionStartedAt",
+  "spawnDepth",
   "agentHarnessId",
   "agentRuntimeOverride",
   "modelSelectionLocked",
   "pluginOwnerId",
   "providerOverride",
+  "parentSessionKey",
   "modelOverride",
   "modelOverrideSource",
   "modelOverrideRouteResolution",
@@ -28,6 +31,15 @@ export type ChatMetadataSessionEntry = Partial<
   Pick<SessionEntry, (typeof chatMetadataSessionFields)[number]>
 >;
 
+export function readChatMetadataSessionField(
+  entry: ChatMetadataSessionEntry | undefined,
+  field: (typeof chatMetadataSessionFields)[number],
+) {
+  return field === "agentHarnessId" && entry?.modelSelectionLocked !== true
+    ? undefined
+    : entry?.[field];
+}
+
 export type ChatMetadataReadParams = {
   agentId: string;
   includeModels?: boolean;
@@ -36,6 +48,7 @@ export type ChatMetadataReadParams = {
   storePath?: string;
   requesterProfileId?: string;
   sessionEntry?: ChatMetadataSessionEntry;
+  turnModel?: GatewayTurnModel;
   workerInference?: "worker";
   isCurrent?: () => boolean;
   assertCurrent?: () => void;

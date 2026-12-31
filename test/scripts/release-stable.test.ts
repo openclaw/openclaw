@@ -354,6 +354,18 @@ describe("release:stable CLI", () => {
     expect(existsSync(lock)).toBe(false);
   });
 
+  it("repeats pinned candidate validation after tagging and refuses a still-planned tag", () => {
+    const release = fixture(publishState());
+    release.candidate("# planned", 3, false);
+    const result = release.run([
+      ...publishPreparation(true),
+      step("pnpm", ["release:candidate", "--", "--tag", `v${RELEASE}`]),
+    ]);
+    expect(result.status, result.output).toBe(2);
+    expect(result.stderr).toContain("still missing after creation");
+    expect(result.calls.some((call) => call.args[0] === "workflow")).toBe(false);
+  });
+
   it("prepares the final tag and macOS lanes but refuses publication without operator approval", () => {
     const state = publishState();
     state.operator.publicationApproved = null;

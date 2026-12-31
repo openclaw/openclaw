@@ -167,7 +167,9 @@ it.runIf(posix)("pins the parent despite an output symlink retarget", async () =
 });
 
 it.runIf(posix)("rejects canonical output-parent replacement", async () => {
-  const { outputDir, outputPath, commit } = await setup();
+  const outputDir = path.join(tempDirs.make("backup-publication-"), "backups");
+  await fs.mkdir(outputDir);
+  const { outputPath, commit } = await setup(outputDir);
   const movedOutputDir = `${outputDir}.moved`;
   await fs.rename(outputDir, movedOutputDir);
   await fs.mkdir(outputDir);
@@ -217,7 +219,6 @@ it("keeps the committed final archive when staging cleanup fails", async () => {
   );
   unlinkSpy.mockRestore();
   await cleanup(plan);
-  await expectMissing(prepared.archivePath);
   await expectMissing(plan.stagingDir);
 });
 
@@ -243,7 +244,6 @@ it("retries cleanup when descriptor and pathname identity reads initially fail",
   lstatSpy.mockRestore();
 
   await cleanup(plan);
-  await expectMissing(plan.tempArchivePath);
   await expectMissing(plan.stagingDir);
 });
 

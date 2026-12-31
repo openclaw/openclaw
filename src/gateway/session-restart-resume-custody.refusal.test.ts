@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  recordRequesterDelivery,
+  recordRequesterHandoff,
+} from "../agents/subagents/registry/subagent-delivery-state.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -25,9 +30,9 @@ beforeEach(() => {
 
 const DAY_MS = 24 * 60 * 60_000;
 const NOTICE =
-  "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
+  "OpenClaw did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
 const MISSING_SOURCE_NOTICE =
-  "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+  "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 const target = () => ({
   agentId: "main",
   physicalAgentId: "main",
@@ -165,6 +170,211 @@ it.for([
     }),
 );
 
+it.each([
+  { evidence: "consumed", delivered: true },
+  { evidence: "linked correction", delivered: true },
+  { evidence: "committed input", delivered: true },
+  { evidence: "private successor", delivered: true },
+  { evidence: "public successor", delivered: true },
+  { evidence: "empty successor", delivered: false },
+  { evidence: "different child", delivered: false },
+  { evidence: "waiting", delivered: false },
+])(
+  "reports a missing requester source only for results still owed ($evidence)",
+  ({ evidence, delivered }) =>
+    withState(async () => {
+      const original = openChat("settled-before-restart");
+      const child = owedChild(original, "settled-child", Date.now());
+      child.spawnMode = "run";
+      if (evidence === "public successor") {
+        delete child.completionTarget;
+      }
+      const chat = evidence.endsWith("successor")
+        ? { ...original, sessionId: "successor", lifecycleRevision: "successor-rev" }
+        : original;
+      if (chat !== original) {
+        replaceSessionEntrySync(
+          { ...target(), sessionKey: chat.sessionKey },
+          {
+            sessionId: chat.sessionId,
+            lifecycleRevision: chat.lifecycleRevision,
+            updatedAt: Date.now(),
+          },
+        );
+      }
+      const runId = `announce:requester-settle:main:${chat.sessionKey}:${child.runId}`;
+      child.requesterSettleWake = {
+        status: "dispatching",
+        attemptCount: 1,
+        batchRunIds: [child.runId],
+      };
+      const consumed = evidence === "consumed" || evidence === "linked correction";
+      child.delivery = {
+        status: "pending",
+        requesterDelivery: { state: consumed ? "consumed" : "waiting", runId },
+      };
+      if (evidence === "linked correction") {
+        child.watchdogStopped = true;
+        child.execution.outcome = { status: "error", error: "run stalled" };
+        child.lateExecCompletion = { runId: "late-command" };
+      }
+      if (
+        evidence === "committed input" ||
+        evidence === "private successor" ||
+        evidence === "public successor" ||
+        evidence === "different child"
+      ) {
+        await sessionAccessor.appendTranscriptMessage(
+          { ...target(), ...chat },
+          {
+            message: {
+              role: "user",
+              content: "Captured child result",
+              timestamp: Date.now(),
+              idempotencyKey: `${runId}:user`,
+              provenance: {
+                kind: "inter_session",
+                sourceTool: "subagent_settle",
+                sourceSessionKey:
+                  evidence === "different child"
+                    ? "agent:main:subagent:other"
+                    : child.childSessionKey,
+              },
+            },
+          },
+        );
+      }
+      saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+      restore.mockRejectedValue(new OperatorRefusalError("requester-source-unavailable"));
+
+      await restartRecovery();
+      await restartRecovery();
+
+      const settled = subagentRuns.get(child.runId);
+      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(delivered ? 0 : 1);
+      expect(settled?.delivery?.status).toBe(delivered ? "delivered" : "discarded");
+      if (delivered) {
+        expect(settled?.delivery?.requesterDelivery).toMatchObject({ state: "consumed", runId });
+      }
+      expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
+      expect(settled?.requesterSettleWake).toBeUndefined();
+    }),
+);
+
+it.for([
+  {
+    name: "grant-revoked",
+    failure: () => refusal("grant-revoked"),
+    notice: NOTICE,
+  },
+  {
+    name: "missing requester source",
+    failure: () => new OperatorRefusalError("requester-source-unavailable"),
+    notice: MISSING_SOURCE_NOTICE,
+  },
+])(
+  "settles a direct result its parent already read and refuses only the unread one ($name)",
+  ({ failure, notice }) =>
+    withState(async () => {
+      const read = openChat("read-only");
+      const mixed = openChat("mixed");
+      const old = owedChild(read, "read-old", Date.now() - 30 * DAY_MS);
+      const fresh = owedChild(read, "read-fresh", Date.now() - DAY_MS);
+      const recent = owedChild(mixed, "read-recent", Date.now() - DAY_MS);
+      const unread = owedChild(mixed, "unread", Date.now() - DAY_MS);
+      for (const child of [old, fresh, recent, unread]) {
+        recordRequesterHandoff(child);
+      }
+      for (const child of [old, fresh, recent]) {
+        const runId = `announce:v1:${child.childSessionKey}:${child.runId}`;
+        recordRequesterDelivery(child, { state: "consumed", runId, at: Date.now() });
+      }
+      const runIds = [old.runId, fresh.runId, recent.runId, unread.runId];
+      saveSubagentRegistryChangesToSqlite(subagentRuns, runIds);
+      for (const runId of runIds) {
+        subagentRuns.delete(runId);
+      }
+      clearSubagentRunsReadCacheForTest();
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      restore.mockRejectedValue(failure());
+
+      const warnings = await restartRecovery();
+      await restartRecovery();
+
+      for (const child of [old, fresh, recent]) {
+        const settled = subagentRuns.get(child.runId);
+        expect(settled?.delivery).toMatchObject({
+          status: "delivered",
+          requesterDelivery: { state: "consumed" },
+        });
+        expect(settled?.delivery?.discardedAt).toBeUndefined();
+        expect(settled?.delivery?.lastError).toBeUndefined();
+        expect(settled?.completion).toEqual(child.completion);
+        expect(attemptsFor(child)).toBe(1);
+      }
+      expect(subagentRuns.get(unread.runId)?.delivery).toMatchObject({
+        status: "discarded",
+        lastError: notice,
+      });
+      expect(await notices(read, notice)).toEqual([]);
+      expect(await notices(mixed, notice)).toHaveLength(1);
+      expect(warnings.some((line) => line.includes("older than 7 days"))).toBe(false);
+    }),
+);
+
+it("retains a committed batch across an interruption between child recoveries", () =>
+  withState(async () => {
+    const chat = openChat("committed-batch");
+    const first = owedChild(chat, "alpha", Date.now());
+    const second = owedChild(chat, "beta", Date.now());
+    const batchRunIds = [first.runId, second.runId];
+    const runId = `announce:requester-settle:main:${chat.sessionKey}:alpha,beta`;
+    for (const child of [first, second]) {
+      child.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+      child.delivery = { status: "pending", requesterDelivery: { state: "waiting", runId } };
+    }
+    saveSubagentRegistryChangesToSqlite(subagentRuns, batchRunIds);
+    await sessionAccessor.appendTranscriptMessage(
+      { ...target(), ...chat },
+      {
+        message: {
+          role: "user",
+          content: "Both results",
+          timestamp: Date.now(),
+          idempotencyKey: runId + ":user",
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_settle",
+            sourceSessionKey: first.childSessionKey,
+          },
+        },
+      },
+    );
+    const unavailable = new OperatorRefusalError("requester-source-unavailable");
+    restore
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError())
+      .mockRejectedValue(unavailable);
+    await restartRecovery();
+    for (const id of batchRunIds) {
+      subagentRuns.delete(id);
+    }
+    clearSubagentRunsReadCacheForTest();
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    expect(subagentRuns.get(second.runId)?.delivery).toMatchObject({
+      status: "pending",
+      requesterDelivery: { state: "consumed", runId },
+    });
+    await restartRecovery();
+    expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(0);
+    for (const id of batchRunIds) {
+      expect(subagentRuns.get(id)?.delivery).toMatchObject({
+        status: "delivered",
+        requesterDelivery: { state: "consumed", runId },
+      });
+    }
+  }));
+
 it("settles a refused result older than 7 days without a chat notice", () =>
   withState(async () => {
     const chat = openChat("stale");
@@ -189,6 +399,14 @@ it("keeps a refused child pending when its notice cannot be written, without fai
   withState(async () => {
     const chat = openChat("notice-failure");
     const child = owedChild(chat, "notice-failure-child", Date.now() - DAY_MS);
+    const read = owedChild(chat, "notice-failure-read", Date.now() - DAY_MS);
+    recordRequesterHandoff(read);
+    recordRequesterDelivery(read, {
+      state: "consumed",
+      runId: `announce:v1:${read.childSessionKey}:${read.runId}`,
+      at: Date.now(),
+    });
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [read.runId]);
     restore.mockRejectedValue(refusal("grant-revoked"));
     const append = vi
       .spyOn(sessionAccessor, "appendSessionTranscriptReport")
@@ -205,6 +423,7 @@ it("keeps a refused child pending when its notice cannot be written, without fai
       const warnings = await restartRecovery();
 
       expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
+      expect(subagentRuns.get(read.runId)?.delivery?.status).toBe("delivered");
       expect(warnings).toContainEqual(
         expect.stringContaining("Restart completion refusal settlement failed in"),
       );

@@ -1,17 +1,14 @@
 import fs from "node:fs";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import * as backoff from "../../infra/backoff.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import * as leaseStore from "../../state/openclaw-state-lease-store.js";
+import { createEnteredGate, createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   withWorktreeAllocationLease,
   withWorktreeMutationLease,
@@ -85,13 +82,9 @@ function mockDiskSpace() {
 }
 
 it("joins a dependency installation that holds allocation beyond ten minutes", async () => {
-  const entered = createDeferred();
-  const release = createDeferred();
-  const holder = allocate(async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await awaitGateBeforeSettlement(entered.promise, holder, "installer did not acquire allocation");
+  const enteredGate = createEnteredGate();
+  const holder = allocate(enteredGate.wait);
+  await enteredGate.waitForEntry(holder, "installer did not acquire allocation");
   const now = performance.now.bind(performance);
   let elapsed = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
@@ -100,13 +93,13 @@ it("joins a dependency installation that holds allocation beyond ten minutes", a
       elapsed = 12 * 60_000;
     })
     .mockImplementationOnce(async () => {
-      release.resolve();
+      enteredGate.release();
       await holder;
     });
   try {
     await expect(allocate(async () => "joined")).resolves.toBe("joined");
   } finally {
-    release.resolve();
+    enteredGate.release();
     await holder;
   }
 });
@@ -115,7 +108,7 @@ it("retains disk debt until native settlement after lease loss", async ({ signal
   mockDiskSpace();
   const worker = createDeferred<Worker>();
   heartbeatWorkers.onCreate = worker.resolve;
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const operation = withWorktreeMutationLease({ env, id: "held-removal" }, async (guard) => {
     await reserve(guard, 3 * GiB, true);
@@ -125,10 +118,7 @@ it("retains disk debt until native settlement after lease loss", async ({ signal
   const outcome = operation.catch((error: unknown) => error);
   const admitCreation = () => allocate(async (guard) => reserve(guard));
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, operation, "snapshot was not admitted"),
-      signal,
-    );
+    await entered.waitBefore(operation, "snapshot was not admitted", signal);
     runOpenClawStateWriteTransaction(
       ({ db }) =>
         executeSqliteQuerySync(

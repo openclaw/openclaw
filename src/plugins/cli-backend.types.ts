@@ -85,7 +85,10 @@ export type CliBackendPreparedExecution = {
   beforeExecution?: () => Promise<void>;
   cleanup?: () => Promise<void>;
   toolAvailabilityEnforced?: true;
+  singleUseSession?: boolean;
+  /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
+  executeV2?: CliBackendExecuteV2;
 };
 
 export type CliBackendThinkingLevel = ModelThinkingLevel | "adaptive";
@@ -167,6 +170,7 @@ export type CliBackendMessageInjection = {
     withCurrent: (submit: () => void) => Promise<void>,
     options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
       images?: readonly CliBackendInputImage[];
+      onInputWritten?: () => void;
     },
   ): Promise<void | { cliSessionId: string; externalId: string }>;
 };
@@ -174,6 +178,23 @@ export type CliBackendMessageInjection = {
 export type CliBackendInputImage = {
   data: string;
   mimeType: string;
+};
+
+export type CliBackendInputSessionStdin = {
+  write: (data: string) => void;
+  end: () => void;
+};
+
+export type CliBackendInputSession = {
+  output?: CliBackendConfig["output"];
+  args: (args: readonly string[]) => readonly string[];
+  start: (io: {
+    stdin: CliBackendInputSessionStdin;
+    cwd: string;
+    promptSubmitted: () => void;
+    finished: () => void;
+  }) => void;
+  readStdout: (chunk: string) => string;
 };
 
 export type CliBackendTurnInterrupt = {
@@ -186,6 +207,7 @@ export type CliBackendPromptContext = {
   forkInputImages?: readonly CliBackendInputImage[];
 };
 
+/** @deprecated Register executeV2 and accept CliBackendExecuteContextV2. */
 export type CliBackendExecuteContext = {
   command: string;
   argv0?: string;
@@ -215,6 +237,28 @@ export type CliBackendExecuteContext = {
   requestUserInput: (request: CliBackendUserInputRequest) => Promise<CliBackendUserInputResult>;
 };
 
+export type CliBackendWorktreeCapability = Readonly<{
+  create(request: {
+    name: string;
+    repository: string;
+    signal?: AbortSignal;
+  }): Promise<{ path: string }>;
+  remove(request: { path: string; signal?: AbortSignal }): Promise<{ removed: boolean }>;
+  bindMcpToolCall(request: {
+    cwd: string;
+    input: Record<string, unknown>;
+  }): Promise<Record<string, unknown>>;
+}>;
+
+export type CliBackendExecuteContextV2 = CliBackendExecuteContext & {
+  worktrees: CliBackendWorktreeCapability;
+};
+
+export type CliBackendExecuteV2 = (
+  context: CliBackendExecuteContextV2,
+) => AsyncIterable<Record<string, unknown>>;
+
+/** @deprecated Register executeV2 and accept CliBackendExecuteContextV2. */
 export type CliBackendExecute = (
   context: CliBackendExecuteContext,
 ) => AsyncIterable<Record<string, unknown>>;
@@ -392,6 +436,11 @@ type CliBackendPluginBase = {
         output?: CliBackendConfig["output"];
       }
     | undefined;
+  openInputSession?: (input: {
+    prompt: string;
+    images: readonly CliBackendInputImage[];
+    cwd: string;
+  }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;
     leadingArgv: readonly string[];

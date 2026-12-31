@@ -188,10 +188,12 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
+    Transcript,
     commandAuthorized,
     locationData,
     originatingTo: telegramTo,
@@ -445,6 +447,7 @@ export async function buildTelegramInboundContextPayload(
     contentType: media.contentType,
     ...(media.fileName ? { fileName: media.fileName } : {}),
     kind: media.kind,
+    durationMs: index !== undefined ? media.durationMs : undefined,
     transcribed: index !== undefined && audioTranscribedMediaIndex === index,
   });
   const currentMediaFacts = allMedia.map(toInboundMedia);
@@ -619,6 +622,8 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      Transcript,
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,

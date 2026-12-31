@@ -24,9 +24,9 @@ import { getDiagnosticSessionActivitySnapshot } from "../../logging/diagnostic-r
 import { setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
 import {
-  completeTurn,
+  appendNativeRunnerReply,
+  createRemoteExecTunnel,
   installLauncherTest,
   createLauncher,
   environmentForTunnel,
@@ -36,8 +36,6 @@ import {
   runIdentity,
 } from "./worker-turn-launcher-flow.test-support.js";
 import {
-  createWorkerTurnTunnel,
-  reconcileUnchangedLocalWorkspace,
   SESSION_ID,
   SESSION_KEY,
   attachedEnvironment,
@@ -93,7 +91,7 @@ function queuedWorkerRun(runId: string) {
 function expectPlacement(runId: string | null, state = "active") {
   expect(placements.get(SESSION_ID)).toMatchObject({
     state,
-    turnClaim: runId === null ? null : { owner: "worker", runId },
+    turnClaim: runId === null ? null : { owner: "local", ownerEpoch: null, runId },
   });
 }
 
@@ -121,7 +119,27 @@ describe("worker turn launcher reclaimed placement", () => {
     expectPlacement(null, "reclaimed");
   });
 
-  it("redispatches a reclaimed placement before launching the worker turn", async () => {
+  it("redispatches a reclaimed placement from an older version as remote-exec", async () => {
+    await seedReclaimedPlacement("worker-turn");
+    const redispatchPlacement = vi.fn<
+      NonNullable<WorkerTurnLauncherOptions["redispatchPlacement"]>
+    >(async () => {
+      throw new Error("no machine available");
+    });
+    const provider = createLauncher({ redispatchPlacement });
+    const runId = "run-reclaimed-old";
+
+    await expect(provider.executeTurn(runIdentity(runId), turn(runId), vi.fn())).rejects.toThrow(
+      "no machine available",
+    );
+    expect(redispatchPlacement.mock.calls[0]?.[0]).toMatchObject({
+      state: "reclaimed",
+      executionMode: "remote-exec",
+    });
+    expectPlacement(null, "reclaimed");
+  });
+
+  it("redispatches a reclaimed placement before running the remote-exec turn", async () => {
     const reclaimed = await seedReclaimedPlacement();
     const runId = "run-reclaimed-worker";
     const contextTtlMs = 1;
@@ -155,30 +173,25 @@ describe("worker turn launcher reclaimed placement", () => {
       }
       return active;
     };
-    const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-      request.onDispatchReady?.();
+    const input = turn(runId);
+    const runLocal = vi.fn(async () => {
+      await input.preparedRunAdmission.admit("embedded");
       workerStarted.resolve();
       await resumeWorker.promise;
       expectPlacement(runId);
-      return completeTurn(request, "Redispatched worker reply", 51);
+      return await appendNativeRunnerReply("Redispatched worker reply", 51);
     });
     const environments = environmentForTunnel({
-      startTunnel: vi.fn(async () =>
-        createWorkerTurnTunnel({
-          launchTurn,
-          reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
-        }),
-      ),
+      startTunnel: vi.fn(async () => createRemoteExecTunnel()),
     });
     const provider = createLauncher({ environments, redispatchPlacement });
-    const runLocal = vi.fn(localResult);
     const onAdmitted = vi.fn(() => {
       expectPlacement(runId);
       releaseQueuedContext?.("admitted");
     });
     const events: AgentEventPayload[] = [];
     const unsubscribe = subscribeAgentEvent((event) => events.push(event));
-    const pending = provider.executeTurn(runIdentity(runId), turn(runId), runLocal, onAdmitted);
+    const pending = provider.executeTurn(runIdentity(runId), input, runLocal, onAdmitted);
     let result: Awaited<typeof pending>;
     try {
       await redispatchEntered.promise;
@@ -195,7 +208,7 @@ describe("worker turn launcher reclaimed placement", () => {
       clock.mockReturnValue(admissionAt + contextTtlMs + 1);
       expect(sweepStaleRunContexts(contextTtlMs)).toBe(0);
       expect(getAgentRunContext(runId)).toBeDefined();
-      expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({ owner: "worker", runId });
+      expectPlacement(runId);
 
       clock.mockReturnValue(admissionAt);
       resumeWorker.resolve();
@@ -206,6 +219,7 @@ describe("worker turn launcher reclaimed placement", () => {
       await pending.catch(() => {});
       unsubscribe();
       releaseQueuedContext?.("abandoned");
+      input.preparedRunAdmission.close();
       clearAgentRunContext(runId);
       clock.mockRestore();
     }
@@ -221,8 +235,7 @@ describe("worker turn launcher reclaimed placement", () => {
     );
     expect(result.payloads).toEqual([{ text: "Redispatched worker reply" }]);
     expect(redispatchCalls).toBe(1);
-    expect(launchTurn).toHaveBeenCalledOnce();
-    expect(runLocal).not.toHaveBeenCalled();
+    expect(runLocal).toHaveBeenCalledOnce();
     await waitForSessionRunEnd(SESSION_ID, null);
     expectPlacement(null);
   });
@@ -301,8 +314,7 @@ describe("worker turn launcher reclaimed placement", () => {
         expect(placements.get(SESSION_ID)?.turnClaim?.runId).toBe(
           phase === "worker preparation" ? runId : undefined,
         );
-        const admitted = [{ waitMs: 0, queuedAhead: 0, waiting: false }];
-        expect(onLaneWait.mock.calls).toEqual(phase === "worker preparation" ? [admitted] : []);
+        expect(onLaneWait.mock.calls).toEqual([]);
         clock.mockReturnValue(registeredAt + 30 * 60 * 1000 + 1);
         const replacementGeneration = rotateAgentEventLifecycleGeneration();
         expect(sweepStaleRunContexts()).toBe(1);
@@ -334,11 +346,7 @@ describe("worker turn launcher reclaimed placement", () => {
           sessionKey: "agent:main:replacement",
         });
         expect(getAgentRunContext(runId)).toBe(replacementContext);
-        if (phase === "placement admission") {
-          expect(onLaneWait).not.toHaveBeenCalledWith(expect.objectContaining({ waiting: false }));
-        } else {
-          expect(onLaneWait.mock.calls).toEqual([admitted]);
-        }
+        expect(onLaneWait).not.toHaveBeenCalledWith(expect.objectContaining({ waiting: false }));
         expectPlacement(null);
         expectUncalled(
           environments.ensureRetainedRunning,

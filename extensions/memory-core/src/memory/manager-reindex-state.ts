@@ -1,3 +1,4 @@
+import type { MemoryEmbeddingProviderRuntime } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { resolveEmbeddingInputFormatVersion } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   hashText,
@@ -9,7 +10,10 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
 export type MemoryIndexIdentityState =
-  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }>
+  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched" }>
+  | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "configuration" }> & {
+      sourceSwitch?: true;
+    })
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
     });
@@ -201,9 +205,11 @@ export function resolveConfiguredScopeHash(params: {
 
 type MemoryIndexIdentityParams = {
   meta: MemoryIndexMeta | null;
-  provider: { id: string; model?: string } | null;
+  provider: { id: string; model?: string; dimensions?: number } | null;
   providerKey?: string;
   providerAliases?: Array<Pick<MemoryIndexProviderIdentity, "model" | "providerKey">>;
+  providerRebuildFrom?: MemoryEmbeddingProviderRuntime["indexRebuildFrom"];
+  documentPrefix?: string;
   providerKeyKnown?: boolean;
   configuredSources: MemorySource[];
   configuredScopeHash: string;
@@ -211,6 +217,7 @@ type MemoryIndexIdentityParams = {
   chunkOverlap: number;
   vectorReady: boolean;
   hasIndexedChunks?: boolean;
+  hasIndexedSessions?: boolean;
   ftsTokenizer: string;
 };
 
@@ -227,6 +234,30 @@ function resolveConfigurationIndexIdentityState(
     ...(params.providerAliases ?? []),
   ].filter((identity) => identity.model === meta.model);
   if (expectedModel !== undefined && matchingModelIdentities.length === 0) {
+    // A provider may now resolve a transient name to its owner. The old
+    // vectors could belong to different weights, even if the name still works.
+    const previous = params.providerRebuildFrom;
+    if (
+      params.provider &&
+      meta.provider === params.provider.id &&
+      params.providerKeyKnown !== false &&
+      previous &&
+      previous.model === meta.model &&
+      meta.providerKey &&
+      resolveMemoryIndexProviderIdentities({
+        provider: { id: params.provider.id, model: previous.model },
+        cacheKeyData: previous.cacheKeyData,
+        documentPrefix: params.documentPrefix,
+      })[0]?.providerKey === meta.providerKey &&
+      // A scope mismatch alone can permit automatic repair. Keep the model
+      // mismatch below when the operator also changed the indexed content.
+      resolveContentScopeIdentityState(params, meta).status === "valid"
+    ) {
+      return {
+        ...openClawIndexMismatch("embedding_weights", "embedding model identity changed", "older"),
+        lexicalCompatible: true,
+      };
+    }
     return configuredIndexMismatch(
       "model",
       `index was built for model ${meta.model}, expected ${expectedModel}`,
@@ -259,12 +290,77 @@ function resolveConfigurationIndexIdentityState(
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta);
   if (contentIdentity.status !== "valid") {
-    return contentIdentity;
+    if (contentIdentity.code === "sources") {
+      const saved = normalizeMetaSources(meta);
+      const previous = resolveConfigurationIndexIdentityState(
+        { ...params, configuredSources: saved },
+        meta,
+      );
+      if (saved.includes("memory") && params.configuredSources.includes("memory")) {
+        return previous.status === "valid" || isScopeOnlyMismatch(previous)
+          ? previous
+          : contentIdentity;
+      }
+      const held =
+        params.hasIndexedSessions === undefined
+          ? saved
+          : [
+              ...saved.filter((source) => source !== "sessions"),
+              ...(params.hasIndexedSessions ? (["sessions"] as const) : []),
+            ];
+      const overlap = held.some((source) => params.configuredSources.includes(source));
+      return previous.status === "valid" && !overlap
+        ? { ...contentIdentity, sourceSwitch: true }
+        : contentIdentity;
+    }
+    return contentIdentity.code === "scope" &&
+      meta.scopeHash &&
+      resolveConfigurationIndexIdentityState(
+        { ...params, configuredScopeHash: meta.scopeHash },
+        meta,
+      ).status === "valid"
+      ? { ...contentIdentity, scopeOnly: true }
+      : contentIdentity;
+  }
+  // A provider can start honoring a previously ignored setting without
+  // changing its cache key. The persisted width still describes the old vectors.
+  const dimensions = params.provider?.dimensions;
+  if (
+    params.hasIndexedChunks !== false &&
+    params.providerKeyKnown !== false &&
+    dimensions !== undefined &&
+    meta.vectorDims !== undefined &&
+    dimensions !== meta.vectorDims
+  ) {
+    return configuredIndexMismatch("vector_dims", "index vector dimensions changed");
   }
   if (params.vectorReady && params.hasIndexedChunks !== false && !meta.vectorDims) {
     return configuredIndexMismatch("vector_dims", "index vector dimensions are missing");
   }
   return { status: "valid" };
+}
+
+export function isScopeOnlyMismatch(identity: MemoryIndexIdentityState): boolean {
+  return (
+    identity.status === "mismatched" &&
+    identity.owner === "configuration" &&
+    identity.scopeOnly === true
+  );
+}
+
+export function canRepairIndexConfiguration(
+  identity: MemoryIndexIdentityState,
+  meta: MemoryIndexMeta | null,
+): boolean {
+  // A known width mismatch is repairable. Keep missing metadata on the
+  // explicit reindex path, and never auto-rebuild a different provider key.
+  return (
+    identity.status === "mismatched" &&
+    identity.owner === "configuration" &&
+    (identity.code === "scope" ||
+      identity.sourceSwitch === true ||
+      (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
+  );
 }
 
 function resolveContentScopeIdentityState(

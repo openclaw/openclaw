@@ -18,7 +18,7 @@ scenario:
     - The selected transport exposes at least one preview event before final delivery.
     - The final answer replaces or follows the preview without losing the requested text.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/channels/telegram.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:

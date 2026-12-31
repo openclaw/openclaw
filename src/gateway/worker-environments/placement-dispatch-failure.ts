@@ -25,6 +25,10 @@ import type {
 } from "./service-contract.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { isTerminalWorkerEnvironmentState } from "./state.js";
+import {
+  hasAppliedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-device-workspace.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
 export type WorkerDispatchPlacement = WorkerSessionPlacementRecord;
@@ -169,11 +173,12 @@ export async function reportPendingWorkspaceResultFailure(params: {
     WorkerDispatchPlacementStore,
     "readProjection" | "loadWorkspaceReconciliation" | "failWorkspaceResultAndReleaseTurn"
   >;
+  environments: Pick<WorkerDispatchEnvironmentService, "get">;
   pending: WorkerWorkspacePendingResult;
   recovery: Pick<PreparedWorkerWorkspaceRecovery, "reportFailure" | "assertCurrent">;
   error: unknown;
 }): Promise<void> {
-  const { placements, recovery, error } = params;
+  const { placements, environments, recovery, error } = params;
   const observed = params.pending;
   const facts = await placements.readProjection([observed.sessionId], { current: true });
   const candidate = facts.pendingResults.get(observed.sessionId);
@@ -188,10 +193,8 @@ export async function reportPendingWorkspaceResultFailure(params: {
     candidate.gatewayInstanceId === observed.gatewayInstanceId
       ? candidate
       : undefined;
-  if (
-    !pending ||
-    !isCurrentWorkerWorkspacePendingResultOwner(facts.placements.get(observed.sessionId), pending)
-  ) {
+  const placement = facts.placements.get(observed.sessionId);
+  if (!pending || !isCurrentWorkerWorkspacePendingResultOwner(placement, pending)) {
     return;
   }
   const reject =
@@ -203,8 +206,16 @@ export async function reportPendingWorkspaceResultFailure(params: {
   const failure = reject
     ? new Error(`${boundedError(error)} Rejected result preserved at ${pending.stagedResultRef}.`)
     : error;
+  const unsaved =
+    !reject &&
+    !facts.moves.has(pending.sessionId) &&
+    holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), placement, pending) &&
+    !(await hasAppliedWorkspaceSave(placements, pending));
   try {
-    await recovery.reportFailure(boundedError(failure));
+    await recovery.reportFailure(
+      boundedError(failure),
+      unsaved ? { directory: placement.remoteWorkspaceDir, chat: "running" } : undefined,
+    );
   } finally {
     if (reject) {
       await placements.failWorkspaceResultAndReleaseTurn(pending, failure, recovery.assertCurrent);

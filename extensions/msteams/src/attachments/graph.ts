@@ -19,7 +19,6 @@ import { ensureUserAgentHeader } from "../user-agent.js";
 import { downloadMSTeamsAttachments } from "./download.js";
 import { normalizeContentType, resolveMSTeamsMediaKind } from "./html.js";
 import {
-  GRAPH_ROOT,
   type MSTeamsAttachmentDownloadLogger,
   type MSTeamsAttachmentFetchPolicy,
   resolveAttachmentFetchPolicy,
@@ -46,6 +45,7 @@ function createGraphHostedContentFact(item: GraphHostedContent): MSTeamsInboundM
 }
 
 export function buildMSTeamsGraphMessageUrl(params: {
+  graphOrigin: string;
   conversationType?: string | null;
   conversationId?: string | null;
   messageId?: string | null;
@@ -65,7 +65,7 @@ export function buildMSTeamsGraphMessageUrl(params: {
     if (!teamAadGroupId || !channelId) {
       return undefined;
     }
-    const messageRoot = `${GRAPH_ROOT}/teams/${encodeURIComponent(teamAadGroupId)}/channels/${encodeURIComponent(channelId)}/messages`;
+    const messageRoot = `${params.graphOrigin}/v1.0/teams/${encodeURIComponent(teamAadGroupId)}/channels/${encodeURIComponent(channelId)}/messages`;
     const threadRootMessageId = normalizeOptionalString(params.threadRootMessageId);
     return threadRootMessageId && threadRootMessageId !== messageId
       ? `${messageRoot}/${encodeURIComponent(threadRootMessageId)}/replies/${encodeURIComponent(messageId)}`
@@ -76,7 +76,7 @@ export function buildMSTeamsGraphMessageUrl(params: {
   if (!chatId) {
     return undefined;
   }
-  return `${GRAPH_ROOT}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`;
+  return `${params.graphOrigin}/v1.0/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`;
 }
 
 type GraphMediaRequest = {
@@ -142,6 +142,7 @@ export async function downloadMSTeamsGraphMedia(params: {
   const policy: MSTeamsAttachmentFetchPolicy = resolveAttachmentFetchPolicy({
     allowHosts: params.allowHosts,
     authAllowHosts: params.authAllowHosts,
+    tokenProvider: params.tokenProvider,
   });
   const ssrfPolicy = resolveMediaSsrfPolicy(policy.allowHosts);
   const messageUrl = params.messageUrl;

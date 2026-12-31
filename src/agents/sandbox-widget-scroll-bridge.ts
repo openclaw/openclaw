@@ -6,15 +6,12 @@ export function buildSandboxWidgetScrollBridgeHtml(): string {
   const listen=window.addEventListener.bind(window);
   const apply=Reflect.apply;
   const getter=(prototype,name)=>Object.getOwnPropertyDescriptor(prototype,name).get;
-  const dataGetter=getter(MessageEvent.prototype,"data");
-  const sourceGetter=getter(MessageEvent.prototype,"source");
   const targetGetter=getter(Event.prototype,"target");
   const preventedGetter=getter(Event.prototype,"defaultPrevented");
   const ctrlGetter=getter(MouseEvent.prototype,"ctrlKey");
   const deltaXGetter=getter(WheelEvent.prototype,"deltaX");
   const deltaYGetter=getter(WheelEvent.prototype,"deltaY");
   const deltaModeGetter=getter(WheelEvent.prototype,"deltaMode");
-  const stop=Event.prototype.stopImmediatePropagation;
   const prevent=Event.prototype.preventDefault;
   const later=setTimeout.bind(window);
   const createElement=Document.prototype.createElement;
@@ -22,13 +19,10 @@ export function buildSandboxWidgetScrollBridgeHtml(): string {
   const textSetter=Object.getOwnPropertyDescriptor(Node.prototype,"textContent").set;
   const prepend=Element.prototype.prepend;
   let nonce="";
-  listen("message",event=>{
-    if(!event.isTrusted||apply(sourceGetter,event,[])!==parent)return;
-    const data=apply(dataGetter,event,[]);
+  registerPrivateHostMessage(data=>{
     if(data?.type!=="openclaw:widget-board-host"||typeof data.nonce!=="string"||!data.nonce)return;
     const firstHost=!nonce;
     nonce=data.nonce;
-    apply(stop,event,[]);
     if(firstHost){
       // Contain margins in saved widget documents without rewriting their approved bytes.
       // Mutate after dispatch: authored observers must never run while window.event holds the nonce.

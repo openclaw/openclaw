@@ -29,6 +29,7 @@ import {
   truncatePluginApprovalDetail,
 } from "../../infra/plugin-approvals.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
+import { requestParticipantToolAccess } from "../participant-access-approval.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import {
@@ -94,6 +95,25 @@ export function createPluginApprovalHandlers(
           return;
         }
 
+        if (
+          trustedAgentRuntime &&
+          !trustedAgentRuntime.approvalOwnerPluginId &&
+          !hostApprovalOwnerId &&
+          (await requestParticipantToolAccess({
+            manager,
+            runtime: trustedAgentRuntime,
+            toolName: p.toolName,
+            toolCallId: p.toolCallId,
+            detail: p.detail,
+            reviewEvidence: p.reviewEvidence,
+            timeoutMs,
+            client,
+            context,
+            respond,
+          }))
+        ) {
+          return;
+        }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
         const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         if (trustedAgentRuntime && !trustedAgentRuntime.approvalOwnerPluginId) {

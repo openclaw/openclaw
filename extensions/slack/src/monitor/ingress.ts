@@ -1,4 +1,5 @@
 import type { App, Receiver, ReceiverEvent } from "@slack/bolt";
+import { WebAPIPlatformError } from "@slack/web-api";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -185,6 +186,12 @@ function resolveSlackIngressNonRetryableFailure(error: unknown) {
     ) {
       return { reason: "slack-auth", message: formatErrorMessage(candidate) };
     }
+    if (
+      candidate instanceof WebAPIPlatformError &&
+      (candidate.data.error === "not_enabled" || candidate.data.error === "not_allowed_token_type")
+    ) {
+      return { reason: "slack-api", message: formatErrorMessage(candidate) };
+    }
   }
   return null;
 }
@@ -215,7 +222,10 @@ export function createSlackDurableIngress(
   let relayDispatch: SlackRelayIngressDispatch | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
-  const bufferedDms = new Map<string, { key: string; routed: Promise<boolean>; failed: boolean }>();
+  const bufferedMessages = new Map<
+    string,
+    { key: string; routed: Promise<boolean>; failed: boolean }
+  >();
   const monitor = createChannelIngressMonitor<
     SlackIngressRawEvent,
     SlackIngressBody,
@@ -265,15 +275,15 @@ export function createSlackDurableIngress(
     },
     deliver: async (raw, lifecycle, claim) => {
       const laneKey = claim.laneKey ?? inspectSlackIngress(raw).laneKey;
-      const predecessor = bufferedDms.get(laneKey);
+      const predecessor = bufferedMessages.get(laneKey);
       if (predecessor?.failed) {
-        bufferedDms.delete(laneKey);
+        bufferedMessages.delete(laneKey);
         return { kind: "pending" };
       }
       const event = raw.kind === "events-api" ? asOptionalRecord(raw.body)?.event : undefined;
       const message = parseSlackMessageEvent(event);
-      const dmKey =
-        message?.channel.startsWith("D") && !message.subtype && !message.bot_id && message.user
+      const debounceKey =
+        message && !message.subtype && !message.bot_id && message.user
           ? buildSlackDebounceKey(message, options.accountId)
           : null;
       let releaseBuffer: ((ready: boolean) => void) | undefined;
@@ -325,17 +335,17 @@ export function createSlackDurableIngress(
       const routedLifecycle: SlackIngressTurnLifecycle & ChannelIngressMonitorLifecycle = {
         ...lifecycle,
         debouncePredecessor: predecessor?.routed,
-        onDebounceBuffered: dmKey
+        onDebounceBuffered: debounceKey
           ? () => {
               deferBeforeRouting();
               const routed = createDeferred<boolean>();
-              const buffer = { key: dmKey, routed: routed.promise, failed: false };
-              bufferedDms.set(laneKey, buffer);
+              const buffer = { key: debounceKey, routed: routed.promise, failed: false };
+              bufferedMessages.set(laneKey, buffer);
               releaseBuffer = (ready) => {
                 releaseBuffer = undefined;
                 buffer.failed = !ready;
-                if (ready && bufferedDms.get(laneKey) === buffer) {
-                  bufferedDms.delete(laneKey);
+                if (ready && bufferedMessages.get(laneKey) === buffer) {
+                  bufferedMessages.delete(laneKey);
                 }
                 routed.resolve(ready);
               };
@@ -398,7 +408,7 @@ export function createSlackDurableIngress(
           ),
       };
       try {
-        if (predecessor && predecessor.key !== dmKey) {
+        if (predecessor && predecessor.key !== debounceKey) {
           if (!(await predecessor.routed)) {
             return { kind: "pending" };
           }
@@ -449,7 +459,7 @@ export function createSlackDurableIngress(
     deferredClaims: "wait-on-stop",
     onActivityChange: (active) => {
       if (!active) {
-        bufferedDms.clear();
+        bufferedMessages.clear();
       }
     },
     pollIntervalMs: options.pollIntervalMs ?? SLACK_INGRESS_POLL_INTERVAL_MS,

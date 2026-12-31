@@ -19,7 +19,6 @@ import type { CronJsonValue as JsonValue, CronRunRecord } from "./store/run-hist
 type CronRunLogEntry = import("./run-log-types.js").CronRunLogEntry;
 type CronDeliveryStatus = import("./types.js").CronDeliveryStatus;
 type CronRunStatus = import("./types.js").CronRunStatus;
-type CronScriptEvidence = import("./types.js").CronScriptEvidence;
 
 const CRON_RUN_DETAIL_KIND = "cron-run";
 export function parseCronRunDetailJson(serialized: string): JsonValue | undefined {
@@ -136,7 +135,6 @@ export function cronRunLogEntryToDetail(
     storeKey: string;
     triggerEval?: { fired: boolean; stateChanged: boolean; state?: unknown };
     scriptResult?: { scriptStateChanged?: boolean; scriptState?: unknown };
-    scriptEvidence?: CronScriptEvidence;
   },
 ): JsonValue {
   const detail = toJsonValue({
@@ -175,7 +173,6 @@ export function cronRunLogEntryToDetail(
     model: entry.model,
     provider: entry.provider,
     usage: entry.usage,
-    scriptEvidence: options.scriptEvidence,
   });
   return detail ?? { kind: CRON_RUN_DETAIL_KIND };
 }
@@ -244,25 +241,6 @@ export function cronRunRecordToScriptRunResult(
       ? { scriptState: record.detail.scriptState }
       : {}),
   };
-}
-
-export function cronRunRecordToScriptEvidence(
-  record: Pick<CronRunRecord, "detail">,
-): CronScriptEvidence | undefined {
-  const stored = isJsonObject(record.detail) ? record.detail.scriptEvidence : undefined;
-  if (!isJsonObject(stored) || typeof stored.definition !== "string") {
-    return undefined;
-  }
-  const reading = stored.reading;
-  if (
-    !isJsonObject(reading) ||
-    !isJsonObject(reading.args) ||
-    typeof reading.value !== "number" ||
-    !Number.isFinite(reading.value)
-  ) {
-    return { definition: stored.definition };
-  }
-  return { definition: stored.definition, reading: { args: reading.args, value: reading.value } };
 }
 
 export function cronRunStorageStatus(

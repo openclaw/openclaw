@@ -1,7 +1,7 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { escape as escapeGlob } from "minimatch";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
-import { splitArgsPreservingQuotes } from "./arg-split.js";
+import { scanArgsPreservingQuotes, splitArgsPreservingQuotes } from "./arg-split.js";
 import type { GatewayServiceRenderArgs } from "./service-types.js";
 
 const SYSTEMD_LINE_BREAKS = /[\r\n]/;
@@ -159,9 +159,7 @@ export function buildSystemdUnit({
   environment,
   environmentFiles,
 }: GatewayServiceRenderArgs): string {
-  const execStart = programArguments
-    .map((argument) => systemdEscapeArg(argument.replaceAll("%", "%%")))
-    .join(" ");
+  const execStart = renderSystemdExecStart(programArguments);
   const descriptionValue = description?.trim() || "OpenClaw Gateway";
   assertNoSystemdLineBreaks(descriptionValue, "Systemd Description");
   const descriptionLine = `Description=${descriptionValue}`;
@@ -203,8 +201,78 @@ export function buildSystemdUnit({
     .join("\n");
 }
 
+function renderSystemdExecStart(programArguments: readonly string[]): string {
+  return programArguments
+    .map((argument) => systemdEscapeArg(argument.replaceAll("%", "%%")))
+    .join(" ");
+}
+
+/**
+ * Replaces the effective [Service] ExecStart of an operator-edited unit. Every other line, and each
+ * original argument token whose expanded value is unchanged, stays byte-for-byte.
+ */
+export function replaceSystemdServiceExecStart(
+  content: string,
+  programArguments: readonly string[],
+  expand: (word: string) => string,
+): string {
+  // Splice only the physical lines of the last [Service] ExecStart; continuations, comments and
+  // line endings elsewhere stay byte-for-byte.
+  const lines = content.split("\n");
+  const at = (index: number) => lines[index] ?? "";
+  let section = "";
+  let span: [number, number, string] | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const trimmed = at(index).trim();
+    let end = index;
+    while (
+      !/^[#;]/u.test(trimmed) &&
+      /(?:^|[^\\])(?:\\\\)*\\\r?$/u.test(at(end)) &&
+      end + 1 < lines.length
+    ) {
+      end++;
+      while (/^\s*[#;]/u.test(at(end)) && end + 1 < lines.length) {
+        end++;
+      }
+    }
+    // Match on the logical line, exactly as the command reader does.
+    const logical = (
+      splitSystemdLogicalLines(lines.slice(index, end + 1).join("\n"))[0] ?? ""
+    ).trim();
+    if (trimmed.startsWith("[")) {
+      section = trimmed;
+    } else if (section === "[Service]" && /^ExecStart[ \t]*=/u.test(logical)) {
+      span = [index, end, logical];
+    }
+    index = end;
+  }
+  if (!span) {
+    throw new Error("The edited service definition has no [Service] ExecStart to update.");
+  }
+  const eol = at(span[1]).endsWith("\r") ? "\r" : "";
+  const logical = span[2];
+  const value = logical.slice(logical.indexOf("=") + 1).trim();
+  const tokens = parseSystemdExecStartTokens(value);
+  const kept = programArguments.map((argument, index) => {
+    const token = tokens[index];
+    return token !== undefined && expand(token.value) === argument
+      ? token.raw
+      : renderSystemdExecStart([argument]);
+  });
+  lines.splice(span[0], span[1] - span[0] + 1, `ExecStart=${kept.join(" ")}${eol}`);
+  return lines.join("\n");
+}
+
+function parseSystemdExecStartTokens(value: string) {
+  return scanArgsPreservingQuotes(value, {
+    escapeMode: "backslash-c-unescape",
+    quoteChars: ['"', "'"],
+    quoteStart: "anywhere",
+  });
+}
+
 export function parseSystemdExecStart(value: string): string[] {
-  return splitSystemdEnvironmentWords(value);
+  return parseSystemdExecStartTokens(value).map((token) => token.value);
 }
 
 export function splitSystemdEnvironmentWords(value: string): string[] {

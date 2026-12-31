@@ -58,6 +58,7 @@ export interface PluginInstanceResource {
 
 export type PluginModuleLoaderRecovery = {
   bind(instance: PluginModuleLoaderOwner): void;
+  bindSteps?(instance: PluginModuleLoaderOwner): Generator<undefined, void, void>;
   dispose(): Promise<void>;
 };
 

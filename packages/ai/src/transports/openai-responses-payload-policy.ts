@@ -6,7 +6,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
 import { readSerializedModelRequestProperty } from "./model-request-body.js";
-import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import {
   resolveOfficialOpenAIResponsesApi,
@@ -208,9 +207,11 @@ export function resolveOpenAIResponsesNativePricing(
   baseUrl = model.baseUrl,
 ): boolean {
   const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
-  return (
-    isNativeOpenAIEndpoint({ ...model, baseUrl }) || capabilities.usesVerifiedNativeOpenAIRoute
-  );
+  if (capabilities.usesVerifiedNativeOpenAIRoute) {
+    return true;
+  }
+  const url = URL.parse(baseUrl?.trim() ?? "");
+  return url?.protocol === "https:" && url.hostname.endsWith(".api.openai.com");
 }
 
 function resolveOpenAIRequestedServiceTier(

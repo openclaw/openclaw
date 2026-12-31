@@ -427,7 +427,13 @@ def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
                     start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
                     stderr.seek(start)
                     tail = stderr.read(16384)
-                    retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                    tail = tail if start else b"\n" + tail
+                    # Exclude a potentially clipped first line from the paired diagnostic.
+                    lines = tail.splitlines()[1:]
+                    retryable = b"\nerror: RPC failed; curl 56 " in tail or (
+                        b"fatal: early EOF" in lines
+                        and b"fatal: fetch-pack: invalid index-pack output" in lines
+                    )
                 if not retryable:
                     raise
             finally:
@@ -496,7 +502,7 @@ def checkout_harness(sha):
     node_setup_scripts = ("scripts/lib/pnpm-lockfile-documents.mjs",)
     security_scripts = (".github/zizmor.yml", "scripts/detect-private-keys.mts", "scripts/ci-production-audit.mjs", "scripts/ci-collect-checks.sh", "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json")
     evidence_scripts = ("scripts/ios-screenshot-evidence.mjs", "scripts/lib/ios-test-results.mjs", "scripts/lib/direct-run.mjs", "scripts/ci-static-step.sh", "scripts/ci-collect-checks.sh", "scripts/macos-native-runtime-artifact.mjs", "scripts/lib/process-memory.mts", "packages/normalization-core/src/mountinfo-path.ts")
-    platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.py", "scripts/swift-build-cache-metadata.py")
+    platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.mjs", "scripts/swift-build-cache-metadata.mjs", "scripts/lib/swift-build-cache-posix.c")
     upgrade_scripts = ("scripts/lib/release-upgrade-baseline.mjs", "scripts/lib/release-version.mjs", "scripts/lib/canonical-json.mjs", "scripts/lib/upgrade-survivor-policy.mjs", "scripts/lib/upgrade-survivor-scenarios.json")
     # Preflight imports these siblings by file-relative paths.
     preflight_scripts = (
@@ -507,6 +513,7 @@ def checkout_harness(sha):
         "scripts/lib/actions-artifact-archive.mjs",
         "scripts/lib/plain-gh.mjs",
         "scripts/lib/changed-path-facts.mjs",
+        "scripts/lib/ci-test-observation-paths.mts",
         "scripts/lib/ci-test-observations.mjs",
         "scripts/lib/ci-ios-smoke-plan.mjs",
         "scripts/lib/ci-node-test-capacity.mts",
@@ -527,7 +534,7 @@ def checkout_harness(sha):
         "scripts/lib/record-shared.d.mts",
     )
     linux_node_scripts = (
-        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
+        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh", "scripts/ci-check-shard.sh",
         "scripts/ci-install-ui-media.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
     )

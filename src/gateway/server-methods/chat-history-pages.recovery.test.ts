@@ -604,6 +604,116 @@ describe("historical page recovery context", () => {
     );
   });
 
+  it("keeps activity when a large result puts delivery beyond the history budget", async () => {
+    await withTranscript(
+      [
+        ["reply", { ...answer, provider: "openclaw", model: "delivery-mirror" }],
+        ["large", toolResult("read", "read", "x".repeat(4096))],
+        ["call", { ...answer, stopReason: "toolUse", content: "Checking the notes." }],
+        ["end", { ...answer, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const page = await read({ offset: 1, maxHistoryBytes: 1024 });
+        expect(page.messages.map(readChatHistoryMessageId)).toEqual(["call"]);
+        expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
+      },
+    );
+  });
+
+  it("retires nested activity across a steer when the same run finishes silently", async () => {
+    const steer = { ...user, __openclaw: { steerTargetRunId: "run" } };
+    const end = { ...answer, content: "NO_REPLY", __openclaw: { runId: "run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        ["command", nested({ result: { content: [] } })],
+        ["steer", steer],
+        ["end", end],
+      ],
+      async ({ read }) => {
+        const hidden = { __openclaw: { id: "command", silentTurnActivity: true } };
+        expect((await read({ offset: 2 })).messages).toMatchObject([hidden]);
+        expect((await read({ max: 3 })).messages).toMatchObject([user, hidden, steer]);
+      },
+    );
+  });
+
+  it("keeps work visible when the session message it follows is on an older page", async () => {
+    const run = { __openclaw: { runId: "sent-run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+        ],
+        [
+          "call",
+          {
+            ...answer,
+            ...run,
+            stopReason: "toolUse",
+            content: [
+              { type: "text", text: "Checking the jobs." },
+              { type: "toolCall", id: "read", name: "read", arguments: {} },
+            ],
+          },
+        ],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        for (const [offset, id] of [
+          [1, "result"],
+          [2, "call"],
+        ] as const) {
+          const { messages } = await read({ offset });
+          expect(messages.map(readChatHistoryMessageId)).toEqual([id]);
+          expect(messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity", true);
+        }
+      },
+    );
+  });
+
+  it("hides the result of a tool that started before a session message on an older page", async () => {
+    const run = { __openclaw: { runId: "busy-run" } };
+    const call = {
+      ...answer,
+      ...run,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "read", name: "read", arguments: {} }],
+    };
+    await withTranscript(
+      [
+        ["user", user],
+        ["call", call],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+            __openclaw: { steerTargetRunId: "busy-run" },
+          },
+        ],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const result = await read({ offset: 1 });
+        expect(result.messages).toMatchObject([
+          { __openclaw: { id: "result", silentTurnActivity: true } },
+        ]);
+      },
+    );
+  });
+
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(
       [

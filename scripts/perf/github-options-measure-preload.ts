@@ -45,7 +45,7 @@ registerHooks({
     const source =
       typeof result.source === "string" ? result.source : new TextDecoder().decode(result.source);
     const original =
-      /\[\s*["']--import["']\s*,\s*import\.meta\.resolve\(\s*["']tsx\/esm["']\s*\)\s*\]/u;
+      /\[\s*("--import"\s*,\s*resolveRuntimeWorkerUrl\(runtimeProcessEntrypoints\.workerThreadLoader\)\.href)\s*\]/u;
     if (!original.test(source)) {
       throw new Error("Missing shared-state worker preload measurement boundary");
     }
@@ -53,7 +53,7 @@ registerHooks({
       ...result,
       source: source.replace(
         original,
-        `["--import", import.meta.resolve("tsx/esm"), "--import", ${JSON.stringify(import.meta.url)}]`,
+        (_match, loader: string) => `[${loader}, "--import", ${JSON.stringify(import.meta.url)}]`,
       ),
     };
   },
@@ -185,6 +185,10 @@ if (isMainThread) {
     [
       sourceUrl("agents/github-oauth-client.ts"),
       { verifyGitHubCredential: "credential-verification" },
+    ],
+    [
+      sourceUrl("config/sessions/session-entry-children-read.ts"),
+      { listSessionChildEntriesReadOnly: "receipt-children" },
     ],
     [selectedOwnerUrl, { readSharedGitHubPublication: "receipt" }],
     [

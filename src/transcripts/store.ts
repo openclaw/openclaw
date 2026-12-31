@@ -30,7 +30,11 @@ import {
   transcriptSessionSelector,
   writeTranscriptArtifact,
 } from "./store-artifacts.js";
-import { TranscriptSessionConflictError, TranscriptsSummaryChangedError } from "./store-errors.js";
+import {
+  TranscriptSessionAmbiguousError,
+  TranscriptSessionConflictError,
+  TranscriptsSummaryChangedError,
+} from "./store-errors.js";
 import { writeTranscriptJsonlArtifact } from "./store-export-jsonl.js";
 import {
   assertTranscriptExportPathAvailable,
@@ -70,6 +74,12 @@ let transcriptListCache:
       page: TranscriptReadRequests["transcripts.readEntries"]["output"];
     }
   | undefined;
+
+export function createTranscriptsStore(stateDir: string): TranscriptsStore {
+  return new TranscriptsStore(path.join(stateDir, "transcripts"), {
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+}
 
 export class TranscriptsStore {
   constructor(
@@ -239,7 +249,7 @@ export class TranscriptsStore {
   }
 
   async readLibraryEntry(params: Parameters<typeof read.readTranscriptLibraryEntry>[1]) {
-    return this.readWorker("transcripts.libraryEntry", { params });
+    return createTranscriptStoreOperation(this.databaseOptions).libraryEntry(params);
   }
 
   async streamExport(
@@ -341,7 +351,9 @@ export class TranscriptsStore {
     ) {
       return structuredClone(transcriptListCache.page);
     }
-    const page = await operation.read("transcripts.readEntries", { params: options });
+    const page = writeToken
+      ? await operation.readEntries(options)
+      : await operation.read("transcripts.readEntries", { params: options });
     if (writeToken) {
       transcriptListCache = { key, writeToken, page: structuredClone(page) };
     }
@@ -451,10 +463,9 @@ export class TranscriptsStore {
     const { qualified, unqualified } = await this.matchSessionEntries(sessionSelector);
     const entries = qualified.length ? qualified : unqualified;
     if (entries.length > 1) {
-      throw new Error(
-        `multiple transcripts sessions match ${sessionSelector}; use one of: ${entries
-          .map((entry) => entry.selector)
-          .join(", ")}`,
+      throw new TranscriptSessionAmbiguousError(
+        sessionSelector,
+        entries.map((entry) => entry.selector),
       );
     }
     const matched = entries[0];
@@ -500,8 +511,12 @@ export class TranscriptsStore {
       now,
       readOnly: this.databaseOptions.readOnly,
     };
-    const append = (assertOwner?: () => void) =>
-      operation.write("transcripts.append", input, assertOwner);
+    const append = async (assertOwner?: () => void) => {
+      const reply = await operation.write("transcripts.append", input, assertOwner);
+      if (reply === "busy") {
+        await operation.write("transcripts.append", { ...input, retry: true }, assertOwner);
+      }
+    };
     await (schedule ? schedule(append) : append());
   }
 

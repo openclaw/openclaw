@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreAndResetMocks } from "../../test-utils/mock-cleanup.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
 import { copyProvisionedPathsInWorker } from "./provisioned-copy-host.js";
 
@@ -44,10 +45,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../logging/subsystem.js")>()),
   createSubsystemLogger: () => ({ info: log }),
 }));
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 it.each(["returned", "skipped", "waiting-failure", "copy-failure"] as const)(
   "separates waiting from active copying on %s",

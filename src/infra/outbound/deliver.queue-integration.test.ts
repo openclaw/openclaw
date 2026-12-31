@@ -8,6 +8,7 @@ import { listenLoopback, replyJson } from "../../../test/telegram-http.test-supp
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
 import type {
@@ -37,6 +38,10 @@ import {
   inspectDeliveryQueueReceipt,
 } from "../delivery-queue-sqlite.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import {
+  isDeliveryRecoveryOwnedRetry,
+  isRetryableDeliveryNotSentError,
+} from "../delivery-recovery.shared.js";
 import { reserveSqliteWorkerInputPreparation } from "../sqlite-worker-store.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { installQueueTestPlugin, matrixDeliveryResult } from "./deliver.custody.test-support.js";
@@ -764,6 +769,57 @@ describe("durable outbound queue delivery", () => {
       syscall: "connect",
     });
 
+  it.each([true, false])(
+    "reports final queue custody for a best-effort refusal (retryable = %s)",
+    async (retryable) => {
+      const deliveryIntentId = "cron-direct-delivery:v1:best-effort-refusal";
+      const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
+        cause: undefined,
+        retryable,
+      });
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce(refusal)
+        .mockResolvedValue({ messageId: "recovered" });
+      const deps = { matrix: send };
+      const onPayloadDeliveryOutcome = vi.fn();
+      const result = await sendDurableMessageBatchCore({
+        cfg: {},
+        channel: "matrix",
+        to: "!room:example",
+        payloads: [{ text: "notify once" }],
+        deps,
+        onPayloadDeliveryOutcome,
+        deliveryIntentId,
+        bestEffort: true,
+        reusePendingDeliveryIntent: true,
+        completionRetention: boundedCronCompletionRetention,
+      });
+      assert(result.status === "failed");
+      expect(await loadPendingDeliveries(tmpDir)).toHaveLength(retryable ? 1 : 0);
+      expect(send).toHaveBeenCalledOnce();
+      const recover = () =>
+        drainMatrixReconnect({
+          stateDir: tmpDir,
+          deliver: (params) => deliverOutboundPayloads({ ...params, deps }),
+        });
+      await recover();
+      await recover();
+      expect(send).toHaveBeenCalledTimes(retryable ? 2 : 1);
+      expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+      expect(isRetryableDeliveryNotSentError(result.error)).toBe(retryable);
+      expect(isDeliveryRecoveryOwnedRetry(result.error)).toBe(retryable);
+      expect(result.error).toMatchObject({
+        cause: refusal,
+        queueCustody: retryable ? "held" : "released",
+      });
+      expect(onPayloadDeliveryOutcome).toHaveBeenCalledOnce();
+      const reported = onPayloadDeliveryOutcome.mock.calls[0]?.[0];
+      expect(reported.error).toBe(result.error);
+      expect(result.payloadOutcomes).toEqual([reported]);
+    },
+  );
+
   it.each([["a proven pre-connect failure", connectRefusedError(), "ECONNREFUSED"]])(
     "dead-letters a caller-owned entry after %s",
     async (_label, error, thrown) => {
@@ -842,6 +898,41 @@ describe("durable outbound queue delivery", () => {
       }),
     ).toMatchObject({ status: "sent" });
     expect(threads).toEqual([undefined, "adapter-created-thread"]);
+  });
+
+  it("sends a Cron reply without the host files it names when reply media is dropped", async () => {
+    const hostFile = path.join(tmpDir, "host", "config.json");
+    await fs.mkdir(path.dirname(hostFile), { recursive: true });
+    await fs.writeFile(hostFile, '{"auths":{}}');
+    const sends: Array<{ text: string; mediaUrl?: string }> = [];
+    registerMatrix({
+      deliveryMode: "direct",
+      sendText: async ({ text }) => {
+        sends.push({ text });
+        return { channel: "matrix", messageId: `text-${sends.length}` };
+      },
+      sendMedia: async ({ text, mediaUrl }) => {
+        sends.push({ text: text ?? "", mediaUrl });
+        return { channel: "matrix", messageId: `media-${sends.length}` };
+      },
+    });
+    const send = (payload: ReplyPayload) =>
+      sendCronAnnouncePayloadStrict({
+        deps: {},
+        cfg: {},
+        agentId: "main",
+        jobId: "room-introduction",
+        target: { channel: "matrix", to: "!room:example" },
+        payload,
+        dropReplyMedia: true,
+        abortSignal: new AbortController().signal,
+      });
+
+    await expect(send({ text: "Hello room", mediaUrl: hostFile })).resolves.toMatchObject({
+      status: "sent",
+    });
+    await expect(send({ text: `Hello again\nMEDIA:${hostFile}` })).rejects.toThrow();
+    expect(sends).toEqual([{ text: "Hello room" }]);
   });
 
   it.each([

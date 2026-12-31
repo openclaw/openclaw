@@ -20,6 +20,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
+  inspectWorkspaceConflicts,
+  resolvedWorkspaceBaseline,
+} from "./local-workspace-conflict-resolution.js";
+import {
   withLocalWorkspaceReconciliation,
   withLocalWorkspaceStore,
   type LocalWorkspaceStore,
@@ -125,8 +129,8 @@ export async function withLocalWorkspaceCheckpointStore<T>(
     { ...owner, worktreeId: owner.worktree.id, signal },
     async (store) => ({ result: await run(store), omissions: store.omissions }),
   );
-  if (omissions?.length && owner.reportNote) {
-    void reportOmissions(owner.env ?? process.env, owner.reportNote, omissions).catch(() => {
+  if (omissions?.length) {
+    void reportOmissions(owner, omissions).catch(() => {
       log.warn("Workspace changes were saved, but the skipped file notice could not be recorded.");
     });
   }
@@ -134,23 +138,30 @@ export async function withLocalWorkspaceCheckpointStore<T>(
 }
 
 async function reportOmissions(
-  env: NodeJS.ProcessEnv,
-  reportNote: NonNullable<LocalWorkspaceOwner["reportNote"]>,
+  owner: LocalWorkspaceOwner,
   omissions: NonNullable<LocalWorkspaceStore["omissions"]>,
 ) {
-  await withWorktreeRunEnd(
-    env,
-    () => {
-      const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
-      return reportNote(
-        `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
-          `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
-          files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
-        createHash("sha256").update(JSON.stringify(files)).digest("hex"),
-      );
-    },
-    { independent: true },
+  const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
+  await reportLocalWorkspaceNote(
+    owner,
+    `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
+      `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
+      files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
+    createHash("sha256").update(JSON.stringify(files)).digest("hex"),
   );
+}
+
+export async function reportLocalWorkspaceNote(
+  owner: LocalWorkspaceOwner,
+  message: string,
+  noteId: string,
+) {
+  const { reportNote } = owner;
+  if (reportNote) {
+    await withWorktreeRunEnd(owner.env ?? process.env, () => reportNote(message, noteId), {
+      independent: true,
+    });
+  }
 }
 
 export type LocalWorkspaceSyncOptions = {
@@ -327,7 +338,14 @@ export async function prepareLocalWorkspaceCheckpointCapture(
   };
 }
 
-class UnstagedWorkspacePathError extends Error {}
+export class UnstagedWorkspacePathError extends Error {
+  constructor(
+    readonly resultRef: string,
+    cause: Error,
+  ) {
+    super(cause.message, { cause });
+  }
+}
 
 export class RejectedLocalWorkspaceResultError extends Error {
   constructor(
@@ -484,7 +502,7 @@ export async function stageLocalWorkspaceCheckpoint(
       retained.pending_target === "canonical" &&
       !retained.journal_json
     ) {
-      throw new UnstagedWorkspacePathError(error.message, { cause: error });
+      throw new UnstagedWorkspacePathError(params.stagedResultRef, error);
     }
     throw error;
   }
@@ -601,9 +619,13 @@ export function applyLocalWorkspaceCheckpoint(params: {
   rawManifest: string;
   manifestRef: string;
   beforeCommit: () => void;
+  baselineDocument: () => Promise<{ rawManifest: string; manifestRef: string }>;
 }): ReturnType<typeof applyStagedWorkerWorkspace> {
   params.current();
   let conflictPaths: string[] | undefined;
+  const checkpoint =
+    params.target === "canonical" && !params.refreshBaseCommit ? params.checkpoint : undefined;
+  const resolutions = checkpoint?.fileResolutions;
   const acceptance = {
     journal: {
       load: async () => undefined,
@@ -628,7 +650,16 @@ export function applyLocalWorkspaceCheckpoint(params: {
           throw new Error("Local workspace acceptance is missing");
         }
         try {
-          if (conflictPaths.length) {
+          const inspected = resolutions?.length
+            ? await inspectWorkspaceConflicts(
+                conflictPaths,
+                resolutions,
+                params.application.root,
+                params.current().projection_path,
+                params.application.reconciliation.preflight,
+              )
+            : undefined;
+          if ((inspected?.paths ?? conflictPaths).length) {
             await params.update({ journal_json: null, journal_pack: null });
           } else if (params.refreshBaseCommit && params.target === "canonical") {
             await params.update({
@@ -643,7 +674,14 @@ export function applyLocalWorkspaceCheckpoint(params: {
               journal_json: null,
               journal_pack: null,
             };
-            if (params.checkpoint) {
+            if (checkpoint && inspected) {
+              const { raw, ref } = resolvedWorkspaceBaseline(
+                checkpoint,
+                await params.baselineDocument(),
+                inspected.verified,
+              );
+              await params.replaceBaseline(raw, ref, { ...patch, checkpoint_json: null });
+            } else if (params.checkpoint) {
               await params.update(patch, {
                 ...params.checkpoint,
                 fingerprintsFromCheckpoint: params.checkpoint.fingerprints ? true : undefined,
@@ -659,6 +697,7 @@ export function applyLocalWorkspaceCheckpoint(params: {
     },
     acceptance: {
       kind: "checkpoint",
+      verifyOnly: Boolean(resolutions?.length),
       publish: async (paths) => {
         params.current();
         conflictPaths = paths;

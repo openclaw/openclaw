@@ -281,7 +281,9 @@ internal fun parseGatewayExecApprovalGetPayload(
   expectedId: String,
 ): GatewayExecApprovalSnapshot? =
   parseApprovalObject(payloadJson, json) { root ->
-    if (!root.hasExactKeys(APPROVAL_GET_RESULT_KEYS)) return null
+    if (!root.containsKey("approval") || !root.hasOnlyKeys(APPROVAL_GET_RESULT_KEYS)) return null
+    if (root.containsKey("canDecide") && root.strictBoolean("canDecide") == null) return null
+    if (root.containsKey("reviewEvidence") && root.strictString("reviewEvidence") == null) return null
     parseGatewayExecApprovalSnapshot(root["approval"].asObjectOrNull() ?: return null)
       ?.takeIf { it.id == expectedId }
   }
@@ -355,8 +357,9 @@ private fun parseGatewayExecApprovalSnapshot(obj: JsonObject): GatewayExecApprov
   val status = obj.strictString("status") ?: return null
   val terminalStatus = GatewayApprovalTerminalStatus.entries.firstOrNull { it.wireValue == status }
   val expectedKeys = APPROVAL_SNAPSHOT_KEYS_BY_STATUS[status] ?: return null
-  val attributionKeys = if (status == "pending") setOf("sourceSessionKey") else setOf("source", "resolver")
+  val attributionKeys = if (status == "pending") setOf("sourceSessionKey", "canDecide") else setOf("source", "resolver")
   if (!obj.keys.containsAll(expectedKeys) || !obj.hasOnlyKeys(expectedKeys + attributionKeys)) return null
+  if (obj.containsKey("canDecide") && obj.strictBoolean("canDecide") == null) return null
   val id = obj.strictApprovalId("id") ?: return null
   obj.strictNonEmptyString("urlPath") ?: return null
   val createdAtMs = obj.strictNonNegativeLong("createdAtMs") ?: return null
@@ -395,6 +398,7 @@ private fun parseGatewayExecApprovalPresentation(
     if (kind == GatewayApprovalKind.SystemAgent && decisions != listOf("allow-once", "deny")) return null
     if (kind == GatewayApprovalKind.SystemAgent && presentation.strictString("proposalHash")?.matches(Regex("[a-f0-9]{64}")) != true) return null
     if (kind == GatewayApprovalKind.Plugin && presentation.strictString("severity") !in setOf("info", "warning", "critical")) return null
+    if (presentation.containsKey("hasReviewEvidence") && presentation.strictBoolean("hasReviewEvidence") == null) return null
     val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null
     val external = if (presentation.containsKey("externalResolution")) presentation["externalResolution"].asObjectOrNull() ?: return null else null
     val externalDecisions =
@@ -553,7 +557,7 @@ internal fun isWellFormedGatewayApprovalId(value: String): Boolean =
     // Valid UTF-16 pairs become supplementary code points; unmatched surrogates stay in this range.
     value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
-private val APPROVAL_GET_RESULT_KEYS = setOf("approval")
+private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "canDecide")
 
 private val APPROVAL_RESOLVE_RESULT_KEYS = setOf("applied", "approval")
 
@@ -576,7 +580,7 @@ private val EXEC_APPROVAL_PRESENTATION_KEYS =
   EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS +
     setOf("commandPreview", "warningText", "host", "nodeId", "agentId", "scope")
 
-private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution")
+private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution", "hasReviewEvidence")
 private val SYSTEM_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "proposalHash", "agentId", "allowedDecisions")
 
 private val APPROVAL_DECISIONS = setOf("allow-once", "allow-always", "deny")

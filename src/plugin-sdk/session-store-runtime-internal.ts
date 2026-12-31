@@ -1,5 +1,11 @@
+import type { RecordInboundSessionMetaParams } from "../config/sessions/runtime-types.js";
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import {
+  projectPublicForkSource,
+  projectPublicSessionEntry,
+  projectPublicSessionEntryPatch,
+} from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
@@ -15,15 +21,26 @@ export type SessionStoreReadParams = {
   storePath?: string;
 };
 
+export type SessionEntryWrite = Omit<SessionEntry, "$creatorSession">;
+
 export type SessionStoreEntrySummary = {
   sessionKey: string;
   entry: SessionEntry;
 };
 
 export async function getSessionEntryAsync(
-  params: SessionStoreReadParams,
+  params: SessionStoreReadParams & {
+    expectedOccurrence?: RecordInboundSessionMetaParams["expectedOccurrence"];
+  },
 ): Promise<SessionEntry | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
+  if (
+    entry &&
+    params.expectedOccurrence &&
+    !isSameSessionOccurrence(entry, params.expectedOccurrence)
+  ) {
+    return undefined;
+  }
   return entry ? structuredClone(projectPluginSessionEntry(entry)) : undefined;
 }
 
@@ -60,6 +77,7 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
+/** A plugin-owned copy of an entry. The fork's recorded room stays internal, as on reads. */
 export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(entry: T): T {
   if (!entry) {
     return entry;
@@ -78,7 +96,20 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
       pending.push(child);
     }
   }
+  if (copied.forkSource) {
+    copied.forkSource = projectPublicForkSource(copied.forkSource);
+  }
   return copied;
 }
 
-export { projectPublicSessionEntryPatch as projectPluginSessionEntryPatch } from "../config/sessions/session-entry-projection.js";
+export function projectPluginSessionEntryPatch(
+  patch: Partial<InternalSessionEntry>,
+): Partial<SessionEntryWrite> {
+  const { $creatorSession: _hostRecord, ...writable } = projectPublicSessionEntryPatch(patch);
+  return writable;
+}
+
+export function projectPluginSessionEntryInsert(entry: InternalSessionEntry): SessionEntryWrite {
+  const { $creatorSession: _hostRecord, ...writable } = projectPublicSessionEntry(entry);
+  return writable;
+}

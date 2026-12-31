@@ -37,6 +37,7 @@ type RevocationState = {
   role: string | undefined;
   references: number;
   revoked: boolean;
+  controller?: AbortController;
   sourceAccepted: boolean;
 };
 
@@ -160,6 +161,7 @@ function releaseHold(capture: CapturedRevocation): () => void {
 
 function revoke(state: RevocationState): void {
   state.revoked = true;
+  state.controller?.abort();
 }
 
 export function captureGatewayDeviceRevocation(
@@ -232,6 +234,19 @@ export function bindGatewayDeviceRevocation<T extends () => unknown>(
     captures.set(guard, capture);
   }
   return guard;
+}
+
+export function readGatewayDeviceRevocationSignal(
+  guard: (() => unknown) | undefined,
+): AbortSignal | undefined {
+  const capture = guard && captures.get(guard);
+  if (!capture) {
+    return undefined;
+  }
+  if (!capture.isRevocationCurrent()) {
+    return AbortSignal.abort();
+  }
+  return (capture.state.controller ??= new AbortController()).signal;
 }
 
 export function readGatewayDeviceRevocationGuard(

@@ -165,13 +165,14 @@ export async function monitorWebChannel(
       }
 
       const connectionId = newConnectionId();
-      const shouldDebounce = (msg: WebInboundCallbackMessage) =>
-        shouldDebounceTextInbound({
-          text: msg.payload.commandBody ?? msg.payload.body,
-          cfg,
-          hasMedia: Boolean(msg.payload.media?.path || msg.payload.media?.type),
-          allowDebounce: !(msg.payload.location || msg.quote?.id || msg.quote?.body),
-        });
+      const shouldDebounce = (msg: WebInboundCallbackMessage) => {
+        const text = msg.payload.commandBody ?? msg.payload.body;
+        const hasMedia = Boolean(msg.payload.media?.path || msg.payload.media?.type);
+        const allowDebounce = !(msg.payload.location || msg.quote?.id || msg.quote?.body);
+        return msg.forwarded
+          ? allowDebounce && !hasMedia && Boolean(text.trim())
+          : shouldDebounceTextInbound({ text, cfg, hasMedia, allowDebounce });
+      };
 
       let connection;
       try {
@@ -257,11 +258,8 @@ export async function monitorWebChannel(
             };
             statusController.noteTransportActivity(snapshot.lastTransportActivityAt, authAgeMs);
 
-            if (minutesSinceLastMessage && minutesSinceLastMessage > 30) {
-              heartbeatLogger.warn(
-                logData,
-                "⚠️ web gateway heartbeat - no messages in 30+ minutes",
-              );
+            if (Date.now() - snapshot.lastTransportActivityAt > transportTimeoutMs) {
+              heartbeatLogger.warn(logData, "web gateway heartbeat - transport inactive");
             } else {
               heartbeatLogger.info(logData, "web gateway heartbeat");
             }
@@ -321,12 +319,19 @@ export async function monitorWebChannel(
           reconnectAttempts: decision.reconnectAttempts,
         };
         if (decision.action === "stop") {
-          reconnectLogger.warn(
-            { ...logData, maxAttempts: reconnectPolicy.maxAttempts },
-            normalized
-              ? "web reconnect: setup status error; max attempts reached"
-              : "web reconnect: auth state stayed unstable; max attempts reached",
-          );
+          if (decision.healthState === "stopped") {
+            reconnectLogger.warn(
+              { ...logData, maxAttempts: reconnectPolicy.maxAttempts },
+              normalized
+                ? "web reconnect: setup status error; max attempts reached"
+                : "web reconnect: auth state stayed unstable; max attempts reached",
+            );
+          } else {
+            reconnectLogger.warn(
+              logData,
+              "web reconnect: non-retryable setup status; stopping monitor",
+            );
+          }
           if (!normalized) {
             runtime.error(
               `WhatsApp auth state is still stabilizing after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Stopping web monitoring.`,
@@ -424,7 +429,10 @@ export async function monitorWebChannel(
             match:
               entry.channel === "whatsapp" &&
               normalizeReconnectAccountId(entry.accountId) === normalizedAccountId,
-            bypassBackoff: mode === "reconnect" && isNoListenerReconnectError(entry.lastError),
+            bypassBackoff:
+              mode === "reconnect" &&
+              (entry.connectionRetryAt !== undefined ||
+                isNoListenerReconnectError(entry.lastError)),
           }),
         }).catch((err: unknown) => {
           reconnectLogger.warn(

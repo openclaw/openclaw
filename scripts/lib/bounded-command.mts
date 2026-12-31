@@ -1,4 +1,4 @@
-import { runManagedCommand } from "./managed-child-process.mjs";
+import { runManagedCommand } from "./managed-child-process.mts";
 
 const NODE_TIMEOUT_MAX_MS = 2 ** 31 - 1;
 
@@ -6,9 +6,7 @@ function usage(message?: string): never {
   if (message) {
     console.error(message);
   }
-  console.error(
-    "usage: node --import tsx scripts/lib/bounded-command.mts <timeout-ms> -- <command> [args...]",
-  );
+  console.error("usage: node scripts/lib/bounded-command.mts <timeout-ms> -- <command> [args...]");
   process.exit(2);
 }
 

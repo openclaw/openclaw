@@ -9,7 +9,12 @@ import {
   type TranscriptUpdatePayload,
 } from "../config/sessions/session-accessor.js";
 import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
+import {
+  appendSessionTranscriptMirrorTurn,
+  type SessionTranscriptMirrorTurn,
+} from "../config/sessions/session-transcript-mirror-turn.js";
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
+import { withOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { warnSessionTranscriptPreparationDeprecation } from "../plugins/compat/session-transcript-preparation-deprecation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
@@ -171,4 +176,21 @@ export async function withProjectedSessionTranscriptWriteLock<
     }
     return result;
   });
+}
+
+export type SessionTranscriptMirrorBatchParams<TMessage = unknown> =
+  InternalSessionTranscriptWriteLockParams & SessionTranscriptMirrorTurn<TMessage>;
+
+export async function appendSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams,
+): Promise<boolean> {
+  const { assertCurrent, config, cwd, messages, onCommitted, onPublishError, ...requested } =
+    params;
+  const target = await resolveSessionTranscriptRuntimeTarget(requested, config, {
+    keyFormat: "agent-qualified",
+  });
+  return appendSessionTranscriptMirrorTurn(
+    withOwnedSessionTranscriptWriterFence({ ...requested, ...target }),
+    { assertCurrent, config, cwd, messages, onCommitted, onPublishError },
+  );
 }

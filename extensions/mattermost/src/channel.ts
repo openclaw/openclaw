@@ -582,7 +582,10 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
       targetResolver: {
         looksLikeId: looksLikeMattermostTargetId,
         hint: "<channelId|user:ID|channel:ID>",
-        resolveTarget: async ({ cfg, accountId, input }) => {
+        resolveTarget: async ({ cfg, accountId, input, normalized, messageAction }) => {
+          if (messageAction === "read" && normalized.startsWith("channel:")) {
+            return null;
+          }
           const resolved = await (
             await loadMattermostChannelRuntime()
           ).resolveMattermostOpaqueTarget({
