@@ -297,9 +297,6 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
   const candidateRead = lookup.manager
     .listTriggerCandidates({ activeProjectKeys: [...activeProjectKeys] })
     .catch(() => []);
-  // Memory Core serves both reads from one worker pool. Overlapping them can start a second
-  // worker, which a slow host cannot load before the lookup deadline. Other plugins may have
-  // independent reads, so theirs still overlap.
   if (providerId === "memory-core") {
     await racePromiseWithAbortSignal(candidateRead, params.signal, (signal) => signal.reason);
   }
