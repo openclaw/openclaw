@@ -33,7 +33,6 @@ import type {
 } from "./agent-components.types.js";
 import {
   normalizeDiscordAllowList,
-  normalizeDiscordSlug,
   type DiscordChannelConfigResolved,
   type resolveDiscordGuildEntry,
 } from "./allow-list.js";
@@ -193,13 +192,13 @@ export async function dispatchDiscordComponentEvent(params: {
         allowTextCommands: false,
         hasControlCommand: false,
       });
-  let { parentSlug } = channelCtx;
+  let { parentName = "" } = channelCtx;
   const { parentId } = channelCtx;
-  if (parentId && !parentSlug) {
+  if (parentId && !parentName) {
     const parent = await parentLookups.enqueue(`${ctx.accountId}:${channelId}`, () =>
       resolveDiscordChannelInfo(interaction.client, parentId),
     );
-    parentSlug = normalizeDiscordSlug(parent?.name ?? "");
+    parentName = parent?.name ?? "";
     if (ctx.isPolicyCurrent?.() === false) {
       const notice = "Access policy changed. Send your request again.";
       await replyUnavailableComponentInteraction(interaction, notice);
@@ -251,7 +250,7 @@ export async function dispatchDiscordComponentEvent(params: {
       ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
-      GroupPolicyChannel: channelCtx.isThread ? parentSlug && `#${parentSlug}` : undefined,
+      GroupPolicyChannel: channelCtx.isThread ? parentName : undefined,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",

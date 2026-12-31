@@ -394,6 +394,25 @@ it.each([
     requests: 1,
   },
   {
+    name: "the deny of a parent channel with an accent in its name",
+    parentId: "9007",
+    guild: {
+      tools: { allow: ["*"] },
+      channels: { "*": {}, café: { tools: { deny: ["exec"] } }, caf: { tools: { allow: ["*"] } } },
+    },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "café" }),
+    expected: { deny: ["exec"] },
+    requests: 1,
+  },
+  {
+    name: "the server's rules when only a similar channel has an entry",
+    parentId: "9008",
+    guild: { tools: { deny: ["exec"] }, channels: { "*": {}, caf: { tools: { allow: ["*"] } } } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "café" }),
+    expected: { deny: ["exec"] },
+    requests: 1,
+  },
+  {
     name: "the server's rules when the parent can't be loaded",
     parentId: "9003",
     guild: { tools: { deny: ["exec"] }, channels: { "*": {}, lobby: { tools: { allow: ["*"] } } } },
