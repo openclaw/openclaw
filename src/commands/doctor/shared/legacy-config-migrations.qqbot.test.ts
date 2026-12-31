@@ -735,15 +735,16 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     "moves a main bot that is off to its own account with defaultAccount=%s",
     (defaultAccount) => {
       const work = { appId: "3", clientSecret: "synthetic", allowFrom: ["M9"] };
+      const other = { ...work, appId: "4" };
       const { changes, config, qqbot } = migrateChannel({
         enabled: true,
         appId: "2",
         clientSecret: "synthetic",
         allowFrom: ["M9"],
         ...(defaultAccount ? { defaultAccount } : {}),
-        accounts: { default: { enabled: false, name: "Main" }, work, "main-bot": work },
+        accounts: { default: { enabled: false, name: "Main" }, "main-bot": other, work },
       });
-      expect(qqbot).toMatchObject({ enabled: true, accounts: { work, "main-bot": work } });
+      expect(qqbot).toMatchObject({ enabled: true, accounts: { work, "main-bot": other } });
       expect(qqbot).not.toHaveProperty("appId");
       expect(qqbot).not.toHaveProperty("clientSecret");
       expect(getRecord(qqbot?.accounts)?.["main-bot-2"]).toMatchObject({
@@ -753,11 +754,48 @@ describe("Tencent QQBot 2.0 config migrations", () => {
         clientSecret: "synthetic",
         allowFrom: ["M9"],
       });
-      expect(Object.keys(getRecord(qqbot?.accounts) ?? {})[0]).toBe("work");
+      expect(Object.keys(getRecord(qqbot?.accounts) ?? {})[0]).toBe(defaultAccount ?? "main-bot");
       expect(changes.join("\n")).toContain("which is off, to channels.qqbot.accounts.main-bot-2");
       expect(migrate(config).changes).toEqual([]);
     },
   );
+
+  it("limits approvals for a main bot that is off to the command operators", () => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { qqbot } = migrate({
+      commands: { allowFrom: { qqbot: ["M9"] } },
+      channels: {
+        qqbot: {
+          appId: "2",
+          clientSecret: "synthetic",
+          accounts: {
+            default: { enabled: false, allowFrom: ["M9", "M1"] },
+            work: { appId: "3", clientSecret: "synthetic", allowFrom: ["M9"] },
+          },
+        },
+      },
+    });
+    expect(getRecord(qqbot?.accounts)?.["main-bot"]).toMatchObject({ allowFrom: ["M9"] });
+  });
+
+  it.each([
+    [
+      "an environment secret",
+      { appId: "2" },
+      { clientSecret: { source: "env", provider: "default", id: "QQBOT_CLIENT_SECRET" } },
+    ],
+    ["an unusable secret file", { clientSecretFile: "" }, {}],
+  ])("moves a main bot that is off with %s", (_name, main, expected) => {
+    const work = { appId: "3", clientSecret: "synthetic", allowFrom: ["M9"] };
+    const { qqbot } = migrateChannel({
+      enabled: true,
+      accounts: { default: { ...main, enabled: false }, work },
+    });
+    expect(qqbot).toMatchObject({
+      enabled: true,
+      accounts: { "main-bot": { ...expected, enabled: false }, work },
+    });
+  });
 
   it.each([
     ["stays off when only the main bot is on", false, true, { work: groupsOff }, false],

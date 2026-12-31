@@ -45,15 +45,22 @@ function parkDisabledMainBot(
   qqbot: Record<string, unknown>,
   accounts: Record<string, unknown>,
   changes: string[],
-): void {
-  if (!qqbot.appId) {
-    return;
+): string | undefined {
+  if (
+    !qqbot.appId &&
+    !Object.hasOwn(qqbot, "clientSecret") &&
+    !Object.hasOwn(qqbot, "clientSecretFile")
+  ) {
+    return undefined;
   }
   let accountId = "main-bot";
   for (let suffix = 2; Object.hasOwn(accounts, accountId); suffix += 1) {
     accountId = `main-bot-${suffix}`;
   }
   const { accounts: _accounts, defaultAccount: _defaultAccount, ...settings } = qqbot;
+  if (settings.appId && !settings.clientSecret && !settings.clientSecretFile) {
+    settings.clientSecret = { source: "env", provider: "default", id: "QQBOT_CLIENT_SECRET" };
+  }
   accounts[accountId] = { ...structuredClone(settings), enabled: false };
   delete qqbot.appId;
   delete qqbot.clientSecret;
@@ -61,9 +68,14 @@ function parkDisabledMainBot(
   changes.push(
     `Moved the main bot, which is off, to channels.qqbot.accounts.${accountId}. In QQBot 2, turning off the main bot would turn off the other accounts too. To use it again, set enabled to true there.`,
   );
+  return accountId;
 }
 
-export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: string[]): void {
+export function migrateDefaultAccount(
+  qqbot: Record<string, unknown>,
+  changes: string[],
+): string | undefined {
+  let movedAccountId: string | undefined;
   const accounts = getRecord(qqbot.accounts);
   const configuredDefaultAccount =
     typeof qqbot.defaultAccount === "string" ? qqbot.defaultAccount.trim() : "";
@@ -81,7 +93,7 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
       delete qqbot.accounts;
     }
     if (defaultAccount.enabled === false && hasNamedAccounts) {
-      parkDisabledMainBot(qqbot, accounts, changes);
+      movedAccountId = parkDisabledMainBot(qqbot, accounts, changes);
     } else if (defaultAccount.enabled !== undefined && qqbot.enabled !== false) {
       qqbot.enabled = defaultAccount.enabled;
     }
@@ -90,7 +102,7 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     );
   }
   if (!Object.hasOwn(qqbot, "defaultAccount")) {
-    return;
+    return movedAccountId;
   }
   delete qqbot.defaultAccount;
   if (!selectedAccountId || selectedAccountId === "default") {
@@ -99,14 +111,14 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
         "Removed channels.qqbot.defaultAccount=default because Tencent QQBot 2.0 selects the root account directly.",
       );
     }
-    return;
+    return movedAccountId;
   }
   const selectedAccount = getRecord(accounts?.[selectedAccountId]);
   if (!selectedAccount) {
     changes.push(
       `Removed invalid channels.qqbot.defaultAccount=${configuredDefaultAccount}; the bundled plugin already fell back to its normal account selection order.`,
     );
-    return;
+    return movedAccountId;
   }
   if (!qqbot.appId) {
     const reorderedAccounts: Record<string, unknown> = {
@@ -122,12 +134,13 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
       changes.push(
         `Moved channels.qqbot.accounts.${selectedAccountId} to the first account position and removed defaultAccount so Tencent QQBot 2.0 preserves the selected named default.`,
       );
-      return;
+      return movedAccountId;
     }
   }
   changes.push(
     `Removed channels.qqbot.defaultAccount=${configuredDefaultAccount} because QQBot 2 has no such setting. Messages that don't say which bot to use now go through ${qqbot.appId ? "the main bot" : `"${Object.keys(accounts ?? {})[0]}"`}. To send one through "${selectedAccountId}", add --account ${selectedAccountId} to the command, or set delivery.accountId to "${selectedAccountId}" in an automation.`,
   );
+  return movedAccountId;
 }
 
 function normalizeProviderAliasSegment(value: string): string {

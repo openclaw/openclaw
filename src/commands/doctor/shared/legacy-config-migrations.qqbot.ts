@@ -788,7 +788,10 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         hasDefaultAccountFields(qqbot) ? [undefined, "default", selectedAccount] : [],
       );
       let listed = normalizeLegacyAllowFrom(qqbot.allowFrom);
-      migrateDefaultAccount(qqbot, changes);
+      const movedAccountId = migrateDefaultAccount(qqbot, changes);
+      if (movedAccountId) {
+        defaultAccountIds.add(movedAccountId);
+      }
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       const moved = isQQBotMovedToTencent(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
