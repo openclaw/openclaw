@@ -150,6 +150,35 @@ started with after the selection moves. Never remove the installation named by
 `git worktree remove --force <path>` only after confirming no running consumer uses them, for
 example in a quiet maintenance window. Environment overrides are replaced for that launch
 only; changed lockfiles still need an independent install.
+
+When no tooling root is explicitly selected, a new materialized wrapper can reuse
+an existing published sibling after the canonical installation fails its version
+check. A ready private installation for the verified dependency key takes precedence,
+with its durable hold acquired before projection. The sibling must belong to the same canonical checkout, remain registered
+and full, and match the frozen lockfile and current Node version, ABI, platform
+and architecture. A runtime receipt records the Node selected by pnpm after
+installation. It does not attest earlier build hooks.
+The pnpm-selected Node path must resolve to the current physical executable.
+Matching symlinks qualify. Forwarding scripts are not executed or qualified.
+Empty markers from older publications remain usable by the existing tooling consumers,
+but do not qualify for automatic wrapper reuse. A missing or incompatible sibling
+keeps the private frozen-install path. Explicit selections and inherited package
+pins are unchanged. Discovery never creates or upgrades a shared installation.
+Automatic reuse requires the selected Git's `--no-lazy-fetch` support and a
+selected materializer matching the authenticated bootstrap helper. It checks the
+bounded selected package closure, including transitive and executable links,
+inside the published store before writing pins. If package versions drift, the wrapper
+can try another qualified sibling. A lifetime error or a changed destination stops
+the operation. Selected pins must also match their package names. Without a local
+exports boundary, exact same-name ancestor or global candidates prevent automatic
+reuse. These outside checks inspect metadata only and never read or execute packages.
+Consulted relative search paths prevent automatic reuse because execution can change directories.
+All automatic candidate attempts share a 30-second budget, with a
+10-second limit per package check. An unavailable worktree roster skips optional
+discovery and retains the private installation path. A failed canonical anchor
+read or capability launch stops the operation. Expired automatic Git and package
+checks kill their direct child, while package checks retain an earlier cooperative deadline.
+
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private
@@ -192,7 +221,13 @@ non-executable file, no case collision, and no explicit read of that path.
 Selected symlinks keep the full directory in scope. An absent or stale digest
 keeps the full directory in the recovery comparison too.
 
-For renewal, record any nonstandard patch path outside `patches/` in `files`.
+When renewing the audit, check for implicit native builds and alternate
+manifests. pnpm can run `node-gyp` when `binding.gyp` exists and can read
+`package.json5` or `package.yaml`. The selector matches these names at any
+depth, ignoring case, and includes their descendants so a directory cannot
+change an existence check without changing the audit.
+
+Record any nonstandard patch path outside `patches/` in `files`.
 After tracing the install on the recorded runtime, start with the original Git
 rows. Remove only the eligible rows above that the trace proves unused. Pass
 the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git
@@ -398,6 +433,15 @@ refresh, recovery, or cleanup authority. Scope the variable to the command;
 later invocations without it collect normally. No persistent setting is written.
 
 ## Qualify the workspace before review
+
+Before pushing or marking a trusted PR ready for ClawSweeper review, run
+`pnpm check:changed` (or `pnpm check:test-mock-exports --base origin/main` plus
+scoped `tsgo` covering changed test and fixture files, lint, and formatting) so
+cheap static-guard and test-typecheck failures stop locally before spending a
+review round. Note that `pnpm tsgo` (`tsgo:core`) and plain `pnpm check` skip
+`src/**/*.test.ts` and `extensions/**/*.test.ts` unless `--include-test-types`
+or `pnpm check:changed` is used; `scripts/pr prepare-gates` automatically adds
+`--include-test-types` when the PR changes test or test-helper files.
 
 Before the first `review-init`, run:
 

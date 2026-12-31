@@ -9,12 +9,15 @@ import {
 } from "../agents/cli-backends.test-support.js";
 import type { RunEmbeddedAgentInternalParams as AgentRequest } from "../agents/embedded-agent-runner/run/internal-params.js";
 import {
+  fallbackModelAttemptOptions,
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
 } from "../agents/test-helpers/model-fallback-runner.test-support.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { connectUserModelAccount } from "../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -53,12 +56,18 @@ const makeAuthJob = (
     inferenceBinding: overrides.inferenceBinding ?? undefined,
   });
 
-function runWithConfig(cfg: OpenClawConfig, job = makeAuthJob(), trigger?: "cron" | "event") {
+function runWithConfig(
+  cfg: OpenClawConfig,
+  job = makeAuthJob(),
+  trigger?: "cron" | "event",
+  abortSignal?: AbortSignal,
+) {
   return runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({
       cfg,
       job,
       trigger,
+      abortSignal,
       message: "check status",
       sessionKey: "cron:job-1",
       lane: "cron",
@@ -79,12 +88,12 @@ function setupClaudeCliBackend(): void {
   });
 }
 
-const oauth = (provider = "openai"): AuthProfileCredential => ({
+const oauth = (provider = "openai", expires = Date.now() + 3_600_000): AuthProfileCredential => ({
   type: "oauth",
   provider,
   access: "synthetic-subscription-access",
   refresh: "synthetic-subscription-refresh",
-  expires: Date.now() + 3_600_000,
+  expires,
   accountId: "synthetic-account",
 });
 
@@ -129,6 +138,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   beforeEach(async () => {
     state = await createOpenClawTestState({
       label: "cron-auth-propagation",
+      prepareProfileCatalog: true,
       env: { OPENAI_API_KEY: undefined, OPENAI_OAUTH_TOKEN: undefined },
     });
     vi.mocked(resolveAgentDir).mockReturnValue(state.agentDir());
@@ -152,6 +162,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
   it("honors an explicit legacy account pin over changed defaults", async () => {
     await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
+    const owner = ensureProfileForEmail("recipient@example.test");
+    connectUserModelAccount({
+      ownerProfileId: owner.id,
+      credential: apiKey(),
+      assertCurrent() {},
+    });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
@@ -169,6 +185,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const result = await runWithConfig(
       config(`openai/gpt-4.1@${subscriptionId}`),
       makeAuthJob({
+        ownerProfileId: owner.id,
+        accessSource: { kind: "gateway" },
+        useTransferredOwnerAccount: true,
         inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
       }),
     );
@@ -303,13 +322,25 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).not.toBe(platformId);
   });
 
-  const claudeCliConfig = async (): Promise<OpenClawConfig> => {
-    await saveProfiles({ [claudeProfile]: claudeToken() });
+  const claudeCliConfig = async (profile = claudeToken(), cooldownModel?: string) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [claudeProfile]: profile },
+      usageStats: cooldownModel
+        ? {
+            [claudeProfile]: {
+              cooldownModel,
+              cooldownReason: "timeout",
+              cooldownUntil: Date.now() + 60_000,
+            },
+          }
+        : undefined,
+    });
     setupClaudeCliBackend();
     const cfg = config(claudeRef);
     cfg.agents!.defaults!.models = { [claudeRef]: { agentRuntime: { id: "claude-cli" } } };
     cfg.auth = {
-      profiles: { [claudeProfile]: { provider: "anthropic", mode: "token" } },
+      profiles: { [claudeProfile]: { provider: "anthropic", mode: profile.type } },
       order: { anthropic: [claudeProfile] },
     };
     h.resolveConfiguredModelRefMock.mockReturnValue({
@@ -322,30 +353,110 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     return cfg;
   };
 
-  it.each([undefined, `${claudeRef}@${claudeProfile}`])(
-    "runs the stored account a Claude CLI runtime forwards (model=%s)",
-    async (model) => {
-      const cfg = await claudeCliConfig();
-      const { resolveSessionAuthSelection } = await vi.importActual<
-        typeof import("../agents/auth-profiles/session-override.js")
-      >("../agents/auth-profiles/session-override.js");
-      h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
-      h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
-
-      const result = await runWithConfig(
-        cfg,
-        makeAuthJob({ payload: { kind: "agentTurn", message: "check status", model } }),
-      );
-
-      expect(result.status, result.error).toBe("ok");
-      expect(h.runCliAgentMock).toHaveBeenCalledOnce();
-      expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
-        provider: "claude-cli",
-        authProfileId: claudeProfile,
+  it.each([
+    "no binding",
+    "saved",
+    "pinned",
+    "named backup",
+    "renewed",
+    "refused",
+    "unavailable",
+    "unavailable inline",
+    "stopped",
+    "other model cooldown",
+    "same model cooldown",
+  ])("upgrade account choice for Claude CLI forwarding (%s)", async (scenario) => {
+    const key = "claude-cli:metered";
+    const model = scenario === "pinned" ? `${claudeRef}@${claudeProfile}` : undefined;
+    const stop = scenario === "stopped" ? new AbortController() : undefined;
+    const renew = ["renewed", "refused", "stopped"].includes(scenario);
+    const missing = scenario === "unavailable" || scenario === "unavailable inline";
+    const unavailable: AuthProfileCredential =
+      scenario === "unavailable inline"
+        ? { type: "token", provider: "anthropic", token: "${MISSING_CLAUDE_TOKEN}" }
+        : {
+            type: "token",
+            provider: "anthropic",
+            tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
+          };
+    const sameModel = scenario === "same model cooldown";
+    const otherModel = scenario === "other model cooldown";
+    const cfg = await claudeCliConfig(
+      missing ? unavailable : renew ? oauth("anthropic", 1) : claudeToken(),
+      sameModel ? claudeModel : otherModel ? "claude-sonnet-4-6" : undefined,
+    );
+    if (scenario !== "no binding") {
+      await saveProfiles({ [key]: { ...apiKey(), provider: "claude-cli" } });
+    }
+    const provider = await import("../agents/auth-profiles/oauth-provider-operations.js");
+    using _ = vi.spyOn(provider, "canRefreshOAuthCredential").mockImplementation(async () => {
+      stop?.abort("cron: job execution timed out");
+      return true;
+    });
+    using refresh = vi.spyOn(provider, "refreshOAuthCredential");
+    if (scenario === "refused") {
+      refresh.mockRejectedValue(new Error("invalid_grant"));
+    } else {
+      refresh.mockResolvedValue({
+        access: "renewed",
+        refresh: "rotated",
+        expires: Date.now() + 3_600_000,
       });
-      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    },
-  );
+    }
+    if (scenario === "named backup") {
+      h.runWithModelFallbackMock.mockImplementation(
+        async (params: TestModelFallbackRunnerParams) => ({
+          result: await params.run("anthropic", claudeModel, {
+            ...fallbackModelAttemptOptions(params, "unknown"),
+            configuredFallbackProfileId: key,
+          }),
+          provider: "anthropic",
+          model: claudeModel,
+          attempts: [],
+        }),
+      );
+    }
+    const { resolveSessionAuthSelection } = await vi.importActual<
+      typeof import("../agents/auth-profiles/session-override.js")
+    >("../agents/auth-profiles/session-override.js");
+    h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
+    h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
+
+    const result = await runWithConfig(
+      cfg,
+      makeAuthJob({
+        payload: { kind: "agentTurn", message: "check status", model },
+        inferenceBinding:
+          model || scenario === "no binding"
+            ? undefined
+            : {
+                source: "auto",
+                provider: "anthropic",
+                profileId: claudeProfile,
+                authRequirement: "subscription",
+              },
+      }),
+      undefined,
+      stop?.signal,
+    );
+
+    if (stop) {
+      expect(stop.signal.aborted).toBe(true);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(h.runCliAgentMock).not.toHaveBeenCalled();
+      expect(result.status).toBe("error");
+      return;
+    }
+    const keepKey = sameModel || missing || scenario === "refused" || scenario === "named backup";
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
+      provider: "claude-cli",
+      authProfileId: keepKey ? key : claudeProfile,
+    });
+    expect(refresh).toHaveBeenCalledTimes(renew ? 1 : 0);
+    expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     { source: "payload", profile: "anthropic:missing", runtime: "claude-cli" },

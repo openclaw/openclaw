@@ -35,6 +35,10 @@ import {
   createGatewayWorkerDispatchAdmission,
   withGatewayWorkerSessionAdmission,
 } from "./server-worker-placement-dispatch-admission.js";
+import {
+  loadWorkerPlacementSessionRuntimeModule,
+  resolveWorkerPlacementSessionTarget,
+} from "./server-worker-placement-session-target.js";
 import { createRequiredWorkerSessionPreparation as createRequiredPreparation } from "./server-worker-required-profile.js";
 import { controlUiClient } from "./server.sessions.create.projects.test-support.js";
 import * as sessionWorktreePreparation from "./session-worktree-preparation.js";
@@ -982,5 +986,140 @@ test.each(["failed", "reclaimed"] as const)(
     expect(freshWorkspace).not.toHaveBeenCalled();
     expect(await managedWorktrees.findLiveByOwner("session", identity.sessionKey)).toBeUndefined();
     expect(placements.get(identity.sessionId)).toEqual(terminal);
+  },
+);
+
+test.each([
+  "live",
+  "removed",
+  "deleted from disk",
+  "replaced by a file",
+  "retired while preparing",
+] as const)(
+  "a returning session rebinds only a %s worktree to its active placement",
+  async (checkout) => {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    const cloudWorkers = {
+      requiredProfile: "required-worker",
+      profiles: { "required-worker": { provider: "fake" } },
+    };
+    await config.writeConfigFile({ cloudWorkers });
+    const identity = {
+      agentId: "main",
+      sessionKey: "agent:main:cron:job:run:required-return",
+      sessionId: "required-return",
+    };
+    const live = await managedWorktrees.createEmpty({
+      name: "required-return",
+      ownerKind: "session",
+      ownerId: identity.sessionKey,
+    });
+    const unrelated =
+      checkout === "live"
+        ? undefined
+        : await managedWorktrees.createEmpty({
+            name: "required-unrelated",
+            ownerKind: "session",
+            ownerId: "agent:main:required-unrelated",
+          });
+    if (unrelated) {
+      ownedWorktrees.add(unrelated.id);
+    }
+    if (checkout === "live") {
+      ownedWorktrees.add(live.id);
+    } else if (checkout === "removed") {
+      await managedWorktrees.remove({
+        id: live.id,
+        reason: "test-cleanup",
+        allowSnapshotLoss: true,
+      });
+    } else if (checkout === "deleted from disk" || checkout === "replaced by a file") {
+      await fs.rm(live.path, { recursive: true, force: true });
+      if (checkout === "replaced by a file") {
+        await fs.writeFile(live.path, "not a checkout\n");
+      }
+    } else {
+      ownedWorktrees.add(live.id);
+      const prepareWorktree = sessionWorktreePreparation.prepareSessionWorktree;
+      vi.spyOn(sessionWorktreePreparation, "prepareSessionWorktree").mockImplementation(
+        async (params) => {
+          await managedWorktrees.remove({
+            id: live.id,
+            reason: "test-cleanup",
+            allowSnapshotLoss: true,
+          });
+          return await prepareWorktree(params);
+        },
+      );
+    }
+    if (unrelated) {
+      await config.writeConfigFile({
+        cloudWorkers,
+        worktreeMaxCount: 1,
+        worktreeAcceleration: false,
+      });
+    }
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      { sessionId: identity.sessionId, updatedAt: Date.now() },
+    );
+    const database = openOpenClawStateDatabase();
+    const placements = createWorkerSessionPlacementStore({ database });
+    const { attached } = createDispatchEnvironmentFixtures();
+    const environment = {
+      ...attached,
+      environmentId: "required-return-environment",
+      ownerEpoch: 7,
+      attachedSessionIds: [identity.sessionId],
+      profileId: "required-worker",
+      bootstrapReceipt: { ...attached.bootstrapReceipt, bundleHash: "a".repeat(64) },
+    };
+    writePlacementEnvironmentFixture(database, environment);
+    const active = await advancePlacementFixtureToActive(
+      placements,
+      database,
+      { ...identity, executionMode: "remote-exec" },
+      { environmentId: environment.environmentId, seedEnvironment: false },
+    );
+    const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+    const prepare = createRequiredWorkerSessionPreparation(config.getRuntimeConfig, dispatch, {
+      placements,
+      environments: { get: () => environment },
+    });
+
+    const turn = prepare(identity, async () => {
+      using resolved = await resolveWorkerPlacementSessionTarget({
+        sessionRuntime: await loadWorkerPlacementSessionRuntimeModule(),
+        config: config.getRuntimeConfig(),
+        ...identity,
+        errorMessage: "dispatch requires a session-owned workspace",
+      });
+      return resolved.workspace;
+    });
+
+    if (checkout === "retired while preparing") {
+      const settled = await Promise.allSettled([turn]);
+      expect(
+        await managedWorktrees.findLiveByOwner("session", "agent:main:required-unrelated"),
+      ).toMatchObject({ id: unrelated?.id });
+      expect(settled[0]).toEqual({
+        status: "fulfilled",
+        value: { kind: "local", path: live.path },
+      });
+    } else if (checkout === "live") {
+      await expect(turn).resolves.toEqual({ kind: "local", path: live.path });
+    } else {
+      await expect(turn).rejects.toThrow("dispatch requires a session-owned workspace");
+      expect(
+        (await managedWorktrees.findLiveByOwner("session", identity.sessionKey))?.id ?? live.id,
+      ).toBe(live.id);
+      expect(loadSessionEntry({ ...identity, storePath })?.worktree).toBeUndefined();
+      expect(
+        await managedWorktrees.findLiveByOwner("session", "agent:main:required-unrelated"),
+      ).toMatchObject({ id: unrelated?.id });
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(placements.get(identity.sessionId)).toEqual(active);
   },
 );

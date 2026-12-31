@@ -8,6 +8,9 @@ public enum OpenClawChatSessionListVisibility {
     }
 
     static func isSystemCreatedSessionRow(_ session: OpenClawChatSessionEntry) -> Bool {
+        if session.classification == "github-publication" || session.createdSurface == "github-publication" {
+            return true
+        }
         // Active Memory recall helpers use a reserved key, with or without a parent session.
         if session.key.trimmingCharacters(in: .whitespacesAndNewlines).range(
             of: #"^agent:[^:]+:(?:.+:)?active-memory:[a-f0-9]{12}$"#,

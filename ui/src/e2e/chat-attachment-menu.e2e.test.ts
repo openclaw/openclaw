@@ -442,6 +442,31 @@ suite.define(() => {
           const pending = page.waitForEvent("filechooser");
           if (cameraFallback) {
             await page.getByRole("menuitem", { name: "Camera", exact: true }).click();
+            await cameraButton(page, "Use device camera").waitFor();
+            if (width < 640) {
+              const unfilled = () =>
+                page.locator(".camera__actions").evaluate((row) => {
+                  const right =
+                    row.getBoundingClientRect().right -
+                    Number.parseFloat(getComputedStyle(row).paddingRight);
+                  const left =
+                    row.getBoundingClientRect().left +
+                    Number.parseFloat(getComputedStyle(row).paddingLeft);
+                  const boxes = [...row.querySelectorAll("button")].map((button) =>
+                    button.getBoundingClientRect(),
+                  );
+                  return Math.max(
+                    ...boxes.map(({ top }) => {
+                      const line = boxes.filter((box) => Math.abs(box.top - top) < 2);
+                      return Math.max(
+                        Math.min(...line.map((box) => box.left)) - left,
+                        right - Math.max(...line.map((box) => box.right)),
+                      );
+                    }),
+                  );
+                });
+              await expect.poll(unfilled).toBeLessThanOrEqual(1);
+            }
             await cameraButton(page, width === 932 ? "Use device camera" : "Upload photo").click();
           } else {
             await attachmentOption(page, "file").click();

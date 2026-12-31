@@ -9,6 +9,7 @@ import { createWorkboardCapability } from "./lib/workboard/capability.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardSummary } from "./lib/workboard/types.ts";
 import { createLazyWorkboardPage } from "./pages/workboard/lazy-page.ts";
 import { workboardPageTarget } from "./pages/workboard/page-target.ts";
+import { settleWorkboardBookmark } from "./pages/workboard/view-card-reading.ts";
 import { createWorkboardSessionAccessory } from "./session-accessory.tsx";
 import { createWorkboardWidget } from "./widgets.tsx";
 import "./styles/workboard.css";
@@ -165,6 +166,7 @@ export default defineControlUiPlugin({
       ),
       workboard.subscribe(host.ui.invalidate),
       host.subscribe(syncCatalog),
+      host.subscribe(() => settleWorkboardBookmark(workboard, host.recoveryStorage)),
       host.onEvent(WORKBOARD_CHANGED_EVENT, (payload) =>
         catalog.handleGatewayEvent(WORKBOARD_CHANGED_EVENT, payload),
       ),

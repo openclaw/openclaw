@@ -352,24 +352,33 @@ it("rolls transcript promotion and custody consumption back together", async () 
   expect(await readPending(receipt.inputId)).toBeUndefined();
 });
 
-it("commits helper recovery with the transcript before the caller publishes lifecycle", async () => {
-  const runId = "announce:requester-settle:child-result";
+it.each([
+  ["announce:requester-settle:child-result", "subagent_settle", "writer"],
+  ["follow-up", "sessions_send", "writer"],
+  ["cli-follow-up", "sessions_send", "lifecycle"],
+  ["opening", "sessions_create", "writer"],
+] as const)("commits %s recovery with the transcript", async (runId, sourceTool, owner) => {
   const recoverySource = {
     kind: "channel-owner",
     sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
   } as const;
-  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  await upsertSessionEntryCore(scope(), {
+    sessionId,
+    updatedAt: 1,
+    ...(owner === "writer"
+      ? { activeWriterRunId: runId }
+      : { activeWriterRunId: "finished-run", lifecycleRunId: runId }),
+  });
   const receipt = await stage(runId, {
     message: {
       ...message(runId, "Helper result"),
-      provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      provenance: { kind: "inter_session", sourceTool },
     },
     recoverySource,
     trackCompletion: true,
   });
   const readEntry = () => loadExactSessionEntry(scope())?.entry;
   const before = readEntry();
-  expect(before?.lifecycleRunId).toBeUndefined();
   expect(before?.resumeAfterRestart).toBeUndefined();
 
   custodyFault.enable();
@@ -385,6 +394,34 @@ it("commits helper recovery with the transcript before the caller publishes life
     resumeAfterRestart: { sourceRunId: runId, admittedSource: recoverySource },
   });
   expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
+});
+
+it("replaces a late commit of the previous run with the newer writer's own recovery", async () => {
+  await upsertSessionEntryCore(scope(), {
+    sessionId,
+    updatedAt: 1,
+    lifecycleRunId: "previous",
+    activeWriterRunId: "newer",
+  });
+  const sourceFor = (senderId: string) =>
+    ({
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "test", senderId },
+    }) as const;
+  for (const runId of ["previous", "newer"]) {
+    const receipt = await stage(runId, {
+      message: {
+        ...message(runId, "Do the work"),
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      },
+      recoverySource: sourceFor(runId),
+    });
+    await promote(receipt);
+  }
+  expect(loadExactSessionEntry(scope())?.entry).toMatchObject({
+    lifecycleRunId: "newer",
+    resumeAfterRestart: { sourceRunId: "newer", admittedSource: sourceFor("newer") },
+  });
 });
 
 it("lets a channel redelivery reopen its own cancelled attempt under a fresh run", async () => {

@@ -21,7 +21,7 @@ if (
       bin: "git",
       args: ["-C", process.cwd(), ...args],
       stdio: ["ignore", "inherit", "inherit"],
-      requireProcessTreeExit: true,
+      requireProcessTreeExit: "terminate-descendants",
       timeoutForceKillOnLeaderExit: true,
       timeoutMs: timeoutMs || undefined,
       onSignal(signal) {
