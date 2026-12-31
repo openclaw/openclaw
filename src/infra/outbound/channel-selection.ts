@@ -182,6 +182,9 @@ export async function resolveMessageChannelSelection(params: {
     if (selectedPlugin) {
       return { channel: selectedPlugin.id, plugin: selectedPlugin };
     }
+    if (params.action && getRuntimeVisibleChannelPlugin(channel)?.actions?.handleAction) {
+      throw new Error(`Message action ${params.action} not supported for channel ${channel}.`);
+    }
   }
 
   if (normalized) {
