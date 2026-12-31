@@ -343,18 +343,22 @@ function insertEntryOnOwnLine(
       }
       return `${raw.slice(0, from)},${raw.slice(from, groupLine)}${indent}${entry}${eol}${raw.slice(groupLine)}`;
     }
-    if (separator?.lineBreak && !/^[ \t]*(?:[\r\n]|$)/.test(raw.slice(separator.index + 1))) {
+    if (separator && !/^[ \t]*(?:[\r\n]|$)/.test(raw.slice(separator.index + 1))) {
       let nextComment = separator.index + 1;
       while (raw[nextComment] === " " || raw[nextComment] === "\t") {
         nextComment += 1;
       }
-      const group = separatorGroupEnd(raw, nextComment);
       const leadsIntoAnchor = indentBeforeComments(raw, nextComment, anchor.offset) !== undefined;
-      if (group === undefined && !leadsIntoAnchor) {
-        return undefined;
-      }
-      if (leadsIntoAnchor || !group?.detached) {
-        return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
+      const crossesIntoAnchor =
+        leadsIntoAnchor && /[\r\n]/.test(raw.slice(nextComment, anchor.offset));
+      if (separator.lineBreak || crossesIntoAnchor) {
+        const group = separatorGroupEnd(raw, nextComment);
+        if (group === undefined && !leadsIntoAnchor) {
+          return undefined;
+        }
+        if (leadsIntoAnchor || !group?.detached) {
+          return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
+        }
       }
     }
     if (indentBeforeComments(raw, lineStart, anchor.offset) === undefined) {
