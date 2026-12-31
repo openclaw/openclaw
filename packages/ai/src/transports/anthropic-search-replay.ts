@@ -29,6 +29,12 @@ type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationPa
 type Entry = { index: number; block: SearchBlock | CitedText };
 const replayType = "anthropic-web-search";
 const resetId = "discard-prior-search";
+const compactedId = "discard-through-search";
+export function markCompactedSearchReplay<T extends AssistantHistoryMessage>(message: T): T {
+  return message.providerReplay?.type === replayType
+    ? { ...message, providerReplay: { ...message.providerReplay, id: compactedId } }
+    : message;
+}
 export function isAnthropicSearchReset(state: ProviderReplayState | undefined): boolean {
   return state?.type === replayType && state.id === resetId;
 }
@@ -266,7 +272,7 @@ export function sanitizeAnthropicSearchReplay(
   return {
     v: 1,
     type: replayType,
-    ...(value.id === resetId ? { id: resetId } : {}),
+    ...(value.id === resetId || value.id === compactedId ? { id: value.id } : {}),
     data: JSON.stringify(entries),
     provider: value.provider,
     api: ANTHROPIC_MESSAGES_API,
@@ -339,14 +345,17 @@ export function searchReplayWindow(
   options: ReplayOptions | undefined,
   discard: boolean,
 ) {
-  const start = discard
+  const boundary = discard
     ? messages.length
     : messages.findLastIndex(
         (msg) =>
           msg.role === "assistant" &&
-          isAnthropicSearchReset(msg.providerReplay) &&
+          (isAnthropicSearchReset(msg.providerReplay) || msg.providerReplay?.id === compactedId) &&
           restoreSearchReplay(msg, model, options) !== undefined,
       );
+  const last = messages[boundary];
+  const start =
+    last?.role === "assistant" && last.providerReplay?.id === compactedId ? boundary + 1 : boundary;
   const pending = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
   const completed = new Set<string>();
   for (let i = start - 1; i >= 0; i--) {

@@ -4,6 +4,7 @@ export { iterateSseFrames } from "../transports/transport-stream-shared.js";
 export { isMessagesWebSearchTool } from "../transports/anthropic-messages-api.js";
 export {
   isAnthropicSearchReset,
+  markCompactedSearchReplay,
   sanitizeAnthropicSearchReplay,
 } from "../transports/anthropic-search-replay.js";
 export { promptCachePrewarmRefusal } from "../transports/anthropic-prewarm.js";

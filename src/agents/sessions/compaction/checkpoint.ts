@@ -62,7 +62,7 @@ import {
 } from "../../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
-import { omitCompactedSearchReplay } from "../../compaction-replay.js";
+import { applySearchReplayCutoff } from "../../compaction-replay.js";
 import {
   extractObservedOverflowInputLimit,
   extractObservedOverflowTokenCount,
@@ -989,7 +989,7 @@ export function createColdCheckpointRequest(params: {
               id: selected.entry.id,
               message: withoutImages(
                 projectRecordedModelPrompt(
-                  omitCompactedSearchReplay(message, discardSearchReplayThrough),
+                  applySearchReplayCutoff(message, discardSearchReplayThrough),
                 ),
                 selected.entry.id,
               ),
