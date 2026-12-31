@@ -285,6 +285,41 @@ describe("image-generation runtime", () => {
     },
   );
 
+  it.each([true, false])(
+    "checks automatic fallback admission after a configured primary (preview allowed=%s)",
+    async (allowPreview) => {
+      const { run, requests } = imageRuntime({
+        id: "sample",
+        defaultModel: "stable",
+        isConfiguredAsync: async () => true,
+        resolveLegacyDefault: () => "preview",
+        async generateImage(request) {
+          if (request.model === "stable") {
+            throw new ProviderHttpError("missing stable", { status: 404, code: "model_not_found" });
+          }
+          return { ...imageResult, model: request.model };
+        },
+      });
+      const authority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: {},
+          manifestPlugins: [],
+          policy: { allow: allowPreview ? ["sample/preview"] : ["sample/stable"] },
+        }),
+      });
+      const result = run({ cfg: imageConfig("missing/image") }, authority);
+      if (allowPreview) {
+        await expect(result).resolves.toMatchObject({ model: "preview" });
+        expect(requests.map((entry) => entry.model)).toEqual(["preview"]);
+      } else {
+        await expect(result).rejects.toThrow("missing stable");
+        expect(requests.map((entry) => entry.model)).toEqual(["stable"]);
+      }
+    },
+  );
+
   it.each(["code", "detail"])(
     "checks the admitted policy before trying a legacy default (%s)",
     async (shape) => {

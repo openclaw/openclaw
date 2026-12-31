@@ -235,6 +235,50 @@ describe("openrouter image generation provider", () => {
   });
 
   it.each([false, true])(
+    "recovers an automatic CLI fallback but keeps saved and explicit Flash pins strict (edit=%s)",
+    async (edit) => {
+      const run = imageRuntime();
+      const pin = `openrouter/${stable}`;
+      const inputImages = edit
+        ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }]
+        : undefined;
+      for (const selection of ["automatic", "primary", "fallback", "override"]) {
+        postJsonRequestMock.mockClear();
+        postJsonRequestMock.mockResolvedValueOnce({
+          response: Response.json(
+            { error: { code: "model_not_found", message: missing } },
+            { status: 404 },
+          ),
+          release: vi.fn(async () => {}),
+        });
+        respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+        const saved = savedImage(
+          selection === "primary" ? pin : "missing/image",
+          selection === "fallback" ? [pin] : [],
+        );
+        const result = run({
+          cfg: { ...customConfig(), ...saved.cfg },
+          inputImages,
+          modelOverride: selection === "override" ? pin : undefined,
+        });
+        if (selection === "automatic") {
+          const recovered = await result;
+          expect(recovered.model).toBe(`${stable}-preview`);
+          expect(recovered.images[0]?.buffer).toEqual(Buffer.from("png"));
+          expect(postJsonRequestMock.mock.calls).toMatchObject([
+            [{ body: { model: stable } }],
+            [{ body: { model: `${stable}-preview` } }],
+          ]);
+        } else {
+          await expect(result).rejects.toThrow("does not exist");
+          expect(postJsonRequestMock).toHaveBeenCalledOnce();
+          expect(postRequest()).toMatchObject({ body: { model: stable } });
+        }
+      }
+    },
+  );
+
+  it.each([false, true])(
     "keeps a structured rejection naming another model terminal (edit=%s)",
     async (edit) => {
       postJsonRequestMock.mockResolvedValueOnce({

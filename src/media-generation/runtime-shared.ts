@@ -221,7 +221,7 @@ export async function runMediaGenerationCandidates<
     }
     return provider;
   };
-  let candidates = await resolveCapabilityModelCandidatesAsync({
+  const selection = await resolveCandidatesWithOrigin({
     ...params.request,
     modelConfig,
     resolveModelAlias: resolveAlias
@@ -243,6 +243,7 @@ export async function runMediaGenerationCandidates<
     capability: params.capability,
     listProviders: params.listProviders,
   });
+  let { candidates } = selection;
   if (candidates.length === 0) {
     throw new Error(
       buildNoCapabilityModelConfiguredMessage({
@@ -255,11 +256,9 @@ export async function runMediaGenerationCandidates<
       }),
     );
   }
-  const implicitModel =
-    !normalizeOptionalString(params.request.modelOverride) &&
-    (params.request.implicitModel ??
-      (!resolveAgentModelPrimaryValue(modelConfig) &&
-        !resolveAgentModelFallbackValues(modelConfig).length));
+  const generatedConfig =
+    params.request.implicitModel && !normalizeOptionalString(params.request.modelOverride);
+  const automatic = new Set(candidates.slice(generatedConfig ? 0 : selection.configuredCount));
   const policy = params.operatorAuthority?.modelPolicy;
   const deniedAlias = (candidate: ParsedProviderModelRef) => {
     const provider = resolved.get(candidate.provider);
@@ -286,7 +285,7 @@ export async function runMediaGenerationCandidates<
     candidate: ParsedProviderModelRef,
     provider: TProvider | undefined,
   ) => {
-    if (!implicitModel || !provider) {
+    if (!automatic.has(candidate) || !provider) {
       return undefined;
     }
     const model = params.resolveLegacyDefault?.(provider, candidate.model);
@@ -312,7 +311,7 @@ export async function runMediaGenerationCandidates<
         return [candidate];
       }
       const legacy =
-        implicitModel && params.resolveLegacyDefault
+        automatic.has(candidate) && params.resolveLegacyDefault
           ? allowedLegacyDefault(candidate, getProvider(candidate.provider))
           : undefined;
       return legacy ? [legacy] : [];
@@ -363,7 +362,7 @@ export async function runMediaGenerationCandidates<
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
       params.onFailure?.(attempt);
-      if (implicitModel && provider && rejectedDefaultModel(error, candidate.model)) {
+      if (automatic.has(candidate) && provider && rejectedDefaultModel(error, candidate.model)) {
         const legacy = allowedLegacyDefault(candidate, provider);
         if (legacy) {
           candidates.splice(index + 1, 0, legacy);
@@ -576,7 +575,12 @@ function isAutoCapabilityFallbackCandidate(
 export async function resolveCapabilityModelCandidatesAsync(
   params: CapabilityModelCandidatesParams,
 ): Promise<ParsedProviderModelRef[]> {
+  return (await resolveCandidatesWithOrigin(params)).candidates;
+}
+
+async function resolveCandidatesWithOrigin(params: CapabilityModelCandidatesParams) {
   const prepared = prepareCapabilityModelCandidates(params);
+  const configuredCount = prepared.candidates.length;
   const fallbackParams = prepared.fallbackParams;
   if (fallbackParams) {
     const configuredProviders: CapabilityProviderCandidate[] = [];
@@ -605,7 +609,7 @@ export async function resolveCapabilityModelCandidatesAsync(
       prepared.add(ref, false);
     }
   }
-  return prepared.candidates;
+  return { candidates: prepared.candidates, configuredCount };
 }
 
 export function throwCapabilityGenerationFailure(params: {
