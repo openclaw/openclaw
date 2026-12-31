@@ -22,13 +22,6 @@ function legacyGatewayProbe(scope: string) {
   } satisfies Partial<ServiceWorkerFetchRequest>;
 }
 
-function publicAssetMiss() {
-  return new Response("missing", {
-    status: 404,
-    headers: { "Cache-Control": "public, max-age=600", "Content-Type": "text/html" },
-  });
-}
-
 describe("Control UI service worker HTTP recovery", () => {
   it("never reads cache policy, stores, or replays private, unversioned, or authenticated reads", async () => {
     const reads: Array<{
@@ -211,18 +204,16 @@ describe("Control UI service worker HTTP recovery", () => {
   it.each([
     { status: 401, route: "custom-theme.css?token=synthetic-secret", redirected: false },
     { status: 200, route: "assets/app-AbCd1234.js", redirected: true },
-    { status: 404, route: "assets/app-AbCd1234.js", redirected: true },
   ])(
     "returns $status/redirected=$redirected without caching or disclosing the URL",
     async ({ status, route, redirected }) => {
       const worker = createFetchServiceWorker();
-      const response = status === 404 ? publicAssetMiss() : new Response("Sign in", { status });
+      const response = new Response("Sign in", { status });
       if (redirected) {
         Object.defineProperty(response, "redirected", { value: true });
       }
       worker.fetch.mockResolvedValueOnce(response);
       expect(await worker.dispatch({ url: worker.scope + route })).toBe(response);
-      expect(worker.fetch).toHaveBeenCalledOnce();
       expect(worker.cachePut).not.toHaveBeenCalled();
       if (status === 401) {
         expect(worker.windowClients[0].postMessage).toHaveBeenCalledExactlyOnceWith(
@@ -239,51 +230,39 @@ describe("Control UI service worker HTTP recovery", () => {
   it.each([
     ["https://control.example/", "assets/app-AbCd1234.js"],
     ["https://control.example/openclaw/", "assets/chat-AbCd1234.css"],
-  ])("refreshes a cached 404 for %s%s and reuses the recovered file", async (scope, path) => {
-    const worker = createFetchServiceWorker(scope);
+  ])("gets a fresh copy of %s%s for a recovery window only", async (scope, path) => {
+    const worker = createFetchServiceWorker(scope, {
+      clientUrl: scope + "logs?openclaw_mount_recovery=1",
+    });
     const url = scope + path;
     const request = { url, referrer: "", referrerPolicy: "no-referrer" } as const;
-    worker.fetch
-      .mockResolvedValueOnce(publicAssetMiss())
-      .mockResolvedValueOnce(new Response("build asset"));
+    worker.fetch.mockImplementation(async (_, options) =>
+      options?.cache === "reload"
+        ? new Response("recovered")
+        : new Response("missing", {
+            status: 404,
+            headers: { "Cache-Control": "public, max-age=600" },
+          }),
+    );
 
-    expect(await (await worker.dispatch(request))?.text()).toBe("build asset");
-    expect(await (await worker.dispatch(request))?.text()).toBe("build asset");
-    expect(worker.fetch).toHaveBeenCalledTimes(2);
+    expect((await worker.dispatch({ ...request, clientId: "another-window" }))?.status).toBe(404);
+    expect(worker.fetch).toHaveBeenCalledOnce();
+    expect(worker.cachePut).not.toHaveBeenCalled();
+    expect(await (await worker.dispatch(request))?.text()).toBe("recovered");
     expect(worker.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url }), {
       cache: "reload",
       referrer: "",
       referrerPolicy: "no-referrer",
     });
+    expect(await (await worker.dispatch(request))?.text()).toBe("recovered");
+    expect(worker.fetch).toHaveBeenCalledTimes(2);
     expect(worker.cachePut).toHaveBeenCalledOnce();
   });
 
-  it.each([401, 404])("returns the final %i after one refresh", async (status) => {
-    const worker = createFetchServiceWorker();
-    const url = worker.scope + "assets/app-AbCd1234.js";
-    const final = status === 404 ? publicAssetMiss() : new Response(null, { status });
-    worker.fetch.mockResolvedValueOnce(publicAssetMiss()).mockResolvedValueOnce(final);
-    expect(await worker.dispatch({ url })).toBe(final);
-    expect(worker.fetch).toHaveBeenCalledTimes(2);
-    expect(worker.cachePut).not.toHaveBeenCalled();
-    expect(worker.windowClients[0].postMessage).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
-  });
-
-  it("keeps the original 404 readable if the refresh goes offline", async () => {
-    const worker = createFetchServiceWorker();
-    worker.fetch
-      .mockResolvedValueOnce(publicAssetMiss())
-      .mockRejectedValueOnce(new TypeError("Offline"));
-    const response = await worker.dispatch({ url: worker.scope + "assets/app-AbCd1234.js" });
-    expect(response?.status).toBe(404);
-    expect(await response?.text()).toBe("missing");
-    expect(worker.fetch).toHaveBeenCalledTimes(2);
-    expect(worker.cachePut).not.toHaveBeenCalled();
-    expect(worker.windowClients[0].postMessage).not.toHaveBeenCalled();
-  });
-
-  it("does not repeat explicit reloads, private reads or unrelated requests after a 404", async () => {
-    const worker = createFetchServiceWorker();
+  it("respects explicit cache modes and skips private and unrelated reads during recovery", async () => {
+    const worker = createFetchServiceWorker("https://control.example/", {
+      clientUrl: "https://control.example/debug?openclaw_mount_recovery=2",
+    });
     const url = worker.scope + "assets/app-AbCd1234.js";
     const requests: Partial<ServiceWorkerFetchRequest>[] = [
       { url, cache: "reload" },
@@ -295,28 +274,23 @@ describe("Control UI service worker HTTP recovery", () => {
       { url: worker.scope + "assets/app.js" },
       { url: worker.scope + "assets/logo-AbCd1234.png" },
     ];
-    worker.fetch.mockImplementation(async () => publicAssetMiss());
+    worker.fetch.mockImplementation(async () => new Response("missing", { status: 404 }));
     for (const request of requests) {
       expect((await worker.dispatch(request))?.status).toBe(404);
     }
     expect(worker.fetch).toHaveBeenCalledTimes(requests.length);
-    expect(worker.cachePut).not.toHaveBeenCalled();
+    expect(worker.fetch.mock.calls.every((call) => call.length === 1)).toBe(true);
+    expect(worker.getClient).not.toHaveBeenCalled();
   });
 
-  it.each<HeadersInit>([
-    { "Cache-Control": "max-age=600" },
-    { "Cache-Control": 'max-age=600, example="a, public, b"' },
-    { "Cache-Control": "public, private" },
-    { "Cache-Control": "public, no-store" },
-    { "Cache-Control": "public", Vary: "Cookie" },
-    { "Cache-Control": "public", "WWW-Authenticate": "Basic" },
-  ])("skips a refresh without an unambiguous public cache policy: %j", async (headers) => {
+  it("keeps the original request when the window closes during recovery", async () => {
     const worker = createFetchServiceWorker();
-    const missing = new Response(null, { status: 404, headers });
-    worker.fetch.mockResolvedValueOnce(missing);
-    expect(await worker.dispatch({ url: worker.scope + "assets/app-AbCd1234.js" })).toBe(missing);
-    expect(worker.fetch).toHaveBeenCalledOnce();
-    expect(worker.cachePut).not.toHaveBeenCalled();
+    const url = worker.scope + "assets/chat-AbCd1234.css";
+    worker.getClient.mockRejectedValueOnce(new Error("Window closed"));
+    worker.fetch.mockResolvedValueOnce(new Response("available"));
+
+    expect(await (await worker.dispatch({ url }))?.text()).toBe("available");
+    expect(worker.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url }));
   });
 
   it.each(["assets/app-AbCd1234.js", "fonts/custom.woff2?v=public-fixture"])(

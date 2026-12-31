@@ -73,25 +73,18 @@ self.addEventListener("message", (event) => {
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
 
-function permitsAssetCaching(response, { requirePublic = false } = {}) {
-  const control = response.headers.get("Cache-Control") || "";
+function cacheableResponse(response) {
   return (
+    response.ok &&
     !response.redirected &&
-    !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(control) &&
-    // A comma inside a quoted extension need not separate directives. Skip ambiguous retries.
-    (!requirePublic || (!control.includes('"') && /(?:^|,)\s*public\s*(?:,|$)/i.test(control))) &&
+    !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
+      response.headers.get("Cache-Control") || "",
+    ) &&
     !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
       response.headers.get("Vary") || "",
     ) &&
     !response.headers.has("WWW-Authenticate") &&
-    !response.headers.has("Set-Cookie")
-  );
-}
-
-function cacheableResponse(response) {
-  return (
-    response.ok &&
-    permitsAssetCaching(response) &&
+    !response.headers.has("Set-Cookie") &&
     !response.headers.get("Content-Type")?.toLowerCase().includes("text/html")
   );
 }
@@ -434,29 +427,35 @@ async function reportControlUiHttpFailure(event) {
   } catch {}
 }
 
-async function fetchControlUiRequest(event, cacheable) {
-  const { request } = event;
+async function isRecoveryWindow(clientId) {
   try {
-    let response = await fetch(request);
-    if (
+    const client = await self.clients.get(clientId);
+    if (client?.type === "window") {
+      // Client.url keeps the navigation URL after the page removes the marker with replaceState.
+      const url = new URL(client.url);
+      return controlUiPathname(url) !== null && url.searchParams.has("openclaw_mount_recovery");
+    }
+  } catch {}
+  return false;
+}
+
+async function fetchControlUiRequest(event, cacheable) {
+  const { request, clientId } = event;
+  try {
+    // A recovery navigation can still hit an HTTP-cached 404 after the file is back.
+    const refresh =
       cacheable &&
-      response.status === 404 &&
       request.cache === "default" &&
       /\.(?:js|css)$/u.test(request.url) &&
-      permitsAssetCaching(response, { requirePublic: true })
-    ) {
-      // The browser HTTP cache can keep a 404 after the asset returns. Bypass it once.
-      const refreshed = await fetch(request, {
-        cache: "reload",
-        referrer: request.referrer,
-        referrerPolicy: request.referrerPolicy,
-      }).catch(() => null);
-      if (!refreshed) {
-        return response;
-      }
-      void response.body?.cancel().catch(() => {});
-      response = refreshed;
-    }
+      clientId &&
+      (await isRecoveryWindow(clientId));
+    const response = refresh
+      ? await fetch(request, {
+          cache: "reload",
+          referrer: request.referrer,
+          referrerPolicy: request.referrerPolicy,
+        })
+      : await fetch(request);
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
     }
