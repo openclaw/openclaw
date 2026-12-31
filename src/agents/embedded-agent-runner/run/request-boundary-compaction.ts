@@ -71,7 +71,7 @@ import {
 } from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
-import type { UtilityCheckpointWriter } from "../../utility-checkpoint.js";
+import type { UtilityCheckpointWriter } from "../../utility-checkpoint.types.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";

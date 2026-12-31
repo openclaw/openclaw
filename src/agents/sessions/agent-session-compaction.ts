@@ -37,7 +37,7 @@ import {
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
-import type { UtilityCheckpointWriter } from "../utility-checkpoint.js";
+import type { UtilityCheckpointWriter } from "../utility-checkpoint.types.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionAnnounceCompaction,
