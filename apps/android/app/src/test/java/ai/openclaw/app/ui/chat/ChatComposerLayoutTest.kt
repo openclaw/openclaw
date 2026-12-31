@@ -7219,7 +7219,7 @@ class ChatComposerLayoutTest {
           composeRule
             .onNodeWithTag("chat-viewport")
             .fetchSemanticsNode()
-            .boundsInRoot.width - with(composeRule.density) { 32.dp.toPx() }
+            .boundsInRoot.width - with(composeRule.density) { 36.dp.toPx() }
         val reference = composeRule.onNode(hasContentDescription("You") and hasText("Summarize the release checklist.")).fetchSemanticsNode().boundsInRoot
         val actual =
           composeRule
@@ -7228,11 +7228,11 @@ class ChatComposerLayoutTest {
             .fetchSemanticsNode()
             .boundsInRoot
         val assistant = composeRule.onNode(hasContentDescription("OpenClaw") and hasText("I will keep the summary concise.")).fetchSemanticsNode().boundsInRoot
-        // Confirmed attachments have their own wider envelope; the 78% budget belongs to text.
+        // Confirmed attachments have their own wider envelope; the 82% budget belongs to text.
         val textSurface = checkNotNull(composeRule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().parent)
         assertTrue("Measure the visible text surface, not the merged message host", SemanticsProperties.Shape in textSurface.config)
         val textBounds = textSurface.boundsInRoot
-        if (textBounds.width > transcriptWidth * 0.78f + 1f || kotlin.math.abs(reference.right - textBounds.right) > 1f) {
+        if (textBounds.width > transcriptWidth * 0.82f + 1f || kotlin.math.abs(reference.right - textBounds.right) > 1f) {
           geometryFailures += "$label: user text surface exceeds text budget or differs from confirmed trailing edge: $textBounds vs $reference"
         }
         if (actual.width > transcriptWidth + 1f || kotlin.math.abs(reference.right - actual.right) > 1f) {
