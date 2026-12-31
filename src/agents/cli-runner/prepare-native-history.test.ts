@@ -49,7 +49,7 @@ describe("native Claude login history on preparation", () => {
     writeJson(".claude.json", { oauthAccount: { accountUuid: `uuid:account-${account}` } });
     writeJson(".credentials.json", {
       claudeAiOauth: {
-        accessToken: `synthetic-token-for-uuid:account-${account}-${expiresAt}`,
+        accessToken: `synthetic-token-for-uuid:account-${account}-${expiresAt}-${fixture.session.sessionTarget.sessionId}`,
         expiresAt,
       },
     });
@@ -59,7 +59,7 @@ describe("native Claude login history on preparation", () => {
       return new Response("{}", { status: 503 });
     }
     const bearer = new Headers(init?.headers).get("authorization") ?? "";
-    const match = /^Bearer synthetic-token-for-(.+)-[^-]+$/u.exec(bearer);
+    const match = /^Bearer synthetic-token-for-(uuid:account-[ab])-/u.exec(bearer);
     return match
       ? Response.json({ account: { uuid: match[1] }, organization: { uuid: "org" } })
       : new Response("{}", { status: 401 });
@@ -223,6 +223,9 @@ describe("native Claude login history on preparation", () => {
         );
       } else {
         expect((await prepared).cliHistoryAdmission?.replaysHistory).toBe(true);
+      }
+      if (unavailable) {
+        expect(profile).toHaveBeenCalled();
       }
     },
   );
