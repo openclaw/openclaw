@@ -14,7 +14,6 @@ import type {
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
   createLeadingTaggedReasoningRouter,
-  claudeVisibleText,
   createToolUseTracker,
   dispatchClaudeCliStreamingToolEvent,
   dispatchClaudeCliThinking,
@@ -73,8 +72,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
-  let segmentRecorded = false;
-  let unrecordedInterims: CliOutput["unrecordedInterims"];
+  let interruptedInterims: CliOutput["interruptedInterims"];
   const nativeReplies = createClaudeNativeReplies(
     params,
     () => assistantText.length + pendingClaudeText.length,
@@ -328,7 +326,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const resetReplySegment = () => {
     nativeReplies.start(undefined);
-    segmentRecorded = false;
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
@@ -390,10 +387,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parsed,
         sessionId,
         nativeId,
-        preToolText || output?.preToolText || unrecordedInterims ? rawLines : undefined,
+        preToolText || output?.preToolText || interruptedInterims ? rawLines : undefined,
       );
       if (nativeSource) {
-        segmentRecorded = true;
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -448,7 +444,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
-      const unrecordedTail = claudeVisibleText(pendingNativeText ?? "");
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
@@ -561,27 +556,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
-        const resultText = result.text.trimEnd();
-        const streamedPrefix = resultText.startsWith(streamedText)
-          ? streamedText
-          : finalStreamedMessageText();
-        const resultTail =
-          streamedPrefix && resultText.startsWith(streamedPrefix)
-            ? resultText.slice(streamedPrefix.length)
-            : "";
-        const suffix = unrecordedTail + resultTail;
-        const unrecordedText = !segmentRecorded
-          ? completedInterim
-          : suffix && completedInterim.endsWith(suffix)
-            ? suffix
-            : "";
-        if (
-          unrecordedText &&
-          params.onNativeReply &&
-          settled.answerTextParts?.includes(partIndex)
-        ) {
-          (unrecordedInterims ??= []).push({
-            text: unrecordedText,
+        if (params.onNativeReply && settled.answerTextParts?.includes(partIndex)) {
+          (interruptedInterims ??= []).push({
             partIndex,
             line: rawLines,
             timestamp: Date.now(),
@@ -874,8 +850,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
-      return interrupted && result && unrecordedInterims
-        ? { ...result, unrecordedInterims }
+      return interrupted && result && interruptedInterims
+        ? { ...result, interruptedInterims }
         : result;
     },
   };

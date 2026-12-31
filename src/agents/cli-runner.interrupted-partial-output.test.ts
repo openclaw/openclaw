@@ -73,25 +73,101 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       .mockResolvedValue({ ok: true, target, messageId: "reply" });
   }
 
+  const block = (uuid: string, text: string) => ({
+    type: "assistant",
+    uuid,
+    message: { role: "assistant", content: [{ type: "text", text }] },
+  });
+
   it.each([
+    {
+      name: "middle native block",
+      fragment: "Middle.",
+      result: "First.\n\nMiddle.\n\nLast.",
+      mirrored: false,
+      messageOnly: false,
+      expected: ["First.", "Middle.", "Last."],
+    },
+    {
+      name: "mirrored interim",
+      fragment: "Prefix.",
+      result: "Prefix. More.",
+      mirrored: true,
+      messageOnly: false,
+      expected: [],
+    },
+    {
+      name: "mirrored interim in message-tool-only mode",
+      fragment: "Prefix.",
+      result: "Prefix. More.",
+      mirrored: true,
+      messageOnly: true,
+      expected: [],
+    },
+  ])(
+    "reconciles the complete held reply before splitting a $name",
+    async ({ fragment, result, mirrored, messageOnly, expected }) => {
+      const { context, stop } = interruptedRun();
+      if (messageOnly) {
+        context.params.sourceReplyDeliveryMode = "message_tool_only";
+      }
+      using append = spyOnAppend();
+      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+        const parser = createClaudeParser({ onNativeReply: options?.onNativeReply });
+        finishCliFrames(
+          parser,
+          { type: "init", session_id: sessionId },
+          claudeMessageStart(),
+          claudeTextDelta(fragment),
+          block("native", fragment),
+          claudeMessageStop(),
+          { type: "result", result, openclaw_interim_result: true },
+        );
+        const output = parser.getOutput({ interrupted: true });
+        assert(output);
+        stop.abort(restart);
+        return {
+          ...output,
+          terminalInterruption: { reason: "aborted" },
+          ...(mirrored && {
+            didSendViaMessagingTool: true,
+            didDeliverSourceReplyViaMessageTool: true,
+            messagingToolSourceReplyPayloads: [{ text: result, sourceReplyFinal: true }],
+          }),
+        };
+      });
+      await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
+      expect(append.mock.calls.map(([{ message }]) => message)).toMatchObject(
+        expected.map((text) => ({
+          role: "assistant",
+          stopReason: "aborted",
+          content: [{ type: "text", text }],
+        })),
+      );
+      if (!mirrored) {
+        expect(append.mock.calls[1]?.[0].message).toMatchObject({
+          __openclaw: { externalId: "native" },
+        });
+        expect(new Set(append.mock.calls.map(([row]) => row.idempotencyKey)).size).toBe(3);
+      }
+    },
+  );
+
+  it.each([
+    { interim: false, delta: "", unrecorded: true },
     { interim: true, delta: "" },
     { interim: true, delta: tail },
     { interim: false, delta: "" },
     { interim: false, delta: tail },
   ])(
     "keeps narration between native records before restart (interim: $interim, tail: $delta)",
-    async ({ interim, delta }) => {
+    async ({ interim, delta, unrecorded }) => {
       const { context, stop } = interruptedRun();
       using append = spyOnAppend();
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
         const parser = createClaudeParser({
           omitPreToolText: true,
           onNativeReply: options?.onNativeReply,
-        });
-        const block = (uuid: string, text: string) => ({
-          type: "assistant",
-          uuid,
-          message: { role: "assistant", content: [{ type: "text", text }] },
         });
         finishCliFrames(
           parser,
@@ -105,7 +181,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           claudeMessageStop(),
           claudeMessageStart(),
           claudeTextDelta("Done."),
-          block("answer", "Done."),
+          ...(unrecorded ? [] : [block("answer", "Done.")]),
         );
         if (interim) {
           finishCliFrames(parser, {

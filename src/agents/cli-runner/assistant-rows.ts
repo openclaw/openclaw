@@ -1,6 +1,11 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
-import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
+import type {
+  CliInterruptedInterim,
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+} from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
@@ -59,26 +64,58 @@ export function resolveCliRestartAssistantRows(params: {
     output.messagingToolSourceReplyPayloads?.map((reply) => reply.text?.trim()),
   );
   const visible = (text: string) => !mirrored.has(text.trim());
-  const tail = replies.length
-    ? (output.pendingNativeText ?? "")
-    : (output.textParts?.filter(visible).join("\n\n") ?? output.text);
+  if (!replies.length) {
+    const text = output.textParts?.filter(visible).join("\n\n") ?? output.text;
+    return { text: !params.suppressFinal && visible(text) ? text : "", nativeReplies: [] };
+  }
   const rows =
-    replies.length && !params.privateCompletion && output.preToolText?.length
+    !params.privateCompletion && output.preToolText?.length
       ? includeStreamedNarration(
           replies,
           (output.streamedTextParts ?? output.textParts)?.join("\n\n") ?? output.text,
           output.preToolText,
         )
       : replies;
-  const interims = replies.length && !params.suppressFinal && output.unrecordedInterims;
-  const ordered =
-    interims && interims.length
-      ? [...rows, ...interims].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
-      : rows;
-  return {
-    text: !params.suppressFinal && visible(tail) ? tail : "",
-    nativeReplies: ordered.filter((reply) => visible(reply.text)),
-  };
+  const ordered: (
+    | CliNativeReply
+    | CliPreToolText
+    | (CliInterruptedInterim & { text: string; start: number })
+  )[] = [];
+  let index = 0;
+  for (const part of output.interruptedInterims ?? []) {
+    const text = output.textParts?.[part.partIndex] ?? "";
+    const delivered = !visible(text);
+    let start = 0;
+    const appendGap = (end: number) => {
+      const gap = text.slice(start, end).replace(/^\n+|\n+$/gu, "");
+      if (!delivered && !params.suppressFinal && gap.trim() && visible(gap)) {
+        ordered.push({ ...part, text: gap, start });
+      }
+    };
+    while (index < rows.length && (rows[index]?.line ?? 0) <= part.line) {
+      const row = rows[index++]!;
+      const at = text.indexOf(row.text, start);
+      if (at >= 0) {
+        appendGap(at);
+        start = at + row.text.length;
+      }
+      if ((!delivered || at < 0) && visible(row.text)) {
+        ordered.push(row);
+      }
+    }
+    appendGap(text.length);
+  }
+  let tail = output.pendingNativeText ?? "";
+  const lastNativeLine = replies.at(-1)?.line ?? 0;
+  for (const row of rows.slice(index)) {
+    if ("offset" in row && row.line > lastNativeLine && tail.startsWith(row.text)) {
+      tail = tail.slice(row.text.length);
+    }
+    if (visible(row.text)) {
+      ordered.push(row);
+    }
+  }
+  return { text: !params.suppressFinal && visible(tail) ? tail : "", nativeReplies: ordered };
 }
 
 function isStandaloneVisibleText(text: string): boolean {

@@ -47,7 +47,7 @@ import type {
   CliNativeReply,
   CliOutput,
   CliPreToolText,
-  CliUnrecordedInterim,
+  CliInterruptedInterim,
   CliUsage,
 } from "../cli-output-contracts.js";
 import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
@@ -276,7 +276,7 @@ export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
   narrationOffset?: number;
-  interimPartIndex?: number;
+  interimPartKey?: string;
   modelId: string;
   usage?: Usage;
   stopReason: StopReason;
@@ -286,7 +286,9 @@ export async function persistCliAssistantTranscript(params: {
   interim?: true;
   phase?: "commentary";
   timestamp?: number;
-  nativeReplies?: Iterable<CliNativeReply | CliPreToolText | CliUnrecordedInterim>;
+  nativeReplies?: Iterable<
+    CliNativeReply | CliPreToolText | (CliInterruptedInterim & { text: string; start: number })
+  >;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
@@ -345,7 +347,7 @@ export async function persistCliAssistantTranscript(params: {
         ...("offset" in reply
           ? { narrationOffset: reply.offset }
           : "partIndex" in reply
-            ? { interimPartIndex: reply.partIndex }
+            ? { interimPartKey: `${reply.partIndex}:${reply.start}` }
             : {
                 nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
                 interim: true as const,
@@ -377,8 +379,8 @@ export async function persistCliAssistantTranscript(params: {
     ? cliUsageItemId(runParams.runId)
     : params.narrationOffset !== undefined
       ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
-      : params.interimPartIndex !== undefined
-        ? `${cliAssistantItemId(runParams.runId)}:part:${params.interimPartIndex}`
+      : params.interimPartKey !== undefined
+        ? `${cliAssistantItemId(runParams.runId)}:part:${params.interimPartKey}`
         : params.interim && params.nativeIdentity
           ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
           : cliAssistantItemId(runParams.runId);

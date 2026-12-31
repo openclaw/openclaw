@@ -51,8 +51,7 @@ export type CliPreToolText = Pick<
   offset: number;
 };
 
-export type CliUnrecordedInterim = {
-  text: string;
+export type CliInterruptedInterim = {
   partIndex: number;
   line: number;
   timestamp: number;
@@ -61,7 +60,7 @@ export type CliUnrecordedInterim = {
 
 export type CliOutput = {
   text: string;
-  unrecordedInterims?: CliUnrecordedInterim[];
+  interruptedInterims?: CliInterruptedInterim[];
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];
