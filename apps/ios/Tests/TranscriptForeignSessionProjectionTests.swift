@@ -82,4 +82,52 @@ final class TranscriptForeignSessionProjectionTests: XCTestCase {
             0,
             "Updating a different row must not invalidate this reader's history projection.")
     }
+
+    func testUnrelatedSessionUpdateDoesNotInvalidateAddressedChatName() async {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:a",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let a = OpenClawChatSessionEntry(
+            key: "agent:main:a",
+            kind: "direct",
+            agentId: "main",
+            sessionId: "a",
+            label: "Open")
+        let b = OpenClawChatSessionEntry(
+            key: "agent:main:b",
+            kind: "direct",
+            agentId: "main",
+            sessionId: "b",
+            label: "Target")
+        var c = OpenClawChatSessionEntry(
+            key: "agent:main:c",
+            kind: "direct",
+            agentId: "main",
+            sessionId: "c",
+            label: "Other")
+        for useSidebarData in [false, true] {
+            if useSidebarData {
+                let sidebar = OpenClawChatSessionSidebarData()
+                sidebar.receive([a, b, c], read: sidebar.beginRead(), replacingAgent: "main")
+                model.sidebarData = sidebar
+            } else {
+                model.sidebarData = nil
+                model.sessions = [a, b, c]
+            }
+
+            var invalidations = 0
+            for idx in 1...5 {
+                let changed = Mutex(false)
+                _ = withObservationTracking { model.addressedChatName(for: b.key) } onChange: {
+                    changed.withLock { $0 = true }
+                }
+                c.updatedAt = Double(idx * 100)
+                await model.handleTransportEvent(.sessionsChanged(.init(
+                    sessionKey: c.key, agentId: "main", reason: "patch", session: c)))?.value
+                if changed.withLock({ $0 }) { invalidations += 1 }
+            }
+            XCTAssertEqual(invalidations, 0)
+        }
+    }
 }

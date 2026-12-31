@@ -1489,6 +1489,7 @@ extension OpenClawChatView {
                 onToggleUserMessageExpanded: { self.expandedUserMessageIDs.formSymmetricDifference([item.id]) },
                 inlineWidgetScope: self.inlineWidgetScope,
                 mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                .equatable()
                 .environment(\.openClawChatForwardedRun, true)
             if let error = self.viewModel.error(of: item.sent) {
                 Text(verbatim: error)

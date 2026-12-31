@@ -33,6 +33,8 @@ public final class OpenClawChatSessionSidebarData {
 
     enum Projection: Hashable { case conversation(String), members([String]), swarm, sidebar, sidebarTree }
     private(set) var projectionRevision = 0
+    private(set) var displayNamesRevision = 0
+    @ObservationIgnored private var displayNames: [String: String] = [:]
     @ObservationIgnored private var projections: [Projection: [OpenClawChatSessionEntry]] = [:]
     @ObservationIgnored var onProjectionComputed: ((Projection) -> Void)?
 
@@ -94,9 +96,25 @@ public final class OpenClawChatSessionSidebarData {
         return rows
     }
 
+    func addressedChatName(for key: String, agentID: String?) -> String? {
+        _ = self.displayNamesRevision
+        let rows = self.projections[.conversation(agentID ?? "")] ??
+            (self.rosters[agentID ?? ""] ?? []).compactMap { self.entries[$0].map(self.project) }
+            .filter { !$0.isArchived }
+        return ChatSessionSidebarModel.addressedChatName(for: key, in: rows)
+    }
+
     private func didChange() {
         self.projections.removeAll(keepingCapacity: true)
         self.projectionRevision += 1
+        let names = self.entries.mapValues { entry -> String in
+            let projected = self.project(entry)
+            return projected.isArchived ? "" : ChatSessionSidebarModel.displayName(for: projected)
+        }
+        if names != self.displayNames {
+            self.displayNames = names
+            self.displayNamesRevision &+= 1
+        }
         self.onChange?()
     }
 
