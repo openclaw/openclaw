@@ -5,6 +5,7 @@ import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.ChatShareDraft
 import ai.openclaw.app.SharedAttachment
 import ai.openclaw.app.SharedAttachmentKind
+import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
@@ -132,6 +133,21 @@ class ChatComposerDraftTest {
     assertEquals("application/pdf", restored.mimeType)
     assertEquals("report.pdf", restored.fileName)
     assertEquals("Yg==", restored.base64)
+  }
+
+  @Test
+  fun restoredDocumentsShareTheMessageLimitAndReportAnAttachmentOmission() {
+    val owner = ChatComposerOwner("gateway", "main", "child")
+    val state = ChatComposerStateStore()
+    val encoder = java.util.Base64.getEncoder()
+
+    fun pdf(mib: Int) = SessionEditorAttachment("application/pdf", encoder.encodeToString(ByteArray(mib * 1024 * 1024)), "$mib.pdf")
+
+    state.seedForkDraft(owner, "Review", listOf(pdf(6), pdf(3)))
+
+    val restored = requireNotNull(state.attachments.value[owner]).single()
+    assertEquals("6.pdf", restored.fileName)
+    assertEquals(setOf(ChatComposerAttachmentNotice.Attachment), state.attachmentNotices.value[owner])
   }
 
   @Test
@@ -739,6 +755,43 @@ class ChatComposerDraftTest {
     assertEquals(listOf(existing, shared, picker), state.attachments.value[owner])
     assertFalse(state.hasPendingImport(owner))
   }
+
+  @Test
+  fun shareOmissionsDistinguishUnsupportedTypesFromAnOtherwiseFullDraft() =
+    runBlocking {
+      val owner = ChatComposerOwner("gateway", "main", "main")
+      val state = ChatComposerStateStore()
+      val existing = (1..CHAT_COMPOSER_MAX_ATTACHMENTS).map { pendingAttachment("existing-$it") }
+      state.addAttachments(owner, existing)
+      state.textDrafts[owner] = "existing draft"
+      val rejected = sharedAttachment(Uri.parse("content://photos/rejected"))
+      val accepted = sharedAttachment(Uri.parse("content://photos/accepted"))
+      val draft = ChatShareDraft(id = 1, text = null, attachments = listOf(rejected), droppedAttachmentCount = 1, unsupportedAttachmentCount = 1)
+      val batches =
+        listOf(
+          listOf(rejected) to setOf(ChatComposerAttachmentNotice.UnsupportedType),
+          listOf(rejected, accepted) to setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment),
+        )
+      for ((batch, expected) in batches) {
+        val staged =
+          stageChatShareDraft(draft.copy(attachments = batch)) { attachment ->
+            if (attachment == rejected) throw UnsupportedSharedAttachmentException()
+            pendingAttachment("new")
+          }
+        assertEquals(2, staged.unsupportedAttachmentCount)
+        assertEquals(2, staged.droppedAttachmentCount)
+        state.addAttachments(
+          owner,
+          staged.attachments,
+          omittedBeforeAdmission = staged.droppedAttachmentCount + staged.failedAttachmentCount,
+          unsupportedCount = staged.unsupportedAttachmentCount,
+        )
+        assertEquals(expected, state.attachmentNotices.value[owner])
+        assertEquals(existing, state.attachments.value[owner])
+        assertEquals("existing draft", state.textDrafts[owner])
+        state.clearAttachmentOmission(owner)
+      }
+    }
 
   @Test
   fun attachmentAdmissionEnforcesBase64AndDecodedBudgets() {

@@ -113,7 +113,6 @@ it("waits for the registered provider's first page and then serves its resident 
   const provider = registeredProvider(factory);
   const query = { agentId: "main", hostIds: [home.hostId] };
   await import("./session-catalog-node-continue.js");
-  // Exercise first-page ordering independently of the cold index's wall-clock startup cost.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   let delivered = false;
   const listed = provider.list(query).then((hosts) => {
@@ -506,7 +505,6 @@ it.each(["list", "pin"] as const)(
     expect(fixture.commandRpcMocks.codexControlRequest).toHaveBeenCalledOnce();
     expect(fixture.pinnedConnectionMocks.getClient).not.toHaveBeenCalled();
 
-    // A different agent can be the first caller to rediscover the shared user home.
     const [current] = await factory.homesForAgent("beta");
     expect(current?.sourceHomeId).toBe(source.sourceHomeId);
     const currentControl = factory.forRequest("beta", current);

@@ -22,7 +22,6 @@ const loggerMocks = vi.hoisted(() => ({
   warn: vi.fn(),
 }));
 
-// Lifecycle projection formats stored failures without initializing provider runtime.
 vi.mock("../plugins/loader-runtime-load.js", () => {
   throw new Error("Session lifecycle presentation imported plugin runtime ownership");
 });
@@ -119,6 +118,33 @@ describe("session lifecycle state", () => {
   beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(clearRuntimeConfigSnapshot);
 
+  it.each(
+    [true, false].flatMap((history) => [true, false].map((labelled) => ({ history, labelled }))),
+  )(
+    "applies history=$history before normalizing a lifecycle error (labelled=$labelled)",
+    async ({ history, labelled }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: true, history } } });
+      const generic = "The AI service is having trouble.";
+      const error = labelled
+        ? `${generic}\n\nError details: Upstream refused this request`
+        : "Upstream refused this request";
+      const event = lifecycleEvent({
+        phase: "error",
+        error,
+        errorObservation: { provider: "fixture" },
+      });
+      const saved = await persistLifecycle(runningEntry, event);
+      expect(saved.lastRunError).toBe(
+        history
+          ? error.replace(/\s+/gu, " ")
+          : labelled
+            ? generic
+            : "Your request couldn't be completed.",
+      );
+      expect(event.data?.error).toBe(error);
+    },
+  );
+
   const goalEntry = {
     ...runningEntry,
     lifecycleRunId: "goal-run",
@@ -144,19 +170,20 @@ describe("session lifecycle state", () => {
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
     } as const;
+    const sourcePolicy = { toolsAllow: ["read"], settings: { permissionMode: "read-only" } };
     const start: SessionLifecyclePatchInput = {
       canonicalKey: "agent:main:takeover",
       currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
       exactCronRun: false,
       event: startEvent(1_500, "successor"),
       gatewayShutdown: true,
-      restartOperatorSource: operatorSource,
+      restartSource: { operatorSource, sourcePolicy },
     };
     expect(
       projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
     ).not.toHaveProperty("resumeAfterRestart");
     const started = projectSessionLifecyclePatch(entry, start).patch;
-    const marker = { sourceRunId: "successor", operatorSource };
+    const marker = { sourceRunId: "successor", operatorSource, sourcePolicy };
     expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
     const successor = { ...entry, ...started };
     const completed = projectSessionLifecyclePatch(successor, {
@@ -173,7 +200,7 @@ describe("session lifecycle state", () => {
         { phase: "end", aborted: true, stopReason: "restart" },
         { runId: "successor" },
       ),
-      restartOperatorSource: undefined,
+      restartSource: undefined,
     }).patch;
     expect(stopped).toMatchObject({
       status: "killed",
@@ -389,8 +416,6 @@ describe("session lifecycle state", () => {
       { ...goalFailure.data, phase: "end", stopReason: "timeout" },
       "timeout",
     ),
-    // operator-run-cancellation also uses rpc: chat-abort publishes this shape
-    // without the private authority-revoked diagnostic, so it cannot prove Stop.
     terminalCase(
       "RPC authority revocation or Stop",
       {
@@ -466,7 +491,6 @@ describe("session lifecycle state", () => {
   );
 
   it("leaves unread activity alone when a visible run ends without a new visible reply", async () => {
-    // A run that ended in NO_REPLY added nothing to read; its transcript has no visible reply.
     const visibleRun = { ts: 2_000, controlUiVisible: true };
     const persisted = await persistLifecycle(
       { ...runningEntry, lastActivityAt: 1_000 },
@@ -547,7 +571,6 @@ describe("session lifecycle state", () => {
     );
 
     expect(persisted?.status).toBe(expectedStatus);
-    // One exact-row write only. Continuation settlement owns base projection.
     expect(persistenceMocks.updateSessionEntry).toHaveBeenCalledTimes(1);
     expect(persistenceMocks.updateSessionEntry.mock.calls[0]?.[0]).toMatchObject({
       target: { canonicalKey: exactCronSessionKey },

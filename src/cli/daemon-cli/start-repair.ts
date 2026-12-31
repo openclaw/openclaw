@@ -1,4 +1,3 @@
-// Start-time service repair: rebuilds stale service definitions before starting Gateway.
 import path from "node:path";
 import { buildGatewayInstallPlan } from "../../commands/daemon-install-helpers.js";
 import { resolveGatewayDaemonRuntime } from "../../commands/daemon-runtime.js";
@@ -37,6 +36,7 @@ import { formatGatewayServiceStartRepairIssues } from "../../daemon/service.js";
 import { assertGatewayServiceMutationAllowed } from "../../infra/gateway-supervision.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
+import { formatNonDevRecoveryCommand } from "../command-format.js";
 import { mergeInstallInvocationEnv } from "./install.js";
 import type { GatewayLifecycleFacts } from "./lifecycle-context.js";
 
@@ -86,14 +86,13 @@ function normalizeTargetPath(value: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-// Start/restart may rewrite a stale service. Refuse before planning when that
-// rewrite would adopt a different state, config, or port from the invoking shell.
 function assertGatewayRepairTargetMatches(params: {
   action: "restart" | "start";
   config: Parameters<typeof resolveGatewayPort>[0];
   existingEnvironment: Record<string, string> | undefined;
   installedPort: number | null;
 }): number {
+  const install = formatNonDevRecoveryCommand("openclaw gateway install --force");
   const installedEnv = resolveInstalledGatewayTargetEnvironment(params.existingEnvironment);
   const installedStateOverride = installedEnv.OPENCLAW_STATE_DIR?.trim();
   const installedHome =
@@ -102,7 +101,7 @@ function assertGatewayRepairTargetMatches(params: {
     installedEnv.USERPROFILE?.trim();
   if (!installedStateOverride && !installedHome) {
     throw new Error(
-      `Refusing to repair the managed Gateway service because its installed state directory cannot be determined from the service definition. Run \`openclaw gateway install --force\` to replace it intentionally.`,
+      `Refusing to repair the managed Gateway service because its installed state directory cannot be determined from the service definition. Run \`${install}\` to replace it intentionally.`,
     );
   }
   const installedStateDir = resolveStateDir(installedEnv);
@@ -136,6 +135,7 @@ function assertGatewayRepairTargetMatches(params: {
     return installedPort ?? ambientPort;
   }
 
+  const retry = formatNonDevRecoveryCommand(`openclaw gateway ${params.action}`);
   const details = differences
     .map(
       ({ name, installed, ambient }) =>
@@ -143,11 +143,10 @@ function assertGatewayRepairTargetMatches(params: {
     )
     .join("\n");
   throw new Error(
-    `Refusing to repair the managed Gateway service because the current invocation targets a different Gateway:\n${details}\nRun \`openclaw gateway ${params.action}\` with the installed state directory, config path, and port (or unset conflicting environment overrides). To retarget intentionally, run \`openclaw gateway install --force\`.`,
+    `Refusing to repair the managed Gateway service because the current invocation targets a different Gateway:\n${details}\nRun \`${retry}\` with the installed state directory, config path, and port (or unset conflicting environment overrides). To retarget intentionally, run \`${install}\`.`,
   );
 }
 
-/** Repair a loaded but stale Gateway service definition and report the start result. */
 export function repairLoadedGatewayServiceForStart(
   params: GatewayServiceRepairParams & { action: "restart" },
 ): Promise<GatewayServiceRepairResult<"restarted">>;
@@ -158,7 +157,6 @@ export async function repairLoadedGatewayServiceForStart(
   params: GatewayServiceRepairParams & { action?: "restart" | "start" },
 ): Promise<GatewayServiceRepairResult<"restarted" | "started">> {
   assertGatewayServiceMutationAllowed("repair the gateway service");
-  // Repair can persist a generated token; check definition authority before planning it.
   const capability = await params.service
     .readDefinitionMutationCapability?.({ env: process.env, environment: params.state.env })
     .catch(() => ({ kind: "unknown", reason: "inspection-failed" }) as const);
@@ -221,7 +219,6 @@ export async function repairLoadedGatewayServiceForStart(
   if (runtimeInfo?.status === "probe-failed") {
     throw runtimeInfo.error;
   }
-  // An invalid OPENCLAW_SQLITE_LIBRARY is operator state to fix, not grounds to rewrite the service to Node.
   if (runtimeInfo?.status === "unsupported" && runtimeInfo.sqliteSelectionError) {
     throw new Error(runtimeInfo.sqliteSelectionError);
   }
@@ -316,7 +313,6 @@ export async function repairLoadedGatewayServiceForStart(
     };
   }
   const env = mergeGatewayServiceEnv(installEnv, command);
-  // Token preparation can persist fresh auth; capture it before install activates the Gateway.
   const config = await createConfigIO({
     env,
     observe: false,

@@ -2,12 +2,12 @@ import { Type, type Static } from "typebox";
 import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
-/** Largest conversation excerpt one remember call retains; one attachment chunk. */
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
-/** Most claims one remember call may save. */
-const REMEMBER_ITEMS_MAX = 20;
+export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
+export const REMEMBER_ITEMS_MAX = 20;
 
-const excerptGuidance = "Use one continuous passage from the source.";
+const excerptGuidance =
+  "Copy one continuous passage directly from the source, preserving capitalization.";
 const userQuoteSource =
   "Quote the current user message, including steering, or a user message in the prepared flush.";
 const claimGrouping =
@@ -63,7 +63,7 @@ const documentLines = Type.Required(Type.Pick(Evidence, ["start_line", "end_line
 const attribution = Type.Union([
   Type.String({
     minLength: 1,
-    maxLength: 1000,
+    maxLength: REMEMBER_ATTRIBUTION_MAX_CHARS,
     description: "Speaker of the quoted user message.",
   }),
   Type.Object(
@@ -118,12 +118,47 @@ export const ConversationPlanInput = Type.Object(
   { additionalProperties: false },
 );
 export type ConversationPlanInput = Static<typeof ConversationPlanInput>;
+const PreviousCursors = Type.Optional(
+  Type.Array(
+    Type.Object({
+      sessionKey: Type.String(),
+      through: Type.Integer(),
+      recoverBoundary: Type.Optional(Type.Literal(true)),
+      partialBefore: Type.Optional(Type.Integer()),
+      resumeAfter: Type.Optional(Type.Integer()),
+      coveredFrom: Type.Optional(Type.Integer()),
+    }),
+  ),
+);
+export const ConversationInventory = Type.Object(
+  {
+    sources: Type.Array(
+      Type.Object(
+        {
+          ...ConversationPlanInput.properties.sources.items.properties,
+          createdAt: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    offset: Type.Optional(Type.Integer({ minimum: 0 })),
+    batchLimit: Type.Integer({ minimum: 0, maximum: 200 }),
+    previousCursors: PreviousCursors,
+    outstanding: Type.Optional(
+      Type.Array(ConversationPlanInput.properties.sources.items.properties.sessionKey),
+    ),
+    unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
+    requiredAfter: Type.Optional(Type.Integer()),
+  },
+  { additionalProperties: false },
+);
 export const ConversationPlan = Type.Object(
   {
+    remaining: Type.Optional(Type.Integer({ minimum: 0 })),
+    unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
+    coveredCount: Type.Optional(Type.Integer({ minimum: 0 })),
     pending: Type.Array(Type.String()),
-    previousCursors: Type.Optional(
-      Type.Array(Type.Object({ sessionKey: Type.String(), through: Type.Integer() })),
-    ),
+    previousCursors: PreviousCursors,
     covered: Type.Array(
       Type.Object({
         sessionKey: Type.String(),
@@ -149,7 +184,8 @@ export const FinishConversationInput = Type.Object(
     through: Type.Integer({
       minimum: 0,
       maximum: 8_640_000_000_000_000,
-      description: "Timestamp in milliseconds of the last message actually processed.",
+      description:
+        "Newest processed message timestamp in milliseconds. On refresh, use the saved timestamp verified in history.",
     }),
     lessons: Type.Array(
       Type.Object(
@@ -158,31 +194,35 @@ export const FinishConversationInput = Type.Object(
       ),
       { maxItems: 24 },
     ),
+    partial: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
+const refreshInstruction =
+  "If previousCursors has recoverBoundary: true and a complete read finds only the saved boundary message, refresh listing activity with knowledge_finish_conversation (same sessionKey, saved through, lessons: []). Do not relearn it.";
+
 export const conversationTools = {
   plan_conversations: {
     kind: "query",
-    description:
-      "Plan a page of this Scribe's in-scope session list. Pass every selected source's exact sessionKey and updatedAt. Knowledge compares the listed activity with the activity recorded at publication. For pending sources with a previous cursor, learn only newer messages. Covered windows need no further work; requestId identifies their original receipt. This does not grant history access or advance any checkpoint.",
+    description: `Plan in-scope sources (sessionKey, updatedAt). Learn pending unread messages (newer than cursor, plus older pages if partialBefore/coveredFrom set). ${refreshInstruction} Covered rows need no work; requestId names receipt. Grants no history access.`,
     input: ConversationPlanInput,
     output: ConversationPlan,
     tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },
   },
   finish_conversation: {
     kind: "action",
-    description:
-      "Finish one fully read conversation window. Publishes its new, excerpt-backed lessons and its checkpoint together. An empty lessons array means you read the window and found no new lesson. Never call for a missing, incomplete or failed history. No separate checkpoint or claim write; a recovered receipt (alreadyPublished) adds zero claims or pages to this run.",
+    description: `Publish lessons and checkpoint (also after exhausted limit: 1 retry; empty if none; partial: true saves while hasMore; on partialBefore/coveredFrom pass max(saved through, newest read)). ${refreshInstruction} Never call for empty, missing, unretried incomplete or failed history. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
         ...Receipt.properties,
         alreadyPublished: Type.Optional(Type.Literal(true)),
+        checkpointReceipt: Type.Optional(Receipt),
         sessionKey: FinishConversationInput.properties.sessionKey,
         through: FinishConversationInput.properties.through,
+        partialBefore: Type.Optional(Type.Integer()),
       },
       { additionalProperties: false },
     ),

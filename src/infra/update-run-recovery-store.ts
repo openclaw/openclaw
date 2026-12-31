@@ -44,21 +44,32 @@ import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
 type RecoveryDatabase = Pick<DB, "update_runs" | "config_machine_state">;
 
 export function readUpdateRecoveryAdmissionFacts(db: EngineConnection) {
-  // Reservations and companions must come from one snapshot; an orphan cannot
-  // disappear between reads. Execution authority stays with the calling updater.
   return runSqliteReadSnapshotSync(db, () => ({
     cohorts: inspectPluginCohortRecoveryRows(db),
-    recoveries: inspectRecoveryRows(db),
+    recoveries: readRecoveryRows(db, undefined, true).map((row) =>
+      Object.assign(inspectRecoveryRow(row), { runStatus: row.run_status }),
+    ),
   }));
 }
 
-function readRecoveryRows(db: EngineConnection, runId?: string) {
+function readRecoveryRows(db: EngineConnection, runId?: string, withRunStatus = false) {
   if (!tableExists(db, "config_machine_state")) {
     return [];
   }
   const query = getNodeSqliteKysely<RecoveryDatabase>(db)
     .selectFrom("config_machine_state")
-    .select(["state_key", "value_json"]);
+    .select(["state_key", "value_json"])
+    .$if(withRunStatus && tableExists(db, "update_runs"), (rows) =>
+      rows.select((eb) =>
+        eb
+          .selectFrom("update_runs")
+          .select("status")
+          .where("run_id", "=", (key) =>
+            key.fn<string>("substr", ["state_key", key.lit(UPDATE_RECOVERY_KEY_PREFIX.length + 1)]),
+          )
+          .as("run_status"),
+      ),
+    );
   return executeSqliteQuerySync(
     db,
     runId === undefined
@@ -69,7 +80,6 @@ function readRecoveryRows(db: EngineConnection, runId?: string) {
       : query.where("state_key", "=", UPDATE_RECOVERY_KEY_PREFIX + runId),
   ).rows;
 }
-/** Execution reads only its named operation; unrelated history is not execution input. */
 export function readRecovery(
   db: EngineConnection,
   runId: string,
@@ -78,14 +88,15 @@ export function readRecovery(
   return row ? decodeUpdateRecovery(row.value_json, runId) : undefined;
 }
 
-export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
-  return readRecoveryRows(db).map(({ value_json, state_key }) =>
-    inspectUpdateRecovery(value_json, state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length)),
+function inspectRecoveryRow(row: { state_key: string; value_json: string }) {
+  return inspectUpdateRecovery(
+    row.value_json,
+    row.state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length),
   );
 }
-/** Private read-only compatibility surface for diagnostics and retained-pair
- * inspection. Legacy receipts remain exact historical evidence, never authority.
- * Execution loaders below deliberately reject them instead of upgrading them. */
+export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
+  return readRecoveryRows(db).map(inspectRecoveryRow);
+}
 export function inspectUpdateRecoveries(
   options: OpenClawStateDatabaseOptions = {},
 ): UpdateRecoveryInspection[] {
@@ -128,7 +139,6 @@ function decodePluginCohortPair(
   return pair;
 }
 
-/** Validate raw rows before a database owner preserves their exact serialized bytes. */
 export function decodePluginCohortRecoveryPairRows(
   rows: ReadonlyArray<{ state_key: string; value_json: string }>,
   expected: PluginCohortRecoveryBinding,
@@ -143,7 +153,6 @@ export function decodePluginCohortRecoveryPairRows(
   return pair;
 }
 
-/** Restore carries only this exact pair; unrelated machine state belongs to the baseline. */
 export function readPluginCohortRecoveryPairRows(
   db: EngineConnection,
   expected: PluginCohortRecoveryBinding,
@@ -169,13 +178,11 @@ export function readPluginCohortRecoveryInDatabase(
   runId: string,
 ): PluginCohortRecoveryPair | undefined {
   const rows = readPluginCohortPairRows(db, runId);
-  // A reservation without this companion remains the existing full-state owner's responsibility.
   return rows.some((row) => row.state_key === PLUGIN_COHORT_RECOVERY_KEY_PREFIX + runId)
     ? decodePluginCohortPair(rows, runId)
     : undefined;
 }
 
-/** Runtime consumers read only their named pair through the existing database worker. */
 export async function loadPluginCohortRecoveryAsync(
   runId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -297,7 +304,6 @@ export function deletePluginCohortRecovery(
   options: OpenClawStateDatabaseOptions = {},
 ): void {
   withPluginCohortRecoveryWrite(fence, options, (db) => {
-    // A committed deletion can lose its acknowledgement; repeating it has no effects.
     if (!assertCurrentPluginCohortPair(db, expectedPair)) {
       return;
     }
@@ -313,7 +319,6 @@ export function deletePluginCohortRecovery(
   });
 }
 
-/** The installed-index owner records its actual delta in the same leased transaction. */
 export function recordPluginCohortIndexPublicationInDatabase(
   db: EngineConnection,
   binding: Pick<PluginCohortRecovery, "runId" | "transactionId" | "installKey">,
@@ -399,7 +404,6 @@ export function recordPluginCohortIndexPublicationInDatabase(
   writeConfigMachineStateInDatabase(db, PLUGIN_COHORT_RECOVERY_KEY_PREFIX + binding.runId, cohort);
 }
 
-/** The obligation owner appends only its exact rows in the same existing transaction. */
 export function recordPluginCohortMigrationPublicationInDatabase(
   db: EngineConnection,
   binding: PluginCohortRecoveryWriteBinding,

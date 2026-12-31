@@ -1,12 +1,16 @@
-import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  isAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { beginForegroundSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/lifecycle.js";
 import type { SessionAdmissionDatabaseClaim } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
-import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
+import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -60,15 +64,12 @@ function isAbortSignalAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
-/** Waits for or claims the per-session reply run slot. */
 export async function admitReplyTurn(
   params: ReplyTurnAdmissionParams,
 ): Promise<ReplyTurnAdmission> {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
   const workSignal = getAsyncWorkSignal();
   const controller = resolveReplyTurnController(params);
-  // Private registry identity is only a read/wait key. Logical keys still own
-  // persistence, operation identity, and external routing.
   const controllerKey = controller.id;
   const waits = createReplyTurnAdmissionWaiter(controller, params);
   const activeAtAdmission = controller.active;
@@ -77,7 +78,6 @@ export async function admitReplyTurn(
       ? await beginForegroundSessionMaintenance(params.sessionKey)
       : undefined;
   let foregroundTransferred = false;
-  // Maintenance may finish after the observed reply rotates and clears its slot.
   let sessionId =
     activeAtAdmission?.result &&
     !isReplyOperationAbortedForRestart(activeAtAdmission) &&
@@ -109,9 +109,7 @@ export async function admitReplyTurn(
   let owned = false;
   let admitting = true;
   let inputWaitDeadline: number | undefined;
-  function rejectSessionChange(
-    message = `Session "${params.sessionKey}" changed while starting work. Retry.`,
-  ): never {
+  function rejectSessionChange(message: string): never {
     rejectLifecycleInvalidatedWork({ kind: params.kind, message, transientSessionChange: true });
   }
   const assertDatabaseOwnerCurrent = (nextClaim?: SessionAdmissionDatabaseClaim) => {
@@ -126,7 +124,6 @@ export async function admitReplyTurn(
       const release = nextClaim?.release();
       if (release) {
         discardedDatabaseClaimRelease = release;
-        // The synchronous assertion revokes now; the outer finally joins release.
         void release.catch(() => {});
       }
       rejectSessionChange(
@@ -134,8 +131,6 @@ export async function admitReplyTurn(
       );
     }
   };
-  // Retries may release a lifecycle lease, but cannot replace the first physical
-  // database owner after waiting for an active turn, delivery, or writer.
   try {
     while (true) {
       if (params.upstreamAbortSignal?.aborted) {
@@ -171,8 +166,6 @@ export async function admitReplyTurn(
         claim: params.mailboxClaim,
       });
       if (!turnAdmission.admitted && turnAdmission.reason === "followup-barrier") {
-        // Pin the physical database before waiting on retained delivery custody.
-        // This is a read claim, not turn admission or permission to write.
         if (params.storePath && !admittedDatabaseClaim) {
           const current = await loadSessionEntryForAdmission(
             {
@@ -226,10 +219,14 @@ export async function admitReplyTurn(
       try {
         const storePath = params.storePath;
         let operation: ReplyOperation | undefined;
+        let inspectAwaitedOperation: ReturnType<typeof bindReplyAdmissionRelease> | undefined =
+          undefined;
         let admittedSessionEntry: InternalSessionEntry | undefined;
         let interruptedBeforeOperation = false;
         const admission = storePath
           ? await beginSessionEffect({
+              producer: "reply-turn",
+              inspectAwaitedOperation: () => inspectAwaitedOperation?.(),
               agentId: params.agentId,
               scope: storePath,
               isSettling: () =>
@@ -238,16 +235,12 @@ export async function admitReplyTurn(
               getAbortReason: () => operation?.abortSignal.reason,
               resolveGatewayContext,
               identities: [params.sessionKey],
-              storeWriterIdentities:
-                parseAgentSessionKey(params.sessionKey) &&
-                normalizeStoreSessionKey(params.sessionKey) === params.sessionKey
-                  ? [params.sessionKey]
-                  : undefined,
+              storeWriterIdentities: sessionStoreWriterIdentities(params.sessionKey),
               signal: params.upstreamAbortSignal,
               onInterrupt: (reason) => {
                 interruptedBeforeOperation = true;
-                if (isAgentRunRestartAbortReason(reason)) {
-                  operation?.abortForRestart();
+                if (isAgentRunRestartAbortReason(reason) || isAgentRunResetAbortReason(reason)) {
+                  operation?.abort(reason);
                 } else {
                   operation?.abortByUser();
                 }
@@ -315,8 +308,6 @@ export async function admitReplyTurn(
                     params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
                   sessionKey: params.sessionKey,
                   entry: currentEntry,
-                  // A fresh visible turn's session initialization persists this frozen
-                  // requirement. Existing rows must already satisfy it.
                   sandbox:
                     currentEntry?.sandbox ??
                     (!currentEntry &&
@@ -336,7 +327,9 @@ export async function admitReplyTurn(
                   currentEntry?.sessionId !== expectedSessionId &&
                   !activeOperationRotatedExpectedSession
                 ) {
-                  rejectSessionChange();
+                  rejectSessionChange(
+                    formatSessionWorkStartChange(params.sessionKey, "session replaced"),
+                  );
                 }
                 if (activeOperationRotatedExpectedSession) {
                   expectedSessionId = currentEntry?.sessionId;
@@ -367,7 +360,9 @@ export async function admitReplyTurn(
             throw new ReplyRunSuccessorAdmissionBlockedError(params.sessionKey);
           }
           if (interruptedBeforeOperation || params.upstreamAbortSignal?.aborted) {
-            rejectSessionChange();
+            rejectSessionChange(
+              formatSessionWorkStartChange(params.sessionKey, "turn interrupted"),
+            );
           }
           assertDatabaseOwnerCurrent();
           if (rotationObservation?.changed()) {
@@ -381,9 +376,6 @@ export async function admitReplyTurn(
             params.captureRunSelection?.();
           }
           if (params.adoptOperation) {
-            // The dispatch closures own this object's abort/delivery lifecycle,
-            // so the reservation must move rather than be recreated. Throws
-            // ReplyRunAlreadyActiveError into the shared busy handling below.
             params.adoptOperation.updateSessionKey(
               params.sessionKey,
               params.agentId,
@@ -435,7 +427,7 @@ export async function admitReplyTurn(
             : error;
         }
         const databaseClaim = admittedDatabaseClaim;
-        bindReplyAdmissionRelease({
+        inspectAwaitedOperation = bindReplyAdmissionRelease({
           operation,
           admission,
           databaseClaim,
@@ -445,7 +437,6 @@ export async function admitReplyTurn(
         });
         if (releaseForeground) {
           foregroundTransferred = true;
-          // Priority follows admission; optional jobs separately wait for real delivery.
           runAfterReplyOperationClear(operation, releaseForeground);
         }
         owned = true;
@@ -466,7 +457,7 @@ export async function admitReplyTurn(
           if (!rotations.hasCurrentRotationEvidence()) {
             rejectLifecycleInvalidatedWork({
               kind: params.kind,
-              message: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+              message: formatSessionWorkStartChange(params.sessionKey, "reply operation changed"),
               transientSessionChange: true,
             });
           }
@@ -497,7 +488,6 @@ export async function admitReplyTurn(
         if (params.kind === "visible" && expireVisibleStaleOperation(activeOperation)) {
           continue;
         }
-        // Visible and queued turns may wait for active runs when waitForActive is set.
         if (params.waitForActive === false) {
           return { status: "skipped", reason: "active-run", activeOperation };
         }
@@ -512,9 +502,6 @@ export async function admitReplyTurn(
         });
         if (!ended) {
           if (params.kind === "visible" && !params.upstreamAbortSignal?.aborted) {
-            // Visible turns block on active work like before, but in bounded wait
-            // slices: each wake reclaims the owner once it is provably stale,
-            // otherwise loops back to keep waiting.
             const latestActiveOperation = controller.active;
             expireVisibleStaleOperation(latestActiveOperation ?? activeOperation);
             continue;

@@ -36,7 +36,6 @@ export function ChatPaneMobileChrome(props: {
   onOpenMachine: (source: HTMLElement) => void;
 }) {
   const host = () => props.header.detailsControl?.mobileHost;
-  // A desktop-first pane defers People; an adopted trigger survives desktop parking.
   const mobileActivated = createMemo<boolean>((previous) => previous === true || props.mobile);
   return props.render({
     get active() {

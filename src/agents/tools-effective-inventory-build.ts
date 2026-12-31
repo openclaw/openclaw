@@ -1,8 +1,3 @@
-/**
- * Builds the operator-facing effective inventory for the current tool surface:
- * runtime-compatible tools plus warnings for tools quarantined by schema
- * policy, with plugin/channel ownership preserved.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginToolMetadataLookup, getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -17,8 +12,6 @@ import type { EffectiveToolInventoryEntry } from "./tools-effective-inventory.ty
 import type { AnyAgentTool } from "./tools/common.js";
 import { describeGitHubPublishToolPreview } from "./tools/github-publish-tool.js";
 
-// Tool metadata may be attached to the normalized tool or the raw fallback
-// before schema projection. Check both so owner attribution survives cloning.
 function resolveEffectiveToolSource(
   tool: AnyAgentTool,
   fallbackTool?: AnyAgentTool,
@@ -52,8 +45,6 @@ function readMatchingTool(
   }
 }
 
-// Raw tool arrays can contain getters/proxies from plugin boundaries. Read
-// defensively; projection diagnostics handle the exact unreadable entry later.
 export function buildReadableToolsByName(
   tools: readonly AnyAgentTool[],
 ): ReadonlyMap<string, AnyAgentTool> {
@@ -70,9 +61,7 @@ export function buildReadableToolsByName(
       if (tool) {
         toolsByName.set(tool.name, tool);
       }
-    } catch {
-      // Unreadable entries are reported by the schema projection diagnostics.
-    }
+    } catch {}
   }
   return toolsByName;
 }
@@ -81,8 +70,6 @@ export function buildRuntimeCompatibleToolInventory(params: RuntimeCompatibleToo
   const rawToolsByName = buildReadableToolsByName(params.tools);
   const inventory = buildEffectiveToolInventory(params, {
     createToolProjection: () => {
-      // Provider normalization can publish registry metadata; read it afterward,
-      // keyed by ownership so one plugin cannot relabel another plugin's tool.
       const metadataFor = createPluginToolMetadataLookup(getActivePluginRegistry()?.toolMetadata);
       return (tool) => {
         const source = resolveEffectiveToolSource(tool, rawToolsByName.get(tool.name));

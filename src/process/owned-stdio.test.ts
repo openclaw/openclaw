@@ -69,7 +69,6 @@ describe("owned stdio startup cleanup", () => {
         }
         const error = await starting;
         expect(error).toBeInstanceOf(OwnedStdioCleanupError);
-        // The startup failure leads; cleanup uncertainty and the next step follow it.
         expect((error as Error).message).toMatch(
           /^startup failed after admission; stdio startup cleanup also did not confirm closure, so restart the Gateway before retrying$/,
         );

@@ -64,6 +64,7 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     const status = await gatherDaemonStatus({
       rpc: { timeout: params.options?.nonInteractive === true ? "3000" : "10000", json: true },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: params.options?.deep === true,
       allowExecSecretRefs: params.options?.allowExec === true,
@@ -79,8 +80,6 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     }
     return status.pluginVersionRestartReadiness;
   } catch {
-    // The core Gateway health check owns general collection failures. Without status we
-    // cannot establish that a managed service and version-bound plugin make this check apply.
     return undefined;
   }
 }
@@ -102,7 +101,6 @@ async function runHeartbeatRetirementHealth(ctx: DoctorHealthFlowContext): Promi
   await maybeMigrateHeartbeatCadenceToCron(heartbeatRetirementInputs(ctx));
 }
 
-/** Both heartbeat contributions run the same retirement; the second finds the first's result. */
 async function checkHeartbeatRetirementContributionPending(ctx: DoctorHealthFlowContext) {
   const { checkHeartbeatRetirementPending } =
     await import("../commands/doctor-heartbeat-retirement.js");
@@ -362,6 +360,7 @@ export function resolveFinalDoctorHealthContributions(params: {
             const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
               .runWithPluginMetadataSnapshot;
             return collectWorkspaceStatusHealthFindings(ctx.cfg, {
+              env: ctx.env,
               pluginVersionReadiness,
               ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
             });
@@ -377,6 +376,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { collectWorkspaceStatusHealthFindings } =
           await import("../commands/doctor-workspace-status.js");
         const findings = collectWorkspaceStatusHealthFindings(ctx.cfg, {
+          env: ctx.env,
           pluginVersionReadiness,
           ...(ctx.runWithPluginMetadataSnapshot
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }
@@ -455,26 +455,13 @@ export function resolveFinalDoctorHealthContributions(params: {
         await noteBootstrapFileSize(ctx.cfg);
       },
     }),
-    createDoctorHealthContribution("doctor:memory-provenance", "Memory provenance", {
+    createDoctorHealthContribution("doctor:memory-quarantine-removed", "Memory quarantine", {
       pending: "diagnostic-only",
       placement: "after-restart",
-      healthChecks: {
-        description:
-          "Root MEMORY.md and USER.md with untrusted provenance are excluded from automatic context.",
-        defaultEnabled: true,
-        async detect(ctx) {
-          const { collectMemoryProvenanceExclusionFindings } =
-            await import("../commands/doctor-memory-provenance.js");
-          return collectMemoryProvenanceExclusionFindings(ctx.cfg);
-        },
-      },
       async run(ctx) {
-        const { collectMemoryProvenanceExclusionFindings } =
-          await import("../commands/doctor-memory-provenance.js");
-        renderStructuredHealthFindings(
-          ctx,
-          await collectMemoryProvenanceExclusionFindings(ctx.cfg),
-        );
+        const { noteRemovedMemoryQuarantine } =
+          await import("../commands/doctor-memory-quarantine-removed.js");
+        await noteRemovedMemoryQuarantine(ctx.env);
       },
     }),
     createDoctorHealthContribution(
@@ -518,7 +505,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         async detect(ctx) {
           const { collectToolsMdMigrationFindings } =
             await import("../commands/doctor-tools-md-migration.js");
-          return collectToolsMdMigrationFindings(ctx.cfg);
+          return collectToolsMdMigrationFindings(ctx.cfg, ctx.env);
         },
       },
       async pending(ctx) {
@@ -579,7 +566,6 @@ export function resolveFinalDoctorHealthContributions(params: {
       run: params.runShellCompletionHealth,
     }),
     createDoctorHealthContribution("doctor:gateway-health", "Gateway health", {
-      // Stays inside the stop: memory search and the Gateway daemon repair read its probe.
       pending: "diagnostic-only",
       healthCheckIds: ["core/doctor/gateway-health"],
       run: params.runGatewayHealthChecks,
@@ -683,9 +669,14 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { note } = await import("../../packages/terminal-core/src/note.js");
         for (const { agentId, workspaceDir, labelAgent } of resolveDoctorWorkspaceSuggestionScopes(
           ctx.cfg,
+          ctx.env,
         )) {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
-          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir)) {
+          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+            cfg: ctx.cfg,
+            env: ctx.env,
+            agentId,
+          })) {
             note(`${prefix}${suggestion}`, "Workspace");
           }
         }

@@ -10,8 +10,6 @@ struct SettingsHubScreen: View {
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage("screen.preventSleep") private var preventSleep = true
-    @AppStorage(LiveActivityPreference.key) private var liveActivitiesEnabled = false
-    @State private var showApprovalNotificationSettings = false
     @State private var embedCompatibility = DashboardEmbedCompatibility()
     @Binding var navigationPath: [SettingsRoute]
     var headerSidebarAction: OpenClawSidebarHeaderAction?
@@ -35,16 +33,6 @@ struct SettingsHubScreen: View {
                 .toolbarColorScheme(self.colorScheme, for: .navigationBar)
         }
         .tint(.primary)
-        .sheet(isPresented: self.$showApprovalNotificationSettings) {
-            DashboardPageScreen(
-                path: RootTabs.notificationSettingsPath(
-                    servingEnabled: NotificationServingPreference.isEnabled(),
-                    disclosureAccepted: !PushBuildConfig.current.usesOpenClawHostedRelay
-                        || PushEnrollmentConsent.disclosureAccepted),
-                title: String(localized: "Notifications"),
-                onClose: { self.showApprovalNotificationSettings = false })
-                .openClawSheetHeaderEdge()
-        }
         .onChange(of: self.navigationPath, initial: true) { _, path in
             self.onRouteChange?(path.last)
         }
@@ -58,9 +46,8 @@ struct SettingsHubScreen: View {
 
             Section {
                 self.appearance
-                NativeNotificationSettingsRow()
+                NotificationSettingsHubRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
-                self.liveActivitiesRow
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
                 self.link("Accessories", icon: "applewatch", route: .accessories)
                 Toggle(isOn: self.$preventSleep) {
@@ -285,20 +272,6 @@ struct SettingsHubScreen: View {
         .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
-    /// Like Notifications, the row stays quiet once the feature is on and says Off until then.
-    private var liveActivitiesRow: some View {
-        NavigationLink(value: SettingsRoute.liveActivities) {
-            HStack {
-                self.label("Live Activities", icon: "platter.filled.top.iphone")
-                if !self.liveActivitiesEnabled {
-                    Spacer(minLength: 8)
-                    SettingsValueText("Off")
-                }
-            }
-        }
-        .accessibilityIdentifier("SettingsHub.LiveActivities")
-    }
-
     private func label(_ title: LocalizedStringKey, icon: String) -> some View {
         Label {
             Text(title).font(SettingsType.label)
@@ -318,6 +291,8 @@ struct SettingsHubScreen: View {
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
                 .navigationBarTitleDisplayMode(.inline)
+        case .notifications:
+            NotificationSettingsScreen()
         case .liveActivities:
             LiveActivitySettingsScreen()
         case .permissions:
@@ -361,7 +336,7 @@ struct SettingsHubScreen: View {
                 directRoute: route,
                 registersNavigationDestinations: false,
                 acceptsGatewaySetupRequests: route == .gateway,
-                onApprovalNotificationsRoute: { _ in self.showApprovalNotificationSettings = true },
+                onApprovalNotificationsRoute: { _ in self.navigationPath.append(.notifications) },
                 gatewaySetupRequest: self.gatewaySetupRequest,
                 onGatewaySetupRequestHandled: self.onGatewaySetupRequestHandled)
         }
@@ -431,6 +406,7 @@ struct SettingsHubScreen: View {
 }
 
 struct EmbeddedDashboardContent: View {
+    @State private var documentState = AuthenticatedControlUIDocumentState()
     @State private var bridge: IOSDeviceSettingsBridge
     @State private var failedAccessBoundaryIdentity: Int?
     private let appModel: NodeAppModel
@@ -476,7 +452,9 @@ struct EmbeddedDashboardContent: View {
                 self.loadErrorView(loadError)
             } else {
                 VStack(spacing: 0) {
-                    self.gatewayUpgradeBanner
+                    if self.documentState.phase != .loading {
+                        self.gatewayUpgradeBanner
+                    }
                     self.ingressSignInGuidance
                     if let authorization, authorization.requiresForegroundSignIn {
                         if let cookie = authorization.dashboardCookie(self.url) {
@@ -564,14 +542,16 @@ struct EmbeddedDashboardContent: View {
             deviceSettingsBridge: self.bridge,
             usesNativeEmbed: true,
             embedCompatibility: self.embedCompatibility,
+            documentState: self.documentState,
             accessCookie: accessCookie,
             accessAdmissionIsCurrent: authorization?.isCurrent,
             accessResponseCheck: authorization?.checkResponse,
             onAccessCookieBoundaryFailure: onAccessCookieBoundaryFailure)
+            .modifier(DashboardDocumentPresentation(state: self.documentState))
             .id(webContentIdentity)
             .accessibilityIdentifier("SettingsHub.Dashboard")
             .toolbar {
-                if accessCookie != nil, let openGateway, self.embedCompatibility?.needsNativeSignInUpgrade != true {
+                if accessCookie != nil, let openGateway, !self.showsIngressSignInGuidance {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: openGateway) { Image(systemName: "gearshape") }
                             .accessibilityLabel("Open Gateway settings")
@@ -596,10 +576,14 @@ struct EmbeddedDashboardContent: View {
         .accessibilityIdentifier("SettingsHub.AccessUnavailable")
     }
 
+    private var showsIngressSignInGuidance: Bool {
+        self.documentState.phase != .loading &&
+            self.config?.ingressAuthorization?.requiresForegroundSignIn == true &&
+            self.embedCompatibility?.needsNativeSignInUpgrade == true
+    }
+
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true,
-           self.embedCompatibility?.needsNativeSignInUpgrade == true
-        {
+        if self.showsIngressSignInGuidance {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +

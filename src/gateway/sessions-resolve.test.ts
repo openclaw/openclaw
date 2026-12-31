@@ -7,8 +7,16 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as facadeRuntime from "../plugin-sdk/facade-runtime.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  publishPendingAgentDatabaseReadAdmission,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import * as statePath from "../state/openclaw-state-db.paths.js";
+import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { rolePolicyConfig, sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 const { resolveSessionKeyFromResolveParams: resolveWithClient } =
   await import("./sessions-resolve.js");
@@ -70,6 +78,64 @@ describe("resolveSessionKeyFromResolveParams", () => {
     });
   });
 
+  it("checks database read admission once per candidate agent and checks again on the next resolve", async () => {
+    await withStateDirEnv("resolve-admission-", async () => {
+      const cfg: OpenClawConfig = {
+        ...rolePolicyConfig(),
+        agents: { entries: { main: {}, work: {} } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const keys = ["main", "work", "main", "work"].map(
+        (agentId, index) => `agent:${agentId}:thread:12345678-0000-4000-8000-00000000000${index}`,
+      );
+      const client = sharingPolicyClient({ user: "viewer", scopes: ["operator.read"] });
+      client.preparedSessionProfile = {
+        profileId: "viewer",
+        aliases: new Set(["viewer"]),
+        role: "view",
+        githubLogin: null,
+      };
+      const projection = createSessionRowProjectionFixture({
+        cfg,
+        store: Object.fromEntries(keys.map((key) => [key, session(key, { visibility: "shared" })])),
+      });
+      projections.push(projection);
+      const refusals = ["main", "work"].map((agentId) =>
+        createAgentDatabaseInspectionRefusal({
+          agentId,
+          paths: [],
+          pending: true,
+          reason: "pending",
+        }),
+      );
+      recordAgentDatabaseAdmissions(refusals);
+      using publications = new DisposableStack();
+      const checks = refusals.map((refusal) => {
+        const assertCurrent = vi.fn();
+        const stop = publishPendingAgentDatabaseReadAdmission(refusal, {
+          paths: [],
+          assertCurrent,
+        });
+        publications.defer(stop);
+        assertCurrent.mockClear();
+        return { assertCurrent, stop };
+      });
+      const resolveCandidates = () => {
+        const result = resolveWithClient({ client, p: { shortId: "12345678" }, projection });
+        return "candidates" in result ? result.candidates.map(({ key }) => key).toSorted() : result;
+      };
+      using statePaths = vi.spyOn(statePath, "resolveOpenClawStateSqlitePath");
+      expect(resolveCandidates()).toEqual(keys.toSorted());
+      expect(checks.map(({ assertCurrent }) => assertCurrent.mock.calls.length)).toEqual([1, 1]);
+      expect(statePaths).toHaveBeenCalledTimes(1);
+
+      checks[1]!.stop();
+      expect(resolveCandidates()).toEqual([keys[0], keys[2]]);
+      expect(checks[0]!.assertCurrent).toHaveBeenCalledTimes(2);
+      expect(statePaths).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("ignores a deleted-agent short-id collision before resolving a unique match", () => {
     const survivingKey = "agent:main:thread:12345678-0aaa-4000-8000-000000000001";
     const deletedKey = "agent:deleted-agent:thread:12345678-0bbb-4000-8000-000000000002";
@@ -120,12 +186,31 @@ describe("resolveSessionKeyFromResolveParams", () => {
       [workKey]: session(workKey, { updatedAt: 2 }),
     });
 
-    expect(
-      resolve(
-        { shortId: "feedface", agentId: "main" },
-        { agents: { entries: { main: {}, work: {} } } },
-      ),
-    ).toEqual(resolved(mainKey));
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+    expect(resolve({ shortId: "feedface", agentId: "main" }, cfg)).toEqual(resolved(mainKey));
+    expect(resolve({ shortId: "feedface", agentId: "Ops中文" }, cfg)).toEqual({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: 'Unknown agent id "Ops中文"',
+      },
+    });
+  });
+
+  it("resolves an exact configured agent key before scanning stores", () => {
+    const opsKey = "agent:_ops:thread:feedface-0000-4000-8000-000000000003";
+    const mainKey = "agent:main:thread:feedface-0000-4000-8000-000000000004";
+    setStore({
+      [opsKey]: session(opsKey, { updatedAt: 2 }),
+      [mainKey]: session(mainKey),
+    });
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, "_ops-": {} } } };
+
+    expect(resolve({ shortId: "feedface", agentId: "_ops-" }, cfg)).toEqual({
+      ok: true,
+      key: opsKey,
+      agentId: "_ops",
+    });
   });
 
   it("resolves a configured global alias with its stored non-default owner", () => {

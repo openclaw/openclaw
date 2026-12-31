@@ -101,7 +101,6 @@ export async function verifyPreparedSidecarRecovery(
       expect(signals[0]?.aborted).toBe(true);
     }
     const result = await fixture.reload().catch((error: unknown) => error);
-    // Preserve the timed-out manual stop, without wrapping the preparation error in a start failure.
     expect(result).toMatchObject({ details: { committed: false }, cause: preparationError });
     expect(paused).toBe(false);
     expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
@@ -256,7 +255,6 @@ async function verifyRecoveryWhileSiblingStarts(
     const { state } = observeSettlement(reload);
     try {
       await awaitGateBeforeSettlement(preparing.entered, reload, "slow replacement never prepared");
-      // Join any ready-channel start the reload actually issued before this health check.
       let disconnect: (() => void) | undefined;
       if (readyStart) {
         await readyStart;
@@ -269,7 +267,6 @@ async function verifyRecoveryWhileSiblingStarts(
       }
       readyConnected = createDeferredCore<() => void>();
       const check = time.advanceBy(600_001);
-      // On the parent the monitor can start the ready channel, then wait on the slow one.
       await Promise.race([readyConnected.promise, check]);
       const atCheck = readyIsConnected();
       expect(state.settled).toBe(false);
@@ -336,7 +333,6 @@ async function verifyRecoveryWhileAccountStarts(createFixture: RecoveryFixtureFa
       );
       defaultReady = createDeferredCore<() => void>();
       disconnect();
-      // The parent can recover default and then wait on work in the same health check.
       await Promise.race([defaultReady.promise, time.advanceBy(600_001)]);
       const snapshot = manager.getRuntimeSnapshot({ channelId: channel });
       expect(snapshot.channelAccounts[channel]?.default?.connected).toBe(true);

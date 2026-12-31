@@ -45,8 +45,6 @@ describe("createMcpToolFilter", () => {
     expect(allowed("read_file")).toBe(false);
   });
 
-  // Probe lists read.page and read-page both under demo__read-page, and lists
-  // a, A, A-2 as demo__a, demo__A-2, demo__A-2-2.
   it.each([
     [{ include: ["demo__list_tables"] }, ["list_tables"]],
     [{ include: ["demo__query"] }, ["demo__query"]],

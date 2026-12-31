@@ -33,7 +33,6 @@ export const OVERLOAD_HEADERS = { "content-type": "application/json", "retry-aft
 export const OVERLOAD_BODY = JSON.stringify({
   type: "error",
   status: 503,
-  // Backend overload without retry advice is terminal; keep local saturation distinct and explicitly retryable.
   error: { type: "server_error", code: "inference_relay_busy", message: OVERLOADED },
   headers: { "retry-after": "1" },
 });
@@ -58,11 +57,6 @@ export function rejectBusyUpgrade(socket: Duplex) {
   });
 }
 
-/**
- * Relays headers without hop-by-hop ones. A thread URL's cache route (inference-provider-config)
- * replaces the session-id header, which ChatGPT routes prompt-cache affinity by; native turn
- * metadata keeps the thread's real identity. Without an account to scope it to, routing stays native.
- */
 export function relayHeaders(
   input: IncomingHttpHeaders,
   cacheRoute?: string,
@@ -84,12 +78,10 @@ export function relayHeaders(
   return output;
 }
 
-/** Scoped to the account, so equal keys on different accounts never share a cache route. */
 function cacheRouteId(accountId: string, cacheRoute: string): string {
   const hex = createHash("sha256")
     .update(JSON.stringify([accountId, cacheRoute]))
     .digest("hex");
-  // UUID-shaped (version 8), like the native thread ids this header carries.
   const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 3) | 8).toString(16);
   return [
     hex.slice(0, 8),
@@ -116,7 +108,6 @@ export function isCodexCatalogRequest(
 }
 
 export function rejectUnsupportedHttpOperation(response: ServerResponse): void {
-  // Native retries transport failures; unsupported operations cannot be fixed by retrying.
   response.writeHead(400, { "content-type": "application/json" }).end(
     JSON.stringify({
       error: {
@@ -128,7 +119,6 @@ export function rejectUnsupportedHttpOperation(response: ServerResponse): void {
   );
 }
 
-/** Discovery retains native account headers and owns its guarded response through streaming. */
 export async function relayCodexCatalogRequest(
   request: IncomingMessage,
   response: ServerResponse,
@@ -163,7 +153,6 @@ export async function relayHttpResponse(
   response: ServerResponse,
   signal: AbortSignal,
 ): Promise<void> {
-  // Fetch decodes content encodings; never forward stale encoding/length headers.
   const headers = Object.fromEntries(upstream.headers);
   delete headers["content-encoding"];
   response.writeHead(upstream.status, relayHeaders(headers));

@@ -1,7 +1,3 @@
-/**
- * Regression coverage for gateway-backed agent run waiting.
- * Exercises timeout normalization, run-owned replies, and dynamic drain loops.
- */
 import {
   addTimerTimeoutGraceMs,
   MAX_DATE_TIMESTAMP_MS,

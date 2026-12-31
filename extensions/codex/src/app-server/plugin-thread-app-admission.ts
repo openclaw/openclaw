@@ -29,7 +29,6 @@ type CodexPluginThreadAppAdmissionParams = {
   nowMs?: number;
 };
 
-/** Effective Codex config and active layers from one authoritative read. */
 export type CodexPluginThreadAppAdmissionConfig = {
   config: JsonObject;
   layers: readonly JsonObject[];
@@ -122,8 +121,6 @@ export async function readCodexThreadAdmissibleAccountApps(
   apps: CodexAppInventorySnapshot["apps"];
   diagnostic?: CodexPluginThreadAppAdmissionDiagnostic;
 }> {
-  // Account-wide policy must use a complete snapshot; a targeted plugin read
-  // cannot establish which other account apps are authorized for this thread.
   const request = createCodexAppInventoryRequest(params);
   const cachedInventory = appCache.read({
     key: resolveCodexPluginThreadAppCacheKey(params),
@@ -135,8 +132,6 @@ export async function readCodexThreadAdmissibleAccountApps(
     cachedInventory.state === "fresh" && !cachedInventory.snapshot?.targetAppIds?.length
       ? cachedInventory.snapshot
       : await refreshCodexPluginAppInventory(params, appCache, {
-          // Account-only admission has no plugin readiness repair. Keep the
-          // default cold refresh so an empty native snapshot can be populated.
           reason: "account_apps_all",
           targetAppIds: [],
         });
@@ -171,8 +166,6 @@ export function isCodexPluginAppThreadAdmissible(
 }
 
 function isCodexInstalledAppThreadAdmissible(installed: v2.InstalledApp | undefined): boolean {
-  // Explicit plugin and account-wide policy can both override deny-by-default.
-  // An enabled app with no callable tools cannot be repaired by thread policy.
   return Boolean(
     installed &&
     ((installed.enabled && installed.callable) || (!installed.enabled && !installed.callable)),
@@ -236,8 +229,6 @@ export function resolveCodexExplicitAppEnablement(
   layersHighestPrecedenceFirst: readonly JsonObject[],
   appId: string,
 ): boolean | undefined {
-  // The first active app-specific value wins. `_default` does not prevent an
-  // explicitly selected plugin from safely requesting thread-only enablement.
   for (const layer of layersHighestPrecedenceFirst) {
     const apps = layer.apps;
     const values = isJsonObject(apps)
@@ -251,7 +242,6 @@ export function resolveCodexExplicitAppEnablement(
           .map(([, app]) => isJsonObject(app) && app.enabled === true)
       : [];
     if (values.length > 0) {
-      // A conflicting alias in the same layer must not undo an explicit denial.
       return values.every(Boolean);
     }
   }

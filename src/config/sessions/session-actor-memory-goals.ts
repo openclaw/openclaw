@@ -28,7 +28,6 @@ export function createSessionActorMemoryGoals(options: { state: SessionActorMemo
         );
       }
       const { goal, changed } = applySessionGoalOperation(previous, input.operation, Date.now());
-      // Returned values must not alias actor state.
       const result = structuredClone(
         createSessionGoalOperationResult(input.expectedSessionId, input.operation, goal),
       );

@@ -21,10 +21,7 @@ jobs:
   android:
     name: Critical Security (android)
     if: (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw')
-    runs-on: >-
-      ${{ vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && github.event_name == 'schedule' &&
-          github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' &&
-          'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -44,6 +41,7 @@ jobs:
         uses: ./.github/actions/setup-android-toolchain
         with:
           cache-mode: restore
+          gradle-java-version: "21"
           # CodeQL must observe compilation, not restore Gradle build outputs.
           gradle-cache-mode: "off"
           install-native-deps: "true"

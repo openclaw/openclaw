@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { chunkText } from "../../auto-reply/chunk.js";
 import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pending-final-delivery.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import {
@@ -38,7 +39,6 @@ it.each(
   async ({ mode, transport, disposition }) => {
     const tmpDir = fixtures.tmpDir();
     const { scope, context, entry } = await seedDeliverySession(tmpDir);
-    // One logical final. Real core planning splits text or media into two sends.
     const payloads = [
       {
         text: "firstlast",
@@ -98,7 +98,6 @@ it.each(
       expect(progress.map((result) => result.messageId)).toEqual(["first-id", "second-id"]);
     } else {
       expect(receipt).toBeUndefined();
-      // Receipt refusal must not withhold valid physical progress or retry it.
       expect(progress.map((result) => result.messageId)).toEqual([
         disposition.endsWith("first") ? "second-id" : "first-id",
       ]);
@@ -123,3 +122,28 @@ it.each(
     }
   },
 );
+
+it("retains an identified pending final when the receipt supplies the primary ID", async () => {
+  const tmpDir = fixtures.tmpDir();
+  const { scope, context, entry } = await seedDeliverySession(tmpDir);
+  const payloads = [{ text: "The provider receipt identifies this final." }];
+  await markFinal(scope, entry, payloads, context);
+  const completion = resolvePendingFinalDeliveryCompletion(payloads);
+  assert(completion, "missing final custody");
+  registerMatrix();
+  const send = vi.fn(async () => ({
+    channel: "matrix",
+    messageId: "unknown",
+    receipt: createMessageReceiptFromOutboundResults({
+      results: [{ channel: "matrix", messageId: "receipt-confirmed" }],
+    }),
+  }));
+  await fixtures.deliverPendingFinal("live", context, payloads, completion, (params) =>
+    deliverOutboundPayloads({ ...params, deps: { matrix: send } }),
+  );
+  expect(send).toHaveBeenCalledOnce();
+  expect(loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt).toMatchObject({
+    platformMessageId: "receipt-confirmed",
+    resultCount: 1,
+  });
+});

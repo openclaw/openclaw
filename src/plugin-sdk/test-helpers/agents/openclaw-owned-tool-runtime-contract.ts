@@ -31,6 +31,11 @@ import {
   enqueueSystemEventWithReceipt,
   peekSystemEventEntries,
 } from "../../../infra/system-events.js";
+import {
+  recordSentMediaDigest,
+  sentMediaDigestScope,
+  sentMediaDigestsKey,
+} from "../../../media/sent-media-digests.js";
 import type { AgentToolResultMiddlewareEvent } from "../../../plugins/agent-tool-result-middleware-types.js";
 import {
   initializeGlobalHookRunner,
@@ -52,7 +57,6 @@ export { createToolTerminalObserver as createContractToolTerminalObserver } from
 
 type ToolResult = AgentToolResult<unknown>;
 
-/** Real process poll producer and notification queue, with a synthetic completed process. */
 export function createProcessPollDeliveryContract(sessionId: string) {
   const sessionKey = `agent:main:${sessionId}`;
   const session = createProcessSessionFixture({ id: sessionId, backgrounded: true });
@@ -77,7 +81,6 @@ export function createProcessPollDeliveryContract(sessionId: string) {
   };
 }
 
-/** Real exec producer; only OS execution is controlled for native adapter proof. */
 export function createRequiredExecRuntimeContract() {
   const started = createDeferredCore();
   const exit = createDeferredCore<RunExit>();
@@ -151,6 +154,19 @@ function createContractTool(
   } as AnyAgentTool;
 }
 
+export function sentMediaDeliveryEvidence(
+  files: ReadonlyMap<string, Buffer>,
+  allMediaDelivered: boolean,
+) {
+  const digests = new Map<string, string>();
+  sentMediaDigestScope.run(digests, () => {
+    for (const [filePath, data] of files) {
+      recordSentMediaDigest(filePath, data);
+    }
+  });
+  return { [sentMediaDigestsKey]: digests, allMediaDelivered };
+}
+
 export function createTerminalPresentationContractTool(
   params: ContractToolParams & {
     format: (params: unknown, result: ToolResult) => string | undefined;
@@ -185,8 +201,6 @@ export function buildContractReplyPayloads(
     const { attempt, runParams } = params;
     const provider = runParams.provider ?? "codex";
     const model = runParams.model ?? "runtime-contract";
-    // Use the terminal owner so canonical assistant/segment selection and tool
-    // media merging stay identical to ordinary final delivery.
     return (
       prepareEmbeddedRunTerminal({
         attempt,
@@ -237,7 +251,6 @@ export function installOpenClawOwnedToolHooks(params?: {
   return { beforeToolCall, afterToolCall };
 }
 
-/** Installs result middleware only; use installOpenClawOwnedToolHooks for before/after hooks. */
 export function installCodexToolResultMiddleware(
   handler: (event: AgentToolResultMiddlewareEvent) => ToolResult,
 ) {
@@ -263,7 +276,6 @@ export function resetOpenClawOwnedToolHooks(): void {
   resetAdjustedParamsByToolCallIdForTests();
 }
 
-/** Real host TTS producer and delivery consumer; only synthesis is synthetic. */
 export async function createHostTtsRuntimeContract(
   attempt: Parameters<typeof createAdmittedHostCapabilityTestFixture>[0],
   audioPath: string,

@@ -1,29 +1,25 @@
-/** Bounded retention for durable ingress rows, including policy-drop replay guards. */
 import { engineUnboundedRowLimit } from "../../infra/database-engine/row-limit.js";
 import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { INGRESS_QUEUE_CAP_DROP_REASONS } from "./ingress-queue-cap-drop.js";
 import type { ChannelIngressQueuePruneOptions } from "./ingress-queue.types.js";
 
-export function pruneChannelIngressInDatabase(
-  db: EngineConnection,
-  input: {
-    queueName: string;
-    options: Omit<ChannelIngressQueuePruneOptions, "protectIds"> & { protectIds?: string[] };
-    now: number;
-  },
-): number {
-  const kysely = getNodeSqliteKysely<Pick<DB, "channel_ingress_events">>(db);
-  const protectedIds = (input.options.protectIds ?? []).map((id) => id.trim()).filter(Boolean);
-  // Native text rows cannot match an unpaired surrogate through JS string equality.
-  const protectedMaxIds = protectedIds.filter((id) => id.isWellFormed());
-  let deleted = 0;
-  const policies = [
+type PruneInput = {
+  queueName: string;
+  options: Omit<ChannelIngressQueuePruneOptions, "protectIds"> & { protectIds?: string[] };
+  now: number;
+};
+
+const PRUNE_PAGE_SIZE = 500;
+
+function prunePolicies(input: PruneInput) {
+  return [
     {
       status: "pending",
       column: "updated_at",
@@ -46,13 +42,49 @@ export function pruneChannelIngressInDatabase(
     {
       status: "failed",
       column: "failed_at",
-      // The preceding policy applies the shared TTL to both failed-row partitions.
       ttl: undefined,
       max: input.options.failedMaxEntries,
       policyDrops: true,
     },
   ] as const;
-  for (const policy of policies) {
+}
+
+export function hasChannelIngressPruneCandidates(db: EngineConnection, input: PruneInput): boolean {
+  const kysely = getNodeSqliteKysely<Pick<DB, "channel_ingress_events">>(db);
+  for (const policy of prunePolicies(input)) {
+    // Count both kinds of failed rows together. Only the writer needs to distinguish
+    // policy drops or protected IDs, which can only reduce the number of removals.
+    if (policy.status === "failed" && policy.policyDrops) {
+      continue;
+    }
+    const rows = kysely
+      .selectFrom("channel_ingress_events")
+      .select("status")
+      .where("queue_name", "=", input.queueName)
+      .where("status", "=", policy.status)
+      .limit(1);
+    if (
+      policy.max !== undefined &&
+      executeSqliteQueryTakeFirstSync(db, rows.offset(Math.max(0, Math.floor(policy.max))))
+    ) {
+      return true;
+    }
+    if (
+      policy.ttl !== undefined &&
+      executeSqliteQueryTakeFirstSync(db, rows.where(policy.column, "<", input.now - policy.ttl))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function pruneChannelIngressInDatabase(db: EngineConnection, input: PruneInput): number {
+  const kysely = getNodeSqliteKysely<Pick<DB, "channel_ingress_events">>(db);
+  const protectedIds = (input.options.protectIds ?? []).map((id) => id.trim()).filter(Boolean);
+  const protectedMaxIds = protectedIds.filter((id) => id.isWellFormed());
+  let deleted = 0;
+  for (const policy of prunePolicies(input)) {
     if (policy.ttl !== undefined) {
       let query = kysely
         .deleteFrom("channel_ingress_events")
@@ -67,7 +99,6 @@ export function pruneChannelIngressInDatabase(
     if (policy.max === undefined) {
       continue;
     }
-    // Protected rows occupy their original retention slots.
     let overflow = kysely
       .selectFrom("channel_ingress_events")
       .select("event_id")
@@ -78,7 +109,6 @@ export function pruneChannelIngressInDatabase(
       .limit(engineUnboundedRowLimit(db))
       .offset(Math.max(0, Math.floor(policy.max)));
     if (policy.status === "failed") {
-      // Policy drops must not spend the retention slots for actual delivery failures.
       overflow = overflow.where((eb) =>
         policy.policyDrops
           ? eb("failed_reason", "in", INGRESS_QUEUE_CAP_DROP_REASONS)
@@ -88,9 +118,11 @@ export function pruneChannelIngressInDatabase(
             ]),
       );
     }
-    let candidates = kysely.selectFrom(overflow.as("overflow")).select("event_id").limit(500);
+    let candidates = kysely
+      .selectFrom(overflow.as("overflow"))
+      .select("event_id")
+      .limit(PRUNE_PAGE_SIZE);
     if (protectedMaxIds.length) {
-      // Apply protection before the batch limit so a protected page cannot hide later overflow.
       candidates = candidates.where("event_id", "not in", sqliteStringSet(protectedMaxIds));
     }
     const query = kysely
@@ -100,10 +132,10 @@ export function pruneChannelIngressInDatabase(
       .where("event_id", "in", candidates);
     while (true) {
       const removed = Number(executeSqliteQuerySync(db, query).numAffectedRows ?? 0n);
-      if (!removed) {
+      deleted += removed;
+      if (!removed || (removed < PRUNE_PAGE_SIZE && !isPostgresSqlConnection(db))) {
         break;
       }
-      deleted += removed;
     }
   }
   return deleted;

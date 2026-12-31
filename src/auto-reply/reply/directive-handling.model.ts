@@ -69,7 +69,6 @@ export async function maybeHandleModelDirectiveInfo(params: {
   agentDir: string;
   activeAgentId: string;
   provider: string;
-  /** Undefined when nothing configured or selected a model. */
   model: string | undefined;
   defaultProvider: string;
   defaultModel: string | undefined;
@@ -157,6 +156,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
       ? [
           "Tap below to select a model, or use:",
           "/model <provider/model> -s for this session only",
+          "/model @<profile-id> to switch accounts on this model",
           "/model <provider/model> -a to update this agent's default",
           "/model <provider/model> -g to update the global default",
           "/model <provider/model> --runtime <runtime> -s to switch harnesses",
@@ -164,6 +164,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
         ]
       : [
           "Session: /model <provider/model> -s",
+          "Account: /model @<profile-id> (this session only)",
           "Agent default: /model <provider/model> -a",
           "Global default: /model <provider/model> -g",
           "Runtime: /model <provider/model> --runtime <runtime> -s",

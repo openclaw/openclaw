@@ -3,9 +3,17 @@ import { visibleWidth } from "../../../packages/terminal-core/src/ansi.js";
 import { formatTokenK, truncate } from "./list.format.js";
 
 describe("formatTokenK", () => {
-  it("passes small counts through and switches to K at 1000", () => {
+  it("formats small, k, and million-token counts", () => {
     expect(formatTokenK(999)).toBe("999");
     expect(formatTokenK(1_000)).toBe("1k");
+    expect(formatTokenK(200_000)).toBe("200k");
+    expect(formatTokenK(999_499)).toBe("999k");
+    expect(formatTokenK(999_500)).toBe("1.0m");
+    expect(formatTokenK(999_999)).toBe("1.0m");
+    expect(formatTokenK(1_000_000)).toBe("1.0m");
+    expect(formatTokenK(1_048_576)).toBe("1.0m");
+    expect(formatTokenK(1_500_000)).toBe("1.5m");
+    expect(formatTokenK(2_000_000)).toBe("2.0m");
   });
 
   it("returns a dash for missing or non-finite values", () => {

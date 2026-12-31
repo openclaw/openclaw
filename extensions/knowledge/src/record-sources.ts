@@ -4,14 +4,11 @@ import type { Page } from "./page-context.js";
 import { el, fileKind, fileSize, type Detail } from "./page-dom.js";
 import { icon } from "./ui-icons.js";
 
-/** Cited and uncited retained files for a page's aside; undefined when there is nothing to list. */
 export function sourcesRail(ui: Page, result: Detail, type: string, id: string, n: number) {
   const { feature, live } = ui;
   if (!result.sourceFiles?.length) {
     return undefined;
   }
-  // One compact row per file. Downloads need the retaining record's
-  // authority, so a file retained only by a citing claim downloads there.
   const sourceFile = (file: NonNullable<typeof result.sourceFiles>[number]) => {
     const e = file.evidence,
       name = e.filename ?? e.path.split("/").at(-1)!,
@@ -57,9 +54,6 @@ export function sourcesRail(ui: Page, result: Detail, type: string, id: string, 
     }
     return row;
   };
-  // Cited files lead and uncited retained files collapse beneath them.
-  // Outside meetings a page's own retained files already live in File
-  // details, so the rail appears only when claims sourced here cite files.
   const cited = result.sourceFiles.filter((file) => file.citations),
     uncited = result.sourceFiles.filter((file) => !file.citations);
   if (!cited.length && type !== "meeting") {

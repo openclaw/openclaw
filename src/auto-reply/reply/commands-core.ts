@@ -27,7 +27,6 @@ function normalizeCommandHandlerResult(result: CommandHandlerResult): CommandHan
 }
 
 export async function handleCommands(params: CommandDispatchParams): Promise<CommandHandlerResult> {
-  // Literal Gateway input must bypass commands as well as directive parsing.
   if (params.ctx.CommandInterpretationSuppressed === true) {
     return { shouldContinue: true };
   }
@@ -39,7 +38,6 @@ export async function handleCommands(params: CommandDispatchParams): Promise<Com
       : params.sessionEntry
         ? { ...params.sessionEntry }
         : undefined);
-  // Native command targets can differ from the inbound owner; prepare one owner for every handler.
   const agentId = resolveSessionAgentId({
     sessionKey: params.sessionKey,
     config: params.cfg,
@@ -76,8 +74,5 @@ export async function handleCommands(params: CommandDispatchParams): Promise<Com
     }
   }
 
-  // sendPolicy "deny" is now handled downstream in dispatch-from-config.ts
-  // by suppressing outbound delivery while still allowing the agent to process
-  // the inbound message (context, memory, tool calls).
   return { shouldContinue: true };
 }

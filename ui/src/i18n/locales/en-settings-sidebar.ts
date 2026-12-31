@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Sidebar navigation and save feedback must work without the Config/search catalog.
 const enSettingsSidebar = {
   agents: { createdBy: "Created by {id}" },
   configView: {

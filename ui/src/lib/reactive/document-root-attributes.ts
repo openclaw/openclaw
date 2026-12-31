@@ -14,7 +14,6 @@ function createRootObserver(root: Element) {
         try {
           registration.notify();
         } catch (error) {
-          // Preserve native callback isolation between independent theme consumers.
           reportError(error);
         }
       }
@@ -32,8 +31,6 @@ function createRootObserver(root: Element) {
         }
       }
       if (expanded) {
-        // Re-observing preserves pending records. Keep this small filter superset
-        // until the last consumer leaves instead of reconfiguring on row removal.
         observer.observe(root, { attributes: true, attributeFilter: [...observedAttributes] });
       }
       return () => {
@@ -46,7 +43,6 @@ function createRootObserver(root: Element) {
   };
 }
 
-/** Root-only invalidation; consumers retain their own theme reads and rendering. */
 export function observeDocumentRootAttributes(
   document: Document,
   attributes: readonly string[],

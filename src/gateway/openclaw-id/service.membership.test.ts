@@ -24,7 +24,6 @@ const now = () => Math.floor(Date.now() / 1000);
 
 const memoryStore = profileFixture;
 
-// A linked claw: root R pinned, owner device D1 (with tunnel key W1) admitted.
 async function linkedClaw() {
   const store = memoryStore();
   const authority = createOpenClawIdAuthority(store);
@@ -163,7 +162,6 @@ describe("Gateway membership authority and enforcement", () => {
     expect(await claw.authority.memberView(bob)).not.toHaveProperty("members");
   });
 
-  // Spec section 11 #12 and #4: removal takes effect at the claw without Discovery.
   it("removes a member: cuts tunnel access, cancels its runs, closes sessions and revokes tokens", async () => {
     const claw = await linkedClaw();
     const { service, effects } = serviceFor(claw.authority);
@@ -237,7 +235,6 @@ describe("Gateway membership authority and enforcement", () => {
       "local_operator",
       await claw.sign(3, { op: "remove", account_id: "acct-bob" }),
     );
-    // Still bound to the removed key, so ordinary ingress keeps refusing it.
     expect(claw.authority.tokenBinding("bob-device", "operator")).toBe(bob);
     expect(await claw.authority.orphanedTokens()).toEqual([
       { deviceId: "bob-device", role: "operator", peerKey: bob },
@@ -272,7 +269,6 @@ describe("Gateway membership authority and enforcement", () => {
     });
   });
 
-  // Spec section 11 #3: Discovery cannot forge or relay a device approval.
   it("refuses a device-signed approval delivered through the mailbox", async () => {
     const claw = await linkedClaw();
     const bob = formatIrohEndpointKey(randomBytes(32));

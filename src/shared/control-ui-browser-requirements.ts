@@ -1,7 +1,3 @@
-/** Feature admission and conservative installed-version estimates share these requirements.
- * Version floors: MDN browser-compat-data css.properties.anchor-name and
- * api.HTMLElement.showPopover. Estimates never replace browser-side probes.
- */
 export const CONTROL_UI_BROWSER_REQUIREMENTS = [
   {
     kind: "css",

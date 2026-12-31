@@ -9,7 +9,6 @@ export type ToolCallGroup<Card = ToolCallIdentity> = {
   children: ToolCallGroup<Card>[];
 };
 
-/** Preserve recorded nesting without guessing relationships from names or arrival order. */
 export function groupToolCalls<Card extends ToolCallIdentity>(
   cards: readonly Card[],
 ): ToolCallGroup<Card>[] {
@@ -40,8 +39,6 @@ export function groupToolCalls<Card extends ToolCallIdentity>(
     }
   }
 
-  // Break every cycle member out as a root before linking children. Iterative
-  // traversal also keeps malformed or deeply nested transcripts stack-safe.
   const visited = new Set<ToolCallGroup<Card>>();
   for (const group of groups) {
     const path: ToolCallGroup<Card>[] = [];

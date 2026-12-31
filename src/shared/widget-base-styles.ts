@@ -1,7 +1,3 @@
-// Baked palettes mirror the host claw theme (ui/src/styles/base.css) so
-// fallback renders match Control UI renders, where the theme bridge pushes the
-// same host values. Contrast tradeoffs in these pairings are owned by the host
-// theme; do not diverge here.
 export const WIDGET_BASE_STYLES = `:root{color-scheme:light dark;
 --surface:#faf9f7;--card:#ffffff;--elevated:#ffffff;
 --text:#403c35;--text-strong:#211e1a;--muted:#6e6960;

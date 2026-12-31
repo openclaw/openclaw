@@ -74,7 +74,6 @@ export async function consumeTurn(
   const deltas = (async () => {
     for await (const delta of turn.deltas()) {
       const field = delta.field ?? "text";
-      // Deltas are live-only; the SDK fold also owns prefixes received before subscription.
       const value = itemFields.accumulated(delta.itemId, field);
       const item = items.get(delta.itemId);
       if (item && value !== undefined) {
@@ -97,9 +96,6 @@ export async function consumeTurn(
           finalizing = false;
         }
       }
-      // Post-answer reminder generation is Muse's background work, not another
-      // model response. A completed text item alone cannot establish this: it
-      // may be followed by foreground tools.
       if (
         first &&
         item.kind === "reminderChild" &&
@@ -179,7 +175,6 @@ export async function consumeTurn(
         });
       } else if (item.kind === "agentMessage") {
         await emitField(item, "text", item.text ?? "");
-        // The completed item is authoritative; streamed deltas only drive live UI.
         visibleText += item.text ?? "";
         messages.push(assistantMessage(params, [{ type: "text", text: item.text ?? "" }]));
       } else if (item.kind === "reasoning") {

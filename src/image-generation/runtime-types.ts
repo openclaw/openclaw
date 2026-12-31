@@ -10,7 +10,6 @@ import type {
 export type GenerateImageParams = Omit<ImageGenerationRequest, "provider" | "model" | "agent"> & {
   agentId?: string;
   modelOverride?: string;
-  /** Resolution inferred from reference images; omitted for incompatible fallback models. */
   inferredResolution?: ImageGenerationResolution;
   autoProviderFallback?: boolean;
 };

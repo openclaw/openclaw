@@ -1,4 +1,3 @@
-/** Exact parent-owned paused-task binding for explicit model-tool resume admission. */
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   ensureSubagentControllerOwnsRun,
@@ -10,12 +9,13 @@ import {
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "../agents/subagents/registry/subagent-run-generation.js";
+import { isUndispatchedFailure } from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { TrustedSubagentResume } from "./in-process-subagent-resume.js";
 import type { GatewayContextResolver, TrustedAgentToolCaller } from "./server-methods/types.js";
 
-/** Select task continuation from recorded ownership; admission still binds and revalidates it. */
 export function shouldResumeParentSubagent(params: {
   cfg: OpenClawConfig;
   caller: TrustedAgentToolCaller;
@@ -34,28 +34,34 @@ export function shouldResumeParentSubagent(params: {
   if (controllerStorePath === undefined) {
     return false;
   }
-  const controller = resolveSubagentController({
-    cfg: params.cfg,
-    agentId: params.caller.agentId,
-    agentSessionKey: params.caller.sessionKey,
-  });
-  return (
-    controller.controlScope === "children" &&
-    ensureSubagentControllerOwnsRun({ cfg: params.cfg, controller, entry }) === undefined
-  );
+  return controlsSubagentRun(params.cfg, params.caller, entry);
 }
 
-// Control ownership comes from the registry, not the child's key shape or message provenance.
-function requirePausedChild(cfg: OpenClawConfig, caller: TrustedAgentToolCaller, key: string) {
-  caller.assertCurrent?.();
+export function controlsSubagentRun(
+  cfg: OpenClawConfig,
+  caller: TrustedAgentToolCaller,
+  entry: SubagentRunRecord,
+) {
   const controller = resolveSubagentController({
     cfg,
     agentId: caller.agentId,
     agentSessionKey: caller.sessionKey,
   });
-  const entry = getLatestLiveSubagentRunByChildSessionKey(
-    key,
-    (candidate) => candidate.pauseReason === "sessions_yield",
+  return (
+    controller.controlScope === "children" &&
+    ensureSubagentControllerOwnsRun({ cfg, controller, entry }) === undefined
+  );
+}
+
+function requirePausedChild(
+  cfg: OpenClawConfig,
+  caller: TrustedAgentToolCaller,
+  key: string,
+  undispatched = false,
+) {
+  caller.assertCurrent?.();
+  const entry = getLatestLiveSubagentRunByChildSessionKey(key, (candidate) =>
+    undispatched ? isUndispatchedFailure(candidate) : candidate.pauseReason === "sessions_yield",
   );
   const authority = entry && resolveSubagentChildAuthority(entry);
   if (
@@ -65,38 +71,42 @@ function requirePausedChild(cfg: OpenClawConfig, caller: TrustedAgentToolCaller,
     entry.killIntent ||
     entry.killReconciliation ||
     entry.suppressAnnounceReason ||
-    entry.cleanupCompletedAt !== undefined ||
+    (!undispatched && entry.cleanupCompletedAt !== undefined) ||
     (entry.execution.suppressSessionEffects && authority?.status !== "legacy-unverified")
   ) {
     throw new Error(
       "Task resume requires a currently paused native child; inspect subagents first.",
     );
   }
-  if (
-    controller.controlScope !== "children" ||
-    ensureSubagentControllerOwnsRun({ cfg, controller, entry })
-  ) {
+  if (!controlsSubagentRun(cfg, caller, entry)) {
     throw new Error("Task resume is limited to children controlled by the calling session.");
   }
-  if (entry.expectsCompletionMessage === false) {
+  if (!undispatched && entry.expectsCompletionMessage === false) {
     throw new Error("Task resume requires a child with task-owned completion.");
   }
   return entry;
 }
 
-/** Captures the exact paused generation after ordinary session visibility checks. */
 export function bindParentSubagentResume(params: {
   cfg: OpenClawConfig;
   caller: TrustedAgentToolCaller;
   childSessionKey: string;
   childSessionId: string;
   childLifecycleRevision?: string;
+  undispatched?: boolean;
+  expected?: SubagentRunRecord;
 }): TrustedSubagentResume {
   if (!params.childSessionId) {
     throw new Error("Task resume requires an existing child session.");
   }
-  const entry = requirePausedChild(params.cfg, params.caller, params.childSessionKey);
+  const entry = requirePausedChild(
+    params.cfg,
+    params.caller,
+    params.childSessionKey,
+    params.undispatched,
+  );
   if (
+    (params.expected && !isSameSubagentRunOwner(entry, params.expected)) ||
     resolveSubagentChildAuthority(entry, {
       sessionId: params.childSessionId,
       lifecycleRevision: params.childLifecycleRevision,
@@ -118,7 +128,6 @@ export function bindParentSubagentResume(params: {
   });
 }
 
-/** Revalidates caller ownership and the exact paused generation at admission. */
 export function assertParentSubagentResumeCurrent(params: {
   cfg: OpenClawConfig;
   resume: TrustedSubagentResume;
@@ -127,7 +136,13 @@ export function assertParentSubagentResumeCurrent(params: {
   sessionLifecycleRevision?: string;
 }): SubagentRunRecord {
   const { resume } = params;
-  const entry = requirePausedChild(params.cfg, resume.caller, resume.childSessionKey);
+  resume.recovery?.assertCurrent();
+  const entry = requirePausedChild(
+    params.cfg,
+    resume.caller,
+    resume.childSessionKey,
+    Boolean(resume.recovery?.failedInput),
+  );
   if (
     params.sessionKey !== resume.childSessionKey ||
     params.sessionId !== resume.childSessionId ||
@@ -148,7 +163,6 @@ export function assertParentSubagentResumeCurrent(params: {
   return entry;
 }
 
-/** Fences queued execution after the paused task transfers away from its parent caller. */
 export function assertParentSubagentResumeSuccessorCurrent(
   resume: TrustedSubagentResume,
   runId: string,
@@ -169,7 +183,6 @@ export function assertParentSubagentResumeSuccessorCurrent(
   }
 }
 
-/** Loads the replacement owner; final admission awaits its durable ownership transfer. */
 export async function prepareParentSubagentResume(params: {
   cfg: OpenClawConfig;
   resume: TrustedSubagentResume;
@@ -190,14 +203,16 @@ export async function prepareParentSubagentResume(params: {
       sessionLifecycleRevision: sessionEntry?.lifecycleRevision,
     });
     let published: SubagentRunRecord | undefined;
-    const adopted = await runtime.adoptPausedSubagentRunForFollowUp({
+    const admission = {
       childSessionKey: params.resume.childSessionKey,
       sessionEntry,
       runId: params.runId,
-      task: params.task,
+      task: params.resume.recovery ? expected.task : params.task,
       expected,
-      onPublished: (entry) => {
+      recoveryAttempt: params.resume.recovery?.attempt,
+      onPublished: (entry: SubagentRunRecord) => {
         published = entry;
+        params.resume.recovery?.onAdopted(entry);
         params.onAdopted?.(entry);
       },
       gatewayContextResolver: params.gatewayContextResolver,
@@ -209,7 +224,17 @@ export async function prepareParentSubagentResume(params: {
           sessionLifecycleRevision: currentSessionEntry?.lifecycleRevision,
         });
       },
-    });
+    };
+    const adopted = params.resume.recovery?.failedInput
+      ? await runtime.replaceSubagentRunAfterSteerCore({
+          ...admission,
+          previousRunId: expected.runId,
+          nextRunId: params.runId,
+          task: undefined,
+          allowEndedSource: true,
+          refreshCompletionAuthority: true,
+        })
+      : await runtime.adoptPausedSubagentRunForFollowUp(admission);
     if (!adopted || !published) {
       throw new Error("Paused task replacement was rejected; no continuation was started.");
     }

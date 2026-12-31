@@ -105,7 +105,6 @@ it.each([
   const leftGap = favicon.left - (bounds.left + Number.parseFloat(style.borderLeftWidth));
   const rightGap = bounds.right - Number.parseFloat(style.borderRightWidth) - rightEdge;
 
-  // The image slot represents edge-to-edge favicon artwork; its own transparency can vary.
   expect(Math.abs(leftGap - rightGap)).toBeLessThan(1.5);
 });
 

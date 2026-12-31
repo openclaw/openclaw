@@ -156,7 +156,6 @@ describe("PlivoProvider", () => {
       query: override ? { provider: "plivo", flow: "hangup", callId: id } : {},
     });
 
-    // Repeat the override callback to retain the late-replay cleanup contract.
     for (let attempt = 0; attempt < (override ? 2 : 1); attempt++) {
       expect(provider.parseWebhookEvent(terminal).events[0], `attempt ${attempt}`).toMatchObject({
         type: "call.ended",

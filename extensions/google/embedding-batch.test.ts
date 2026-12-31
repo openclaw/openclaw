@@ -6,7 +6,6 @@ import { runGeminiEmbeddingBatches } from "./embedding-batch.js";
 import type { GeminiEmbeddingClient } from "./embedding-provider.js";
 import { geminiMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 
-// Bounded reads need real Response bodies, not mocked stream objects.
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-embeddings", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-embeddings")>();
@@ -152,7 +151,6 @@ describe("Google embedding-batch bounded JSON reads", () => {
   });
 
   it("keeps the first accepted id ahead of duplicate malformed coordinates", async () => {
-    // Leave another submitted id pending so the duplicate is actually parsed.
     const requests = ["r0", "r1", "r2"].map((id) => batchRequest(id, id));
     stubStage(
       "download",
@@ -266,8 +264,9 @@ describe("Google embedding-batch bounded JSON reads", () => {
       undefined,
       "hello",
       "hello",
+      undefined,
     ],
-    ["/gateway/v1beta/openai", "", "gemini-embedding-001", undefined, "hello", "hello"],
+    ["/gateway/v1beta/openai", "", "gemini-embedding-001", undefined, "hello", "hello", undefined],
     [
       "/gateway/v1beta/",
       "",
@@ -275,8 +274,17 @@ describe("Google embedding-batch bounded JSON reads", () => {
       undefined,
       "remember this",
       "title: none | text: remember this",
+      undefined,
     ],
-    ["/gateway/v1beta/", "", "gemini-embedding-2", true, "remember this", "remember this"],
+    [
+      "/gateway/v1beta/",
+      "",
+      "gemini-embedding-2",
+      true,
+      "remember this",
+      "remember this",
+      undefined,
+    ],
     [
       "/gateway/v1beta/",
       "",
@@ -284,16 +292,56 @@ describe("Google embedding-batch bounded JSON reads", () => {
       true,
       "passage: remember this",
       "passage: remember this",
+      undefined,
+    ],
+    [
+      "/gateway/v1beta/",
+      "",
+      "gemini-embedding-001",
+      undefined,
+      "remember this",
+      "remember this",
+      "SEMANTIC_SIMILARITY",
+    ],
+    [
+      "/gateway/v1beta/",
+      "",
+      "gemini-embedding-2",
+      undefined,
+      "remember this",
+      "task: sentence similarity | query: remember this",
+      "SEMANTIC_SIMILARITY",
+    ],
+    [
+      "/gateway/v1beta/",
+      "",
+      "gemini-embedding-2-preview",
+      undefined,
+      "remember this",
+      "remember this",
+      "SEMANTIC_SIMILARITY",
+    ],
+    [
+      "/gateway/v1beta/",
+      "",
+      "gemini-embedding-2",
+      true,
+      "passage: remember this",
+      "passage: remember this",
+      "SEMANTIC_SIMILARITY",
     ],
   ] as const)(
-    "runs the public adapter over HTTP for %s with query %s (%s, document format %s, input %s)",
-    async (basePath, query, model, documentFormatApplied, text, expectedText) => {
+    "runs the public adapter over HTTP for %s with query %s (%s, document format %s, input %s, expected %s, task %s)",
+    async (basePath, query, model, documentFormatApplied, text, expectedText, taskType) => {
+      let queryBody: unknown;
+      let immediateBody: unknown;
       let createBody: unknown;
       let uploadBody = "";
       const observedUrls: string[] = [];
       const headers: unknown[] = [];
       const stableEmbedding2 = model === "gemini-embedding-2";
-      const vector = stableEmbedding2 ? [1, ...Array<number>(127).fill(0)] : [1, 0, 0];
+      const dimensions = taskType ? 768 : stableEmbedding2 ? 128 : undefined;
+      const vector = [1, ...Array<number>((dimensions ?? 3) - 1).fill(0)];
       const realSdk = await vi.importActual<typeof embeddingSdk>(
         "openclaw/plugin-sdk/memory-core-host-engine-embeddings",
       );
@@ -314,7 +362,14 @@ describe("Google embedding-batch bounded JSON reads", () => {
             for await (const chunk of request) {
               body += chunk;
             }
+            if (url.pathname === `/gateway/v1beta/models/${model}:batchEmbedContents`) {
+              immediateBody = JSON.parse(body);
+              response.setHeader("content-type", "application/json");
+              response.end(JSON.stringify({ embeddings: [{ values: vector }] }));
+              return;
+            }
             if (url.pathname === `/gateway/v1beta/models/${model}:embedContent`) {
+              queryBody = JSON.parse(body);
               response.setHeader("content-type", "application/json");
               response.end(JSON.stringify({ embedding: { values: vector } }));
               return;
@@ -349,7 +404,8 @@ describe("Google embedding-batch bounded JSON reads", () => {
             config: {},
             provider: "gemini",
             model,
-            ...(stableEmbedding2 ? { dimensions: 128 } : {}),
+            dimensions,
+            taskType,
             fallback: "none",
             remote: {
               baseUrl: `${baseUrl}${basePath}${query}`,
@@ -363,6 +419,17 @@ describe("Google embedding-batch bounded JSON reads", () => {
           await expect(adapter.provider.embed("hello", { inputType: "query" })).resolves.toEqual(
             vector,
           );
+          const queryText = taskType
+            ? "task: sentence similarity | query: hello"
+            : "task: search result | query: hello";
+          expect(queryBody).toEqual({
+            content: { parts: [{ text: stableEmbedding2 ? queryText : "hello" }] },
+            ...(stableEmbedding2 ? {} : { taskType: taskType ?? "RETRIEVAL_QUERY" }),
+            ...(dimensions ? { outputDimensionality: dimensions } : {}),
+          });
+          await expect(
+            adapter.provider.embedBatch([text], { inputType: "document", documentFormatApplied }),
+          ).resolves.toEqual([vector]);
           const result = adapter.runtime?.batchEmbed?.({
             ...batchOptions,
             chunks: [{ text }],
@@ -371,22 +438,21 @@ describe("Google embedding-batch bounded JSON reads", () => {
           });
           await expect(result).resolves.toEqual([vector]);
           const uploadedRequest = uploadBody.split("\r\n\r\n")[2]?.split("\r\n")[0];
-          expect(JSON.parse(uploadedRequest ?? "null")).toEqual({
-            key: "0",
-            request: {
-              model: `models/${model}`,
-              content: { parts: [{ text: expectedText }] },
-              ...(stableEmbedding2
-                ? { outputDimensionality: 128 }
-                : { taskType: "RETRIEVAL_DOCUMENT" }),
-            },
-          });
+          const request = {
+            model: `models/${model}`,
+            content: { parts: [{ text: expectedText }] },
+            ...(stableEmbedding2 ? {} : { taskType: taskType ?? "RETRIEVAL_DOCUMENT" }),
+            ...(dimensions ? { outputDimensionality: dimensions } : {}),
+          };
+          expect(immediateBody).toEqual({ requests: [request] });
+          expect(JSON.parse(uploadedRequest ?? "null")).toEqual({ key: "0", request });
           expect(createBody).toMatchObject({
             batch: { inputConfig: { file_name: "files/f-ok" } },
           });
-          expect(headers).toEqual(Array.from({ length: 5 }, () => ["test-key", "remote"]));
+          expect(headers).toEqual(Array.from({ length: 6 }, () => ["test-key", "remote"]));
           expect(observedUrls.map((value) => value.split("?")[0])).toEqual([
             `POST /gateway/v1beta/models/${model}:embedContent`,
+            `POST /gateway/v1beta/models/${model}:batchEmbedContents`,
             "POST /gateway/upload/v1beta/files",
             `POST /gateway/v1beta/models/${model}:asyncBatchEmbedContent`,
             "GET /gateway/v1beta/batches/b-0",
@@ -394,6 +460,38 @@ describe("Google embedding-batch bounded JSON reads", () => {
           ]);
         },
       );
+    },
+  );
+
+  it.each(["gemini-embedding-001", "gemini-embedding-2", "gemini-embedding-2-preview"])(
+    "keys %s indexes by document task",
+    async (model) => {
+      const key = async (taskType?: string, dimensions = 768) => {
+        const { runtime } = await geminiMemoryEmbeddingProviderAdapter.create({
+          config: {},
+          provider: "gemini",
+          model,
+          fallback: "none",
+          taskType,
+          dimensions,
+          remote: { apiKey: "test-key", baseUrl: "https://embedding.example/v1beta" },
+        });
+        return runtime?.cacheKeyData;
+      };
+      const base = await key();
+      expect(base).toBeDefined();
+      expect(base).not.toHaveProperty("documentTaskType");
+      expect(await key("RETRIEVAL_DOCUMENT")).toEqual(base);
+      const similarity = await key("SEMANTIC_SIMILARITY");
+      expect(similarity).not.toEqual(base);
+      expect(similarity).not.toEqual(await key("CLASSIFICATION"));
+      expect(similarity).not.toEqual(await key("SEMANTIC_SIMILARITY", 3072));
+      const qa = await key("QUESTION_ANSWERING");
+      if (model === "gemini-embedding-2") {
+        expect(qa).toEqual(base);
+      } else {
+        expect(qa).not.toEqual(base);
+      }
     },
   );
 

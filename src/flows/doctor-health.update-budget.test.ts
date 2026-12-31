@@ -184,7 +184,6 @@ it.each([
       ...updateEnv,
       OPENCLAW_SERVICE_REPAIR_POLICY: "external",
     };
-    // The simulated Doctor clock must not expire real worker settlement deadlines.
     const startedAt = Date.UTC(2020, 0, 1);
     Object.assign(observed, { now: startedAt, events: [] });
     vi.spyOn(Date, "now").mockImplementation(() => observed.now);
@@ -194,7 +193,6 @@ it.each([
     );
     recordUpdateRunPhase(run.runId, "validating", {}, { env });
     closeOpenClawStateDatabaseForTest();
-    // Activation has a fresh inspection window even when validation was long ago.
     const doctorStartedAt = startedAt + (phase === "validation" ? 20_000 : 600_000);
     observed.now = doctorStartedAt;
     const selected = selectContributions(

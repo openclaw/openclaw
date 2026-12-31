@@ -115,7 +115,6 @@ test("sessions.create retains a cloud repository across replay without creating 
       throw new Error("Unexpected Git operation");
     });
   onTestFinished(() => gitRead.mockRestore());
-  // The manual Gateway fixture disables bundles. Only this public-API probe needs GitHub.
   await withEnvAsync(
     {
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,

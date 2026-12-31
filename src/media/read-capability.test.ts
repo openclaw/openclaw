@@ -1,4 +1,3 @@
-// Media read capability tests cover allowed roots and blocked file access.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
@@ -150,8 +149,6 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
       cfg,
       sessionKey: "agent:main:requestchat:group:ops",
       mediaSources: ["/Users/peter/Pictures/photo.png"],
-      // Production call sites set messageProvider: undefined when sessionKey is present;
-      // resolveGroupToolPolicy derives channel from the session key instead.
       requesterSenderId: "attacker",
     });
 
@@ -245,6 +242,27 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
         },
       } as OpenClawConfig,
       identity: { messageProvider: "requestchat" },
+    },
+    {
+      name: "original sender in another channel's chat",
+      cfg: {
+        tools: {
+          allow: ["read"],
+          toolsBySender: { "channel:requestchat:attacker": { deny: ["read"] } },
+        },
+      } as OpenClawConfig,
+      identity: {
+        sessionKey: "agent:main:main",
+        requesterOrigin: {
+          sessionKey: "agent:main:main",
+          messageProvider: "otherchat",
+          asker: {
+            sessionKey: "agent:main:main",
+            messageProvider: "requestchat",
+            senderId: "attacker",
+          },
+        },
+      },
     },
   ])("does not enable host reads for $name policy", ({ cfg, identity }) => {
     const result = resolveAgentScopedOutboundMediaAccess({
@@ -615,7 +633,6 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
 
       await expect(
         readOutboundMediaFile(result.readFile!, filePath, { maxBytes: 1024 }),
-        // fs-safe 0.5.2 reports pre-open identity drift as path-mismatch.
       ).rejects.toMatchObject({ code: "path-mismatch" });
     },
   );

@@ -21,7 +21,7 @@ import type {
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { MIN_WINDOWED_MODELS, ModelPicker } from "../../components/solid/model-picker.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   RetryAction,
@@ -48,7 +48,7 @@ import {
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
-import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
+import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { projectAgentSelection } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -85,14 +85,12 @@ registerEnglishCatalog(registerSettingsEnglish);
 const maxSearchQueryCodePoints = 500;
 
 function isSearchQueryTooLong(value: string): boolean {
-  // A code point uses at most two UTF-16 units. Avoid expanding a large paste.
   return (
     value.length > 2 * maxSearchQueryCodePoints ||
     Array.from(value).length > maxSearchQueryCodePoints
   );
 }
 
-/** Results arrive unvalidated, and the page renders these fields without further checks. */
 function isSearchStatus(value: unknown): value is WebSearchStatusResult {
   const status = asNullableRecord(value);
   return Boolean(
@@ -106,7 +104,6 @@ export function SearchPage() {
   const context = useApplication();
   let disposed = false;
   const active = () => !disposed;
-  // Accepted data keeps the editable controls mounted through refreshes and failures.
   const [result, setResult] = createSignal<
     (WebSearchStatusResult & { defaultModelRef?: string }) | null
   >(null);
@@ -119,10 +116,11 @@ export function SearchPage() {
   );
   const testResult = createMemo(() => testRequest());
   const [models, setModels] = createSignal<ModelCatalogEntry[]>([]);
+  const modelCatalog = new ModelCatalogReader(() => setModels(modelCatalog.snapshot.models), {
+    isPresented: active,
+  });
   const [model, setModel] = createSignal("");
-  // Null awaits the first status; an empty string is an explicit choice to close setup.
   const [selectedProvider, setSelectedProvider] = createSignal<string | null>(null);
-  // A manual selection dismisses this link, not the next one on the same page.
   const [setupTarget, setSetupTarget] = createSignal(createSettingsTargetId());
   const setupProvider = createMemo(
     () => linkedSearchProvider(result(), setupTarget()) ?? selectedProvider(),
@@ -135,12 +133,10 @@ export function SearchPage() {
     setSetupTarget(null);
     setSelectedProvider(provider);
   }
-  // The localized default seeds an editable draft; locale changes must not replace user input.
   const initialQuery = i18n.t("searchPage.queryDefault");
   const [query, setQuery] = createSignal(initialQuery);
   const queryTooLong = createMemo(() => isSearchQueryTooLong(query()));
   let selectedAgent = "";
-  // Capture the initial receipt before the Gateway binding admits its first load.
   let configRevision = searchConfigRevision(context.runtimeConfig.state);
   let loadingActive = false;
   let activeTest:
@@ -165,7 +161,6 @@ export function SearchPage() {
     },
     ensureInitialData: () => {
       const agentChanged = syncAgent();
-      // Identity resets are synchronous authority; Solid publishes their view next microtask.
       void load(agentChanged || resetModelOnConnect ? "" : model());
       resetModelOnConnect = false;
     },
@@ -181,12 +176,12 @@ export function SearchPage() {
       void load();
     }
   }
-  // Invalidate admitted tests and reads before config or selection changes can settle them.
   onSettled(() => {
     const stopRuntime = runtimeView.subscribe(syncRuntime);
     const stopSelection = selectionProjection.subscribe(syncAgent);
     return () => {
       disposed = true;
+      modelCatalog.clear();
       stopRuntime();
       stopSelection();
     };
@@ -203,6 +198,7 @@ export function SearchPage() {
     credentialPresentation.retire();
     invalidateTest();
     setResult(null);
+    modelCatalog.clear();
     setModels([]);
   }
 
@@ -262,18 +258,11 @@ export function SearchPage() {
         .then(() => runtime.ensureSchemaLoaded())
         .catch(() => undefined);
     }
-    // Model choices are supplementary; they must not hold the settings page open.
-    void loadModelCatalog(scope.client, { agentId: selected.agentId })
-      .then((catalog) => {
-        if (active() && gateway.isCurrent(scope) && selected.agentId === selection().agentId) {
-          setModels(catalog?.models ?? []);
-        }
-      })
-      .catch(() => undefined);
+    modelCatalog.bind(context.gateway, { agentId: selected.agentId });
+    void modelCatalog.read();
     const request = (async () => {
       try {
         if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
-          // The Gateway refuses webSearch.status without operator.read; show that denial without the call.
           throw new UserFacingError(formatMissingOperatorReadScopeMessage("web search"));
         }
         const status = await scope.client.request("webSearch.status", selected);
@@ -281,7 +270,6 @@ export function SearchPage() {
           if (!isSearchStatus(status)) {
             throw new UserFacingError(t("searchPage.statusNotReady"));
           }
-          // With an explicit model, status describes the override rather than the agent default.
           setResult({
             ...status,
             defaultModelRef: selected.modelId
@@ -304,7 +292,6 @@ export function SearchPage() {
       }
     })();
     setLoadRequest({ promise: request });
-    // The native read owns error presentation; imperative callers only await settlement.
     return request.catch(() => undefined);
   }
 
@@ -375,7 +362,6 @@ export function SearchPage() {
       active() &&
       gateway.isCurrent(scope) &&
       JSON.stringify(selection()) === JSON.stringify(selected);
-    // Duplicate admission stays synchronous, before opening a presentation transaction.
     activeTest = presentation;
     const completed = (async (): Promise<SearchTestOutcome | null> => {
       try {
@@ -386,7 +372,6 @@ export function SearchPage() {
         });
         if (current() && !presentation.draftChanged) {
           if (response.status === "error") {
-            // The Gateway owns the provider diagnosis; it never forwards raw provider errors.
             showToast({
               severity: "error",
               message: response.error || t("searchPage.testProviderFailed"),
@@ -414,7 +399,6 @@ export function SearchPage() {
       return null;
     })();
     void setTestRequest(completed);
-    // Flush the query draft before the action can hold its opening tick.
     await Promise.resolve();
     if (current()) {
       return presentTest(presentation.promise);
@@ -424,7 +408,6 @@ export function SearchPage() {
   const configState = () => runtimeView.read().state;
   const configFailure = createMemo(() => {
     const state = configState();
-    // Settings owns write failure and recovery; a failed read needs a read retry.
     if (
       !state.lastError ||
       state.configRecoveryError ||
@@ -473,7 +456,6 @@ export function SearchPage() {
   ];
   const providerLabel = (id: string) =>
     providers().find((provider) => provider.id === id)?.label ?? id;
-  /** The test outcome fills one part of one row, so the query and button never remount. */
   function TestOutcome(props: { part: "status" | "detail" }) {
     const View = (view: Omit<SearchTestOutcomeProps, "route" | "providerLabel">) => {
       const Part = props.part === "status" ? SearchTestStatus : SearchTestDetail;
@@ -551,7 +533,6 @@ export function SearchPage() {
           <Loading>
             <Show when={result()}>
               {(current) => {
-                // Retired controls keep this connection; same-connection refreshes keep their DOM.
                 const renderScope = gateway.capture();
                 return (
                   <>
@@ -615,6 +596,7 @@ export function SearchPage() {
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
+                            windowed={models().length >= MIN_WINDOWED_MODELS}
                             label={t("searchPage.model")}
                             value={model()}
                             options={searchModelOptions(
@@ -679,7 +661,6 @@ export function SearchPage() {
                                 placeholder={t("searchPage.queryPlaceholder")}
                                 onInput={(event) => {
                                   setQuery(event.currentTarget.value);
-                                  // The new draft has no result. The submitted test still owns its slot.
                                   if (activeTest) {
                                     activeTest.draftChanged = true;
                                   }

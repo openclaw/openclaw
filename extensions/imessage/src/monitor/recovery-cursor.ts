@@ -1,10 +1,3 @@
-// Per-(account, database) high-water of the last durably admitted chat.db rowid.
-// It advances only after the SQLite ingress enqueue, then seeds `since_rowid`
-// on startup. GUID-keyed ingress tombstones make over-replay safe, while rows
-// journaled before a crash resume from the queue. The store key also includes
-// the database identity: a high-water from one chat.db must never seed
-// since_rowid for a different one, or repointing `dbPath`/`remoteHost` to a
-// lower-rowid database silently suppresses every row in it forever.
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveIMessageHomeDir } from "../cli-path.js";
@@ -17,9 +10,6 @@ const RECOVERY_CURSOR_STORE_OPTIONS = {
   maxEntries: IMESSAGE_RECOVERY_CURSOR_MAX_ENTRIES,
 };
 
-// Retired catchup cursor, seeded into the recovery cursor once on upgrade (see
-// loadIMessageRecoveryCursor) so a user who had catchup enabled still recovers
-// messages missed across the upgrade restart.
 const LEGACY_CATCHUP_CURSOR_NAMESPACE = "imessage.catchup-cursors";
 const LEGACY_CATCHUP_CURSOR_MAX_ENTRIES = 256;
 
@@ -30,8 +20,6 @@ function openRecoveryCursorStore() {
   return getIMessageRuntime().state.openKeyedStoreV2<RecoveryCursor>(RECOVERY_CURSOR_STORE_OPTIONS);
 }
 
-// Canonicalize a local chat.db path (expand a leading ~, then resolve) so the
-// implicit default and any explicit spelling of the same file share one identity.
 function normalizeLocalDbPath(dbPath: string): string {
   let resolved = dbPath.trim();
   if (resolved.startsWith("~")) {
@@ -43,13 +31,6 @@ function normalizeLocalDbPath(dbPath: string): string {
   return path.resolve(resolved);
 }
 
-/**
- * Stable identity for the watched Messages database. A changed identity means a
- * different chat.db (different `dbPath`, custom `cliPath`, or a remote host),
- * whose rowids share no ordering with the previous one, so the cursor must not
- * carry across. Local paths are canonicalized so the implicit default and an
- * explicit path to the same chat.db resolve to one identity.
- */
 export function resolveIMessageRecoveryCursorDbIdentity(params: {
   cliPath?: string;
   dbPath?: string;
@@ -57,17 +38,12 @@ export function resolveIMessageRecoveryCursorDbIdentity(params: {
 }): string {
   const remoteHost = params.remoteHost?.trim();
   if (remoteHost) {
-    // Remote paths cannot be resolved locally; key by host + raw remote path.
     return `remote:${remoteHost}:${params.dbPath?.trim() || "default"}`;
   }
   const dbPath = params.dbPath?.trim();
   if (dbPath) {
     return `local:${normalizeLocalDbPath(dbPath)}`;
   }
-  // No explicit dbPath: the default imsg binary watches the default chat.db, so
-  // resolve it to the same concrete path an explicit config would spell. A
-  // custom cliPath (e.g. an SSH wrapper whose host is not auto-detected) can
-  // front a distinct database, so keep those distinct instead.
   const cliPath = params.cliPath?.trim();
   const isDefaultCli = !cliPath || cliPath === "imsg" || path.basename(cliPath) === "imsg";
   if (isDefaultCli) {
@@ -79,10 +55,6 @@ export function resolveIMessageRecoveryCursorDbIdentity(params: {
   return `local:cli:${cliPath}`;
 }
 
-// Composite key: one high-water per (account, database), hashed like the other
-// iMessage plugin-state keys. Keys must be portable to PostgreSQL (no NUL) and
-// bounded in length; a hex digest of the encoded pair is both, and does not
-// collide with the legacy account-only key adopted below.
 function recoveryCursorStoreKey(accountId: string, dbIdentity: string): string {
   return createHash("sha256")
     .update(JSON.stringify([accountId, dbIdentity]), "utf8")
@@ -90,7 +62,6 @@ function recoveryCursorStoreKey(accountId: string, dbIdentity: string): string {
     .slice(0, 32);
 }
 
-// Legacy composite key containing a NUL separator. Only SQLite could store it.
 function legacyNulRecoveryCursorStoreKey(accountId: string, dbIdentity: string): string {
   return `${accountId}\u0000${dbIdentity}`;
 }
@@ -117,8 +88,6 @@ function applyRecoveryCursorUpdate(
   key: string,
   update: RecoveryCursorUpdate,
 ): Promise<RecoveryCursor | undefined> {
-  // This module owns cursor writes. Serialize ordinary concurrent completions;
-  // direct writes by another owner during this operation are best effort.
   const write = cursorWrites.then(async () => {
     const store = openRecoveryCursorStore();
     const current = await store.lookup(key);
@@ -140,13 +109,6 @@ async function readRecoveryCursor(accountId: string, dbIdentity: string): Promis
   if (value) {
     return Number.isFinite(value.lastRowid) ? value.lastRowid : null;
   }
-  // One-time upgrade adoption, newest first. SQLite installs may hold this
-  // database's cursor under the NUL-separated composite key; PostgreSQL rejects
-  // NUL in key operations, so find it by listing the namespace (bounded by
-  // maxEntries) instead of looking it up. Older cursors were keyed by accountId
-  // alone: adopt one for the active database so the upgrade restart still
-  // replays downtime rows, then consume it so a later dbPath change cannot
-  // inherit this database's high-water.
   const nulKey = legacyNulRecoveryCursorStoreKey(accountId, dbIdentity);
   const hasNulKey = (await store.entries()).some((entry) => entry.key === nulKey);
   const legacy = await store.consume(hasNulKey ? nulKey : accountId);
@@ -158,9 +120,6 @@ async function readRecoveryCursor(accountId: string, dbIdentity: string): Promis
   return null;
 }
 
-// One-time, self-cleaning migration: when the recovery cursor is empty (first
-// startup after upgrade or a fresh install), seed it from the retired catchup
-// cursor's lastSeenRowid and consume the legacy entry so this never runs again.
 async function migrateLegacyCatchupCursor(
   accountId: string,
   dbIdentity: string,
@@ -202,11 +161,6 @@ async function reconcileRecoveryCursorToWatermark(
   }
 }
 
-/**
- * Last durably admitted rowid for this account on `dbIdentity`, or null when
- * none is recorded yet (including when the only stored cursor belongs to a
- * different database).
- */
 export async function loadIMessageRecoveryCursor(
   accountId: string,
   dbIdentity: string,
@@ -228,7 +182,6 @@ export async function loadIMessageRecoveryCursor(
   );
 }
 
-/** Advance the cursor forward to `rowid` (monotonic per database; never rewinds). */
 export async function advanceIMessageRecoveryCursor(
   accountId: string,
   dbIdentity: string,
@@ -242,8 +195,5 @@ export async function advanceIMessageRecoveryCursor(
       kind: "advance",
       rowid,
     });
-  } catch {
-    // Best effort: a failed cursor write just means we replay a little more
-    // next startup, which durable ingress tombstones reject by GUID.
-  }
+  } catch {}
 }

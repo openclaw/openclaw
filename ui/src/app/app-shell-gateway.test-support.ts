@@ -68,11 +68,9 @@ export function createProfileAppearanceGateway(profileId: string | null) {
   onTestFinished(() => owner.reset());
   return {
     async completeProfileAppearance(this: void, accent = "#336699") {
-      // The first request follows a lazy import; synchronize on its arrival, not loader speed.
       await requestStarted.promise;
       const respond = pendingResponses.shift();
       requestStarted = createDeferred();
-      // Arm after synchronous config reconciliation, which may also refresh the theme.
       const refreshed = createDeferred();
       refreshTheme.mockImplementationOnce(refreshed.resolve);
       respond!.resolve(profileAppearanceReply(accent));

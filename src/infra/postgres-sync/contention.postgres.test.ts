@@ -43,8 +43,6 @@ describe.skipIf(!connection)("PostgreSQL contended lease cleanup", () => {
       } catch (error) {
         failure = error;
       }
-      // Read the committed row while the writer lock is still held. The failed
-      // transaction must be rolled back before its resource owner can retry.
       expect((await admin.query(`SELECT owner FROM "${schema}".leases`)).rows).toEqual([
         { owner: "original" },
       ]);

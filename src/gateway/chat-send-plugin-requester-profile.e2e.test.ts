@@ -35,7 +35,6 @@ import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-// Real WS authentication, agent orchestration and HTTP effects; only model output and room data are fixtures.
 it(
   "attributes the admitted plugin read and unsent draft to the same person after their tab disconnects",
   { timeout: 180_000 },
@@ -66,7 +65,6 @@ it(
           const body = JSON.parse(await readRequestText(request));
           effects.push(body);
           if (url.pathname === "/draft") {
-            // Named unsent mail artifact, not a new state store; no send route exists.
             await fs.writeFile(
               path.join(home.workspaceDir, "room-draft.eml"),
               "X-Unsent: 1\r\nX-Requester: " +
@@ -216,14 +214,6 @@ export default { id: "room-proof", register(api) {
         "x-forwarded-proto": "https",
         "x-forwarded-for": "203.0.113.10",
       });
-      const devicePath = path.join(
-        process.env.OPENCLAW_STATE_DIR!,
-        "test-device-identities",
-        "openclaw-control-ui-webchat-" + process.platform + "-none-operator",
-        "client",
-        "credentials.sqlite",
-      );
-      const identity = loadOrCreateDeviceIdentity({ path: devicePath });
       const clients: Awaited<ReturnType<typeof connectGatewayClient>>[] = [];
       const instance = await createOpenClawTestInstance({
         name: "plugin-requester-effects",
@@ -280,17 +270,17 @@ export default { id: "room-proof", register(api) {
       await runQaGatewayFixture(
         async () => {
           await instance.startGateway();
-          const connection = {
+          const connection = (person: string) => ({
             url: proxyUrl.replace("https:", "wss:"),
             tlsFingerprint,
             clientName: "openclaw-control-ui" as const,
             mode: "webchat" as const,
             origin: "https://localhost",
-            deviceIdentity: identity,
-          };
+            edgeAuthHeaders: headers(person),
+            deviceIdentity: loadOrCreateDeviceIdentity({ identityKey: person }),
+          });
           const admin = await connectGatewayClient({
-            ...connection,
-            edgeAuthHeaders: headers("administrator"),
+            ...connection("administrator"),
             scopes: ["operator.admin", "operator.read", "operator.write"],
           });
           clients.push(admin);
@@ -302,8 +292,7 @@ export default { id: "room-proof", register(api) {
             scopes = ["operator.admin", "operator.read", "operator.write"],
           ) => {
             const client = await connectGatewayClient({
-              ...connection,
-              edgeAuthHeaders: headers(person),
+              ...connection(person),
               instanceId: person,
               scopes,
             });

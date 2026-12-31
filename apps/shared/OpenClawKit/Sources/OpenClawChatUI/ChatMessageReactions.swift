@@ -126,14 +126,15 @@ struct ChatReactionPill: View {
     }
 
     var content: ChatReactionPillContent? {
-        guard let messageID = self.message.transcriptMessageID else { return nil }
-        let reactions = self.viewModel.messageReactions(for: self.message)
-        guard let summary = ChatReactionSummary(reactions) else { return nil }
+        guard let messageID = self.message.transcriptMessageID,
+              let pill = self.viewModel.reactionPill(for: self.message),
+              let summary = ChatReactionSummary(pill.reactions)
+        else { return nil }
         return ChatReactionPillContent(
             summary: summary,
             messageID: messageID,
-            canReact: self.viewModel.canReact(to: self.message),
-            accessibilityLabel: reactions
+            canReact: pill.canReact,
+            accessibilityLabel: pill.reactions
                 .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
                 .joined(separator: "; "),
             alignsWithReply: self.alignsWithReply,
@@ -223,39 +224,77 @@ extension EnvironmentValues {
     /// Set by the user bubble for the reactions pill it anchors.
     @Entry var openClawReactionPillOnUserBubble = false
 }
-
-/// Reaction errors stay under the message; the pill itself has no room for text.
-@MainActor
-struct ChatMessageReactionError: View {
-    let viewModel: OpenClawChatViewModel
-    let message: OpenClawChatMessage
-
-    var body: some View {
-        if let error = self.viewModel.reactionError(for: self.message) {
-            Text(error)
-                .font(OpenClawChatTypography.caption)
-                .foregroundStyle(OpenClawChatTheme.danger)
-                .accessibilityIdentifier("chat-reaction-error")
-        }
-    }
-}
 #endif
 
 enum ChatReactionNames {
     static func label(_ reaction: OpenClawChatReactionSummary, viewerID: String?) -> String {
-        let own = reaction.identities.filter { $0.id == viewerID }
-        let others = reaction.identities.filter { $0.id != viewerID }
-        let names = (own + others).map {
-            $0.id == viewerID ? String(localized: "You") : ($0.label ?? $0.id)
+        var names: [String] = []
+        if let viewerID, reaction.identities.contains(where: { $0.id == viewerID }) {
+            names.append(String(localized: "You"))
         }
-        let shown = names.prefix(3).joined(separator: ", ")
-        let label = names.count > 3
-            ? String(format: String(localized: "%@ and %lld others"), shown, names.count - 3)
+        for identity in reaction.identities where identity.id != viewerID {
+            names.append(identity.label ?? identity.id)
+            if names.count == 3 { break }
+        }
+        if reaction.count > reaction.identities.count {
+            if names.isEmpty {
+                return String.localizedStringWithFormat(
+                    String(localized: "Reactions with %@: %lld"), reaction.emoji, reaction.count)
+            }
+            return String.localizedStringWithFormat(
+                String(localized: "Reactions with %@: %lld. Includes %@"),
+                reaction.emoji,
+                reaction.count,
+                names.formatted(.list(type: .and)))
+        }
+        let shown = names.joined(separator: ", ")
+        let label = reaction.identities.count > 3
+            ? String(format: String(localized: "%@ and %lld others"), shown, reaction.identities.count - 3)
             : shown
         return String(format: String(localized: "%@ reacted with %@"), label, reaction.emoji)
     }
 }
 
+struct ChatReactionChoices: View {
+    let viewModel: OpenClawChatViewModel
+    let message: OpenClawChatMessage
+    var compact = false
+    let apply: (String) -> Void
+
+    var body: some View {
+        let reactions = self.viewModel.messageReactions(for: self.message)
+        ForEach(OpenClawChatReactionEmoji.quick, id: \.self) { emoji in
+            let selected = reactions.contains { reaction in
+                reaction.emoji == emoji && reaction.identities.contains { $0.id == self.viewModel.viewerReactionUserID }
+            }
+            Button { self.apply(emoji) } label: {
+                Text(verbatim: emoji)
+                    .font(OpenClawChatTypography.body(
+                        size: self.compact ? 24 : 26,
+                        weight: .regular,
+                        relativeTo: .title2))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background {
+                        if selected || !self.compact {
+                            RoundedRectangle(cornerRadius: self.compact ? 22 : 12)
+                                .fill(selected ? OpenClawChatTheme.accent.opacity(0.16) : OpenClawChatTheme.muted
+                                    .opacity(0.08))
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(self.viewModel.isReactionPending(for: self.message, emoji: emoji))
+            .accessibilityLabel(emoji)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("chat-reaction-choice-\(emoji)")
+        }
+    }
+}
+
+#if os(macOS)
 @MainActor
 struct ChatMessageReactionAction: View {
     let viewModel: OpenClawChatViewModel
@@ -273,12 +312,22 @@ struct ChatMessageReactionAction: View {
     }
 }
 
+#endif
+
+struct ChatReactionPickerRequest: Identifiable {
+    let message: OpenClawChatMessage
+    var custom = false
+    var id: UUID {
+        self.message.id
+    }
+}
+
 @MainActor
 struct ChatMessageReactionPicker: View {
     let viewModel: OpenClawChatViewModel
     let message: OpenClawChatMessage
     @Environment(\.dismiss) private var dismiss
-    @State private var showsCustom = false
+    @State var showsCustom: Bool
     @State private var emoji = ""
     @State private var invalid = false
     @FocusState private var customFocused: Bool
@@ -292,22 +341,7 @@ struct ChatMessageReactionPicker: View {
                 }
                 #endif
                 HStack(spacing: 6) {
-                    ForEach(OpenClawChatReactionEmoji.quick, id: \.self) { emoji in
-                        let selected = self.isSelected(emoji)
-                        Button { self.apply(emoji) } label: {
-                            Text(verbatim: emoji)
-                                .font(OpenClawChatTypography.body(size: 26, weight: .regular, relativeTo: .title2))
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(
-                                    selected ? OpenClawChatTheme.accent.opacity(0.16) : Color.secondary.opacity(0.08),
-                                    in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(self.viewModel.isReactionPending(for: self.message, emoji: emoji))
-                        .accessibilityLabel(emoji)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("chat-reaction-choice-\(emoji)")
-                    }
+                    ChatReactionChoices(viewModel: self.viewModel, message: self.message, apply: self.apply)
                 }
                 if self.showsCustom {
                     self.customInput
@@ -338,6 +372,7 @@ struct ChatMessageReactionPicker: View {
         }
         .presentationDetents([.height((self.showsCustom ? 300 : 220) + self.currentReactionsHeight)])
         .accessibilityIdentifier("chat-reaction-picker")
+        .onAppear { self.customFocused = self.showsCustom }
         .onChange(of: self.viewModel.reactionContextID) { _, _ in self.dismiss() }
         .onChange(of: self.viewModel.sessionKey) { _, _ in self.dismiss() }
         .onChange(of: self.viewModel.sessionId) { _, _ in self.dismiss() }

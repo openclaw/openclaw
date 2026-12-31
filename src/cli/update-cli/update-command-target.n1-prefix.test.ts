@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resolveBunRuntimeInfo, resolveNodeRuntimeInfo } from "../../daemon/runtime-paths.js";
 import { pkgQueryResult } from "../../infra/update-freebsd-pkg-ownership.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
@@ -33,24 +32,16 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
 }));
 vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
-  DEFAULT_PACKAGE_NAME: "openclaw",
-  normalizeTag: () => null,
   readPackageName: async () => "openclaw",
   readPackageVersion: async () => "2026.9.4",
   resolveGlobalManager: async () => state.manager,
   resolveNodeRunner: () => "/current/node",
-  resolveTargetVersion: vi.fn(),
-  UpdatePreMutationError: class extends Error {},
 }));
 vi.mock("./update-command-config.js", () => ({
   readUpdateChannelConfig: async () => ({
     configSnapshot: { valid: true },
     storedChannel: "stable",
   }),
-}));
-vi.mock("../../infra/disk-space.js", async (original) => ({
-  ...(await original<typeof import("../../infra/disk-space.js")>()),
-  describePackageStagingShortfall: () => null,
 }));
 vi.mock("./update-command-package-destination.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-package-destination.js")>()),
@@ -67,17 +58,14 @@ vi.mock("../../infra/update-check-package-target.js", async (importOriginal) => 
 vi.mock("../../../node-sqlite.mjs", async (original) => ({
   ...(await original<typeof import("../../../node-sqlite.mjs")>()),
   detectCurrentSqliteCapabilities: async () => ({
-    available: true,
-    version: "3.53.4",
+    ...runtimeFixture("26.12.1", "3.53.4").sqliteProbe,
     text: state.sqliteText,
-    blob: true,
-    json: true,
   }),
 }));
 vi.mock("../../daemon/runtime-paths.js", async (original) => ({
   ...(await original<typeof import("../../daemon/runtime-paths.js")>()),
-  resolveBunRuntimeInfo: vi.fn(),
-  resolveNodeRuntimeInfo: vi.fn(),
+  resolveBunRuntimeInfo: async () => runtimeFixture("1.4.3", "3.53.4"),
+  resolveNodeRuntimeInfo: async () => runtimeFixture("24.22.1"),
 }));
 vi.mock("../../infra/package-update-activation-paths.js", async (original) => ({
   ...(await original<typeof import("../../infra/package-update-activation-paths.js")>()),
@@ -95,12 +83,11 @@ import { resolveUpdateCommandTarget } from "./update-command-target.js";
 beforeEach(() => {
   state.manager = "npm";
   state.sqliteText = true;
-  vi.mocked(resolveNodeRuntimeInfo).mockReset();
-  vi.mocked(resolveBunRuntimeInfo).mockReset().mockResolvedValue(runtimeFixture("1.4.3", "3.53.4"));
 });
 afterEach(() => vi.unstubAllGlobals());
 const rootB = path.resolve(".n1-fixture/B/node_modules/openclaw");
 const rootA = path.resolve(".n1-fixture/A/lib/node_modules/openclaw");
+const executor = { enter: async () => ({ assertCurrent: vi.fn() }) };
 async function resolve(servicePlan: {
   rootRedirect: { root: string; previousRoot: string } | null;
   serviceRoot?: string;
@@ -117,7 +104,6 @@ async function resolve(servicePlan: {
   const recovery = { triageTarget: { root: rootB } } as Parameters<
     typeof resolveUpdateCommandTarget
   >[1];
-  const executor = { enter: vi.fn(async () => ({ assertCurrent: vi.fn() })) };
   const target = await withMockedPlatform("linux", () =>
     resolveUpdateCommandTarget(
       { json: true, dryRun: true },
@@ -164,23 +150,19 @@ it.each([
   "checks $service service runtime from updater Node $node (SQLite text=$sqliteText)",
   async ({ service, node, sqliteText, admitted }) => {
     const nodeService = service === "Node";
-    if (nodeService) {
-      vi.stubGlobal("process", {
-        ...process,
-        execPath: "/fixture/bun",
-        versions: { ...process.versions, bun: "1.4.3" },
-      });
-      vi.mocked(resolveNodeRuntimeInfo).mockResolvedValue(runtimeFixture("24.22.1"));
-    } else {
-      vi.stubGlobal(
-        "process",
-        Object.create(process, {
-          execPath: { value: "/current/node" },
-          versions: { value: { ...process.versions, node, bun: undefined } },
-        }),
-      );
-      state.manager = "bun";
-    }
+    vi.stubGlobal(
+      "process",
+      Object.create(process, {
+        execPath: { value: nodeService ? "/fixture/bun" : "/current/node" },
+        versions: {
+          value: {
+            ...process.versions,
+            ...(nodeService ? { bun: "1.4.3" } : { node, bun: undefined }),
+          },
+        },
+      }),
+    );
+    state.manager = nodeService ? "npm" : "bun";
     state.sqliteText = sqliteText;
     const serviceRoot = nodeService
       ? rootA
@@ -203,7 +185,7 @@ it.each([
       shouldRestart: true,
       opts: { json: true },
       timeoutMs: 1000,
-      executor: { enter: async () => ({ assertCurrent: vi.fn() }) },
+      executor,
       ...(nodeService
         ? {
             managedService: {

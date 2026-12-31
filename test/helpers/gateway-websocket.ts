@@ -3,7 +3,6 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { WebSocket, type RawData } from "ws";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
-/** Termination owns errors until the actual close event, including during HTTP upgrade. */
 export async function closeGatewayTestWebSocket(ws: WebSocket): Promise<void> {
   if (ws.readyState === WebSocket.CLOSED) {
     return;
@@ -13,8 +12,6 @@ export async function closeGatewayTestWebSocket(ws: WebSocket): Promise<void> {
       ws.off("error", onError);
       ws.off("close", onClose);
     };
-    // ws aborts CONNECTING with error before close. events.once(close) would
-    // reject on that error and release ownership before the close event.
     const onError = () => {};
     const onClose = () => {
       cleanup();
@@ -31,7 +28,6 @@ export async function closeGatewayTestWebSocket(ws: WebSocket): Promise<void> {
   });
 }
 
-/** Callers install nonce observation before handing acquisition ownership here. */
 export async function acquireGatewayTestWebSocket(
   ws: WebSocket,
   timeoutMs: number,
@@ -39,7 +35,6 @@ export async function acquireGatewayTestWebSocket(
 ): Promise<WebSocket> {
   let cleanup = () => {};
   let failure: Error | undefined;
-  // Event callbacks own this value; each phase boundary must read the current failure.
   const throwIfAcquisitionFailed = () => {
     if (failure) {
       throw failure;
@@ -70,10 +65,8 @@ export async function acquireGatewayTestWebSocket(
       ws.on("error", onError);
       ws.once("close", onClose);
     });
-    // A received batch can open and fail before authentication may start.
     throwIfAcquisitionFailed();
     if (authenticate) {
-      // Keep preparation owned through settlement; racing an error would abandon its writes.
       await authenticate(ws);
     }
     throwIfAcquisitionFailed();
@@ -105,12 +98,8 @@ export type GatewayTestMessage = {
 export function onceMessage<T extends GatewayTestMessage = GatewayTestMessage>(
   ws: WebSocket,
   filter: (obj: T) => boolean,
-  // Full-suite runs can saturate the event loop (581+ files). Keep this high
-  // enough to avoid flaky RPC timeouts, but still fail fast when a response
-  // never arrives.
   timeout: number | AbortSignal = 10_000,
 ): Promise<T> {
-  // Keep the wait's caller in the stack when a timer eventually rejects it.
   const timeoutError = new Error("timeout");
   return new Promise<T>((resolve, reject) => {
     const signal = typeof timeout === "number" ? undefined : timeout;

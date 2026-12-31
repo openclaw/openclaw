@@ -1,4 +1,3 @@
-// Register the shared Git transport before any publication or run-lease consumer.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -75,7 +74,6 @@ describe("personal publication definitive outcomes", () => {
     const prepared = await preparePersonalPublicationFixtureAction({ client, context });
     const interruption = new Error("Publication claim preparation interrupted.");
     let preparedSources = 0;
-    // Interrupt claim preparation after the request commits, preserving its receipt.
     const stopped = {
       ...prepared,
       prepareSource: (selector: Parameters<typeof prepared.prepareSource>[0]) => {
@@ -96,7 +94,6 @@ describe("personal publication definitive outcomes", () => {
       result: { status: "needs_confirmation" },
       confirmation: { generation, account },
     });
-    // Archiving preserves sessionId/lifecycleRevision; archivedAt must retire confirmation.
     await patchSessionEntryCore({ agentId: "main", sessionKey: SESSION_KEY }, () => ({
       archivedAt: Date.now(),
     }));

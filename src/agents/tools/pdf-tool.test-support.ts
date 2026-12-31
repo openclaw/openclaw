@@ -22,7 +22,6 @@ export function stubPdfInput(text = "PDF") {
   vi.spyOn(pdfExtract, "extractPdfContent").mockResolvedValue({ text, images: [] });
 }
 
-// Empty prepared facts leave model resolution to each fixture's registry.
 export function withPreparedRuntimeFacts(snapshot: {
   agentDir: string;
   config: OpenClawConfig;

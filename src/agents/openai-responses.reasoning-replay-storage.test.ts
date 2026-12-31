@@ -165,7 +165,6 @@ it.each(streams)(
     expect(warm?.encrypted_content).toBe(reasoning.encrypted_content);
     expect(cold?.encrypted_content).toBe(reasoning.encrypted_content);
     if (fixture.native) {
-      // Codex's native reasoning input preserves its summary and reasoning-text payloads.
       expect(warm?.summary).toEqual(reasoning.summary);
       expect(warm?.content).toEqual(reasoning.content);
     } else {

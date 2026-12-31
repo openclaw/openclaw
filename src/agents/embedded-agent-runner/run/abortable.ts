@@ -1,7 +1,6 @@
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { toErrorObject } from "../../../infra/errors.js";
 
-/** Marks AbortErrors produced by abortable() so provider aborts stay retryable. */
 const OPENCLAW_ABORTABLE_WRAPPER = Symbol.for("openclaw.abortable.wrapper");
 
 export function isOpenClawAbortableWrapper(err: unknown): boolean {
@@ -17,28 +16,14 @@ export function createAbortableError(signal: AbortSignal): Error {
   return Object.assign(err, { name: "AbortError", [OPENCLAW_ABORTABLE_WRAPPER]: true });
 }
 
-// Post-turn joins (pending subscription handlers, block-reply flush) ride
-// delivery chains that can wedge; the default run budget is 48h, so an
-// unbounded await there dead-ends the turn with no visible outcome. 120s
-// matches the cloud llm-idle class: anything quiet longer is a stuck lane,
-// not legitimate delivery work.
 export const RUN_LIVENESS_JOIN_TIMEOUT_MS = 120_000;
 
 type RunLivenessJoinCompletion = { finish: (() => void) | undefined };
 
-// Keep pending promise reactions outside the caller's closure scope so clearing
-// this completion releases the attempt even when delivery never settles.
 function finishRunLivenessJoin(completion: RunLivenessJoinCompletion): void {
   completion.finish?.();
 }
 
-/**
- * Awaits post-turn work that must never dead-end the run: races the joined
- * promise against the run-abort signal and a liveness deadline. Timeout and
- * abort RESOLVE (timeout after `onTimeout`) instead of rejecting so settlement
- * still produces a visible terminal outcome; rejections also resolve because
- * the joined chains own their error logging.
- */
 export function joinWithRunLivenessDeadline(input: {
   joinWork: () => Promise<void> | void;
   runAbortSignal?: AbortSignal;
@@ -77,14 +62,8 @@ export function joinWithRunLivenessDeadline(input: {
   });
 }
 
-/**
- * Races a promise against an AbortSignal while preserving normal promise
- * settlement. Abort wins immediately and rejected non-Error payloads are
- * normalized so callers can safely log/inspect them as Error objects.
- */
 export function abortable<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
   if (signal.aborted) {
-    // The provider may already be running; cancellation still owns the result.
     void promise.catch(() => {});
     return Promise.reject(createAbortableError(signal));
   }

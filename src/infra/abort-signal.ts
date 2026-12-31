@@ -28,7 +28,6 @@ export function isAbortError(error: unknown): boolean {
   }
 }
 
-/** Resolves on abort or when `until` settles; passing the source releases abandoned listeners. */
 export async function waitForAbortSignal(
   signal?: AbortSignal,
   until?: Promise<unknown>,

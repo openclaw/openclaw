@@ -67,8 +67,6 @@ export function resolveSynologyHostedMediaRoute(params: {
   return {
     localRoutePath: toSynologyHostedMediaStoreRoutePath(params.webhookPath),
     publicBaseUrl: webhookUrl.origin,
-    // webhookUrl is the operator's exact proxy contract; trailing slashes and
-    // encoded path segments can be route-significant and must not be rewritten.
     publicRoutePath: webhookUrl.pathname,
     publicSearch: webhookUrl.search,
   };

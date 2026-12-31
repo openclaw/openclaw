@@ -32,7 +32,6 @@ function transferThroughWorkflowHarness(
       throw new Error("Expected the workflow's bounded artifact-harness checkout");
     }
     harness = path.join(tempDirs.make("repo-e2e-sparse-harness-"), "harness");
-    // Real Git acquisition and native Node expose hidden checkout/loader dependencies.
     execFileSync("git", ["clone", "--quiet", "--shared", "--no-checkout", process.cwd(), harness]);
     const cone = checkout["sparse-checkout-cone-mode"] === false ? "--no-cone" : "--cone";
     execFileSync("git", ["sparse-checkout", "set", cone, "--stdin"], {
@@ -40,7 +39,6 @@ function transferThroughWorkflowHarness(
       input: checkout["sparse-checkout"],
     });
     git(harness, "checkout", "--quiet", "--detach", "HEAD");
-    // Copy working changes only for materialized paths (not skip-worktree `S` entries).
     const selectedPaths = checkout["sparse-checkout"]
       .trim()
       .split("\n")
@@ -192,8 +190,9 @@ describe("repo E2E artifact transfer", () => {
         "extensions/demo/assets",
         "extensions/demo/dist",
       );
-      // Clean Git state outranks archive mtimes; restore still refreshes the local stamp.
-      execFileSync("tar", ["-xzf", path.join(artifact, "repo-e2e-build.tar.gz")], { cwd: root });
+      execFileSync("tar", ["--zstd", "-xf", path.join(artifact, "repo-e2e-build.tar.zst")], {
+        cwd: root,
+      });
       expect(requirement(root)).toEqual({ shouldBuild: false, reason: "clean" });
       expect(mtime("dist/.buildstamp")).toBeLessThan(mtime("package.json"));
       transferThroughWorkflowHarness("restore", artifact, profile, root);
@@ -246,7 +245,7 @@ describe("repo E2E artifact transfer", () => {
   it("rejects corrupt archives before extraction", () => {
     const { root, artifact, transfer, remove } = fixture();
     transfer("pack");
-    fs.appendFileSync(path.join(artifact, "repo-e2e-build.tar.gz"), "corruption");
+    fs.appendFileSync(path.join(artifact, "repo-e2e-build.tar.zst"), "corruption");
     remove("dist");
     expect(() => transfer("restore")).toThrow("archive digest mismatch");
     expect(fs.existsSync(path.join(root, "dist"))).toBe(false);

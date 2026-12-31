@@ -11,8 +11,6 @@ import {
 
 const { startMockServer } = createMockServerTestHarness();
 
-// The `ios-ux` profile's surface: shell `exec` plus `progress_card` reachable only through the
-// catalog dispatcher.
 const tools = [
   {
     type: "function",
@@ -32,7 +30,6 @@ const tools = [
     })),
   },
 ];
-// dispatch_action returns the target's own output.
 const cardSaved = '{"ok":true}';
 
 async function startTurn() {

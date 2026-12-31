@@ -56,7 +56,6 @@ import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
 const log = createSubsystemLogger("node/worker");
 
-/** Coordinates turn admission, cancellation, workspace custody, and journal shutdown. */
 class NodeWorkerSupervisor {
   private readonly children: NodeWorkerChildLifecycle;
   private readonly starting = new Map<string, Promise<NodeWorkerLaunchReceipt>>();
@@ -171,7 +170,6 @@ class NodeWorkerSupervisor {
     localMcp?: NodeWorkerMcpSession,
   ): Promise<NodeWorkerLaunchReceipt> {
     const launchStartedAt = performance.now();
-    // The node command boundary owns decoding and validation of this launch input.
     const markPhase = (phase: string) =>
       log.debug("Worker launch phase", {
         phase,
@@ -273,7 +271,6 @@ class NodeWorkerSupervisor {
           await this.children.statusOwner(owner.launchId);
           launchSignal.throwIfAborted();
           if (owner.retiring) {
-            // Shutdown must abort admission before stopping its retiring physical owner.
             await racePromiseWithAbortSignal(owner.done, launchSignal, (aborted) => aborted.reason);
           }
           launchSignal.throwIfAborted();
@@ -318,8 +315,6 @@ class NodeWorkerSupervisor {
           await this.recoverRunning(claim.receipt);
         }
         if (claim.action !== "start") {
-          // A pruned turn can share the first launch's ID. Its physical anchor is
-          // cleanup authority, never a substitute receipt for that expired turn.
           throw new Error("node worker turn receipt expired; request a fresh turn");
         }
         try {
@@ -410,7 +405,6 @@ class NodeWorkerSupervisor {
           current.ownerLaunchId,
         )?.turn;
         const admission = this.admissions.get(nodeWorkerEnvironmentKey(current));
-        // A journaled turn can precede its live owner. Follow admission into settlement.
         const done: Promise<unknown> | undefined =
           turn?.claim.launchId === launchId
             ? turn.done
@@ -418,7 +412,6 @@ class NodeWorkerSupervisor {
                 admission.identity.planHash === current.planHash
               ? admission.done.catch(() => undefined)
               : undefined;
-        // Completion can publish between the journal read and capturing the live owner.
         current = await this.readStatus(launchId);
         if (!current || (current.state !== "pending" && current.state !== "running")) {
           break;
@@ -428,7 +421,6 @@ class NodeWorkerSupervisor {
           options.signal,
         );
         options.signal?.throwIfAborted();
-        // Settlement follows persistence; a timed-out observation also reconciles recovery.
         current = await (notified ? this.turns.get(launchId) : this.readStatus(launchId));
         if (!notified) {
           break;
@@ -484,7 +476,6 @@ class NodeWorkerSupervisor {
     }
   }
 
-  /** External cancellation joins admission; startup invokes only the turn primitive. */
   async cancel(
     expected: NodeWorkerSupervisorIdentity,
   ): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -555,7 +546,6 @@ class NodeWorkerSupervisor {
         errors.push(error);
       }
       const durableResults = Promise.allSettled(durableStops);
-      // Admission owns its cancellation order and can materialize a child after abort.
       await matchingAdmission?.done.catch(() => undefined);
       for (const owner of this.children.active.values()) {
         if (!nodeWorkerEnvironmentMatches(owner.binding, expected)) {
@@ -620,7 +610,6 @@ class NodeWorkerSupervisor {
         if (owner.turn.settling) {
           settling = owner.turn.settling;
         } else {
-          // The start gate must close before journal admission can yield.
           owner.turn.cancelled = true;
         }
       }
@@ -658,7 +647,6 @@ class NodeWorkerSupervisor {
     turn.cancelled = true;
     turn.mcp?.close();
     try {
-      // A worker that stopped reading can block the write as well as the reply.
       await withTimeout(
         sendNodeWorkerInput(active.adapter, { type: "cancel", turnId: expected.launchId }).then(
           () => turn.done,
@@ -696,7 +684,6 @@ class NodeWorkerSupervisor {
     return (this.closePromise = closePromise);
   }
 
-  /** Join accepted work and physical cleanup before sealing the journal. */
   private async settleClose(): Promise<void> {
     const initialization = this.initializationPromise;
     const errors: unknown[] = [];

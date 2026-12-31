@@ -39,6 +39,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { projectUpdateSchedule } from "../events.js";
 import {
   getLatestUpdateRestartSentinel,
   prepareLatestUpdateRestartSentinel,
@@ -47,7 +48,7 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 export const updateStatusHandlers: GatewayRequestHandlers = {
-  "update.status": async ({ params, respond, context }) => {
+  "update.status": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateUpdateStatusParams, "update.status", respond)) {
       return;
     }
@@ -86,11 +87,11 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       }
       mark("checkout");
       const config = context?.getRuntimeConfig?.();
-      if ((params.refreshCheckout === true || immutable) && context?.getRuntimeConfig) {
+      if (!manager && (params.refreshCheckout === true || immutable) && context?.getRuntimeConfig) {
         try {
           await refreshGatewayUpdateStatus(context.getRuntimeConfig);
         } catch (err) {
-          warn("checkout refresh", err);
+          warn("update discovery", err);
           if (params.refreshCheckout === true) {
             respond(false, undefined, {
               code: "UNAVAILABLE",
@@ -100,21 +101,26 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           }
         }
       }
-      mark("reconciliation");
-      try {
-        if (!manager) {
-          await reconcileAbandonedUpdateRunsAsync();
-        }
-      } catch (error) {
-        warn("reconciliation", error);
-      }
       mark("history");
-      const { activeRun, lastRun } = manager
+      let runs = manager
         ? {
             activeRun: managedRun?.status === "running" ? managedRun : undefined,
             lastRun: managedRun?.status !== "running" ? (managedRun ?? undefined) : undefined,
           }
         : await getUpdateRunStatusAsync();
+      mark("reconciliation");
+      if (!manager && runs.activeRun) {
+        let reconciled = false;
+        try {
+          reconciled = (await reconcileAbandonedUpdateRunsAsync()).length > 0;
+        } catch (error) {
+          warn("reconciliation", error);
+        }
+        if (reconciled) {
+          runs = await getUpdateRunStatusAsync();
+        }
+      }
+      const { activeRun, lastRun } = runs;
       const campaign = lifecycle.campaign;
       const campaignRunId = campaign?.getRunId();
       const campaignRun =
@@ -156,7 +162,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         ...(lastRun ? { lastRun: toPublicUpdateRun(lastRun) } : {}),
         updateAvailable: getUpdateAvailable(),
         ...(effectiveChannel ? { effectiveChannel } : {}),
-        ...(schedule ? { schedule } : {}),
+        ...(schedule ? { schedule: projectUpdateSchedule(schedule, client?.connect.caps) } : {}),
       };
       respond(true, result);
     } finally {
@@ -172,9 +178,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
                 stages.map(({ name, durationMs }) => [name, durationMs]),
               ),
             });
-          } catch {
-            // Diagnostics must not replace the response or the original error.
-          }
+          } catch {}
         }
       }
     }
@@ -205,7 +209,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
     }
     const result: UpdateHoldResult = {
       ok,
-      ...(schedule ? { schedule } : {}),
+      ...(schedule ? { schedule: projectUpdateSchedule(schedule, client?.connect.caps) } : {}),
     };
     respond(true, result);
   },
@@ -213,7 +217,6 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateUpdateRunsGetParams, "update.runs.get", respond)) {
       return;
     }
-    // The report is redacted here, where the egress redactor knows the host's private paths.
     const respondRun = (run: PublicUpdateRunRecord | null) =>
       respond(true, {
         run,
@@ -231,8 +234,6 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       respondRun(await manager.status(params.runId));
       return;
     }
-    // Lazy handler preparation can outlast an in-process restart. Reacquire
-    // root ownership before reconciliation if the new runtime reopened admission.
     const admission = tryBeginGatewayRootWorkAdmission("ws:update.runs.get");
     if (!admission) {
       if (
@@ -245,16 +246,17 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      // Only committed drain is one-way: a reversible signal could roll back
-      // while this unrooted read awaits the database worker.
       const run = await getUpdateRunAsync(params.runId);
       respondRun(run ? toPublicUpdateRun(run) : null);
       return;
     }
     try {
-      const { run, reconciliationError } = await admission.run(() =>
-        getUpdateRunWithReconciliationAsync(params.runId),
-      );
+      const { run, reconciliationError } = await admission.run(async () => {
+        const recorded = await getUpdateRunAsync(params.runId);
+        return recorded?.status === "running"
+          ? await getUpdateRunWithReconciliationAsync(params.runId)
+          : { run: recorded, reconciliationError: undefined };
+      });
       if (reconciliationError) {
         context?.logGateway?.warn(`update.runs.get reconciliation failed: ${reconciliationError}`);
       }

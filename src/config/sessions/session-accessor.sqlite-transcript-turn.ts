@@ -57,13 +57,11 @@ import type {
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-/** Appends a guarded transcript turn and touches its session row in one queued write. */
 export async function appendExpectedSessionTranscriptTurn(
   scope: SessionTranscriptWriteScope,
   requestedOptions: SqliteSessionTurnOptions,
   ownerScope: SessionTranscriptWriteScope = scope,
 ): Promise<SqliteExpectedSessionTranscriptTurnResult> {
-  // Keep the admitted logical locator while the worker pins its physical database.
   const assertOwnedWrite = captureOwnedTranscriptWriteAssertion({
     ...ownerScope,
     sessionId: requestedOptions.expectedSessionId,
@@ -143,7 +141,6 @@ async function appendPreparedSessionTranscriptTurn(
     (options.messages.length !== 1 ||
       options.messages.some((message) => message.predicate || message.shouldAppendInTransaction))
   ) {
-    // Compound callbacks depend on earlier transaction writes for their replay decisions.
     throw new Error(
       "Awaited transcript preparation requires one message without transaction predicates",
     );
@@ -166,7 +163,6 @@ async function appendPreparedSessionTranscriptTurn(
     ...(scope.storePath ? { storePath: scope.storePath } : {}),
   };
   const keys = new Set<string>();
-  // Dependent callbacks retain the released native callback ordering and veto contract.
   const independentPreparation =
     !options.messages.some((message) => message.workerPreparation) ||
     options.messages.every((append) => {
@@ -243,7 +239,6 @@ async function appendPreparedSessionTranscriptTurn(
     },
   };
   options.assertCurrent?.();
-  // Released durable callbacks and maintenance retain their native transaction contract.
   const { readEntry, resolveExpectedEntry } = createSessionTranscriptTurnKernel(resolved, options);
   const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
   const rebound = new Error("Session changed before cold transcript restoration");
@@ -276,7 +271,6 @@ async function appendPreparedSessionTranscriptTurn(
     }
     return sqliteSessionTranscriptTurnRebound(restoreEntry, options.sessionFile);
   }
-  // Worker preparation can select the compatibility adapter while retaining its FIFO reservation.
   const withNativeAdmission: typeof runExclusiveSqliteSessionWrite = nativeReservation
     ? (_scope, run) => run()
     : runExclusiveSqliteSessionWrite;
@@ -285,7 +279,6 @@ async function appendPreparedSessionTranscriptTurn(
     async () => {
       options.assertCurrent?.();
       const preparedDatabase = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-      // openclaw-agent-db.ts cache rule: LRU can close idle handles during shouldAppend awaits.
       const preparedEntry = readEntry(preparedDatabase);
       if (!resolveExpectedEntry(preparedEntry)) {
         return sqliteSessionTranscriptTurnRebound(preparedEntry, options.sessionFile);

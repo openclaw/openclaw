@@ -16,7 +16,7 @@ scenario:
     - A local agent turn reaches the mocked OpenAI provider and returns the success marker.
   docsRefs:
     - docs/install/docker.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/cli/onboard.md
   codeRefs:
     - scripts/e2e/npm-onboard-channel-agent-docker.sh

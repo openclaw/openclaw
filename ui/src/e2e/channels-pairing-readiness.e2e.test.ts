@@ -2,6 +2,10 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import {
+  buildChannelsStatusMock,
+  buildChannelsPairingMock,
+} from "../../../scripts/control-ui-mock-channels.ts";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import {
   emptyPairingSnapshot,
@@ -23,7 +27,6 @@ async function expectPairingToast(toasts: Locator, title: string, nextStep: stri
   expect(await toasts.count()).toBe(1);
   expect(await toast.getByText(title, { exact: true }).isVisible()).toBe(true);
   expect(await toast.getByText(nextStep, { exact: true }).isVisible()).toBe(true);
-  // No diagnostic text, visible or hidden behind a disclosure.
   expect(await toast.locator(".app-toast__body").textContent()).toBe(`${title} ${nextStep}`);
   expect(await toast.locator("details").count()).toBe(0);
   return toast;
@@ -34,6 +37,30 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
 });
 suite.define(() => {
+  it("keeps keyboard navigation in the filtered queue after Review requests", async () => {
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const now = Date.now();
+        await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "channels.pairing.list"],
+          methodResponses: {
+            "channels.status": buildChannelsStatusMock(now),
+            "channels.pairing.list": buildChannelsPairingMock(now),
+            "config.get": sourceConfigSnapshot({}, "review-requests"),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/channels");
+        await page.getByRole("button", { name: /^Telegram / }).press("Enter");
+        await page.getByRole("button", { name: "Review requests" }).press("Enter");
+        const queue = page.locator("#channels-pairing-requests");
+        await queue.getByRole("button", { name: "Account: Telegram Bot" }).waitFor();
+        await page.keyboard.press("Tab");
+        expect(await queue.evaluate((element) => element.matches(":focus-within"))).toBe(true);
+      },
+    );
+  });
+
   it("reports pairing actions and an acknowledged action's failed follow-up read", async () => {
     await suite.withPage(
       {

@@ -27,8 +27,6 @@ export async function resolveMessageOperationAccountRoute(params: {
     throw new Error(params.conflictMessage);
   }
   const accountId = accountIds.values().next().value;
-  // Missing input remains host-derived authority; this value only canonicalizes
-  // idempotency and is not forwarded as a caller-supplied explicit selection.
   const effectiveAccountId =
     accountId ??
     normalizeAccountId(resolveChannelDefaultAccountId({ plugin: params.plugin, cfg: params.cfg }));

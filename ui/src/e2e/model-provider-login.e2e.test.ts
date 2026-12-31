@@ -118,7 +118,7 @@ suite.define(() => {
     );
   });
 
-  it("anchors text sign-in actions while retaining the stable dialog height", async () => {
+  it("sizes the sign-in dialog to its content and keeps the actions reachable", async () => {
     await suite.withPage(
       { viewport: { width: 1400, height: 900 }, reducedMotion: "reduce" },
       async ({ page }) => {
@@ -192,7 +192,7 @@ suite.define(() => {
                   .querySelector<HTMLButtonElement>('button[type="submit"]')!
                   .getBoundingClientRect();
                 return {
-                  height: Math.round(box.height),
+                  gap: Math.round(action.top - inputBounds.bottom),
                   labelOffset: Math.round(
                     textStart.getBoundingClientRect().left - inputBounds.left,
                   ),
@@ -201,7 +201,7 @@ suite.define(() => {
                 };
               }),
             )
-            .toEqual({ height: 420, labelOffset: 0, bottom: 20, trailing: 20 });
+            .toEqual({ gap: 24, labelOffset: 0, bottom: 20, trailing: 20 });
         }
         await input.fill("first-code");
         await submit.click();
@@ -321,7 +321,6 @@ suite.define(() => {
           : {}),
       },
       async ({ page, context }) => {
-        // Embedded browsers can refuse automatic windows; the explicit link must still work.
         await page.addInitScript(() => {
           window.open = () => null;
         });
@@ -348,7 +347,6 @@ suite.define(() => {
           featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
           heldMethods: ["wizard.next"],
           methodResponses: {
-            // An agent with a model: this sign-in only adds the account.
             "config.get": {
               config: { agents: { defaults: { model: "example/existing" } } },
               sourceConfig: { agents: { defaults: { model: "example/existing" } } },
@@ -594,7 +592,6 @@ suite.define(() => {
             "wizard.cancel",
           ],
           methodResponses: {
-            // The agent already has a model, so adding an account only saves it.
             "config.get": {
               config: { agents: { defaults: { model: "openai/gpt-5.5" } } },
               sourceConfig: { agents: { defaults: { model: "openai/gpt-5.5" } } },
@@ -714,7 +711,6 @@ suite.define(() => {
           .waitFor();
         expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
         expect(await gateway.getRequests("models.authSetApiKey")).toHaveLength(0);
-        // Opened from the page's catalog, the method step has no footer; the last method stays in view.
         const footerFits = () =>
           dialog.evaluate((element) => {
             const methods = element.querySelector(".model-provider-login__methods")!;
@@ -750,7 +746,7 @@ suite.define(() => {
         expect(await dialog.textContent()).not.toContain(signInUrl);
         await captureProviderProof("login-browser-waiting.png", dialog);
         await gateway.resolveDeferred("wizard.next");
-        await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        await dialog.getByText("Close", { exact: true }).click();
         await expect.poll(() => page.locator("openclaw-modal-dialog").count()).toBe(0);
         await popup.close();
       },
