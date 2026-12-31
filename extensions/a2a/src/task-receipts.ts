@@ -22,6 +22,7 @@ type UnsettledPeer = {
 
 const receipts = new Map<string, TaskReceipt>();
 const preparedSends = new Map<string, { readonly owner: TaskOwner; readonly createdAt: number }>();
+const pendingReads = new Map<TaskReceipt, number>();
 const unclaimedReadIds = new WeakMap<object, string>();
 const unsettledPeers = new Map<string, UnsettledPeer>();
 const MAX_ENTRIES = 500;
@@ -217,6 +218,18 @@ export function trackPeerReport(peerScope: string, report: Promise<void>): void 
   });
 }
 
+export function holdReceipt(receipt: TaskReceipt): () => void {
+  pendingReads.set(receipt, (pendingReads.get(receipt) ?? 0) + 1);
+  return () => {
+    const others = (pendingReads.get(receipt) ?? 1) - 1;
+    if (others > 0) {
+      pendingReads.set(receipt, others);
+    } else {
+      pendingReads.delete(receipt);
+    }
+  };
+}
+
 export function isKeptReceipt(readId: string, receipt: TaskReceipt): boolean {
   return receipts.get(readId) === receipt;
 }
@@ -240,7 +253,7 @@ export function issueTaskReadId(input: {
 }): string | undefined {
   const { peerScope, taskId, contextId } = input;
   for (const [readId, receipt] of receipts) {
-    if (isExpired(receipt)) {
+    if (isExpired(receipt) && !pendingReads.has(receipt)) {
       receipts.delete(readId);
     }
   }

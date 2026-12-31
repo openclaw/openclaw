@@ -6,7 +6,6 @@ import {
   PlatformMessageNotDispatchedError,
 } from "openclaw/plugin-sdk/error-runtime";
 import {
-  readProviderJsonResponse,
   readProviderTextResponse,
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
@@ -225,9 +224,12 @@ export async function requestA2aPeer(params: {
         params.report?.onUnreadResult();
         throw error;
       });
-      const body = await readProviderJsonResponse(new Response(new Uint8Array(bytes)), label, {
-        requestHeaders: headers,
-      });
+      let body: unknown;
+      try {
+        body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      } catch {
+        throw new Error(`${label}: malformed JSON response`);
+      }
       const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
         params.report?.onRejectedResult(reportedResult(body));

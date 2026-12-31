@@ -17,6 +17,7 @@ import {
 import { extractA2aMessageText } from "./protocol.js";
 import {
   getTaskReceipt,
+  holdReceipt,
   isKeptReceipt,
   isSettledReceipt,
   isTaskOwner,
@@ -104,35 +105,42 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     return jsonResult({ to, taskId: receipt.taskId, dryRun: true });
   }
   let response: Awaited<ReturnType<typeof requestA2aPeer>> | undefined;
-  while (!response) {
-    const admitted = receipt;
-    let outdated = false;
-    try {
-      response = await requestA2aPeer({
-        peer,
-        method: "GetTask",
-        rpcParams: { id: admitted.taskId, historyLength: 0 },
-        beforeRequest: () => {
-          assertAuthority?.();
-          ctx.assertDirectAdapterHandoff?.();
-          outdated = !isSettledReceipt(messageId, admitted);
-          if (outdated) {
-            throw new Error("A2A task ownership changed before the read started");
-          }
-        },
-        timeoutMs,
-        signal,
-      });
-    } catch (error) {
-      if (!outdated) {
-        throw readFailure(error, ctx.abortSignal);
+  let releaseReceipt: (() => void) | undefined;
+  try {
+    while (!response) {
+      const admitted = receipt;
+      let outdated = false;
+      releaseReceipt?.();
+      releaseReceipt = holdReceipt(admitted);
+      try {
+        response = await requestA2aPeer({
+          peer,
+          method: "GetTask",
+          rpcParams: { id: admitted.taskId, historyLength: 0 },
+          beforeRequest: () => {
+            assertAuthority?.();
+            ctx.assertDirectAdapterHandoff?.();
+            outdated = !isSettledReceipt(messageId, admitted);
+            if (outdated) {
+              throw new Error("A2A task ownership changed before the read started");
+            }
+          },
+          timeoutMs,
+          signal,
+        });
+      } catch (error) {
+        if (!outdated) {
+          throw readFailure(error, ctx.abortSignal);
+        }
+        receipt = await admit();
       }
-      receipt = await admit();
     }
-  }
-  await settle();
-  if (!isKeptReceipt(messageId, receipt)) {
-    throw refusal();
+    await settle();
+    if (!isKeptReceipt(messageId, receipt)) {
+      throw refusal();
+    }
+  } finally {
+    releaseReceipt?.();
   }
   const task = TaskSchema.safeParse(response.result);
   if (

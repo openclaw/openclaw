@@ -1081,6 +1081,14 @@ describe("A2A task reads", () => {
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000 + 1);
       await expect(f.read()).rejects.toThrow("requires the readId");
       expect(f.fetchMock).toHaveBeenCalledOnce();
+      expect(
+        issueTaskReadId({
+          peerScope: "another peer",
+          taskId: "unrelated",
+          contextId: "unrelated",
+          generation: currentReceiptGeneration(),
+        }),
+      ).toBeDefined();
       if (outcome === "transport error") {
         response.reject(new Error("fixture peer unavailable"));
         await expect(read).rejects.toThrow("fixture peer unavailable");
