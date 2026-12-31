@@ -84,7 +84,8 @@ export async function prepareImageCompressionPolicy(params: {
     const runtime = params.preparedModelRuntime;
     const catalog =
       runtime && (readCapturedPreparedModelRuntimeCatalog(runtime) ?? runtime.modelCatalog);
-    const models = modelCandidates.flatMap(({ provider, model }) => {
+    let canView = false;
+    const models = modelCandidates.map(({ provider, model }) => {
       const configured = findConfiguredProviderModel(
         findNormalizedProviderValue(params.cfg?.models?.providers, provider),
         provider,
@@ -100,13 +101,11 @@ export async function prepareImageCompressionPolicy(params: {
         ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
       });
       const input = configured?.input ?? prepared?.input ?? bundled?.input;
-      if (input?.length && !input.some((kind) => kind === "image")) {
-        return [];
-      }
+      canView ||= !input?.length || input.some((kind) => kind === "image");
       const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
-      return [mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {}];
+      return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
     });
-    if (!models.length) {
+    if (!canView) {
       throw new Error("No image-capable model available");
     }
     return { imageCount: params.imageCount, models, ...(quality ? { quality } : {}) };

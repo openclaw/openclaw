@@ -34,6 +34,7 @@ function imageTools(
     auto?: boolean;
     fallbackBytes?: number;
     textOnly?: boolean;
+    textOnlyFallback?: boolean;
   },
   codingRoot = root,
   imageModel = "proof/vision",
@@ -63,7 +64,9 @@ function imageTools(
                 id,
                 name: "Test vision",
                 reasoning: false,
-                input: model.textOnly && id !== "strict" ? ["text"] : ["text", "image"],
+                input: (id === "strict" ? model.textOnlyFallback : model.textOnly)
+                  ? ["text"]
+                  : ["text", "image"],
                 contextWindow: 128000,
                 maxTokens: 4096,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -295,11 +298,24 @@ it.each([false, true])(
   },
 );
 
-it("checks a large PNG without a second encode for the viewer", async () => {
+it("respects the smaller GIF budget of an admitted text-only fallback", async () => {
+  const root = tempDirs.make("read-fallback-limit-");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  await fs.writeFile(path.join(root, "mixed.gif"), gif);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    maxBytes: gif.length * 2,
+    fallbackBytes: gif.length - 1,
+    textOnlyFallback: true,
+  });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("mixed.gif")).not.toContain("view_image");
+});
+
+it("checks a wide PNG without a second encode for the viewer", async () => {
   const root = tempDirs.make("read-encode-");
   await fs.writeFile(
     path.join(root, "large.png"),
-    encodePngRgba(Buffer.alloc(3000 * 2000 * 4, 255), 3000, 2000),
+    encodePngRgba(Buffer.alloc(3000 * 4, 255), 3000, 1),
   );
   const { withViewer, notice } = imageTools(root);
   finalizeAgentToolAvailability(withViewer);
