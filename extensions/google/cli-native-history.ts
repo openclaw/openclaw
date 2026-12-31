@@ -14,6 +14,7 @@ type NativeMessage = RecordRange & {
   userPrompt: boolean;
   terminalMatches: boolean;
   amendments: (RecordRange & { update: number })[];
+  inMessages?: number;
 };
 
 type GeminiCliHistoryRequest = {
@@ -74,9 +75,10 @@ function messageRecord(
   value: unknown,
   range: RecordRange,
   params: GeminiCliHistoryRequest,
+  inMessages?: number,
 ): NativeMessage | undefined {
   const record = asOptionalRecord(value);
-  if (!record || typeof record.id !== "string") {
+  if (!record || typeof record.id !== "string" || "$patch" in record) {
     return undefined;
   }
   const message: NativeMessage = {
@@ -87,6 +89,7 @@ function messageRecord(
     userPrompt: false,
     terminalMatches: false,
     amendments: [],
+    inMessages,
   };
   setMessageContent(message, record.content, params);
   return message;
@@ -245,21 +248,46 @@ async function indexConversation(
           ? record
           : undefined);
       if (update) {
-        for (const key of ["sessionId", "projectHash", "messages"]) {
+        if (Array.isArray(update.messages)) {
+          if (asOptionalRecord(record.$set)) {
+            messages.clear();
+          }
+          update.messages.forEach((value, index) => {
+            const message = messageRecord(value, range, params, index);
+            if (message) {
+              messages.set(message.id, message);
+            }
+          });
+        }
+        for (const key of ["sessionId", "projectHash"]) {
           if (key in update) {
-            metadata[key] = key === "messages" ? Array.isArray(update[key]) : update[key];
+            metadata[key] = update[key];
           }
         }
       }
     }
   }
-  return metadata.sessionId && metadata.projectHash && metadata.messages !== true
+  return metadata.sessionId && metadata.projectHash
     ? { sessionId: metadata.sessionId, messages: [...messages.values()] }
     : undefined;
 }
 
-async function readMessage(handle: FileHandle, source: NativeMessage, signal?: AbortSignal) {
-  const record = asOptionalRecord(await readValue(handle, source, signal));
+async function readMessage(
+  handle: FileHandle,
+  source: NativeMessage,
+  signal?: AbortSignal,
+  checkpoint?: unknown,
+) {
+  const stored = asOptionalRecord(
+    source.inMessages === undefined ? await readValue(handle, source, signal) : checkpoint,
+  );
+  const messages = asOptionalRecord(stored?.$set)?.messages ?? stored?.messages;
+  const record =
+    source.inMessages === undefined
+      ? stored
+      : Array.isArray(messages)
+        ? asOptionalRecord(messages[source.inMessages])
+        : undefined;
   for (const { update, ...range } of source.amendments) {
     const value = asOptionalRecord(await readValue(handle, range, signal));
     const container = asOptionalRecord(value?.$patch);
@@ -312,6 +340,7 @@ async function readConversation(
   const selected = new Set(params.replyIds);
   let pending: NativeMessage[] = [];
   let retainedChars = 0;
+  let checkpoint: (RecordRange & { record: unknown }) | undefined;
   for (const message of selected.size ? conversation.messages : []) {
     params.abortSignal?.throwIfAborted();
     if (message.userPrompt) {
@@ -325,7 +354,17 @@ async function readConversation(
       continue;
     }
     for (const source of pending) {
-      const record = await readMessage(handle, source, params.abortSignal);
+      if (
+        source.inMessages !== undefined &&
+        (checkpoint?.start !== source.start || checkpoint.end !== source.end)
+      ) {
+        checkpoint = {
+          start: source.start,
+          end: source.end,
+          record: await readValue(handle, source, params.abortSignal),
+        };
+      }
+      const record = await readMessage(handle, source, params.abortSignal, checkpoint?.record);
       for (const value of Array.isArray(record?.toolCalls) ? record.toolCalls : []) {
         const call = asOptionalRecord(value);
         if (!call || typeof call.id !== "string" || !Array.isArray(call.result)) {
