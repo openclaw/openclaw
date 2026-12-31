@@ -620,8 +620,6 @@ export function duplicateDockerApproval(jobs, run, tag, settledReplay) {
   );
   const sameAttempt = (job) =>
     job.run_id === run.id && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha;
-  // A settled parent and its duplicate approval can have different outcomes.
-  // Neither the approval result nor a downstream publish supplies Docker proof.
   const duplicatePublishes = jobs.filter(
     (job) => job.name === "Publish Docker images / Publish prepared Docker images",
   );
