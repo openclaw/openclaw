@@ -90,6 +90,65 @@ type ExtensionCdpTarget = CdpTarget & {
   tabId?: unknown;
 };
 
+type ManagedTabSweep = {
+  targetId: string;
+  signal?: AbortSignal;
+  run: () => Promise<"deferred" | void>;
+};
+
+type ManagedTabOpening = {
+  allocating: boolean;
+  targets: Set<string>;
+};
+
+type ManagedTabEviction = {
+  opening: Set<ManagedTabOpening>;
+  sweeping: boolean;
+  openedAt: Map<string, number>;
+  pending: Set<ManagedTabSweep>;
+};
+
+const managedTabEvictions = new WeakMap<
+  NonNullable<ProfileRuntimeState["running"]>,
+  ManagedTabEviction
+>();
+
+function hasUnresolvedTabAllocation(eviction: ManagedTabEviction): boolean {
+  for (const opening of eviction.opening) {
+    if (opening.allocating) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function drainManagedTabEvictions(eviction: ManagedTabEviction): Promise<void> {
+  if (eviction.sweeping) {
+    return;
+  }
+  eviction.sweeping = true;
+  try {
+    while (eviction.pending.size > 0) {
+      const { value: sweep } = eviction.pending.values().next();
+      if (!sweep) {
+        return;
+      }
+      if (sweep.signal?.aborted) {
+        eviction.pending.delete(sweep);
+        continue;
+      }
+      if (hasUnresolvedTabAllocation(eviction)) {
+        return;
+      }
+      if ((await sweep.run().catch(() => undefined)) !== "deferred") {
+        eviction.pending.delete(sweep);
+      }
+    }
+  } finally {
+    eviction.sweeping = false;
+  }
+}
+
 function normalizeWsUrl(raw: string | undefined, cdpBaseUrl: string): string | undefined {
   if (!raw) {
     return undefined;
@@ -293,44 +352,74 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
 
   const enforceManagedTabLimit = async (
     keepTargetId: string,
-    options?: BrowserOperationOptions,
-  ): Promise<void> => {
-    if (!capabilities.supportsManagedTabLimit || state().resolved.attachOnly || !runtime.running) {
+    running: NonNullable<ProfileRuntimeState["running"]>,
+    eviction: ManagedTabEviction,
+    options: BrowserOperationOptions | undefined,
+  ): Promise<"deferred" | void> => {
+    if (runtime.running !== running || state().resolved.attachOnly) {
       return;
     }
 
-    const pageTabs = await listTabs(options)
+    let pageTabs = await listTabs(options)
       .then((tabs) => tabs.filter((tab) => (tab.type ?? "page") === "page"))
       .catch(() => [] as BrowserTab[]);
+    if (hasUnresolvedTabAllocation(eviction)) {
+      return "deferred";
+    }
+    const provisional = new Set<string>();
+    for (const open of eviction.opening) {
+      for (const targetId of open.targets) {
+        provisional.add(targetId);
+      }
+    }
+    pageTabs = pageTabs.filter((tab) => !provisional.has(tab.targetId));
     if (pageTabs.length <= MANAGED_BROWSER_PAGE_TAB_LIMIT) {
       return;
     }
 
     const retained = await readBrowserDashboardTabs();
+    const hasLiveQueuedSweep = (targetId: string) => {
+      for (const request of eviction.pending) {
+        if (request.targetId === targetId && !request.signal?.aborted) {
+          return true;
+        }
+      }
+      return false;
+    };
     const candidates = pageTabs.filter(
       (tab) =>
         tab.targetId !== keepTargetId &&
         !browserLoginForTab(tab.targetId) &&
         !findRetainedBrowserDashboardTab(tab.targetId, profile.name, retained),
     );
-    const excessCount = pageTabs.length - MANAGED_BROWSER_PAGE_TAB_LIMIT;
+    let remaining = pageTabs.length - MANAGED_BROWSER_PAGE_TAB_LIMIT;
     const lastUsedByTarget = await readProfileTabLastUsedAt(profile.name);
+    const lastUsed = (id: string) =>
+      Math.max(lastUsedByTarget.get(id) ?? 0, eviction.openedAt.get(id) ?? 0);
     const evictionOrder = candidates
       .toReversed()
-      .toSorted(
-        (left, right) =>
-          (lastUsedByTarget.get(left.targetId) ?? 0) - (lastUsedByTarget.get(right.targetId) ?? 0),
-      );
-    for (const tab of evictionOrder.slice(0, excessCount)) {
+      .toSorted((left, right) => lastUsed(left.targetId) - lastUsed(right.targetId));
+    for (const tab of evictionOrder) {
+      if (remaining === 0 || runtime.running !== running) {
+        return;
+      }
       options?.signal?.throwIfAborted();
+      if (hasLiveQueuedSweep(tab.targetId)) {
+        continue;
+      }
       await dispatchBrowserTabClose(
         tab.targetId,
         profile.name,
         () => {
           options?.signal?.throwIfAborted();
-          if (browserLoginForTab(tab.targetId)) {
+          if (
+            runtime.running !== running ||
+            hasLiveQueuedSweep(tab.targetId) ||
+            browserLoginForTab(tab.targetId)
+          ) {
             return Promise.resolve();
           }
+          remaining--;
           return fetchOk(
             appendCdpPath(cdpHttpBase, `/json/close/${tab.targetId}`),
             undefined,
@@ -355,7 +444,6 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     if (!operatorOnly) {
       runtime.lastTargetId = tab.targetId;
     }
-    void enforceManagedTabLimit(tab.targetId, options).catch(() => {});
     return adopted;
   };
 
@@ -387,7 +475,12 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     return { ...tab, ownership };
   };
 
-  const openTab: ProfileTabOps["openTab"] = async (url, opts) => {
+  const openTabWithPolicy = async (
+    url: string,
+    opts: Parameters<ProfileTabOps["openTab"]>[1],
+    allocation?: { onTargetAllocating: () => void; onTargetCreated: (targetId: string) => void },
+    onAdopt?: (targetId: string) => void,
+  ): Promise<BrowserOpenResult> => {
     opts?.signal?.throwIfAborted();
     const normalizedLabel = opts?.label === undefined ? undefined : normalizeTabLabel(opts.label);
     let ssrfPolicyOpts = {
@@ -396,8 +489,12 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     };
     const cdpPolicy = getCdpControlPolicy();
     const cleanupTimeoutMs = state().resolved.remoteCdpTimeoutMs;
-    const adoptOwnedTab = async (tab: BrowserTab) =>
-      adoptValidatedTab(await withTabOwnership(tab, opts), { ...opts, label: normalizedLabel });
+    const adopt = (tab: BrowserTab): BrowserTab => {
+      const adopted = adoptValidatedTab(tab, { ...opts, label: normalizedLabel });
+      onAdopt?.(adopted.targetId);
+      return adopted;
+    };
+    const adoptOwnedTab = async (tab: BrowserTab) => adopt(await withTabOwnership(tab, opts));
 
     if (capabilities.usesChromeMcp) {
       await assertChromeMcpNavigationAllowed({ url, ...ssrfPolicyOpts });
@@ -411,7 +508,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         ...(cdpTimeouts ? { cdpTimeouts } : {}),
       });
       await assertBrowserNavigationResultAllowed({ url: page.url, ...ssrfPolicyOpts });
-      return adoptValidatedTab(page, { ...opts, label: normalizedLabel });
+      return adopt(page);
     }
 
     let createdTargetId: string | undefined;
@@ -441,6 +538,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             ...(opts?.signal ? { signal: opts.signal } : {}),
             ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
             ...ssrfPolicyOpts,
+            ...allocation,
           });
           closeCreatedPage = page.close;
           createdTargetId = page.targetId;
@@ -476,6 +574,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
         ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),
         ...(opts?.signal ? { signal: opts.signal } : {}),
+        ...allocation,
       }).catch(() => null);
       createdTargetId = createdViaCdp?.targetId;
       opts?.signal?.throwIfAborted();
@@ -519,6 +618,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           })()
         : `${endpointUrl.toString()}?${encoded}`;
       opts?.signal?.throwIfAborted();
+      allocation?.onTargetAllocating();
       const created = await fetchJson<CdpTarget>(
         endpoint,
         cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
@@ -543,6 +643,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       if (!created.id) {
         throw new Error("Failed to open tab (missing id)");
       }
+      allocation?.onTargetCreated(created.id);
       const resolvedUrl = created.url ?? url;
       if (!isSelectableCdpBrowserTarget({ url: resolvedUrl, type: created.type }, opts)) {
         throw new Error("Failed to open tab (non-selectable target)");
@@ -580,7 +681,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         },
         opts,
       );
-      return committedUrl ? adoptValidatedTab(opened, { ...opts, label: normalizedLabel }) : opened;
+      return committedUrl ? adopt(opened) : opened;
     } catch (openError) {
       if (closeCreatedPage) {
         await closeCreatedPage().catch(() => {});
@@ -593,6 +694,55 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         ).catch(() => {});
       }
       throw openError;
+    }
+  };
+
+  const openTab: ProfileTabOps["openTab"] = async (url, opts) => {
+    const running = runtime.running;
+    if (!running || !capabilities.supportsManagedTabLimit || state().resolved.attachOnly) {
+      return openTabWithPolicy(url, opts);
+    }
+    let shared = managedTabEvictions.get(running);
+    if (!shared) {
+      shared = {
+        opening: new Set(),
+        sweeping: false,
+        openedAt: new Map(),
+        pending: new Set(),
+      };
+      managedTabEvictions.set(running, shared);
+    }
+    const eviction = shared;
+    const opening: ManagedTabOpening = { allocating: false, targets: new Set() };
+    const allocation = {
+      onTargetAllocating: () => {
+        opening.allocating = true;
+        eviction.opening.add(opening);
+      },
+      onTargetCreated: (id: string) => {
+        opening.allocating = false;
+        opening.targets.add(id);
+        void drainManagedTabEvictions(eviction);
+      },
+    };
+    try {
+      return await openTabWithPolicy(url, opts, allocation, (targetId) => {
+        eviction.openedAt.set(targetId, Date.now());
+        eviction.pending.add({
+          targetId,
+          signal: opts?.signal,
+          run: () => enforceManagedTabLimit(targetId, running, eviction, opts),
+        });
+        if (eviction.openedAt.size > MANAGED_BROWSER_PAGE_TAB_LIMIT) {
+          const oldest = eviction.openedAt.keys().next();
+          if (!oldest.done) {
+            eviction.openedAt.delete(oldest.value);
+          }
+        }
+      });
+    } finally {
+      eviction.opening.delete(opening);
+      void drainManagedTabEvictions(eviction);
     }
   };
 
