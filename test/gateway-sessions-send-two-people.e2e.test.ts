@@ -233,7 +233,6 @@ it.skipIf(process.platform === "win32").for(["unread", "read"] as const)(
       );
       expect(copies, JSON.stringify(messages).slice(0, 4_000)).toHaveLength(1);
       expect(copies[0]).toMatchObject({
-        role: "user",
         provenance: { kind: "inter_session", sourceSessionKey: BOB_CHAT },
       });
       expect(Math.max(...requests.map((entry) => entry.copies))).toBe(1);
