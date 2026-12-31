@@ -540,7 +540,23 @@ describe("runNodeDaemonInstall", () => {
     }
   });
 
-  it.each(["same", "file", "config", "state", "unverified", "override", "empty"] as const)(
+  it.each([
+    "same",
+    "file",
+    "config",
+    "state",
+    "unverified",
+    "override",
+    "empty",
+    "removed",
+    "narrowed",
+    "reset",
+    "unknown",
+    "unrelated",
+    "different",
+    "wrapper",
+    "wrapper-explicit",
+  ] as const)(
     "restores an include approval only for the selected managed config: %s",
     async (selection) => {
       const root = launcherDirs.make("openclaw-node-maintenance-");
@@ -554,7 +570,7 @@ describe("runNodeDaemonInstall", () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", configDir);
       vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(configDir, "openclaw.json"));
       vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", undefined);
-      mocks.service.readCommand.mockResolvedValue({
+      const command: GatewayServiceCommandConfig = {
         programArguments: directLaunch,
         environment: {
           OPENCLAW_STATE_DIR: selection === "state" ? path.join(root, "other") : configDir,
@@ -568,7 +584,42 @@ describe("runNodeDaemonInstall", () => {
           OPENCLAW_INCLUDE_ROOTS: selection === "file" ? "file" : "inline",
         },
         ...(selection === "unverified" ? { stateIdentityUnverified: true } : {}),
-      });
+      };
+      const effectiveOverride = [
+        "removed",
+        "narrowed",
+        "reset",
+        "unknown",
+        "unrelated",
+        "different",
+      ].includes(selection);
+      if (effectiveOverride) {
+        command.managedDefinition = { ...command, environment: { ...command.environment } };
+        if (selection !== "different") {
+          command.managedOverrides = {
+            environment:
+              selection === "unknown"
+                ? true
+                : selection === "reset"
+                  ? { resetInline: true }
+                  : {
+                      keys: [
+                        selection === "unrelated" ? "OTHER_VARIABLE" : "OPENCLAW_INCLUDE_ROOTS",
+                      ],
+                    },
+          };
+        }
+        if (selection === "removed" || selection === "reset") {
+          delete command.environment!.OPENCLAW_INCLUDE_ROOTS;
+        } else if (selection === "narrowed" || selection === "different") {
+          command.environment!.OPENCLAW_INCLUDE_ROOTS = path.join(sharedDir, "narrower");
+        }
+      }
+      const wrapper = selection === "wrapper" || selection === "wrapper-explicit";
+      if (wrapper) {
+        vi.stubEnv("OPENCLAW_WRAPPER", path.join(root, "wrapper"));
+      }
+      mocks.service.readCommand.mockResolvedValue(command);
       const shell =
         selection === "override" || selection === "empty"
           ? { OPENCLAW_INCLUDE_ROOTS: selection === "empty" ? "" : path.join(root, "override") }
@@ -581,24 +632,42 @@ describe("runNodeDaemonInstall", () => {
           undefined,
           { allowedRoots: resolveIncludeRoots(process.env) },
         );
-      if (selection === "same") {
+      const retained = selection === "same" || selection === "unrelated";
+      if (retained) {
         expect(readInclude()).toEqual({ nodeHost: { browserProxy: { enabled: false } } });
       } else {
         expect(readInclude).toThrow(/Include path escapes config directory/);
       }
+      if (retained || effectiveOverride || wrapper) {
+        await runNodeDaemonInstall({
+          force: true,
+          ...(selection === "wrapper-explicit" ? { shellIncludeRoots: sharedDir } : {}),
+        });
+        expect(installedPlan().environment?.OPENCLAW_INCLUDE_ROOTS).toBe(
+          retained || selection === "wrapper-explicit" ? sharedDir : undefined,
+        );
+      }
     },
   );
 
-  it("restores the PowerShell config path even if the node update fails", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const config = path.resolve("custom", "node.json");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
-    await runNodeDaemonInstall({ force: true });
-    installedPlan();
-    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
-      `Update this node: & { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH='${config}'; npx -y openclaw@latest node install --force } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`,
-    );
-  });
+  it.each(["config", "roots", "wrapper"])(
+    "restores PowerShell update selectors: %s",
+    async (selection) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const config = path.resolve("custom", "node.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+      const roots = selection === "config" ? undefined : path.resolve("shared roots");
+      if (selection === "wrapper") {
+        vi.stubEnv("OPENCLAW_WRAPPER", path.resolve("wrapper.exe"));
+      }
+      await runNodeDaemonInstall({ force: true, shellIncludeRoots: roots });
+      installedPlan();
+      const configUpdate = `& { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH='${config}'; npx -y openclaw@latest node install --force } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`;
+      expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+        `Update this node: ${roots === undefined ? configUpdate : `& { $previousIncludeRoots=$env:OPENCLAW_INCLUDE_ROOTS; try { $env:OPENCLAW_INCLUDE_ROOTS='${roots}'; ${configUpdate} } finally { $env:OPENCLAW_INCLUDE_ROOTS=$previousIncludeRoots } }`}`,
+      );
+    },
+  );
 
   it("prints a default config path that overrides the state directory's .env", async () => {
     const stateDir = launcherDirs.make("openclaw-node-dotenv-");

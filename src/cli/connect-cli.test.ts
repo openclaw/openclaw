@@ -184,27 +184,41 @@ describe("connect cli", () => {
     expect(mocks.runNodeJoin).not.toHaveBeenCalled();
   });
 
-  it("keeps the invitation file when service include roots cannot be saved", async () => {
-    const root = tempDirs.make("openclaw-connect-includes-");
-    const targetFile = path.join(root, "target");
-    const target = setupCode();
-    await fs.writeFile(targetFile, target);
-    const cwd = vi
-      .spyOn(process, "cwd")
-      .mockReturnValue(path.join(root, `working${path.delimiter}part`));
-    try {
-      await runConnect(["--target-file", targetFile, "--service"], {
-        OPENCLAW_INCLUDE_ROOTS: "./shared",
-      });
-      expectFailure(
-        "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
-      );
-      expect(await fs.readFile(targetFile, "utf8")).toBe(target);
-      expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
-    } finally {
-      cwd.mockRestore();
-    }
-  });
+  it.each([
+    [
+      path.delimiter,
+      "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
+    ],
+    ["\r", "Systemd unit values cannot contain CR or LF characters."],
+    ["\n", "Systemd unit values cannot contain CR or LF characters."],
+  ])(
+    "keeps the invitation file when service include roots contain %j",
+    async (separator, error) => {
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      const root = tempDirs.make("openclaw-connect-includes-");
+      const targetFile = path.join(root, "target");
+      const target = setupCode();
+      await fs.writeFile(targetFile, target);
+      const cwd = vi
+        .spyOn(process, "cwd")
+        .mockReturnValue(path.join(root, `working${separator}part`));
+      try {
+        await runConnect(["--target-file", targetFile, "--service"], {
+          OPENCLAW_INCLUDE_ROOTS: "./shared",
+        });
+        expectFailure(error);
+        expect(await fs.readFile(targetFile, "utf8")).toBe(target);
+        expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+        expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
+        expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+        expect(mocks.runNodeHost).not.toHaveBeenCalled();
+        expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+      } finally {
+        cwd.mockRestore();
+        platform.mockRestore();
+      }
+    },
+  );
 
   it("reports node enrollment errors without falling back to bootstrap pairing", async () => {
     mocks.runNodeJoin.mockRejectedValueOnce(new Error("Node invitation expired."));

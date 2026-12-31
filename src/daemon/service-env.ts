@@ -7,6 +7,7 @@ import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
 import { resolveIncludeRoots } from "../config/paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { omitSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
+import { assertNoCmdLineBreak } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
@@ -17,6 +18,7 @@ import {
 } from "./constants.js";
 import { resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
 import { resolveServiceTmpDir } from "./service-tmp-dir.js";
+import { renderSystemdEnvAssignment } from "./systemd-unit.js";
 
 export const SERVICE_PROXY_ENV_KEYS = [
   "OPENCLAW_PROXY_URL",
@@ -263,7 +265,9 @@ export function buildServiceEnvironment(
 
 export function resolveNodeServiceIncludeRoots(env: NodeJS.ProcessEnv): string | undefined {
   const includeRoots = resolveIncludeRoots(env);
-  const serializedIncludeRoots = includeRoots.join(path.delimiter) || undefined;
+  const serializedIncludeRoots =
+    includeRoots.join(path.delimiter) ||
+    (env.OPENCLAW_INCLUDE_ROOTS === undefined ? undefined : path.delimiter);
   const restoredIncludeRoots = resolveIncludeRoots({
     ...env,
     OPENCLAW_INCLUDE_ROOTS: serializedIncludeRoots,
@@ -275,6 +279,13 @@ export function resolveNodeServiceIncludeRoots(env: NodeJS.ProcessEnv): string |
     throw new Error(
       "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
     );
+  }
+  if (serializedIncludeRoots !== undefined) {
+    if (process.platform === "linux") {
+      renderSystemdEnvAssignment("OPENCLAW_INCLUDE_ROOTS", serializedIncludeRoots);
+    } else if (process.platform === "win32") {
+      assertNoCmdLineBreak(serializedIncludeRoots, "Environment variable value");
+    }
   }
   return serializedIncludeRoots;
 }

@@ -61,7 +61,10 @@ import type {
   GatewayServiceCommandConfig,
   GatewayServiceCommandSnapshot,
 } from "../../daemon/service-types.js";
-import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
+import {
+  hasGatewayServiceEnvironmentOverride,
+  resolveManagedGatewayServiceCommand,
+} from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -291,17 +294,28 @@ function readSavedNodeServiceIncludeRoots(command: GatewayServiceCommandConfig |
     command?.foreignServiceAccount ||
     command?.stateIdentityUnverified ||
     managed.stateIdentityUnverified ||
-    hasEnvironmentFileSource(managed.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS)
+    hasEnvironmentFileSource(managed.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS) ||
+    hasGatewayServiceEnvironmentOverride(command, ["OPENCLAW_INCLUDE_ROOTS"])
   ) {
     return undefined;
   }
   const env = omitProcessLocalServiceEnv(managed.environment ?? {});
   const value = resolveEnvironmentValue(env, "OPENCLAW_INCLUDE_ROOTS");
-  return value && resolveNodeServiceIncludeRoots(env) === value ? value : undefined;
+  if (
+    value === undefined ||
+    value !== resolveEnvironmentValue(command?.environment ?? {}, "OPENCLAW_INCLUDE_ROOTS")
+  ) {
+    return undefined;
+  }
+  const serialized = resolveNodeServiceIncludeRoots(env);
+  return serialized === value || !value.trim() ? serialized : undefined;
 }
 
 export async function restoreNodeServiceIncludeRoots(shell: NodeJS.ProcessEnv): Promise<void> {
-  if (resolveEnvironmentValue(shell, "OPENCLAW_INCLUDE_ROOTS") !== undefined) {
+  const wrapper =
+    resolveEnvironmentValue(shell, "OPENCLAW_WRAPPER") ??
+    resolveEnvironmentValue(process.env, "OPENCLAW_WRAPPER");
+  if (resolveEnvironmentValue(shell, "OPENCLAW_INCLUDE_ROOTS") !== undefined || wrapper?.trim()) {
     return;
   }
   const command = await resolveNodeService().readCommand(process.env);
@@ -675,7 +689,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
   const includeRoots =
     opts.shellIncludeRoots ??
-    (configCheck === "same" ? readSavedNodeServiceIncludeRoots(existingServiceCommand) : undefined);
+    (!wrapperPath && configCheck === "same"
+      ? readSavedNodeServiceIncludeRoots(existingServiceCommand)
+      : undefined);
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
@@ -790,11 +806,15 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     "openclaw",
     "npx -y openclaw@latest",
   );
-  const updateLine =
+  const configuredUpdateLine =
     process.platform === "win32" &&
     normalizePathForComparison(shellConfig) !== normalizePathForComparison(freshShellConfig)
       ? `& { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH=${quotePowerShellArg(shellConfig)}; ${updateCommand} } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`
       : [...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ");
+  const updateLine =
+    process.platform === "win32" && environment.OPENCLAW_INCLUDE_ROOTS !== undefined
+      ? `& { $previousIncludeRoots=$env:OPENCLAW_INCLUDE_ROOTS; try { $env:OPENCLAW_INCLUDE_ROOTS=${quotePowerShellArg(environment.OPENCLAW_INCLUDE_ROOTS)}; ${configuredUpdateLine} } finally { $env:OPENCLAW_INCLUDE_ROOTS=$previousIncludeRoots } }`
+      : configuredUpdateLine;
   let installationMessage: string;
   await installDaemonServiceAndEmit({
     serviceNoun: "Node",
