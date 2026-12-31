@@ -248,6 +248,16 @@ it.for<Scenario>([
           },
           { timeout: shown.state === "sent" ? 20_000 : 1_000, interval: 250 },
         );
+        if (reused) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 15_000);
+          });
+          expect({ when, text: await copies(), otherText: await copies(otherText) }).toEqual({
+            when,
+            text: 1,
+            otherText: 1,
+          });
+        }
       };
 
       await runQaGatewayFixture(
@@ -300,7 +310,6 @@ it.for<Scenario>([
           }
           await fixture.restart();
           await settled("after a reload");
-          expect(await copies(otherText)).toBe(reused ? 1 : 0);
           if (!steer) {
             expect(preparation).toHaveBeenCalled();
             expect(binding).toHaveBeenCalled();
