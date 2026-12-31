@@ -55,7 +55,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -367,7 +366,7 @@ class ScreenTypographyLayoutTest {
   fun providerHeadingWrapsWithoutClippingAtLargeFontScale() {
     show(fontScale = 2f) { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-large-dark")
-    val title = assertTextStyle("Providers & Models", type.display.copy(fontSize = 14.sp, lineHeight = 1.16.em))
+    val title = assertTextStyle("Providers & Models", type.display)
     assertTrue("The large page title must wrap instead of shrinking or clipping", title.lineCount > 1)
     assertFalse("The full page name must remain readable", title.hasVisualOverflow)
     val titleBounds = composeRule.onNodeWithText("Providers & Models").getUnclippedBoundsInRoot()
