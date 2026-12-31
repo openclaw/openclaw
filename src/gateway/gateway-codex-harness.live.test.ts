@@ -59,7 +59,7 @@ import {
 } from "./gateway-cli-backend.live-helpers.js";
 import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
-  resolveNativeTakeoverSelection,
+  resolveNativeTakeoverModel,
   runNativeChildTakeoverProbe,
   verifyManagedCodexDelegation,
 } from "./gateway-codex-harness.delegation.live.test-support.js";
@@ -280,7 +280,10 @@ function resolveCodexHarnessThinkingLevel(raw: string | undefined): CodexHarness
   return normalized as CodexHarnessThinkingLevel;
 }
 
-function resolveCodexHarnessExpectedAppServerEffort(modelId: string): string | null {
+function resolveCodexHarnessExpectedAppServerEffort(
+  modelId: string,
+  probe: "ordinary" | "native" = "ordinary",
+): string | null | undefined {
   const configured = process.env.OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT;
   if (configured?.trim()) {
     const expected = resolveCodexHarnessThinkingLevel(configured);
@@ -288,6 +291,9 @@ function resolveCodexHarnessExpectedAppServerEffort(modelId: string): string | n
   }
   const supported = CODEX_HARNESS_SUPPORTED_EFFORTS.get(modelId);
   if (!supported) {
+    if (probe === "native") {
+      return undefined;
+    }
     throw new Error(`set OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT for unknown model ${modelId}`);
   }
   if (CODEX_HARNESS_THINKING === "off") {
@@ -348,6 +354,7 @@ async function subscribeCodexLiveDebugEvents(sessionKey: string): Promise<() => 
 }
 
 async function assertCodexHarnessSessionSelection(params: {
+  nativeTakeover?: boolean;
   client: GatewayClient;
   modelKey: string;
   preserveNativeTurnSettings?: boolean;
@@ -371,9 +378,11 @@ async function assertCodexHarnessSessionSelection(params: {
   expect(row?.modelProvider).toBe(expected.provider);
   expect(row?.model).toBe(expected.modelId);
   expect(row?.agentRuntime?.id).toBe("codex");
-  expect(row?.thinkingLevel).toBe(
-    params.preserveNativeTurnSettings ? undefined : CODEX_HARNESS_THINKING,
-  );
+  if (!params.nativeTakeover) {
+    expect(row?.thinkingLevel).toBe(
+      params.preserveNativeTurnSettings ? undefined : CODEX_HARNESS_THINKING,
+    );
+  }
 }
 
 async function readCodexHarnessSessionUsageFreshness(params: {
@@ -2292,11 +2301,12 @@ describeLive("gateway live (Codex harness)", () => {
     "refuses takeover of a native child without displacing its parent or losing earlier results",
     () =>
       runNativeChildTakeoverProbe({
-        ...resolveNativeTakeoverSelection(
+        modelKey: resolveNativeTakeoverModel(
           process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
-          CODEX_HARNESS_SUPPORTED_EFFORTS,
-          resolveCodexHarnessExpectedAppServerEffort,
         ),
+        assertSessionSelection: (params) =>
+          assertCodexHarnessSessionSelection({ ...params, nativeTakeover: true }),
+        resolveEffort: (modelId) => resolveCodexHarnessExpectedAppServerEffort(modelId, "native"),
         authMode: CODEX_HARNESS_AUTH_MODE,
         timeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
         thinking: CODEX_HARNESS_THINKING,
@@ -2929,6 +2939,29 @@ describeLive("gateway live (Codex harness)", () => {
 });
 
 describeDisabled("gateway live (Codex harness disabled)", () => {
+  it.each([undefined, "  ", "off", "high"])(
+    "handles unlisted takeover models with effort %s",
+    (configured) => {
+      vi.stubEnv("OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT", configured);
+      try {
+        const expected = resolveCodexHarnessExpectedAppServerEffort("other-v2", "native");
+        if (configured?.trim()) {
+          expect(expected).toBe(configured === "off" ? null : configured);
+        } else {
+          expect(expected).toBeUndefined();
+          expect(() => resolveCodexHarnessExpectedAppServerEffort("other-v2")).toThrow(
+            "EXPECTED_EFFORT",
+          );
+          expect(resolveCodexHarnessExpectedAppServerEffort("gpt-5.6-sol", "native")).toBe(
+            resolveCodexHarnessExpectedAppServerEffort("gpt-5.6-sol"),
+          );
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("is opt-in", () => {
     expect(CODEX_HARNESS_LIVE).toBe(false);
   });

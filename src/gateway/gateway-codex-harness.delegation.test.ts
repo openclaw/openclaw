@@ -2,7 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClient } from "./client.js";
 import {
-  resolveNativeTakeoverSelection,
+  resolveNativeTakeoverModel,
   verifyManagedCodexDelegation,
 } from "./gateway-codex-harness.delegation.live.test-support.js";
 
@@ -11,36 +11,9 @@ it.each([
   ["openai/gpt-5.6-sol", "openai/gpt-5.6-sol"],
   ["openai/gpt-5.6-terra", "openai/gpt-5.6-terra"],
   ["other/gpt-5.6-luna", "other/gpt-5.6-luna"],
-])("selects the native takeover parent and its effort for %s", (requested, modelKey) => {
-  const modelId = modelKey.split("/")[1];
-  const resolveEffort = vi.fn(() => "high");
-  expect(
-    resolveNativeTakeoverSelection(requested, new Map([[modelId, ["high"]]]), resolveEffort),
-  ).toEqual({ modelKey, expectedEffort: "high" });
-  expect(resolveEffort).toHaveBeenCalledWith(modelId);
+])("selects the native takeover parent for %s", (requested, modelKey) => {
+  expect(resolveNativeTakeoverModel(requested)).toBe(modelKey);
 });
-
-it.each([undefined, "  ", "off", "high"])(
-  "handles unlisted takeover models with effort %s",
-  (configured) => {
-    vi.stubEnv("OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT", configured);
-    try {
-      const modelKey = "openai/other-v2";
-      const resolveEffort = vi.fn(() => (configured === "off" ? null : "high"));
-      const selection = resolveNativeTakeoverSelection(modelKey, new Map(), resolveEffort);
-      expect(selection.modelKey).toBe(modelKey);
-      if (configured?.trim()) {
-        expect(resolveEffort).toHaveBeenCalledWith("other-v2");
-        expect(selection.expectedEffort).toBe(configured === "off" ? null : configured);
-      } else {
-        expect(resolveEffort).not.toHaveBeenCalled();
-        expect(selection.expectedEffort).toBeUndefined();
-      }
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  },
-);
 
 const sessionKey = "agent:dev:parent";
 const childSessionKey = "agent:dev:subagent:child";

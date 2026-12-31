@@ -400,23 +400,14 @@ async function verifyNativeChildTakeoverRefusal(params: {
   });
 }
 
-export function resolveNativeTakeoverSelection(
-  requested: string,
-  supportedEfforts: ReadonlyMap<string, readonly string[]>,
-  resolveEffort: (modelId: string) => string | null,
-) {
-  const modelKey = requested === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : requested;
-  const { modelId } = parseModelKey(modelKey);
-  const expectedEffort =
-    supportedEfforts.has(modelId) || process.env.OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT?.trim()
-      ? resolveEffort(modelId)
-      : undefined;
-  return { modelKey, expectedEffort };
+export function resolveNativeTakeoverModel(requested: string) {
+  return requested === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : requested;
 }
 
 export async function runNativeChildTakeoverProbe({
   modelKey,
-  expectedEffort,
+  assertSessionSelection,
+  resolveEffort,
   authMode,
   timeoutMs,
   thinking,
@@ -427,7 +418,12 @@ export async function runNativeChildTakeoverProbe({
   log,
 }: {
   modelKey: string;
-  expectedEffort: string | null | undefined;
+  assertSessionSelection: (params: {
+    client: GatewayClient;
+    modelKey: string;
+    sessionKey: string;
+  }) => Promise<void>;
+  resolveEffort: (modelId: string) => string | null | undefined;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -513,7 +509,7 @@ export async function runNativeChildTakeoverProbe({
       command: `/model ${modelKey} --runtime codex`,
       expectedText: "Runtime set to codex",
     });
-    const { provider, modelId } = parseModelKey(modelKey);
+    const { modelId } = parseModelKey(modelKey);
     const sendParentTurn = async (active: GatewayClient, reply: string, initial = false) => {
       const runId = randomUUID();
       const result = await active.request(
@@ -529,18 +525,8 @@ export async function runNativeChildTakeoverProbe({
         .filter((event) => event?.runId === runId && event.stream === "codex_app_server.lifecycle")
         .map((event) => asOptionalRecord(event?.data));
       if (initial) {
-        const selection = await active.request<{ sessions: unknown[] }>("sessions.list", {
-          includeGlobal: true,
-          limit: 200,
-        });
-        expect(selection.sessions).toContainEqual(
-          expect.objectContaining({
-            key: sessionKey,
-            modelProvider: provider,
-            model: modelId,
-            agentRuntime: expect.objectContaining({ id: "codex" }),
-          }),
-        );
+        await assertSessionSelection({ client: active, modelKey, sessionKey });
+        const expectedEffort = resolveEffort(modelId);
         const start = lifecycle.find((data) => data?.phase === "turn_starting");
         expect(start?.model).toBe(modelId);
         if (expectedEffort !== undefined) {
