@@ -22,6 +22,7 @@ import {
   canonicalSkillDirForSource,
   discoverPluginSkills,
   discoverSkillCandidates,
+  isDirectorySkillInstruction,
   resolveSkillDiscoveryLimits,
   type CandidateSkillDir,
 } from "./skill-root-discovery.js";
@@ -419,10 +420,10 @@ function selectPluginEntries(
   }
   const strongestFirst = files.toSorted(
     (a, b) =>
+      Number(isDirectorySkillInstruction(b.filePath)) -
+        Number(isDirectorySkillInstruction(a.filePath)) ||
       b.sourceOrder - a.sourceOrder ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
-      Number(path.basename(b.filePath) === "SKILL.md") -
-        Number(path.basename(a.filePath) === "SKILL.md") ||
       (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
       Number("entry" in b) - Number("entry" in a) ||
       Number(b.published) - Number(a.published),
@@ -450,7 +451,16 @@ function selectPluginEntries(
       }
     }
   }
-  return entries.toReversed();
+  const directoryNames = new Set(
+    entries
+      .filter(({ skill }) => isDirectorySkillInstruction(skill.filePath))
+      .map(({ skill }) => skill.name),
+  );
+  return entries
+    .filter(
+      ({ skill }) => isDirectorySkillInstruction(skill.filePath) || !directoryNames.has(skill.name),
+    )
+    .toReversed();
 }
 
 export function loadWorkspaceSkillSourceEntries(

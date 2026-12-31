@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
+import { escapeRegExp } from "../../shared/regexp.js";
 import {
   MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
   resolveAgentWorkdirSandboxSkillsRoot,
@@ -224,30 +225,23 @@ export function remapSkillReferencePaths(
   text: string,
   paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],
 ): string {
-  let result = text;
   const items = paths ?? [];
+  const replacements = new Map<string, string>();
+  const directories: Array<[string, string]> = [];
   const rewrite = (source: string, target: string, instructionFile = source) => {
-    const directory = isDirectorySkillInstruction(instructionFile);
-    result = result.replaceAll(
-      directory ? source.slice(0, -"SKILL.md".length) : source,
-      directory ? target.slice(0, -"SKILL.md".length) : target,
-    );
+    if (isDirectorySkillInstruction(instructionFile)) {
+      directories.push([source.slice(0, -"SKILL.md".length), target.slice(0, -"SKILL.md".length)]);
+    } else if (!replacements.has(source)) {
+      replacements.set(source, target);
+    }
   };
-  for (const item of items.toSorted(
-    (left, right) =>
-      Number(isDirectorySkillInstruction(left.skillFile)) -
-      Number(isDirectorySkillInstruction(right.skillFile)),
-  )) {
+  for (const item of items) {
     if (item.sourceReadPath) {
       rewrite(item.sourceReadPath, item.readPath, item.skillFile);
     }
   }
   const physicalItems = [...indexFirstByKey(items, (entry) => entry.skillFile).values()];
-  for (const item of physicalItems.toSorted(
-    (left, right) =>
-      Number(isDirectorySkillInstruction(left.skillFile)) -
-      Number(isDirectorySkillInstruction(right.skillFile)),
-  )) {
+  for (const item of physicalItems) {
     const matches = items.filter((candidate) => candidate.skillFile === item.skillFile);
     const physicalTarget =
       matches.find((candidate) => candidate.sourceReadPath === undefined) ??
@@ -255,6 +249,20 @@ export function remapSkillReferencePaths(
     if (physicalTarget) {
       rewrite(item.skillFile, physicalTarget.readPath);
     }
+  }
+  let result = text;
+  if (replacements.size) {
+    const alternatives = [...replacements.keys()]
+      .toSorted((a, b) => b.length - a.length)
+      .map(escapeRegExp);
+    const pattern = new RegExp(
+      `(?:${alternatives.join("|")})(?=$|[\\s\\x22\\x27\\x60<>()\\[\\]{},;:#?]|\\.(?=$|\\s))`,
+      "g",
+    );
+    result = result.replace(pattern, (source) => replacements.get(source) ?? source);
+  }
+  for (const [source, target] of directories) {
+    result = result.replaceAll(source, target);
   }
   return result;
 }

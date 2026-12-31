@@ -427,7 +427,8 @@ it("delivers long flat descriptions and skips stale instructions", async () => {
   await fs.mkdir(directory);
   const description = `${"x".repeat(1023)}🦞${"x".repeat(403)}`;
   const flatMarkdown = markdown.replace("Workspace procedure", description);
-  for (const name of ["healthy", "stale"]) {
+  const names = process.platform === "win32" ? ["healthy", "stale"] : ["aux", "healthy", "stale"];
+  for (const name of names) {
     await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
   }
   await Promise.all(
@@ -447,7 +448,7 @@ it("delivers long flat descriptions and skips stale instructions", async () => {
   releases.push(() => closeSkillsWatchers(true));
   expect(snapshot.resolvedSkills).toEqual([]);
   const initial = (await prepare(snapshot))!;
-  expect(initial.skills.map((skill) => skill.name)).toEqual(["healthy", "stale"]);
+  expect(initial.skills.map((skill) => skill.name)).toEqual(names);
   for (const skill of initial.skills) {
     expect(skill.description).toBe("x".repeat(1023));
     const bundle = prepareSkillBundle(skill.files);
@@ -456,7 +457,7 @@ it("delivers long flat descriptions and skips stale instructions", async () => {
   }
   const missing = path.join(directory, "stale.md");
   await fs.unlink(missing);
-  await expect(prepare(snapshot)).resolves.toMatchObject({ skills: [{ name: "healthy" }] });
+  expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual(names.slice(0, -1));
   await expect(prepare(snapshot, [{ name: "stale", path: missing }])).rejects.toMatchObject(
     invalidBundle(/skill="stale".*root=.*agents/s),
   );

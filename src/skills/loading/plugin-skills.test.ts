@@ -429,6 +429,59 @@ describe("resolvePluginSkillRoots", () => {
       resetLogger();
     }
   });
+  it.each(["agents", "custom"])(
+    "keeps directory selection and preview ahead of flat agents in %s",
+    async (directoryRoot) => {
+      const agents = path.join(f.p, "agents");
+      await fs.mkdir(agents);
+      await fs.writeFile(path.join(agents, "aaa.md"), "---\ndescription: Auxiliary\n---\n");
+      await fs.writeFile(
+        path.join(agents, "reviewer.md"),
+        "---\nname: reviewer\ndescription: Flat\n---\nFlat instructions.\n",
+      );
+      const directory = path.join(f.p, directoryRoot, "reviewer");
+      const body = "---\nname: reviewer\ndescription: Directory\n---\nDirectory instructions.\n";
+      const reference = "Directory reference.\n";
+      await write(directory, body);
+      await fs.writeFile(path.join(directory, "reference.txt"), reference);
+      const plugin = makePlugin(f.p, {
+        format: "bundle",
+        bundleFormat: "claude",
+        bundleCapabilities: ["skills"],
+        skills: [...new Set(["agents", directoryRoot])],
+      });
+      register(plugin);
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource } } },
+        });
+        const winner = entries.find(({ skill }) => skill.name === "reviewer")!.skill;
+        expect(await fs.realpath(winner.filePath)).toBe(
+          await fs.realpath(path.join(directory, "SKILL.md")),
+        );
+        expect(await fs.readFile(winner.filePath, "utf8")).toBe(body);
+      }
+      expect(inspectSkills(plugin).skillDetails).toContainEqual({
+        name: "reviewer",
+        description: "Directory",
+      });
+      expect((await readPluginSkill(plugin, "reviewer")).files).toContainEqual({
+        path: "SKILL.md",
+        sizeBytes: Buffer.byteLength(body),
+        status: "ready",
+        content: body,
+      });
+      expect(
+        (await readPluginSkill(plugin, "reviewer", { path: "reference.txt" })).files,
+      ).toContainEqual({
+        path: "reference.txt",
+        sizeBytes: Buffer.byteLength(reference),
+        status: "ready",
+        content: reference,
+      });
+    },
+  );
   it.each([
     ["agent", "shared-guide", "a-alias"],
     ["claude", "z-guide", "shared-guide"],
@@ -447,20 +500,31 @@ describe("resolvePluginSkillRoots", () => {
         { ...agentPlugin(f.p), bundleFormat },
         { ...agentPlugin(f.o), bundleFormat, id: "other" },
       );
-      for (const maxSkillsLoadedPerSource of [1, 2]) {
-        const entries = loadWorkspaceSkills(f.w, {
-          pluginSkillsDir: f.m,
-          config: {
-            ...enabled("helper", "other"),
-            skills: { limits: { maxSkillsLoadedPerSource } },
-          },
-        });
-        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
-          "First",
-        );
-        expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
-          bundleFormat === "agent",
-        );
+      const info = vi.fn();
+      setLoggerOverride({ level: "silent", consoleLevel: "info" });
+      loggingState.rawConsole = { log: info, info, warn: vi.fn(), error: vi.fn() };
+      try {
+        for (const maxSkillsLoadedPerSource of [1, 2]) {
+          const entries = loadWorkspaceSkills(f.w, {
+            pluginSkillsDir: f.m,
+            config: {
+              ...enabled("helper", "other"),
+              skills: { limits: { maxSkillsLoadedPerSource } },
+            },
+          });
+          expect(
+            entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description,
+          ).toBe("First");
+          expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
+            bundleFormat === "agent",
+          );
+        }
+        expect(info.mock.calls.flat().join("\n")).toContain("shared-guide");
+        expect(info.mock.calls.flat().join("\n")).toContain("shadows");
+      } finally {
+        setLoggerOverride(null);
+        loggingState.rawConsole = null;
+        resetLogger();
       }
     },
   );

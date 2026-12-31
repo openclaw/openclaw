@@ -384,7 +384,6 @@ export async function readSkillBundleFile(
 ): Promise<SkillLibraryFile> {
   const relativePath = path.relative(path.resolve(directory), path.resolve(filePath));
   const portablePath = relativePath.split(path.sep).join("/");
-  validateSkillBundlePath(portablePath);
   const safeRoot = await root(directory);
   const { buffer, stat, realPath } = await safeRoot.read(relativePath, {
     hardlinks: options?.allowHardlinks?.(safeRoot.rootReal) ? "allow" : "reject",
