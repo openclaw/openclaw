@@ -289,9 +289,9 @@ it.each([
     expect(observed[1]?.traceId).not.toBe(traceId);
     expect(observed[1]?.parentSpanId).toBeUndefined();
     expect(startGatewayHttpSpan.mock.calls).toEqual([
-      [observed[0], "POST", "http", {}],
-      [observed[1], "POST", "http", {}],
-      [observed[2], "GET", "http", {}],
+      [observed[0], "POST", "http"],
+      [observed[1], "POST", "http"],
+      [observed[2], "GET", "http"],
     ]);
     expect(end).toHaveBeenCalledTimes(3);
     expect(end).toHaveBeenCalledWith(202, false);
@@ -305,7 +305,6 @@ it.each([
       expect.objectContaining({ traceId: trusted ? traceId : expect.not.stringMatching(traceId) }),
       "CONNECT",
       "http",
-      {},
     );
     expect(end).toHaveBeenCalledTimes(4);
     expect(end).toHaveBeenLastCalledWith(undefined, true);
@@ -318,7 +317,6 @@ it.each([
         expect.objectContaining({ traceId: expect.not.stringMatching(traceId), traceFlags: "01" }),
         "GET",
         "http",
-        {},
       );
     }
   },

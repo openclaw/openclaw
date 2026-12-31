@@ -25,31 +25,12 @@ export type GatewayHttpRoute =
   | "/v1/models"
   | "/v1/models/{id}";
 
-const matchedRoutes = new WeakMap<ServerResponse, { template?: string }>();
+const candidates = new WeakMap<ServerResponse, GatewayHttpRoute | undefined>();
 
-export function isGatewayHttpTraced(res: ServerResponse) {
-  return matchedRoutes.has(res);
-}
-
-export function setGatewayHttpRoute(res: ServerResponse, route: GatewayHttpRoute | undefined) {
-  const match = matchedRoutes.get(res);
-  if (match) {
-    match.template = route;
+export function stageGatewayHttpRoute(res: ServerResponse, route: GatewayHttpRoute | undefined) {
+  if (candidates.has(res)) {
+    candidates.set(res, route);
   }
-}
-
-export function setGatewayPluginRoute(res: ServerResponse, match: "exact" | "prefix" | undefined) {
-  if (match) {
-    setGatewayHttpRoute(res, match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}");
-  }
-}
-
-export function setGatewayHookRoute(
-  res: ServerResponse,
-  basePath: string,
-  hook: "agent" | "wake" | "{name}",
-) {
-  setGatewayHttpRoute(res, `/${basePath === "/hooks" ? "hooks" : "{hookBase}"}/${hook}`);
 }
 
 function readProxyTraceparent(req: IncomingMessage) {
@@ -78,23 +59,28 @@ export async function runWithGatewayHttpTrace(
   const trace = parent
     ? createChildDiagnosticTraceContext(parent, { httpRequest: true })
     : createDiagnosticTraceContext({ httpRequest: true });
-  const span = startDiagnosticGatewayHttpSpan(
+  const finish = startDiagnosticGatewayHttpSpan(
     trace,
     req.method ?? "",
     "encrypted" in req.socket && req.socket.encrypted ? "https" : "http",
   );
-  if (!span) {
+  if (!finish) {
     return runWithDiagnosticTraceContext(trace, run);
   }
   if (res !== "upgrade") {
-    matchedRoutes.set(res, span.route);
+    candidates.set(res, undefined);
   }
   const complete =
     res === "upgrade"
-      ? observeWebSocketUpgrade(req.socket, span.finish)
-      : observeHttpResponseCompletion(res, (statusCode, failed) => {
-          matchedRoutes.delete(res);
-          span.finish(statusCode, failed);
+      ? observeWebSocketUpgrade(req.socket, finish)
+      : observeHttpResponseCompletion(res, (status, failed) => {
+          const route = candidates.get(res);
+          candidates.delete(res);
+          if (route && !failed && status !== undefined && status >= 200 && status < 300) {
+            finish(status, failed, route);
+          } else {
+            finish(status, failed);
+          }
         });
   try {
     await runWithDiagnosticTraceContext(trace, run);

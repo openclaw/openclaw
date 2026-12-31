@@ -100,10 +100,8 @@ import {
 import { handleGatewayProbeRequest } from "./server-http-probes.js";
 import {
   type GatewayHttpRoute,
-  isGatewayHttpTraced,
   runWithGatewayHttpTrace,
-  setGatewayHttpRoute,
-  setGatewayPluginRoute,
+  stageGatewayHttpRoute,
 } from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 import { runWithGatewayHttpWorkAdmission } from "./server/http-work-admission.js";
@@ -321,18 +319,12 @@ export function createGatewayHttpRequestHandler(
         if (
           !nodeCapability &&
           handlePluginRequest &&
-          opts.isPluginAuthenticatedRoute?.(
-            pluginPathContext,
-            isGatewayHttpTraced(res) ? (match) => setGatewayPluginRoute(res, match) : undefined,
-          ) &&
+          opts.isPluginAuthenticatedRoute?.(pluginPathContext) &&
           (await handlePluginRequest(req, res, pluginPathContext, {
             gatewayRequestClientIp: ingressAttribution.remoteAddress,
           }))
         ) {
           return undefined;
-        }
-        if (nodeCapability?.pluginMatch) {
-          setGatewayPluginRoute(res, nodeCapability.pluginMatch);
         }
         sendGatewayAuthFailure(res, { ok: false, reason: ingressAttribution.reason });
         return undefined;
@@ -494,31 +486,23 @@ export function createGatewayHttpRequestHandler(
         Boolean(opts.handleWatchNodeRequest) && scopedRequestPath.startsWith("/api/nodes/watch/"),
         () => opts.handleWatchNodeRequest?.(req, res) ?? false,
       );
-      const addApiRoute = (
-        route: GatewayHttpRoute,
+      const addOpenAiRoute = (
+        enabled: boolean,
+        path: GatewayHttpRoute,
         stage: GatewayHttpRequestStage,
-        matches = scopedRequestPath === route,
       ) => {
-        if (matches) {
-          addRequestStage(true, () => {
-            setGatewayHttpRoute(res, route);
-            return runWithGatewayHttpWorkAdmission(res, stage);
-          });
-        }
+        const detail = path === "/v1/models" && scopedRequestPath.startsWith("/v1/models/");
+        addAdmittedStage(enabled && (scopedRequestPath === path || detail), () => {
+          stageGatewayHttpRoute(res, detail ? "/v1/models/{id}" : path);
+          return stage();
+        });
       };
-      if (openAiCompatEnabled) {
-        const handleModels = async () =>
-          (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth);
-        addApiRoute("/v1/models", handleModels);
-        if (scopedRequestPath === "/v1/models/") {
-          addAdmittedStage(true, handleModels);
-        } else {
-          addApiRoute("/v1/models/{id}", handleModels, scopedRequestPath.startsWith("/v1/models/"));
-        }
-        addApiRoute("/v1/embeddings", async () =>
-          (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
-        );
-      }
+      addOpenAiRoute(openAiCompatEnabled, "/v1/models", async () =>
+        (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth),
+      );
+      addOpenAiRoute(openAiCompatEnabled, "/v1/embeddings", async () =>
+        (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
+      );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
         (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
           ...operatorAuth(),
@@ -574,22 +558,18 @@ export function createGatewayHttpRequestHandler(
           "resource",
         );
       }
-      if (openResponsesEnabled) {
-        addApiRoute("/v1/responses", async () =>
-          (await getOpenResponsesHttpModule()).handleOpenResponsesHttpRequest(req, res, {
-            ...operatorAuth(),
-            config: openResponsesConfig,
-          }),
-        );
-      }
-      if (openAiChatCompletionsEnabled) {
-        addApiRoute("/v1/chat/completions", async () =>
-          (await getOpenAiHttpModule()).handleOpenAiHttpRequest(req, res, {
-            ...operatorAuth(),
-            config: openAiChatCompletionsConfig,
-          }),
-        );
-      }
+      addOpenAiRoute(openResponsesEnabled, "/v1/responses", async () =>
+        (await getOpenResponsesHttpModule()).handleOpenResponsesHttpRequest(req, res, {
+          ...operatorAuth(),
+          config: openResponsesConfig,
+        }),
+      );
+      addOpenAiRoute(openAiChatCompletionsEnabled, "/v1/chat/completions", async () =>
+        (await getOpenAiHttpModule()).handleOpenAiHttpRequest(req, res, {
+          ...operatorAuth(),
+          config: openAiChatCompletionsConfig,
+        }),
+      );
       const approvalDocument = isControlUiApprovalDocumentPath({
         basePath: controlUiBasePath,
         pathname: scopedRequestPath,
@@ -624,9 +604,6 @@ export function createGatewayHttpRequestHandler(
           rateLimiter,
         });
         if (!ok.ok) {
-          if (nodeCapability?.pluginMatch) {
-            setGatewayPluginRoute(res, nodeCapability.pluginMatch);
-          }
           sendGatewayAuthFailure(res, ok);
           return true;
         }
@@ -677,25 +654,16 @@ export function createGatewayHttpRequestHandler(
         > = null;
         requestStages.push(
           async () => {
-            let pluginMatch: "exact" | "prefix" | undefined;
             if (
               !remoteIngress &&
               (!(shouldEnforcePluginGatewayAuth ?? shouldEnforceDefaultPluginGatewayAuth)(
                 pluginPathContext,
-                isGatewayHttpTraced(res)
-                  ? (match) => {
-                      pluginMatch = match;
-                    }
-                  : undefined,
               ) ||
                 (await getCachedPluginGatewayAuthBypassPaths(configSnapshot)).has(
                   scopedRequestPath,
                 ))
             ) {
               return false;
-            }
-            if (pluginMatch) {
-              setGatewayPluginRoute(res, pluginMatch);
             }
             const { authorizePluginGatewayHttpRequestOrReply } = await getHttpAuthUtilsModule();
             const { resolvePluginRouteRuntimeOperatorScopes } =
@@ -707,9 +675,6 @@ export function createGatewayHttpRequestHandler(
               requestPath: scopedRequestPath,
               resolveOperatorScopes: resolvePluginRouteRuntimeOperatorScopes,
             });
-            if (pluginAuthorization && pluginMatch) {
-              setGatewayHttpRoute(res, undefined);
-            }
             return !pluginAuthorization;
           },
           () =>

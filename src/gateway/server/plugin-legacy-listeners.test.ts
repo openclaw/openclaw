@@ -11,7 +11,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { getWebhookLegacyListener } from "../../plugin-sdk/webhook-ingress.js";
+import {
+  getWebhookLegacyListener,
+  registerWebhookTargetWithPluginRoute,
+} from "../../plugin-sdk/webhook-ingress.js";
 import { readRequestBodyWithLimit } from "../../plugin-sdk/webhook-request-guards.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import {
@@ -310,8 +313,7 @@ describe("legacy channel webhook ports", () => {
     cleanups.push(
       registerDiagnosticTracePropagationBridge({
         resolveTraceContext: () => undefined,
-        startGatewayHttpSpan: (_trace, _method, _scheme, route) => (status) =>
-          ends(status, route.template),
+        startGatewayHttpSpan: () => (status, _failed, route) => ends(status, route),
       }),
     );
     register({
@@ -320,15 +322,24 @@ describe("legacy channel webhook ports", () => {
         res.writeHead(req.url === "/callback?tenant=one" ? 200 : 404).end();
       },
     });
-    register(
-      {
-        path: "/shared-key",
-        handler: (req, res) => {
-          res.writeHead(req.url === "/Shared-Key" ? 200 : 404).end();
+    const targetsByPath = new Map<string, { path: string }[]>();
+    for (const path of ["/Shared-Key/", "/shared-key"]) {
+      const target = registerWebhookTargetWithPluginRoute({
+        targetsByPath,
+        target: { path },
+        route: {
+          registry,
+          pluginId: "fixture",
+          source: "hosted-media",
+          auth: "plugin",
+          match: "prefix",
+          handler: (_req, res) => {
+            res.writeHead(200).end("shared callback");
+          },
         },
-      },
-      0,
-    );
+      });
+      cleanups.push(target.unregister);
+    }
     await listening();
     expect(
       registry.httpRoutes.find((entry) => entry.path === "/callback")?.legacyListeners,
@@ -345,11 +356,15 @@ describe("legacy channel webhook ports", () => {
       }
     }
     ends.mockClear();
-    await expectReply(send(0, "/Shared-Key", { method: "POST" }), { status: 200 });
-    await expectReply(send(0, "/shared-key", { method: "POST" }), { status: 404 });
+    for (const path of ["/Shared-Key", "/shared-key"]) {
+      await expectReply(send(0, path, { method: "POST" }), {
+        status: 200,
+        body: "shared callback",
+      });
+    }
     expect(ends.mock.calls).toEqual([
       [200, undefined],
-      [404, undefined],
+      [200, undefined],
     ]);
   });
 

@@ -21,10 +21,6 @@ import type { ArtifactTransferHttpCallback } from "./worker-environments/artifac
 import type { NodeWorkspaceTransferHttpCallback } from "./worker-environments/node-workspace-transfer-http.js";
 
 type GatewayHttpEndpointHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
-export type PluginRouteAuthCheck = (
-  pathContext: PluginRoutePathContext,
-  onGatewayMatch?: (match: "exact" | "prefix") => void,
-) => boolean;
 
 export type GatewayHttpServerOptions = {
   testListener?: HttpServer;
@@ -38,8 +34,8 @@ export type GatewayHttpServerOptions = {
   handleMcpOAuthCallbackRequest?: GatewayHttpEndpointHandler;
   handleWatchNodeRequest?: GatewayHttpEndpointHandler;
   handlePluginRequest?: PluginHttpRequestHandler;
-  shouldEnforcePluginGatewayAuth?: PluginRouteAuthCheck;
-  isPluginAuthenticatedRoute?: PluginRouteAuthCheck;
+  shouldEnforcePluginGatewayAuth?: (pathContext: PluginRoutePathContext) => boolean;
+  isPluginAuthenticatedRoute?: (pathContext: PluginRoutePathContext) => boolean;
   resolvePluginNodeCapabilityRoute?: ResolvePluginNodeCapabilityRoute;
   resolvedAuth: ResolvedGatewayAuth;
   getResolvedAuth?: () => ResolvedGatewayAuth;

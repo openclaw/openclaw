@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { canonicalizePathVariant } from "../gateway/security-path.js";
 import { normalizePluginHttpPath } from "../plugins/http-path.js";
-import { registerPluginHttpRoute } from "../plugins/http-registry.js";
+import { registerOwnedPluginHttpRoute, registerPluginHttpRoute } from "../plugins/http-registry.js";
 import { beginWebhookRequestPipelineOrReject } from "./webhook-request-guards.js";
 
 export type RegisteredWebhookTarget<T> = {
@@ -60,11 +60,14 @@ export function registerWebhookTargetWithPluginRoute<T extends { path: string }>
   };
   return registerWebhookTarget(params.targetsByPath, canonicalTarget, {
     onFirstPathTarget: ({ path }) =>
-      registerPluginHttpRoute({
-        ...params.route,
-        path,
-        replaceExisting: params.route.replaceExisting ?? true,
-      }),
+      registerOwnedPluginHttpRoute(
+        {
+          ...params.route,
+          path,
+          replaceExisting: params.route.replaceExisting ?? true,
+        },
+        "webhook-targets",
+      ),
     onLastPathTargetRemoved: params.onLastPathTargetRemoved,
   });
 }

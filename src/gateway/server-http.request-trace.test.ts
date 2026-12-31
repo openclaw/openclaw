@@ -1,19 +1,11 @@
-import { writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { join } from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -24,7 +16,6 @@ import {
   preparePendingAgentDatabase,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildControlUiSessionEntryUrl } from "./control-ui-session-entry-path.js";
 import { createHooksConfig } from "./hooks-test-helpers.js";
@@ -33,13 +24,11 @@ import { AUTH_TOKEN } from "./server-http.test-harness.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
-import { createHooksRequestHandler } from "./server/hooks-request-handler.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const unhandledError = "[gateway-http] unhandled error in request handler:";
 function spyError() {
   const spy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -70,53 +59,53 @@ function observeHttpSpanEnds() {
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
       resolveTraceContext: () => undefined,
-      startGatewayHttpSpan: (_trace, _method, _scheme, route) => (status, failed) =>
-        end(status, failed, route.template),
+      startGatewayHttpSpan: () => (status, failed, route) => end(status, failed, route),
     }),
   );
   return end;
 }
 
-it("retains matched HTTP routes on plugin auth, hook transform and restart failures", async () => {
+it("labels only accepted HTTP requests with bounded route templates", async () => {
   const end = observeHttpSpanEnds();
   const hooks = createHooksConfig();
-  hooks.basePath = "/private-hooks";
-  const modulePath = join(tempDirs.make("hook-route-"), "transform.mjs");
-  await writeFile(modulePath, 'export default () => { throw new Error("transform failed"); };');
   hooks.mappings.push({
-    id: "trigger",
+    id: "example",
     matchPath: "private-trigger",
     action: "wake",
-    transform: { modulePath },
+    wakeMode: "next-heartbeat",
+    textTemplate: "wake",
   });
+  const plugin = {
+    pluginId: "fixture",
+    source: "fixture",
+    auth: "plugin" as const,
+    match: "exact" as const,
+    handler: (_req: IncomingMessage, res: ServerResponse) => {
+      res.writeHead(202).end("accepted");
+    },
+  };
+  const reject = (_req: IncomingMessage, res: ServerResponse) => {
+    res.writeHead(404).end("plugin rejection");
+    return true;
+  };
   const registry = createGatewayTestRegistry({
     httpRoutes: [
-      {
-        pluginId: "test",
-        source: "fixture",
-        path: "/private-exact",
-        auth: "gateway",
-        match: "exact",
-        handler: () => false,
-      },
-      {
-        pluginId: "test",
-        source: "fixture",
-        path: "/api/channels/private-prefix",
-        auth: "gateway",
-        match: "prefix",
-        handler: () => false,
-      },
+      { ...plugin, path: "/private-exact" },
+      { ...plugin, path: "/private-prefix", match: "prefix" },
+      { ...plugin, path: "/protected", auth: "gateway" },
+      { ...plugin, path: "/panel", nodeCapability: { surface: "panel" } },
+      { ...plugin, path: "/a2a/v1", handler: reject },
+      { ...plugin, path: "/line/media/", match: "prefix", handler: reject },
+      { ...plugin, path: "/declined", handler: () => false },
     ],
   });
-  const logHooks = createSubsystemLogger("test/hook-route");
-  using warn = vi.spyOn(logHooks, "warn").mockImplementation(() => {});
-  const hooksConfig = vi.fn(() => hooks);
   const runtime = await createGatewayRuntimeStateForTest(registry, {
-    logHooks,
     resolvedAuth: AUTH_TOKEN,
     getResolvedAuth: () => AUTH_TOKEN,
-    hooksConfig,
+    hooksConfig: () => hooks,
+    deferHookWake: async () => ({ ok: true, eventOutcome: "queued" }),
+    openAiChatCompletionsEnabled: true,
+    openResponsesEnabled: true,
   });
   onTestFinished(
     () =>
@@ -124,194 +113,55 @@ it("retains matched HTTP routes on plugin auth, hook transform and restart failu
         runtime.wss.close(() => resolve());
       }),
   );
+  onTestFinished(() => resetGatewayWorkAdmission());
   const origin = await listenLoopback(runtime.httpServer);
-  const check = async (
-    pathname: string,
-    status: number,
-    route?: string,
-    headers?: Record<string, string>,
-  ) => {
-    end.mockClear();
-    const response = await fetch(origin + pathname + "?secret=private-query", {
-      method: "POST",
-      headers: { "x-openclaw-token": hooks.token, ...headers },
-      body: "{}",
-    });
-    await response.text();
-    expect.soft(response.status, pathname).toBe(status);
-    expect.soft(end.mock.calls, pathname).toEqual([[status, false, route]]);
+  const wake = {
+    method: "POST",
+    headers: { "x-openclaw-token": hooks.token },
+    body: JSON.stringify({ text: "private-content", mode: "next-heartbeat" }),
   };
-  await check("/private-exact", 401, "/{pluginRoute}");
-  await check("/api/channels/private-prefix/private-id", 401, "/{pluginRoute}/{path}");
-  await check("/api/channels/unknown", 401);
-  const forwarded = { "x-forwarded-for": "203.0.113.99" };
-  await check("/private-exact", 403, "/{pluginRoute}", forwarded);
-  await check("/api/channels/private-prefix/private-id", 403, "/{pluginRoute}/{path}", forwarded);
-  await check("/api/channels/unknown", 403, undefined, forwarded);
-  hooksConfig.mockReturnValueOnce({ ...hooks, basePath: "/hooks" });
-  await check("/hooks/wake", 404);
-  await check("/private-hooks/private-trigger", 500, "/{hookBase}/{name}");
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining("transform failed"));
-  onTestFinished(() => resetGatewayWorkAdmission());
-  markGatewayRestartDraining();
-  await check("/private-hooks/wake", 503, "/{hookBase}/wake");
-  await check("/private-hooks/agent", 503, "/{hookBase}/agent");
-  await check("/private-hooks/unknown", 503);
-});
-
-it("reports only the matched HTTP route template at response finish", async () => {
-  const previous = getRuntimeConfigSnapshot();
-  onTestFinished(() =>
-    previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
-  );
-  setRuntimeConfigSnapshot({});
-  const end = observeHttpSpanEnds();
-  const log = createSubsystemLogger("test/http-route");
-  const hooks = createHooksConfig();
-  hooks.mappings.push({
-    id: "example",
-    matchPath: "private-trigger",
-    action: "wake",
-    wakeMode: "now",
-    textTemplate: "wake",
-  });
-  const origin = await listen({
-    openAiChatCompletionsEnabled: true,
-    openResponsesEnabled: true,
-    handleHooksRequest: createHooksRequestHandler({
-      scheduler: createTestGatewayScheduler("fake-timers"),
-      getHooksConfig: () => hooks,
-      bindHost: "127.0.0.1",
-      port: 18789,
-      logHooks: log,
-      dispatchWakeHook: () => ({ eventOutcome: "queued" }),
-      dispatchAgentHook: () => {
-        throw new Error("unexpected agent dispatch");
-      },
-    }),
-    shouldEnforcePluginGatewayAuth: () => false,
-    handlePluginRequest: createGatewayPluginRequestHandler({
-      log,
-      registry: createGatewayTestRegistry({
-        httpRoutes: [
-          {
-            pluginId: "private-plugin",
-            source: "fixture",
-            path: "/private-prefix",
-            match: "prefix",
-            auth: "plugin",
-            handler: (req, res) => {
-              if (req.url?.includes("decline")) {
-                return false;
-              }
-              res.writeHead(202).end();
-              return true;
-            },
-          },
-          {
-            pluginId: "private-plugin",
-            source: "fixture",
-            path: "/private-registration",
-            match: "exact",
-            auth: "plugin",
-            handler: (_req, res) => {
-              res.writeHead(204).end();
-            },
-          },
-        ],
-      }),
-    }),
-  });
-  for (const [path, status, route] of [
-    ["/hooks/wake", 200, "/hooks/wake"],
-    ["/hooks/agent?token=private-token", 400, "/hooks/agent"],
-    ["/hooks/private-trigger", 200, "/hooks/{name}"],
-    ["/hooks/no-match", 404, undefined],
-    ["/v1/chat/completions", 405, "/v1/chat/completions"],
-    ["/v1/responses", 405, "/v1/responses"],
-    ["/v1/embeddings", 405, "/v1/embeddings"],
-    ["/v1/models", 200, "/v1/models"],
-    ["/v1/models/", 400, undefined],
-    ["/v1/models/openclaw%2Fprivate-id", 404, "/v1/models/{id}"],
-    ["/private-registration", 204, "/{pluginRoute}"],
-    ["/private-prefix", 202, "/{pluginRoute}/{path}"],
-    ["/private-prefix/private-id", 202, "/{pluginRoute}/{path}"],
-    ["/private-prefix%2Fprivate-id", 202, undefined],
-    ["/private-prefix/decline", 404, undefined],
-    ["/unknown/private-id", 404, undefined],
+  const models = {
+    headers: { authorization: `Bearer ${AUTH_TOKEN.token}`, "x-openclaw-scopes": "operator.read" },
+  };
+  const forwarded = { headers: { "x-forwarded-for": "203.0.113.99" } };
+  for (const [path, init, status, template, body] of [
+    ["/hooks/wake", wake, 200, "/hooks/wake"],
+    ["/hooks/private-trigger", wake, 200, "/hooks/{name}"],
+    ["/v1/models", models, 200, "/v1/models"],
+    ["/v1/models/openclaw", models, 200, "/v1/models/{id}"],
+    ["/private-exact", {}, 202, "/{pluginRoute}"],
+    ["/private-prefix/private-id", {}, 202, "/{pluginRoute}/{path}"],
+    ["/private-prefix%2Fprivate-id", {}, 202, "/{pluginRoute}/{path}"],
+    ["/hooks/wake", { method: "POST" }, 401, undefined],
+    ["/hooks/agent?token=private-token", wake, 400, undefined],
+    ["/hooks/no-match", wake, 404, undefined],
+    ["/v1/models/openclaw%2Fprivate-id", models, 404, undefined],
+    ["/v1/chat/completions", {}, 405, undefined],
+    ["/v1/responses", {}, 405, undefined],
+    ["/v1/embeddings", {}, 405, undefined],
+    ["/protected", {}, 401, undefined],
+    ["/protected", forwarded, 403, undefined],
+    ["/__openclaw__/cap/private-node/panel", {}, 401, undefined],
+    ["/__openclaw__/cap/private-node/panel", forwarded, 403, undefined],
+    ["/a2a/v1/", { method: "POST" }, 404, undefined, "plugin rejection"],
+    ["/LINE/media/000000000000000000000000", {}, 404, undefined, "plugin rejection"],
+    ["/declined", {}, 404, undefined],
+    ["/unknown/private-id", {}, 404, undefined],
+    ["/hooks/wake", wake, 503, undefined],
+    ["/v1/responses", { method: "POST" }, 503, undefined],
   ] as const) {
+    if (status === 503) {
+      markGatewayRestartDraining();
+    }
     const response = await fetch(
-      origin + path + (path.includes("?") ? "" : "?secret=private-query"),
-      path.startsWith("/hooks/")
-        ? {
-            method: "POST",
-            headers: { "x-openclaw-token": hooks.token },
-            body: JSON.stringify({ text: "private-content" }),
-          }
-        : path.startsWith("/v1/models")
-          ? { headers: { "x-openclaw-scopes": "operator.read" } }
-          : { method: "PUT" },
+      origin + path + (path.includes("?") ? "" : "?probe=private-query"),
+      init,
     );
-    await response.text();
+    const text = await response.text();
     expect.soft(response.status, path).toBe(status);
-    expect.soft(end.mock.lastCall?.[2], path).toBe(route);
-    expect.soft(end, path).toHaveBeenCalledOnce();
-    end.mockClear();
-  }
-  onTestFinished(() => resetGatewayWorkAdmission());
-  markGatewayRestartDraining();
-  const rejected = await fetch(origin + "/v1/responses", { method: "POST" });
-  await rejected.text();
-  expect(rejected.status).toBe(503);
-  expect(end.mock.calls).toEqual([[503, false, "/v1/responses"]]);
-});
-
-it("omits the plugin template when canonical dispatch reaches a rejected path alias", async () => {
-  const end = observeHttpSpanEnds();
-  const origin = await listen({
-    shouldEnforcePluginGatewayAuth: () => false,
-    handlePluginRequest: createGatewayPluginRequestHandler({
-      log: createSubsystemLogger("test/http-route"),
-      registry: createGatewayTestRegistry({
-        httpRoutes: [
-          {
-            pluginId: "a2a",
-            source: "a2a-gateway",
-            path: "/a2a/v1",
-            match: "exact",
-            auth: "plugin",
-            handler: (req, res) => {
-              const pathname = new URL(req.url ?? "/", "http://example.test").pathname;
-              res.writeHead(pathname === "/a2a/v1" ? 401 : 404).end("plugin response");
-              return true;
-            },
-          },
-          {
-            pluginId: "line",
-            source: "fixture",
-            path: "/line/media/",
-            match: "prefix",
-            auth: "plugin",
-            handler: (_req, res) => {
-              res.writeHead(404).end("plugin response");
-            },
-          },
-        ],
-      }),
-    }),
-  });
-  const mediaId = "000000000000000000000000";
-  for (const [method, path, status, template] of [
-    ["POST", "/a2a/v1", 401, "/{pluginRoute}"],
-    ["POST", "/a2a/v1/", 404, undefined],
-    ["POST", "/A2A/v1", 404, undefined],
-    ["GET", `/line/media/${mediaId}`, 404, "/{pluginRoute}/{path}"],
-    ["GET", `/LINE/media/${mediaId}`, 404, undefined],
-    ["GET", "/line/media", 404, undefined],
-  ] as const) {
-    const response = await fetch(origin + path + "?probe=private-query", { method });
-    expect(await response.text(), path).toBe("plugin response");
-    expect(response.status, path).toBe(status);
+    if (body) {
+      expect(text, path).toBe(body);
+    }
     expect.soft(end.mock.calls, path).toEqual([[status, false, template]]);
     end.mockClear();
   }

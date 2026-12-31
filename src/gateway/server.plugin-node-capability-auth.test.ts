@@ -5,14 +5,12 @@ import { connect, createServer, type ListenOptions, type Socket } from "node:net
 import os from "node:os";
 import { join as joinPath } from "node:path";
 import { text as readText } from "node:stream/consumers";
-import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { listenLoopback } from "../../test/helpers/gateway-integration-fixtures.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import {
   markGatewayRestartDraining,
@@ -23,18 +21,13 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { DESKTOP_OBSERVE_PATH, mintDesktopObserverToken } from "./desktop/observe-bridge.js";
-import {
-  PLUGIN_NODE_CAPABILITY_PATH_PREFIX,
-  setClientPluginNodeCapability,
-} from "./plugin-node-capability.js";
+import { PLUGIN_NODE_CAPABILITY_PATH_PREFIX } from "./plugin-node-capability.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
 import { attachGatewayUpgradeHandler } from "./server-http-upgrades.js";
 import { createGatewayHttpServer } from "./server-http.js";
-import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
 import { authorizePluginNodeCapabilityRequest } from "./server/plugin-node-capability-auth.js";
 import { createPreauthConnectionBudget } from "./server/preauth-connection-budget.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
-import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 import { withTempConfig } from "./test-temp-config.js";
 
 const WS_REJECT_TIMEOUT_MS = 2_000;
@@ -363,75 +356,6 @@ describe("gateway plugin node capability auth", () => {
       cfg: { gateway: { trustedProxies: ["127.0.0.1"] } },
       run: () => withCanvasGatewayHarness(run, params),
     });
-
-  test("reports only the matched plugin template on node capability denials", async () => {
-    const ends = vi.fn();
-    onTestFinished(
-      registerDiagnosticTracePropagationBridge({
-        resolveTraceContext: () => undefined,
-        startGatewayHttpSpan: (_trace, _method, _scheme, route) => (status) =>
-          ends(status, route.template),
-      }),
-    );
-    const plugin = {
-      pluginId: "fixture",
-      auth: "plugin" as const,
-      nodeCapability: { surface: "panel" },
-      handler: (_req: IncomingMessage, res: ServerResponse) => {
-        res.writeHead(204).end();
-      },
-    };
-    const registry = createGatewayTestRegistry({
-      httpRoutes: [
-        { ...plugin, path: "/private-panel", match: "prefix" },
-        { ...plugin, path: "/private-panel/exact", match: "exact" },
-      ],
-    });
-    const runtime = await createGatewayRuntimeStateForTest(registry, {
-      resolvedAuth: tokenResolvedAuth,
-      getResolvedAuth: () => tokenResolvedAuth,
-    });
-    onTestFinished(
-      () =>
-        new Promise<void>((resolve) => {
-          runtime.wss.close(() => resolve());
-        }),
-    );
-    const origin = await listenLoopback(runtime.httpServer);
-    const capability = "synthetic-node";
-    const client = makeWsClient(capability);
-    runtime.clients.add(client);
-    const surface = { surface: "panel", scopeKey: "fixture:panel" };
-    const check = async (
-      path: string,
-      status: number,
-      route?: string,
-      headers?: Record<string, string>,
-    ) => {
-      ends.mockClear();
-      const response = await fetch(
-        origin + scopedCanvasPath(capability, path) + "?probe=private-query",
-        { headers },
-      );
-      await response.text();
-      expect(response.status).toBe(status);
-      expect.soft(ends.mock.calls, path).toEqual([[status, route]]);
-    };
-    setClientPluginNodeCapability({
-      client,
-      surface,
-      capability,
-      expiresAtMs: Date.now() + 60_000,
-    });
-    await check("/private-panel/exact", 204, "/{pluginRoute}");
-    const forwarded = { "x-forwarded-for": "203.0.113.99" };
-    await check("/private-panel/exact", 403, "/{pluginRoute}", forwarded);
-    await check("/unregistered", 403, undefined, forwarded);
-    setClientPluginNodeCapability({ client, surface, capability, expiresAtMs: Date.now() - 1 });
-    await check("/private-panel/exact", 401, "/{pluginRoute}");
-    await check("/private-panel/private-id", 401, "/{pluginRoute}/{path}");
-    await check("/unregistered", 404);
-  });
 
   test("authorizes canvas HTTP/WS via node-scoped capability and rejects misuse", async () => {
     await withLoopbackTrustedProxy(async ({ listener, clients }) => {

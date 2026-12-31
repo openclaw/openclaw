@@ -20,7 +20,6 @@ import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import type { NodeDesktopStreamBroker } from "./desktop/node-stream-broker.js";
 import type { DesktopSessionRegistry } from "./desktop/session-registry.js";
-import { matchGatewayHookPath } from "./gateway-http-route-contracts.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
 import type { HooksConfigResolved } from "./hooks.js";
 import type { GatewayHttpRequestLifetime } from "./http-request-authority.js";
@@ -39,10 +38,8 @@ import { createGatewayPortalService, type GatewayPortalService } from "./portals
 import { bindGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
 import type { ControlUiRootState } from "./server-control-ui-root.js";
-import { setGatewayHookRoute, setGatewayHttpRoute } from "./server-http-trace.js";
 import { attachGatewayUpgradeHandler } from "./server-http-upgrades.js";
 import { createGatewayHttpServer, getGatewayHttpRequestHandler } from "./server-http.js";
-import type { PluginRouteAuthCheck } from "./server-http.types.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import type { HookClientIpConfig, HooksRequestHandler } from "./server/hooks-request-handler.js";
 import { listenGatewayHttpServer } from "./server/http-listen.js";
@@ -52,7 +49,6 @@ import type { PluginHttpRequestHandler, PluginHttpUpgradeHandler } from "./serve
 import type { PluginRoutePathContext } from "./server/plugins-http/path-context.js";
 import {
   isPluginAuthenticatedRoutePath,
-  plainPluginRouteMatch,
   shouldEnforceGatewayAuthForPluginPath,
 } from "./server/plugins-http/route-auth.js";
 import { findMatchingPluginNodeCapabilityRoute } from "./server/plugins-http/route-capability.js";
@@ -198,12 +194,8 @@ export async function createGatewayHttpTransport(params: {
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     const basePath = hooksConfig.basePath;
-    const match = matchGatewayHookPath(url.pathname, basePath);
-    if (!match) {
+    if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) {
       return false;
-    }
-    if (match.builtIn) {
-      setGatewayHookRoute(res, basePath, match.builtIn);
     }
     return await runWithGatewayHttpWorkAdmission(res, async () => {
       if (!loadedHooksRequestHandler) {
@@ -222,7 +214,6 @@ export async function createGatewayHttpTransport(params: {
             : {}),
         });
       }
-      setGatewayHttpRoute(res, undefined);
       return await loadedHooksRequestHandler(req, res);
     });
   };
@@ -282,10 +273,12 @@ export async function createGatewayHttpTransport(params: {
     });
     return await loadedPluginUpgradeHandler(req, socket, head, pathContext, dispatchContext);
   };
-  const shouldEnforcePluginGatewayAuth: PluginRouteAuthCheck = (pathContext, onMatch) =>
-    shouldEnforceGatewayAuthForPluginPath(resolvePluginRouteRegistry(), pathContext, onMatch);
-  const isPluginAuthenticatedRoute: PluginRouteAuthCheck = (pathContext, onMatch) =>
-    isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext, onMatch);
+  const shouldEnforcePluginGatewayAuth = (pathContext: PluginRoutePathContext): boolean => {
+    return shouldEnforceGatewayAuthForPluginPath(resolvePluginRouteRegistry(), pathContext);
+  };
+  const isPluginAuthenticatedRoute = (pathContext: PluginRoutePathContext): boolean => {
+    return isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext);
+  };
   const resolvePluginNodeCapabilityRoute = (pathContext: PluginRoutePathContext) => {
     const coreCanvasCapability = isCoreCanvasHostEnabled(loadRuntimeConfig())
       ? resolveCanvasNodeCapability(pathContext.candidates)
@@ -293,10 +286,8 @@ export async function createGatewayHttpTransport(params: {
     if (coreCanvasCapability) {
       return coreCanvasCapability;
     }
-    const route = findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext);
-    return route
-      ? { ...route.nodeCapability, pluginMatch: plainPluginRouteMatch(route, pathContext.pathname) }
-      : undefined;
+    return findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext)
+      ?.nodeCapability;
   };
 
   const managedTailscaleMode =

@@ -13,6 +13,7 @@ import {
   markPluginHttpRequestClientIp,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
+import { isPlainPluginHttpRoute } from "../../plugins/http-registry.js";
 import {
   respondPluginHttpRouteHandoff,
   runPluginHttpRoute,
@@ -41,7 +42,7 @@ import {
   hasCurrentRemoteControlUiIngress,
 } from "../ingress-attribution.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
-import { setGatewayHttpRoute, setGatewayPluginRoute } from "../server-http-trace.js";
+import { stageGatewayHttpRoute } from "../server-http-trace.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "../server-methods/types.js";
 import type { RemoteControlUiIngressContext } from "./client-identity-types.js";
 import {
@@ -53,10 +54,7 @@ import {
   resolvePluginRoutePathContext,
   type PluginRoutePathContext,
 } from "./plugins-http/path-context.js";
-import {
-  matchedPluginRoutesRequireGatewayAuth,
-  plainPluginRouteMatch,
-} from "./plugins-http/route-auth.js";
+import { matchedPluginRoutesRequireGatewayAuth } from "./plugins-http/route-auth.js";
 import { findMatchingPluginHttpRoutes } from "./plugins-http/route-match.js";
 
 export {
@@ -335,10 +333,6 @@ export function createGatewayPluginRequestHandler(params: {
       (grant) => grant.pluginId === firstGatewayRoute?.pluginId,
     );
     if (presentedControlUiPluginGrants && (!firstGatewayRoute || !controlUiPluginGrant)) {
-      setGatewayPluginRoute(
-        res,
-        plainPluginRouteMatch(firstGatewayRoute ?? matchedRoutes[0]!, pathContext.pathname),
-      );
       log.warn(
         `plugin http route blocked for mismatched control ui grant (${pathContext.canonicalPath})`,
       );
@@ -377,11 +371,8 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
 
-    if (controlUiPluginGrant && firstGatewayRoute) {
-      setGatewayPluginRoute(res, plainPluginRouteMatch(firstGatewayRoute, pathContext.pathname));
-      if (respondControlUiPluginAuthCookieProbe(req, res)) {
-        return true;
-      }
+    if (controlUiPluginGrant && respondControlUiPluginAuthCookieProbe(req, res)) {
+      return true;
     }
 
     for (const route of matchedRoutes) {
@@ -396,6 +387,12 @@ export function createGatewayPluginRequestHandler(params: {
         const runRoute = async () => {
           if (isLegacyPluginRouteHandoff(req, route)) {
             return respondPluginHttpRouteHandoff(req, res);
+          }
+          if (!legacyRequest && isPlainPluginHttpRoute(route)) {
+            stageGatewayHttpRoute(
+              res,
+              route.match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}",
+            );
           }
           return (
             (await withPluginRouteRuntimeScope(
@@ -415,14 +412,13 @@ export function createGatewayPluginRequestHandler(params: {
             )) !== false
           );
         };
-        setGatewayPluginRoute(res, plainPluginRouteMatch(route, pathContext.pathname));
         const handled = canRunPluginHttpRouteWithoutAdmission(route)
           ? await runRoute()
           : await runWithGatewayHttpWorkAdmission(res, runRoute);
         if (handled) {
           return true;
         }
-        setGatewayHttpRoute(res, undefined);
+        stageGatewayHttpRoute(res, undefined);
       } catch (err) {
         if (
           finishGatewayHttpAuthorityError(res, err) ||

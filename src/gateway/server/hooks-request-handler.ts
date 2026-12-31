@@ -12,7 +12,6 @@ import {
   createGatewayAuthRateLimiter,
   normalizeRateLimitClientIp,
 } from "../auth-rate-limit.js";
-import { matchGatewayHookPath } from "../gateway-http-route-contracts.js";
 import { applyHookMappings, HOOK_MAPPING_FAN_OUT_MAX_ITEMS } from "../hooks-mapping.js";
 import {
   extractHookToken,
@@ -42,7 +41,7 @@ import { sendJson } from "../http-common.js";
 import { readPreparedGatewayIngressAttribution } from "../ingress-attribution.js";
 import { resolveRequestClientIpFromHeaders } from "../net.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
-import { setGatewayHookRoute } from "../server-http-trace.js";
+import { stageGatewayHttpRoute } from "../server-http-trace.js";
 import {
   HookWakeUnavailableError,
   sendAgentResult,
@@ -208,14 +207,10 @@ export function createHooksRequestHandler(
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     const basePath = hooksConfig.basePath;
-    const match = matchGatewayHookPath(url.pathname, basePath);
-    if (!match) {
+    if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) {
       return false;
     }
-    const { subPath, builtIn } = match;
-    if (builtIn) {
-      setGatewayHookRoute(res, basePath, builtIn);
-    }
+
     if (url.searchParams.has("token")) {
       res.statusCode = 400;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -268,6 +263,7 @@ export function createHooksRequestHandler(
       error: HOOK_CONFIG_CHANGED_ERROR,
     });
 
+    const subPath = url.pathname.slice(basePath.length).replace(/^\/+/, "");
     if (!subPath) {
       res.statusCode = 404;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -387,6 +383,8 @@ export function createHooksRequestHandler(
       }
     };
 
+    const hook = subPath === "wake" || subPath === "agent" ? subPath : "{name}";
+    stageGatewayHttpRoute(res, `/${basePath === "/hooks" ? "hooks" : "{hookBase}"}/${hook}`);
     if (subPath === "wake") {
       const normalized = normalizeWakePayload(payload);
       if (!normalized.ok) {
@@ -505,16 +503,12 @@ export function createHooksRequestHandler(
 
     if (hooksConfig.mappings.length > 0) {
       try {
-        const mapped = await applyHookMappings(
-          hooksConfig.mappings,
-          {
-            payload,
-            headers,
-            url,
-            path: subPath,
-          },
-          () => setGatewayHookRoute(res, basePath, "{name}"),
-        );
+        const mapped = await applyHookMappings(hooksConfig.mappings, {
+          payload,
+          headers,
+          url,
+          path: subPath,
+        });
         if (rejectChangedHooksConfig()) {
           return true;
         }
