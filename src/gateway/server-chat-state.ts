@@ -108,7 +108,8 @@ type ChatRunAgentTextState = {
 type PendingLiveTextFlush = {
   timer: NodeJS.Timeout;
   pendingChars: number;
-  dueAt: number;
+  lastSentAt: number;
+  openingBurst: boolean;
   flush: () => void;
 };
 

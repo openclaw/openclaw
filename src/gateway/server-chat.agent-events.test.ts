@@ -1078,6 +1078,28 @@ describe("agent event handler", () => {
     await h.end(runId, 5);
   });
 
+  it("restores the ordinary chat deadline if a second item joins an accelerated batch", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("joined");
+    const runId = "run-joined";
+    const delta = "x".repeat(192);
+    await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "a", text: "start" + delta, delta }, { seq: 2 });
+    vi.advanceTimersByTime(10);
+    await h.emit(runId, "assistant", { itemId: "b", text: "Next", delta: "Next" }, { seq: 3 });
+    vi.advanceTimersByTime(40);
+    await h.emit(runId, "assistant", { itemId: "b", text: "Next!", delta: "!" }, { seq: 4 });
+    vi.advanceTimersByTime(14);
+    expect(h.deltas()).toEqual(["start"]);
+    vi.advanceTimersByTime(1);
+    expect(h.deltas()).toEqual(["start", delta + "\n\nNext!"]);
+    await h.end(runId, 5);
+    vi.advanceTimersByTime(75);
+    expect(h.deltas()).toHaveLength(2);
+  });
+
   it("keeps the normal frame budget after an opening burst", async () => {
     vi.useFakeTimers();
     const h = createHarness();

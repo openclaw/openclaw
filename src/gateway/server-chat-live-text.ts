@@ -391,9 +391,10 @@ export function scheduleLiveTextFlush(
   const existing = pendingFlushes[stream];
   const pendingChars = (existing?.pendingChars ?? 0) + (growth?.deltaChars ?? 0);
   const openingBurst =
-    growth && pendingChars >= BURST_CHARS && growth.textChars - pendingChars < BURST_CHARS;
-  const dueAt = lastSentAt + (openingBurst ? BURST_PACING_MS : LIVE_TEXT_PACING_MS);
-  if (existing && (!openingBurst || existing.dueAt <= dueAt)) {
+    growth !== undefined &&
+    pendingChars >= BURST_CHARS &&
+    growth.textChars - pendingChars < BURST_CHARS;
+  if (existing && existing.openingBurst === openingBurst) {
     existing.pendingChars = pendingChars;
     existing.flush = flush;
     return;
@@ -401,6 +402,8 @@ export function scheduleLiveTextFlush(
   if (existing) {
     clearTimeout(existing.timer);
   }
+  const anchor = existing?.lastSentAt ?? lastSentAt;
+  const dueAt = anchor + (openingBurst ? BURST_PACING_MS : LIVE_TEXT_PACING_MS);
   const timer = setSafeTimeout(() => {
     const pending = run.pendingTextFlushes?.[stream];
     if (!pending || pending.timer !== timer) {
@@ -409,5 +412,5 @@ export function scheduleLiveTextFlush(
     cancelPendingLiveTextFlush(run, stream);
     pending.flush();
   }, dueAt - Date.now()).unref();
-  pendingFlushes[stream] = { timer, pendingChars, dueAt, flush };
+  pendingFlushes[stream] = { timer, pendingChars, lastSentAt: anchor, openingBurst, flush };
 }
