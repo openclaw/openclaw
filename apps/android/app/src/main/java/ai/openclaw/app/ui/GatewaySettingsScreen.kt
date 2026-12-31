@@ -92,6 +92,11 @@ internal fun GatewaySettingsScreen(
     }
 
   LaunchedEffect(viewModel) { viewModel.loadGatewaySettings() }
+  // Access and pairing describe the live connection, so they close when another Gateway takes over.
+  LaunchedEffect(currentStableId) {
+    val live = pages.any { it == GatewayPage.Access || it == GatewayPage.Pairing }
+    if (live && selectedStableId != null && selectedStableId != currentStableId) pages = emptyList()
+  }
   BackHandler(enabled = pages.isNotEmpty()) { back() }
 
   val page = pages.lastOrNull()
@@ -126,6 +131,7 @@ internal fun GatewaySettingsScreen(
           viewModel = viewModel,
           gatewayName = selected.displayName,
           onReviewPairing = { open(GatewayPage.Pairing) },
+          onEnterSetupCode = { open(GatewayPage.SetupCode, null) },
           onDiagnostics = { open(GatewayPage.Details) },
           onOpenGateway = { pages = emptyList() },
           onBack = ::back,
@@ -149,6 +155,12 @@ internal fun GatewaySettingsScreen(
     return
   }
 
+  val repeatedNames =
+    gateways
+      .groupingBy { it.displayName }
+      .eachCount()
+      .filterValues { it > 1 }
+      .keys
   SettingsPage(title = nativeString("Gateway"), onBack = onBack) {
     if (gateways.isNotEmpty()) {
       SettingsGroup(title = nativeString("Saved Gateways")) {
@@ -161,7 +173,7 @@ internal fun GatewaySettingsScreen(
           } else {
             SettingsActionRow(
               title = entry.displayName,
-              detail = savedGatewayLoginLabel(viewModel, entry).takeUnless { it == nativeString("None") } ?: savedGatewayAddress(entry),
+              detail = savedGatewayLoginLabel(viewModel, entry).takeUnless { it == nativeString("None") || entry.displayName in repeatedNames } ?: savedGatewayAddress(entry),
               onClick = { open(GatewayPage.Saved, entry.stableId) },
               action = { ClawTextButton(text = nativeString("Connect"), onClick = { viewModel.switchToGateway(entry.stableId) }) },
             )
