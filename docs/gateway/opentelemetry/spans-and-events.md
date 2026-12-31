@@ -104,7 +104,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 
 - `openclaw.tool.execution`
   - `gen_ai.tool.name`, `gen_ai.operation.name` (`execute_tool`), `openclaw.toolName`, `openclaw.tool.source`, optional `gen_ai.tool.call.id`, `openclaw.tool.owner`, `openclaw.tool.params.*`, optional `openclaw.agent`
-  - On error: optional `openclaw.errorCategory` and `openclaw.errorCode`. When blocked by policy or sandbox: `openclaw.deniedReason` and `openclaw.outcome=blocked`.
+  - On error: `error.type`, optional `openclaw.errorCategory` and `openclaw.errorCode`. When blocked by policy or sandbox: `openclaw.deniedReason` and `openclaw.outcome=blocked`.
 - `openclaw.tool.loop`
   - `openclaw.toolName`, `openclaw.loop.level`, `openclaw.loop.action`, `openclaw.loop.detector`, `openclaw.loop.count`, optional `openclaw.loop.paired_tool`, optional `openclaw.agent`
 - `openclaw.skill.used`
