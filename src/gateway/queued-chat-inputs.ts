@@ -426,13 +426,15 @@ export async function continueSessionQueuedInputs(
     try {
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
+        const sourcePolicy = originFacts?.sourcePolicy;
+        const access = JSON.stringify([requester, sourcePolicy]);
         const admitRequester =
-          admitOwed.get(requester) ??
+          admitOwed.get(access) ??
           (() =>
             run(() =>
-              captureOwedRequesterTarget(chatRef(target), owedSource, context, assertCurrent),
+              captureOwedRequesterTarget(chatRef(target), originFacts, context, assertCurrent),
             ));
-        admitOwed.set(requester, admitRequester);
+        admitOwed.set(access, admitRequester);
         owedResults.push({
           owed: {
             id: row.idempotency_key,
@@ -447,6 +449,7 @@ export async function continueSessionQueuedInputs(
                 originFacts?.mcpTask === true
                   ? normalizeOptionalString(originFacts?.mcpTaskImages)
                   : undefined,
+              sourcePolicy,
             },
           },
           sessionId: target.sessionId,

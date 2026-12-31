@@ -549,3 +549,8 @@ export { makeZeroUsageSnapshot } from "../agents/usage.js";
 export { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 export { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 export { emitAgentEventWithAssistantSourceIfCurrent } from "../infra/agent-events.js";
+export { isAgentHarnessThinkLevelClampAllowed } from "../agents/harness/think-level-clamp-scope.js";
+export {
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
+} from "../auto-reply/thinking.shared.js";

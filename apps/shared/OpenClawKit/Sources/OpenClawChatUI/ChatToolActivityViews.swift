@@ -1121,7 +1121,6 @@ struct ChatToolActivityRowContent: View {
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))
             {
                 Text(verbatim: self.title)
-                    .font(OpenClawChatTypography.callout)
                     .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.tail)
             }
@@ -1191,10 +1190,12 @@ struct ChatToolActivityRowContent: View {
 
     #if os(iOS)
     private static let collapsedSpacing: CGFloat = 8
-    private static let detailMonoSize: CGFloat = 14
+    private static let detailMonoSize: CGFloat = 13
+    private static let detailTruncation = Text.TruncationMode.tail
     #else
     private static let collapsedSpacing: CGFloat = 7
     private static let detailMonoSize: CGFloat = 12
+    private static let detailTruncation = Text.TruncationMode.middle
     #endif
 
     private var showsCollapsedOutcome: Bool {
@@ -1229,7 +1230,7 @@ struct ChatToolActivityRowContent: View {
                 .font(OpenClawChatTypography.mono(size: Self.detailMonoSize, relativeTo: .footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(Self.detailTruncation)
         }
     }
 
@@ -1437,7 +1438,6 @@ struct ChatToolActivityList: View {
         Button { self.openToolSheet?(items) } label: {
             ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.headline(items))
-                    .font(OpenClawChatTypography.callout)
             }
             .chatActionRow()
             .contentShape(Rectangle())

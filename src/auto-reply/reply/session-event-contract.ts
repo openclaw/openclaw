@@ -188,7 +188,9 @@ export type SessionEventOptions = {
 };
 
 export type SessionEventSourcePolicy = Readonly<
-  Pick<SessionEventTarget, "toolsAllow" | "settings">
+  Pick<SessionEventTarget, "toolsAllow" | "settings"> & {
+    sender?: Omit<RequesterOrigin, "sessionKey">;
+  }
 >;
 
 export type ScheduledSessionAutomation = {
@@ -250,6 +252,7 @@ export type SessionEventExecution = {
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
+  turnSender?: SessionEventSourcePolicy["sender"];
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   onDelivered?: () => Promise<void>;

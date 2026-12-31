@@ -186,6 +186,7 @@ export function resolveSessionSelectedModelRef(
     source: GatewaySessionModelSource;
     operatorPolicy?: PreparedOperatorModelPolicy;
     forTurn?: boolean;
+    acpOwned?: boolean;
     catalog?: ModelCatalogSnapshot;
     agentId: string;
     sessionKey?: string;
@@ -224,8 +225,14 @@ export function resolveSessionSelectedModelRef(
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
   };
-  const storedOverride = resolveStoredModelOverrideCore(lookup);
+  const acpRow = params.acpOwned === true && !params.forTurn;
+  const storedOverride = resolveStoredModelOverrideCore(
+    acpRow ? { ...lookup, loadSessionEntry: undefined } : lookup,
+  );
   const entry = params.source.entry;
+  if (acpRow && storedOverride?.source !== "session" && entry?.modelOverrideSource !== "default") {
+    return undefined;
+  }
   const channelModel = resolveSessionChannelModelRef({
     cfg: params.cfg,
     agentId: params.agentId,
