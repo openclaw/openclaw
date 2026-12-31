@@ -318,7 +318,7 @@ describe("deferred workspace sync", () => {
       const spec = await local.backend.buildExecSpec(execParams);
       await local.backend.finalizeExec!(finalization("completed", spec.finalizeToken));
     };
-    return { sync, exec, released, reportSyncFailure };
+    return { backend: local.backend, sync, exec, released, reportSyncFailure };
   };
   afterEach(() => vi.useRealTimers());
 
@@ -378,17 +378,35 @@ describe("deferred workspace sync", () => {
     expect(reportSyncFailure).not.toHaveBeenCalled();
   });
 
-  it("reports a failed last copy in the chat and stops deferring", async () => {
+  it("does not copy during a short command", async () => {
+    const checkpoint = vi.fn(async () => {});
+    const { backend, exec, sync } = setup(checkpoint);
+    await exec();
+    const spec = await backend.buildExecSpec(execParams);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(checkpoint).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+    await sync.finish();
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a failed last copy, reports it in the chat and keeps readers blocked", async () => {
     const failure = new Error("copy refused");
     const checkpoint = vi.fn(async () => {});
+    checkpoint.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
     checkpoint.mockRejectedValueOnce(failure);
     const { exec, reportSyncFailure, released, sync } = setup(checkpoint);
     await exec();
     await sync.finish();
     expect(reportSyncFailure).toHaveBeenCalledExactlyOnceWith(failure);
     expect(released).toHaveBeenCalledOnce();
+    await expect(sync.settle()).rejects.toThrow("copy refused");
     await exec();
-    expect(checkpoint).toHaveBeenCalledTimes(2);
+    expect(checkpoint).toHaveBeenCalledTimes(4);
+    await sync.finish();
+    expect(reportSyncFailure).toHaveBeenCalledOnce();
     expect(released).toHaveBeenCalledTimes(2);
   });
 });

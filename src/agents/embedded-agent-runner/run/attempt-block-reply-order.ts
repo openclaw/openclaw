@@ -1,6 +1,5 @@
-import path from "node:path";
+import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { isPathInside } from "../../../infra/path-guards.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -8,18 +7,6 @@ type BlockReplyCallbacks = Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onBl
 type BlockReplyInput = BlockReplyCallbacks & Pick<EmbeddedRunAttemptParams, "config">;
 
 type ReplySandbox = Pick<SandboxContext, "containerWorkdir" | "workspaceDir" | "workspaceSync">;
-
-function isWorkspaceFile(source: string, sandbox: ReplySandbox): boolean {
-  const file = source.replace(/^file:\/\//iu, "");
-  if (/^[a-z][a-z\d+.-]*:/iu.test(file) || file.startsWith("~")) {
-    return false;
-  }
-  return (
-    !path.isAbsolute(file) ||
-    isPathInside(sandbox.containerWorkdir, file) ||
-    isPathInside(sandbox.workspaceDir, file)
-  );
-}
 
 /**
  * Holds a reply with a file until the project folder has it, and keeps later replies behind it.
@@ -37,8 +24,8 @@ export function orderBlockReplies(
   let held: Promise<void> | undefined;
   return {
     onBlockReply: (payload, context) => {
-      const files = resolveSendableOutboundReplyParts(payload).mediaUrls.filter((source) =>
-        isWorkspaceFile(source, sandbox),
+      const files = resolveSendableOutboundReplyParts(payload).mediaUrls.filter(
+        (source) => !isPassThroughRemoteMediaSource(source),
       );
       if (files.length === 0 && !held) {
         return onBlockReply(payload, context);

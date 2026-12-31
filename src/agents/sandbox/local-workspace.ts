@@ -290,7 +290,7 @@ export async function prepareLocalSandboxWorkspace(params: {
         await reportLocalWorkspaceNote(
           owner,
           `The last file changes are in the sandbox but not in the project folder yet. ` +
-            `They are kept, and the next message tries again.\n\n${formatErrorMessage(error)}`,
+            `They are kept, and the next message tries again. The cause is in the Gateway log.`,
           randomUUID(),
         ).catch((noteError: unknown) => {
           sandboxLog.warn(
@@ -311,10 +311,13 @@ export async function prepareLocalSandboxWorkspace(params: {
 
 function createWorkspaceSync(projection: {
   checkpoint: () => Promise<void>;
+  retain: () => () => void;
   reportSyncFailure?: (error: unknown) => Promise<void>;
 }) {
   const quietMs = resolveTimeoutMs("sandbox.workspace-sync-quiet", 500);
   let deferred = false;
+  let active = 0;
+  let noticed = false;
   let changed: Array<() => void> = [];
   let running: Promise<void> | undefined;
   let failure: { error: unknown; reported: boolean } | undefined;
@@ -344,7 +347,7 @@ function createWorkspaceSync(projection: {
   const schedule = () => {
     clearTimeout(timer);
     if (changed.length > 0 && !running) {
-      timer = setTimeout(() => void start(), quietMs);
+      timer = setTimeout(() => void start(), active > 0 ? quietMs * 10 : quietMs);
     }
   };
   const drain = async (): Promise<void> => {
@@ -354,10 +357,11 @@ function createWorkspaceSync(projection: {
     }
   };
   const copyAll = async () => {
+    await drain();
     if (failure) {
       await start();
+      await drain();
     }
-    await drain();
   };
   const throwFailure = () => {
     if (failure) {
@@ -370,19 +374,29 @@ function createWorkspaceSync(projection: {
       if (!failure?.reported) {
         throwFailure();
       }
+      const release = projection.retain();
+      active += 1;
       schedule();
-    },
-    complete: async (release: () => void) => {
-      if (deferred) {
-        changed.push(release);
-        schedule();
-        return;
-      }
-      try {
-        await projection.checkpoint();
-      } finally {
-        release();
-      }
+      return {
+        cancel: () => {
+          active -= 1;
+          schedule();
+          release();
+        },
+        complete: async () => {
+          active -= 1;
+          if (deferred) {
+            changed.push(release);
+            schedule();
+            return;
+          }
+          try {
+            await projection.checkpoint();
+          } finally {
+            release();
+          }
+        },
+      };
     },
     context: {
       defer: () => {
@@ -395,10 +409,10 @@ function createWorkspaceSync(projection: {
       finish: async () => {
         deferred = false;
         await copyAll();
-        const failed = failure;
-        failure = undefined;
-        if (failed) {
-          await projection.reportSyncFailure?.(failed.error);
+        if (failure && !noticed) {
+          noticed = true;
+          failure.reported = true;
+          await projection.reportSyncFailure?.(failure.error);
         }
       },
     } satisfies NonNullable<SandboxContext["workspaceSync"]>,
@@ -467,10 +481,12 @@ export function bindLocalSandboxWorkspace(
     }, params.signal);
   const build = backend.buildExecSpec.bind(backend);
   const finalize = backend.finalizeExec?.bind(backend);
-  const finalizations = new Map<unknown, { token: unknown; release: () => void }>();
+  const finalizations = new Map<
+    unknown,
+    { token: unknown; operation: ReturnType<typeof sync.begin> }
+  >();
   backend.buildExecSpec = async (params) => {
-    sync.begin();
-    const release = projection.retain();
+    const operation = sync.begin();
     let spec: Awaited<ReturnType<typeof build>> | undefined;
     try {
       const prepared = await projection.provision(async () => {
@@ -480,7 +496,7 @@ export function bindLocalSandboxWorkspace(
         return spec;
       });
       const token = {};
-      finalizations.set(token, { token: prepared.finalizeToken, release });
+      finalizations.set(token, { token: prepared.finalizeToken, operation });
       const assertCurrent = prepared.assertCurrent;
       return {
         ...prepared,
@@ -501,7 +517,7 @@ export function bindLocalSandboxWorkspace(
           });
         }
       } finally {
-        release();
+        operation.cancel();
       }
       throw error;
     }
@@ -518,22 +534,21 @@ export function bindLocalSandboxWorkspace(
       finalized = true;
     } finally {
       if (!finalized) {
-        pending.release();
+        pending.operation.cancel();
       }
     }
-    await sync.complete(pending.release);
+    await pending.operation.complete();
   };
   const bridge = sandbox.fsBridge;
   if (!bridge) {
     throw new Error("Managed guest project has no filesystem bridge");
   }
   const mutate = async <T>(operation: () => Promise<T>) => {
-    sync.begin();
-    const release = projection.retain();
+    const change = sync.begin();
     try {
       return await operation();
     } finally {
-      await sync.complete(release);
+      await change.complete();
     }
   };
   const writeFile = bridge.writeFile.bind(bridge);

@@ -26,7 +26,7 @@ it("keeps replies and the flush behind a reply that waits for its file", async (
   void onBlockReply!({ text: "before" });
   expect(order).toEqual(["before"]);
   const pending = [
-    onBlockReply!({ text: "file", mediaUrls: ["/workspace/report.md"] }),
+    onBlockReply!({ text: "file", mediaUrls: ["/projects/worktree/report.md"] }),
     onBlockReply!({ text: "after" }),
     onBlockReplyFlush!({ reason: "message_end" }),
   ];
@@ -47,6 +47,9 @@ it("sends the sandbox files when the project folder cannot be updated", async ()
     await fs.writeFile(path.join(workspaceDir, "report.md"), "newest report");
     await withEnvAsync({ OPENCLAW_STATE_DIR: path.join(root, "state") }, async () => {
       const onBlockReply = vi.fn();
+      const voice = path.join(root, "state", "media", "outbound", "voice.ogg");
+      await fs.mkdir(path.dirname(voice), { recursive: true });
+      await fs.writeFile(voice, "voice");
       const image = "https://example.com/a.png";
       await orderBlockReplies(
         { onBlockReply },
@@ -58,13 +61,14 @@ it("sends the sandbox files when the project folder cannot be updated", async ()
         },
       ).onBlockReply!({
         text: "Report",
-        mediaUrls: [image, "/workspace/report.md", "missing.md"],
+        mediaUrls: [image, "/workspace/report.md", "missing.md", voice],
       });
       expect(onBlockReply).toHaveBeenCalledOnce();
       const payload = onBlockReply.mock.calls[0]![0];
-      expect(payload.mediaUrls).toHaveLength(2);
+      expect(payload.mediaUrls).toHaveLength(3);
       expect(payload.mediaUrls[0]).toBe(image);
       expect(await fs.readFile(payload.mediaUrls[1], "utf8")).toBe("newest report");
+      expect(payload.mediaUrls[2]).toBe(await fs.realpath(voice));
       expect(payload.text).toMatch(/^Report\n[^]*missing\.md/u);
       expect(payload.text).not.toContain("report.md");
     });
