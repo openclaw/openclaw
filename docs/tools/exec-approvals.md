@@ -359,8 +359,8 @@ In allowlist mode:
   `NO_COLOR` and `FORCE_COLOR` overrides.
 
 Approve wrappers separately, even around safe bins.
-Verified, unmodified system `env` needs only child approval. On macOS it can run
-allowlisted execute-only programs you can't modify or replace.
+Verified, unmodified system `env` needs only child approval. On macOS, `full`
+or allowlisting supports execute-only children you can't modify or replace.
 Approve absolute paths and arguments for wrapped Windows shells.
 Unattended private wrappers and interpreters need exact paths, arguments and directories.
 For unverifiable `env`, `nice` or POSIX paths containing `..`, update nodes or use

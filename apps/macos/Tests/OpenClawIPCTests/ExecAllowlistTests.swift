@@ -765,7 +765,7 @@ struct ExecAllowlistTests {
         let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .identity)
         #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/env", child.path])
         #expect(ExecCommandResolution.captureApprovalExecutables(positions).isEmpty)
-        #expect(ExecCommandResolution.captureApprovalExecutables(positions, check: .allowlistedEnv).isEmpty)
+        #expect(ExecCommandResolution.captureApprovalExecutables(positions, check: .protectedEnv).isEmpty)
         let selected = try #require(snapshots.last)
         #expect(ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: child.path)
@@ -779,7 +779,7 @@ struct ExecAllowlistTests {
             rawCommand: nil,
             cwd: "/",
             env: ["PATH": "/usr/sbin"])
-        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .allowlistedEnv)
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: .protectedEnv)
         #expect(snapshots.map(\.path) == ["/usr/bin/env", tool])
         let child = try #require(snapshots.last)
         #expect(ExecCommandResolution.revalidateApprovalExecutable(child, cwd: "/", env: ["PATH": "/usr/sbin"]))

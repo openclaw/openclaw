@@ -20,7 +20,7 @@ struct ExecApprovalCwdSnapshot: Sendable, Equatable {
 
 struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
     enum Check: Sendable {
-        case identity, content, allowlistedEnv
+        case identity, content, protectedEnv
     }
 
     let rawExecutable: String
@@ -148,7 +148,7 @@ struct ExecCommandResolution {
         if check != .identity, !path.hasPrefix("/usr/bin/"), !path.hasPrefix("/bin/") {
             content = self.fileDigest(path)
             if content == nil {
-                guard check == .allowlistedEnv,
+                guard check == .protectedEnv,
                       access(path, R_OK) != 0, errno == EACCES || errno == EPERM,
                       let invocation = resolution.resolvedPath,
                       self.isProtectedPath(path),

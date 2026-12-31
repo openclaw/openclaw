@@ -103,20 +103,21 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test func `reviewed system env retains the saved child check`() throws {
+    @Test(arguments: [ExecSecurity.allowlist, .full])
+    func `reviewed system env preserves protected children`(security: ExecSecurity) throws {
         let child = "/usr/sbin/sysctl"
         let command = ["/usr/bin/env", child, "-n", "kern.ostype"]
         let positions = ExecCommandResolution.resolveForAllowlist(
             command: command, rawCommand: nil, cwd: "/", env: nil)
         let matches = ExecAllowlistMatcher.matchAll(
-            entries: [ExecAllowlistEntry(pattern: child)],
+            entries: security == .allowlist ? [ExecAllowlistEntry(pattern: child)] : [],
             resolutions: positions)
         let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
             command: command, rawCommand: nil, resolutions: positions))
         let context = Self.makeContext(
-            security: .allowlist,
+            security: security,
             ask: .always,
-            askFallback: .allowlist,
+            askFallback: security,
             allowlistSatisfied: matches.count == positions.count,
             boundCommand: bound,
             resolutions: positions)
@@ -128,11 +129,11 @@ struct ExecHostRequestEvaluatorTests {
               case let .allow(forwardedCheck) = forwarded,
               case let .allow(fallbackCheck) = fallback
         else {
-            Issue.record("Expected a local prompt, forwarded approval or matched timeout fallback")
+            Issue.record("Expected a local prompt, forwarded approval or permitted timeout fallback")
             return
         }
         for check in [promptCheck, forwardedCheck, fallbackCheck] {
-            #expect(check == .allowlistedEnv)
+            #expect(check == .protectedEnv)
             let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: check)
             #expect(snapshots.map(\.path) == ["/usr/bin/env", child])
         }

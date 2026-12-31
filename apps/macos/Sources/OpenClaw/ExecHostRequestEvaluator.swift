@@ -140,11 +140,11 @@ enum ExecHostRequestEvaluator {
             security: security,
             allowlistMatch: context.allowlistMatch,
             skillAllow: context.skillAllow) && approvalDecision == nil
-        let allowlistedEnv = security == .allowlist && context.allowlistAuthorizationSatisfied &&
+        let protectedEnv = (security == .full || context.allowlistAuthorizationSatisfied) &&
             (approvalSource == nil || approvalSource == .askFallback) && approvalDecision != .allowAlways &&
             context.allowlistResolutions.count == 1 &&
             context.allowlistResolutions.first?.transparentLaunchers.isEmpty == false
-        let check: ExecApprovalExecutableSnapshot.Check = allowlistedEnv ? .allowlistedEnv : .content
+        let check: ExecApprovalExecutableSnapshot.Check = protectedEnv ? .protectedEnv : .content
         if requiresPrompt {
             return .requiresPrompt(check)
         }
