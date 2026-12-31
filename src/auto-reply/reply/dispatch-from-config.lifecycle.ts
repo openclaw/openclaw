@@ -228,7 +228,8 @@ export function createDispatchReplyOperationCoordinator(
       isNativeCommandTurn(commandTurn) ||
       activeRunSafe ||
       (resolveCommandTurnTargetSessionKey(params.ctx) &&
-        resolveCommandTurnTargetSessionKey(params.ctx) !== params.dispatchOperationSessionKey)
+        resolveCommandTurnTargetSessionKey(params.ctx) !==
+          params.operationSessionStoreEntry.routedSessionKey)
     ) {
       assertRequestCurrent();
       if (
