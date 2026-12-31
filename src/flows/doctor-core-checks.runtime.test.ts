@@ -5,6 +5,7 @@ import { createSqliteWalHealth } from "../commands/sqlite-wal-health.test-suppor
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createCoreHealthChecks } from "./doctor-core-checks.js";
+import { showDoctorHealthSummary } from "./doctor-health-contribution.js";
 import { exitCodeFromFindings } from "./doctor-lint-flow.js";
 import type { HealthFinding } from "./health-checks.js";
 
@@ -32,7 +33,7 @@ const mocks = vi.hoisted(() => {
       readPreparedModelCatalog: handles.catalog,
     },
     "../agents/agent-bundle-mcp-tools.js": { createBundleMcpToolRuntime: handles.mcpRuntime },
-    "../agents/agent-tools.js": { createOpenClawCodingTools: handles.codingTools },
+    "../agents/agent-tools.js": { createOpenClawCodingToolsInternalAsync: handles.codingTools },
     "../gateway/call.js": {
       buildGatewayProbeConnectionDetails: handles.connectionDetails,
       callGateway: handles.callGateway,
@@ -160,7 +161,7 @@ function mcpServers(servers: NonNullable<OpenClawConfig["mcp"]>["servers"]) {
   return { mcp: { servers } };
 }
 
-function mockBundleDiagnostic(serverName = "fuzzplugin") {
+function mockBundleDiagnostic(serverName = "fuzzplugin", launchHint?: string) {
   mocks.mcpRuntime.mockReturnValueOnce({
     tools: [],
     diagnostics: [
@@ -169,6 +170,9 @@ function mockBundleDiagnostic(serverName = "fuzzplugin") {
         safeServerName: serverName,
         launchSummary: "node fuzzplugin-mcp.mjs",
         message: invalidMcpSchema,
+        launchHint,
+        promptMessage:
+          launchHint && `You can retry after a delay or reload MCP after repairs. ${launchHint}`,
       },
     ],
     dispose: mocks.disposeMcp,
@@ -337,7 +341,7 @@ describe("doctor runtime tool schema checks", () => {
     const workerId = acp ? "acp-worker" : "worker";
     const workspaceName = acp ? "main-workspace" : "shared-workspace";
     const workspace = `/tmp/${workspaceName}`;
-    mocks.codingTools.mockImplementation((options) =>
+    mocks.codingTools.mockImplementation(async (options) =>
       options?.agentId === workerId
         ? [tool("fuzzplugin_move_angles", arraySchema)]
         : [tool("healthy", objectSchema)],
@@ -403,6 +407,25 @@ describe("doctor runtime tool schema checks", () => {
     expect(mocks.disposeMcp).toHaveBeenCalledTimes(1);
   });
 
+  it("shows launcher advice and a Doctor rerun without the live retry deadline", async () => {
+    const hint = 'Stdio launcher "example" could not start (ENOENT). Check PATH.';
+    const fixHint = `${hint} After repairs, rerun openclaw doctor.`;
+    mockBundleDiagnostic("fuzzplugin", hint);
+    const findings = await inspectSchemas(mcpConfig());
+    expectSchemaError(findings, { requirement: invalidMcpSchema, fixHint });
+    const log = vi.fn();
+    showDoctorHealthSummary({
+      runtime: { log, error: log, exit() {} },
+      healthFindings: [...findings],
+    });
+    expect(log).toHaveBeenCalledWith(`  Next step: ${fixHint}`);
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).not.toContain("retry after");
+    expect(output).not.toContain("reload MCP");
+    expect(output).not.toContain(invalidMcpSchema);
+    expect(output).not.toContain("fuzzplugin-mcp.mjs");
+  });
+
   it("filters MCP diagnostics through server-level deny policy", async () => {
     mockBundleDiagnostic();
     await expect(
@@ -420,9 +443,7 @@ describe("doctor runtime tool schema checks", () => {
   ] as const)("reports %s errors for %s", async (phase, toolName, mcp) => {
     const error = new Error(`fuzzplugin ${phase} failed`);
     if (phase === "load") {
-      mocks.codingTools.mockImplementationOnce(() => {
-        throw error;
-      });
+      mocks.codingTools.mockRejectedValueOnce(error);
     } else {
       if (mcp) {
         mocks.mcpRuntime.mockResolvedValueOnce(

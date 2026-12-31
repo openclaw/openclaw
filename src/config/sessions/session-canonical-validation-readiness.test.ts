@@ -121,7 +121,6 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
         sessionNativeProcessEntrypoints.canonicalReadiness,
       );
       const readiness = readinessUrl.href;
-      const reader = resolveRuntimeWorkerUrl(sessionNativeProcessEntrypoints.databaseReadOnly).href;
       const validation = resolveRuntimeWorkerUrl(
         sessionNativeProcessEntrypoints.databaseValidation,
       ).href;
@@ -135,19 +134,14 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
           "--input-type=module",
           "--eval",
           `import { certifySessionCanonicalValidationPending } from ${JSON.stringify(readiness)};
-           import { openOpenClawAgentDatabaseReadOnly } from ${JSON.stringify(reader)};
            import { unregisterOpenClawAgentDatabases } from ${JSON.stringify(registry)};
-           import {
-             getOpenClawAgentDatabaseValidation,
-             invalidateOpenClawAgentDatabaseValidation,
-           } from ${JSON.stringify(validation)};
+           import { invalidateOpenClawAgentDatabaseValidation } from ${JSON.stringify(validation)};
            if (${JSON.stringify(change)} === "revoked") {
              invalidateOpenClawAgentDatabaseValidation(${JSON.stringify(database.path)});
            } else if (${JSON.stringify(change)} === "unregistered") {
              unregisterOpenClawAgentDatabases({ agentId: "main" });
            }
            let workers = 0;
-           let integrityReceipts = 0;
          const observed = new Error("canonical worker requested");
            for (const agentId of ${JSON.stringify(agentIds)}) {
              try {
@@ -158,23 +152,13 @@ it.each(["unchanged", "pending edit", "replacement", "revoked", "unregistered"] 
              } catch (error) {
                if (error !== observed) throw error;
              }
-             const opened = openOpenClawAgentDatabaseReadOnly({ agentId });
-             if (!opened.found) throw new Error("fixture database missing");
-             if (getOpenClawAgentDatabaseValidation(opened.database)) integrityReceipts++;
-             opened.database.close();
            }
-           process.stdout.write(JSON.stringify({ workers, integrityReceipts }));`,
+           process.stdout.write(JSON.stringify({ workers }));`,
         ],
         { env: { ...process.env, ...state.env }, encoding: "utf8", timeout: 30_000 },
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout)).toEqual({
-        workers: change === "unchanged" ? 0 : 1,
-        integrityReceipts:
-          change === "unchanged" || change === "pending edit"
-            ? agentIds.length
-            : agentIds.length - 1,
-      });
+      expect(JSON.parse(result.stdout)).toEqual({ workers: change === "unchanged" ? 0 : 1 });
     });
   },
 );

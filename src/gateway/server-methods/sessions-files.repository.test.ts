@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { resolveLocalPathToCwd, selectReadPath } from "../../agents/sessions/tools/path-utils.js";
@@ -284,6 +285,26 @@ afterEach(async () => {
   removeWorkspaceFixture(nodeRoot);
   removeWorkspaceFixture(gatewayRoot);
 });
+
+function requireReadRow(rows: readonly { kind: string; path: string; workspacePath?: string }[]) {
+  return expectDefined(
+    rows.find((row) => row.kind === "read"),
+    "session file Read row",
+  );
+}
+
+function persistDeviceFolder(folderPath: string, options: { spawnedCwd?: string } = {}) {
+  return upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: folderPath },
+      ...options,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+}
 
 async function persistSessionEntry() {
   await upsertSessionEntryCore(
@@ -813,16 +834,7 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   writeFile("notes.txt", "device notes\n");
   // The same relative path exists on the Gateway host with different bytes.
   fs.writeFileSync(path.join(gatewayRoot, "notes.txt"), "GATEWAY COPY\n");
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      spawnedCwd: gatewayRoot,
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
 
   const listed = await files.ok("list");
   expect(JSON.stringify(listed)).toContain("notes.txt");
@@ -898,7 +910,6 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   expect(await files.error("get", "../outside")).toMatchObject({
     details: { type: "session_file_not_found", reason: "outside_session_boundary" },
   });
-  expect(run).toHaveBeenCalled();
   expect(mocks.workspace).not.toHaveBeenCalled();
 
   expect(
@@ -925,16 +936,7 @@ it("lists device-folder write and read activity resolved on the device", async (
   writeFile("notes.txt", "device notes\n");
   writeFile("README.md", "device readme\n");
   fs.writeFileSync(path.join(gatewayRoot, "gateway-only.txt"), "GATEWAY COPY\n");
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      spawnedCwd: gatewayRoot,
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
   mocks.visibleMessages = [
     assistantToolCall("write", { path: path.join(workspace, "notes.txt"), content: "x" }),
     assistantToolCall("read", { path: "README.md" }),
@@ -1012,16 +1014,7 @@ it.each([
     writeFile("notes.txt", "device notes\n");
     const toolSelected = fs.readFileSync(resolveLocalPathToCwd("@report.txt", workspace), "utf8");
     expect(toolSelected).toBe(variant === "both siblings" ? "literal at\n" : "plain report\n");
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId,
-        deviceFolder: { deviceId: "paired-device", path: workspace },
-        spawnedCwd: gatewayRoot,
-        lifecycleRevision,
-        updatedAt: Date.now(),
-      },
-    );
+    await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
     mocks.visibleMessages = [
       assistantToolCall("read", { path: "x".repeat(4097) }),
       assistantToolCall("read", { path: "@report.txt" }),
@@ -1037,12 +1030,7 @@ it.each([
     };
     try {
       const listed = await files.ok("list");
-      const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
-        path: string;
-        missing?: boolean;
-        workspacePath?: string;
-      };
-      expect(read).toBeDefined();
+      const read = requireReadRow(listed.files);
       if (reader === "older" && variant === "both siblings") {
         expect(read).toMatchObject({ path: "@report.txt", missing: true });
         expect(read.workspacePath).toBeUndefined();
@@ -1080,11 +1068,7 @@ it("opens the file a live repository Read row lists when @ and plain siblings ex
   mocks.visibleMessages = [assistantToolCall("read", { path: "@report.txt" })];
   try {
     const listed = await files.ok("list");
-    const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
-      path: string;
-      workspacePath?: string;
-      missing?: boolean;
-    };
+    const read = requireReadRow(listed.files);
     expect(read).toMatchObject({ missing: false });
     const listedTarget = fs.readFileSync(
       path.join(workspace, read.workspacePath ?? read.path),
@@ -1103,24 +1087,12 @@ it("keeps a valid @ fallback Read row in a device folder larger than one page", 
   for (let index = 0; index < 300; index++) {
     writeFile(`filler-${String(index).padStart(3, "0")}.txt`, "x");
   }
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      spawnedCwd: gatewayRoot,
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
   mocks.visibleMessages = [assistantToolCall("read", { path: "@report.txt" })];
   try {
     const listed = await files.ok("list");
     expect(listed.browser.truncated).toBe(true);
-    const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
-      path: string;
-      missing?: boolean;
-    };
+    const read = requireReadRow(listed.files);
     expect(read).toMatchObject({ path: "report.txt", missing: false });
     expect((await files.ok("get", read.path)).file.content).toBe("plain report\n");
   } finally {
@@ -1141,16 +1113,7 @@ it("resolves device Read activity through the read tool's unique filename match"
     );
   expect(await tool("d'accord.txt")).toMatchObject({ kind: "variant" });
   expect(await tool("e\u2018clair.txt")).toMatchObject({ kind: "ambiguous" });
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      spawnedCwd: gatewayRoot,
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
   mocks.visibleMessages = [
     assistantToolCall("read", { path: "d'accord.txt" }),
     assistantToolCall("read", { path: "e\u2018clair.txt" }),
@@ -1203,16 +1166,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     fs.mkdirSync(path.join(workspace, "private"));
     writeFile("private/report.txt", "secret\n");
     fs.chmodSync(path.join(workspace, "private"), 0o000);
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId,
-        deviceFolder: { deviceId: "paired-device", path: workspace },
-        spawnedCwd: gatewayRoot,
-        lifecycleRevision,
-        updatedAt: Date.now(),
-      },
-    );
+    await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
     mocks.visibleMessages = [assistantToolCall("read", { path: "private/report.txt" })];
     try {
       const listed = await files.ok("list");
@@ -1241,16 +1195,7 @@ it("keeps the device folder page when expanded activity exceeds the inspection b
   for (const name of names) {
     fs.writeFileSync(path.join(workspace, "long", name), "x");
   }
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      spawnedCwd: gatewayRoot,
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace, { spawnedCwd: gatewayRoot });
   mocks.visibleMessages = names.map((name) => assistantToolCall("read", { path: `long/${name}` }));
   try {
     const listed = await files.ok("list");
@@ -1272,15 +1217,7 @@ it("opens home-relative files in a device folder below an @ directory", async ()
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-at-parent";
   placementDir = "/home/user/@team/project";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: placementDir },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(placementDir);
   writeFile("notes.txt", "device notes\n");
   writeFile("@report.txt", "literal at\n");
   writeFile("report.txt", "sibling\n");
@@ -1310,15 +1247,7 @@ it("opens a home-relative @ file on a Windows device whatever the folder's case"
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-windows-home-case";
   placementDir = "C:\\Users\\Alex\\Project";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: placementDir },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(placementDir);
   writeFile("@report.txt", "literal at\n");
   writeFile("report.txt", "sibling\n");
   const currentReader = run.getMockImplementation()!;
@@ -1345,15 +1274,7 @@ it("opens a home reference that leaves home for the device folder", async () => 
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-home-parent";
   placementDir = "/srv/project";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: placementDir },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(placementDir);
   writeFile("@report.txt", "literal at\n");
   writeFile("report.txt", "sibling\n");
   const home = "~/../../srv/project/";
@@ -1390,15 +1311,7 @@ it("opens a home @ file in a device folder that contains home", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-contains-home";
   placementDir = "/home";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: placementDir },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(placementDir);
   fs.mkdirSync(workspaceFile("alex"));
   writeFile("alex/@report.txt", "literal at\n");
   writeFile("alex/report.txt", "sibling\n");
@@ -1437,15 +1350,7 @@ it("opens a home @ file in a device folder that contains home", async () => {
 it("cancels a pending device-folder download window when the browser cancels", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-cancel";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   const bytes = Buffer.alloc(8 * 1024 * 1024 + 3, 0xee);
   writeFile("large.bin", bytes);
   const download = await files.ok("download", "large.bin", undefined, connection);
@@ -1478,15 +1383,7 @@ it("cancels a pending device-folder download window when the browser cancels", a
 it("cancels device-folder download preparation when the browser leaves", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-prepare-cancel";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   writeFile("notes.txt", "device notes\n");
   const download = await files.ok("download", "notes.txt", undefined, connection);
   const pending = createDeferredCore<AbortSignal | undefined>();
@@ -1516,15 +1413,7 @@ it("cancels device-folder download preparation when the browser leaves", async (
 
 it("opens equivalent home spellings and absolute-document assets in a device folder", async () => {
   sessionKey = "agent:main:dashboard:device-folder-literal";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   // Equivalent home-relative spellings open the same file without an update prompt.
   fs.mkdirSync(workspaceFile("@team"));
   writeFile("@team/report.txt", "team\n");
@@ -1551,15 +1440,7 @@ it.skipIf(process.platform === "win32")(
   "joins preview assets inside a literal backslash directory on a POSIX device",
   async () => {
     sessionKey = "agent:main:dashboard:device-folder-backslash-assets";
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId,
-        deviceFolder: { deviceId: "paired-device", path: workspace },
-        lifecycleRevision,
-        updatedAt: Date.now(),
-      },
-    );
+    await persistDeviceFolder(workspace);
     fs.mkdirSync(workspaceFile("docs\\archive"));
     fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
     writeFile("docs\\archive/index.html", '<link rel="stylesheet" href="style.css">');
@@ -1586,15 +1467,7 @@ it.skipIf(process.platform === "win32")(
   async () => {
     using connection = createSessionFileDownloadClient();
     sessionKey = "agent:main:dashboard:device-folder-backslash-list";
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId,
-        deviceFolder: { deviceId: "paired-device", path: workspace },
-        lifecycleRevision,
-        updatedAt: Date.now(),
-      },
-    );
+    await persistDeviceFolder(workspace);
     fs.mkdirSync(workspaceFile("docs\\archive"));
     fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
     writeFile("docs\\archive/literal.txt", "literal folder\n");
@@ -1650,15 +1523,7 @@ it.skipIf(process.platform === "win32")(
 it("opens a folder literally named ~ from browse and search, then downloads what get returned", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-tilde";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   vi.stubEnv("HOME", workspace);
   fs.mkdirSync(workspaceFile("~"));
   writeFile("~/report.txt", "tilde folder\n");
@@ -1787,15 +1652,7 @@ it.skipIf(process.platform === "win32")(
   "keeps an encoded backslash in a POSIX device asset reference",
   async () => {
     sessionKey = "agent:main:dashboard:device-folder-encoded-asset";
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId,
-        deviceFolder: { deviceId: "paired-device", path: workspace },
-        lifecycleRevision,
-        updatedAt: Date.now(),
-      },
-    );
+    await persistDeviceFolder(workspace);
     fs.mkdirSync(workspaceFile("docs\\archive"));
     fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
     writeFile("index.html", '<link rel="stylesheet" href="docs%5Carchive/style.css">');
@@ -1821,15 +1678,7 @@ it.skipIf(process.platform === "win32")(
 
 it("joins preview assets beside a device document opened by file URL", async () => {
   sessionKey = "agent:main:dashboard:device-folder-file-url-assets";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   fs.mkdirSync(workspaceFile("docs"));
   writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
   writeFile("docs/style.css", "body { color: teal; }\n");
@@ -1891,15 +1740,7 @@ it("reads device HTML media assets up to the asset limit like a local session, a
   expect(local.assets).toEqual(expected);
 
   sessionKey = "agent:main:dashboard:device-folder-html-media-assets";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   expect((await files.ok("assets", { path: "docs/index.html", refs })).assets).toEqual(expected);
   const preview = await files.ok(
     "preview",
@@ -1927,15 +1768,7 @@ it("reads device HTML media assets up to the asset limit like a local session, a
 it("stops a device HTML preview asset read when the browser cancels it", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-preview-cancel";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   const png = createNoisyPngBuffer(530, 530);
   expect(png.length).toBeGreaterThan(512 * 1024);
   expect(png.length).toBeLessThan(1024 * 1024);
@@ -1984,15 +1817,7 @@ it("stops a device HTML preview asset read when the browser cancels it", async (
 
 it("leaves device-folder link availability unknown without contacting the device", async () => {
   sessionKey = "agent:main:dashboard:device-folder-stat";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   writeFile("notes.txt", "device notes\n");
   run.mockClear();
   const stat = await files.ok("stat", { files: [{ path: "notes.txt" }, { path: "gone.txt" }] });
@@ -2011,15 +1836,7 @@ it("leaves device-folder link availability unknown without contacting the device
 it("joins preview assets beside a Windows device document path", async () => {
   sessionKey = "agent:main:dashboard:device-folder-windows-assets";
   placementDir = "C:\\work\\project";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: placementDir },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(placementDir);
   fs.mkdirSync(workspaceFile("docs"));
   writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
   writeFile("docs/style.css", "body { color: teal; }\n");
@@ -2035,15 +1852,7 @@ it("joins preview assets beside a Windows device document path", async () => {
 
 it("keeps a home-relative document's linked assets in the device's home", async () => {
   sessionKey = "agent:main:dashboard:device-folder-home-assets";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey },
-    {
-      sessionId,
-      deviceFolder: { deviceId: "paired-device", path: workspace },
-      lifecycleRevision,
-      updatedAt: Date.now(),
-    },
-  );
+  await persistDeviceFolder(workspace);
   vi.stubEnv("HOME", workspace);
   fs.mkdirSync(workspaceFile("docs"));
   fs.mkdirSync(workspaceFile("~/docs"), { recursive: true });

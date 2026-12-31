@@ -13,7 +13,7 @@ scenario:
     - The provider-bound tool output contains the standard truncation notice and is below 9000 raw characters for the 128K mock model context.
     - The agent receives that bounded result and returns the exact final marker.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/reference/session-management-compaction.md
   codeRefs:
     - src/agents/embedded-agent-runner/tool-result-text-budget.ts

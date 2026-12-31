@@ -7,13 +7,11 @@ import { withLocalWorkspaceStore } from "../../gateway/worker-environments/local
 import * as backoff from "../../infra/backoff.js";
 import { runCommandBuffered } from "../../process/exec.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
-import {
-  bindSandboxInputStager,
-  createSandboxInputStager,
-  getSandboxInputStager,
-} from "./input-staging.js";
+import { createSandboxInputStager } from "./input-stager.js";
+import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
 import { bindLocalSandboxWorkspace } from "./local-workspace.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 
@@ -50,7 +48,7 @@ function createLocalSandbox(
     }),
     backend,
   };
-  const bridge = createSandboxFsBridge({ sandbox });
+  const bridge = createSandboxFsBridge({ sandbox, assertCurrent });
   sandbox.fsBridge = bridge;
   const bind = (projection: Partial<Parameters<typeof bindLocalSandboxWorkspace>[1]> = {}) =>
     bindLocalSandboxWorkspace(sandbox, {
@@ -80,15 +78,11 @@ const finalization = (status: "completed" | "failed", token: unknown) => ({
 it("hands a workspace lease to a waiting sandbox call before later checkpoints", async () => {
   await withOpenClawTestState({ label: "sandbox-lease-handoff" }, async ({ env, workspaceDir }) => {
     const params = { worktreeId: "own-worktree", env };
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const retry = createDeferred();
     const order: string[] = [];
-    const holder = withLocalWorkspaceStore(params, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const holder = withLocalWorkspaceStore(params, enteredGate.wait);
+    await enteredGate.entered;
     const sleep = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(() => retry.promise);
     const { backend, bind } = createLocalSandbox(workspaceDir, () => {}, {
       runShellCommand: async () => {
@@ -100,7 +94,7 @@ it("hands a workspace lease to a waiting sandbox call before later checkpoints",
     const tool = backend.runShellCommand({ script: "true" });
     try {
       await withLocalWorkspaceStore({ ...params, worktreeId: "other-worktree" }, async () => {});
-      release.resolve();
+      enteredGate.release();
       await holder;
       for (let cycle = 0; cycle < 3; cycle++) {
         await withLocalWorkspaceStore(params, async () => {
@@ -111,7 +105,7 @@ it("hands a workspace lease to a waiting sandbox call before later checkpoints",
       expect((await tool).stdout.toString()).toBe("finished");
       expect(order).toEqual(["tool", "checkpoint", "checkpoint", "checkpoint"]);
     } finally {
-      release.resolve();
+      enteredGate.release();
       retry.resolve();
       sleep.mockRestore();
       await Promise.allSettled([holder, tool]);
@@ -151,13 +145,9 @@ it.each(["timeout", "abort"])(
       { label: "sandbox-lease-deadline" },
       async ({ env, workspaceDir }) => {
         const params = { worktreeId: "own-worktree", env };
-        const entered = createDeferred();
-        const release = createDeferred();
-        const holder = withLocalWorkspaceStore(params, async () => {
-          entered.resolve();
-          await release.promise;
-        });
-        await entered.promise;
+        const enteredGate = createEnteredGate();
+        const holder = withLocalWorkspaceStore(params, enteredGate.wait);
+        await enteredGate.entered;
         const command = vi.fn(async () => ({
           code: 0,
           stdout: Buffer.alloc(0),
@@ -189,7 +179,7 @@ it.each(["timeout", "abort"])(
           expect(command).not.toHaveBeenCalled();
         } finally {
           vi.useRealTimers();
-          release.resolve();
+          enteredGate.release();
           await holder;
         }
         await backend.runShellCommand({ script: "true" });
@@ -237,6 +227,8 @@ it.runIf(process.platform !== "win32")(
     await expect(bridge.writeFile({ filePath: "blocked.txt", data: "no" })).rejects.toThrow(
       "revoked",
     );
+    await expect(bridge.readFile({ filePath: "note.txt" })).rejects.toThrow("revoked");
+    await expect(bridge.stat({ filePath: "note.txt" })).rejects.toThrow("revoked");
     await expect(fs.stat(path.join(root, "blocked.txt"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -295,9 +287,13 @@ it.runIf(process.platform !== "win32")(
       }
     });
     bind();
+    await fs.mkdir(path.join(root, "real"));
+    await fs.symlink("real", path.join(root, "linked"));
     await expect(
-      bridge.writeFile({ filePath: "late.txt", data: "must not write" }),
+      bridge.writeFile({ filePath: "linked/late.txt", data: "must not write" }),
     ).rejects.toThrow("revoked during preparation");
-    await expect(fs.stat(path.join(root, "late.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(root, "real", "late.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );

@@ -2,10 +2,10 @@ import { ok } from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { runWithSpawnBroker, startGatewaySpawnBroker } from "../process/spawn-broker/context.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -14,6 +14,7 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import type { runExecProcess } from "./bash-tools.exec-runtime.js";
+import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -111,16 +112,11 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("exec tool broker transp
   });
 
   it("releases the calling context while a yielded exec remains active", async () => {
-    await promisify(execFile)(
-      resolveTestNodeExecPath(),
-      [
-        "--expose-gc",
-        "--import",
-        "./scripts/tsx.mjs",
-        fileURLToPath(new URL("./bash-tools.exec-retention.test-support.ts", import.meta.url)),
-      ],
-      { timeout: 20_000 },
-    );
+    const node = resolveTestNodeExecPath();
+    const fixture = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.execRetention);
+    await promisify(execFile)(node, ["--expose-gc", ...resolveRuntimeWorkerArgv(fixture, node)], {
+      timeout: 20_000,
+    });
   }, 25_000);
 
   it("captures and validates shell startup state without forking the Gateway", async () => {

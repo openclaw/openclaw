@@ -67,7 +67,11 @@ function usageOverviewSqlPageKeys(
   return rankUsageOverviewPageRows(rows, page);
 }
 
-export async function loadUsageOverviewSqlAgents(params: {
+export async function loadUsageOverviewSqlAgents({
+  beginStoreRead,
+  ...params
+}: {
+  beginStoreRead?: () => void;
   config: OpenClawConfig;
   agentId?: string;
   startMs: number;
@@ -80,6 +84,7 @@ export async function loadUsageOverviewSqlAgents(params: {
   includeUntimestamped?: boolean;
 }): Promise<AgentOverview[] | undefined> {
   return readWithSessionStoreTopology(async () => {
+    beginStoreRead?.();
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
       : (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
@@ -281,7 +286,12 @@ export function summarizeUsageOverviewSql(params: {
     const usage = agent.aggregate && readUsageOverviewBatch(agent.aggregate)[0];
     if (usage) {
       summary.usage.push(usage);
-      attribution.byAgent.push({ agentId: agent.agentId, totals: usage });
+    }
+    if (usage || report.creators.some((creator) => creator.totals !== null)) {
+      attribution.byAgent.push({
+        agentId: agent.agentId,
+        totals: usage ?? createEmptyCostUsageTotals(),
+      });
     }
     summary.population += report.population;
     summary.cachedFiles += report.instances;

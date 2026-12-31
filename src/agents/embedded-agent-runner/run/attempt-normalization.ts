@@ -45,7 +45,7 @@ import {
   type IdleTimeoutBreakerState,
 } from "./idle-timeout-breaker.js";
 import { resolveReplayInvalidFlag } from "./incomplete-turn-resolution.js";
-import { handleRetryLimitExhaustion } from "./retry-limit.js";
+import { handleRetryLimitExhaustion, SILENT_MODEL_TEXT } from "./retry-limit.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import {
   buildTraceToolSummary,
@@ -297,9 +297,15 @@ export async function normalizeEmbeddedRunAttempt(input: {
   const lastAssistantUsage = normalizeAssistantUsageForContext(sessionLastAssistant);
   const currentAttemptAssistantUsage = normalizeAssistantUsageForContext(currentAttemptAssistant);
   const promptCacheLastCallUsage = normalizeUsage(attempt.promptCache?.lastCallUsage as UsageLike);
+  const attemptContextUsage =
+    attempt.attemptUsage?.contextUsage &&
+    (runtime.pluginHarnessOwnsTransport ||
+      attempt.attemptUsage.usageReport?.state !== "unavailable")
+      ? attempt.attemptUsage
+      : undefined;
   const callUsage = resolveLatestCallUsage({
     currentAttemptCandidates: [
-      attempt.attemptUsage?.contextUsage ? attempt.attemptUsage : undefined,
+      attemptContextUsage,
       currentAttemptAssistantUsage,
       promptCacheLastCallUsage,
     ],
@@ -338,6 +344,7 @@ export async function normalizeEmbeddedRunAttempt(input: {
         `cap=${MAX_CONSECUTIVE_IDLE_TIMEOUTS_BEFORE_OUTPUT}`,
     );
     const result = handleRetryLimitExhaustion({
+      text: SILENT_MODEL_TEXT,
       message,
       decision: resolveRunFailoverDecision({
         stage: "retry_limit",

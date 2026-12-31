@@ -3,10 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
-import { resolveExecutablePath } from "../infra/executable-path.js";
 import { irohNativeBinaryName, irohNativeBuildInputs } from "../infra/iroh-native-build.js";
 import { prepareGit } from "./prepare-git.js";
-import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import { executable, node, repository, root, useIsolatedGitPath } from "./prepare.test-support.js";
 
 const exec = promisify(execFile);
 
@@ -25,7 +24,8 @@ export async function irohRepository(
   const { checkout, source } = await repository();
   const bare = path.join(root, "remote.git");
   const crate = path.join(source, irohCrate);
-  const git = (cwd: string, ...args: string[]) => exec("git", ["-C", cwd, ...args]);
+  const git = (cwd: string, ...args: string[]) =>
+    exec("git", ["-C", cwd, "-c", "maintenance.auto=false", ...args]);
   const publish = async (message: string) => {
     await git(source, "add", ".");
     await git(source, "commit", "-m", message);
@@ -109,19 +109,7 @@ export async function irohRepository(
   const staging = path.join(root, "staging");
   const release = path.join(staging, "openclaw");
   if (opts.cargo === false) {
-    const gitExecutable = resolveExecutablePath("git");
-    expect(gitExecutable).toBeDefined();
-    await executable(
-      "git",
-      `const { spawnSync } = require("node:child_process");
-const result = spawnSync(${JSON.stringify(gitExecutable)}, process.argv.slice(2), {
-  env: { ...process.env, PATH: ${JSON.stringify(process.env.PATH)} },
-  stdio: "inherit",
-});
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);`,
-    );
-    vi.stubEnv("PATH", bin);
+    await useIsolatedGitPath();
   } else {
     await executable("cargo", "process.exit(0);");
   }

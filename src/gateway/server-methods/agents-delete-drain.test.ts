@@ -17,6 +17,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -117,8 +118,7 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
       registration.initializeTiming();
       expect(registration.markExecutionStarted()).toBe(true);
       const aborted = createDeferred();
-      const terminalSettled = createDeferred();
-      const finishExecution = createDeferred();
+      const executionGate = createEnteredGate();
       let terminalPersistence: Promise<void> | undefined;
       registration.controller.signal.addEventListener("abort", () => aborted.resolve(), {
         once: true,
@@ -135,14 +135,13 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
         registration.cleanup();
         terminalPersistence = entry.adapter.projectSessionTerminalPersistence;
         await terminalPersistence?.catch(() => {});
-        terminalSettled.resolve();
-        await finishExecution.promise;
+        await executionGate.hold();
       })();
       trackSessionControllerSourceWork(entry.input, execution);
       const deleting = deleteGatewayAgent("doomed", true, context);
       const deletionResult = Promise.allSettled([deleting]);
       try {
-        await awaitGateBeforeSettlement(terminalSettled.promise, deleting, "cancellation skipped");
+        await executionGate.waitForEntry(deleting, "cancellation skipped");
         expect(terminalPersistence).toBeInstanceOf(Promise);
         expect(getRpcSourceForGateway(runId, getGatewayContextResolver(entry.input), target)).toBe(
           entry,
@@ -165,7 +164,7 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
                 .spyOn(sessionPatches, "applySessionEntryTargetOperation")
                 .mockRejectedValueOnce(persistenceError)
             : undefined;
-        finishExecution.resolve();
+        executionGate.release();
         await execution;
         if (outcome !== "commits") {
           await expect(deleting).rejects.toBe(failedReplay ? persistenceError : cleanupError);
@@ -191,7 +190,7 @@ it.each(["commits", "rolls back", "retries failed rollback persistence"] as cons
         expect(isRpcSourceRegistered(entry)).toBe(false);
       } finally {
         aborted.resolve();
-        finishExecution.resolve();
+        executionGate.release();
         await execution;
         await deletionResult;
         registration.cleanup();
@@ -278,7 +277,7 @@ it("preserves another agent's replacement run and admissions in a shared store d
     const original = createEmbeddedRunHandle({ runId: "original" });
     const replacementAbort = vi.fn(() => clearActiveEmbeddedRun(sessionId, replacement));
     const replacement = createEmbeddedRunHandle({ runId: "replacement", abort: replacementAbort });
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const inventory =
       createDeferred<
         Awaited<ReturnType<typeof sessionInventory.readSessionEntrySummariesInWorker>>
@@ -294,7 +293,7 @@ it("preserves another agent's replacement run and admissions in a shared store d
     const activeInterrupted = vi.fn(() => active?.release());
     const pendingInterrupted = vi.fn();
     try {
-      await awaitGateBeforeSettlement(entered.promise, draining, "drain skipped session inventory");
+      await entered.waitBefore(draining, "drain skipped session inventory");
       clearActiveEmbeddedRun(sessionId, original);
       setActiveEmbeddedRun(sessionId, replacement, "agent:keeper:active", undefined, "keeper");
       const admission = {
@@ -441,7 +440,7 @@ it("keeps deletion draining until every connection terminal exits, without touch
     const request = baseOpenRequest({ agentId: "doomed", createBackend: () => backend.promise });
     const opening = terminals.open(request);
     const keeper = makeFakePty();
-    const killed = createDeferred();
+    const killed = createTestCheckpoint();
     const kill = ptys[0]!.kill.bind(ptys[0]);
     ptys[0]!.kill = () => {
       kill();
@@ -468,11 +467,7 @@ it("keeps deletion draining until every connection terminal exits, without touch
       deleting = deleteGatewayAgent("doomed", true, context);
       const settled = vi.fn();
       void deleting.then(settled, settled);
-      await awaitGateBeforeSettlement(
-        killed.promise,
-        deleting,
-        "deletion skipped connection terminals",
-      );
+      await killed.waitBefore(deleting, "deletion skipped connection terminals");
       backend.resolve(pendingPty);
       await expect(opening).resolves.toMatchObject({ ok: false, code: "closed" });
       expect(pendingPty.killed).toBe(true);

@@ -516,12 +516,12 @@ it("invites a typed email from the picker and mentions their placeholder with se
     inviteAccessOptions: ["read", "suggest", "send"] as const,
   };
   view.request.mockImplementation(async (_method: string, params?: unknown) =>
-    (params as { query?: string } | undefined)?.query === "dana@example.test"
+    (params as { profileId?: string } | undefined)?.profileId === "placeholder-dana"
       ? {
           users: [{ ...dana, inviteAccessOptions: [...dana.inviteAccessOptions] }],
           truncated: false,
         }
-      : people,
+      : { users: people.users.slice(0, 1), truncated: false },
   );
   await view.search("Ask @dana@example.test");
   const options = Array.from(view.options(), (option) => option.textContent?.trim());

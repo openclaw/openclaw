@@ -1,9 +1,18 @@
+import { listAgentSessions } from "acpx/runtime";
 import type { PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpRuntimeError, type OpenClawPluginApi } from "../runtime-api.js";
-import { createAcpxNativeSessionCommand } from "./native-session-command.js";
+import { createAcpNativeSessionControls } from "./harness.js";
+import { createAcpxNativeSessionCommand, type AcpxSessionAgent } from "./native-session-command.js";
+
+vi.mock("acpx/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("acpx/runtime")>()),
+  listAgentSessions: vi.fn(),
+}));
 
 const activeRun = vi.hoisted(() => ({ sessionId: undefined as string | undefined }));
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
@@ -28,7 +37,9 @@ afterEach(async () => {
 function controlsFor(prefix: string) {
   return {
     installed: vi.fn(() => true),
-    list: vi.fn(async () => ({
+    binding: vi.fn<AcpxSessionAgent["controls"]["binding"]>(),
+    refresh: vi.fn<AcpxSessionAgent["controls"]["refresh"]>(),
+    list: vi.fn<AcpxSessionAgent["controls"]["list"]>(async () => ({
       sessions: [
         { sessionId: `${prefix}-1`, cwd: "/ws", title: "Fix the parser", updatedAt: "2026-12-14" },
         { sessionId: `${prefix}-2`, cwd: "/ws", title: "Write docs" },
@@ -92,14 +103,109 @@ async function setup(
 }
 
 describe("/acpx agent sessions", () => {
+  it("reserves a refresh only inside the admitted owner session operation", async () => {
+    const { piControls, run } = await setup({ agentHarnessId: "acp-pi" });
+    const assertCurrent = vi.fn();
+    const runtimeContext: PluginCommandContext["runtimeContext"] = {
+      withIdleSession: async (action) => action(assertCurrent),
+    };
+    expect(
+      await run("refresh initial request-1", { senderIsOwner: false, runtimeContext }),
+    ).toContain("requires an authorized chat owner");
+    expect(piControls.refresh).not.toHaveBeenCalled();
+    piControls.refresh.mockResolvedValue({
+      revision: "initial",
+      pending: {
+        expectedRevision: "initial",
+        operationId: "request-1",
+        candidateRevision: "candidate",
+      },
+    });
+    expect(
+      await run("refresh initial request-1", {
+        assertOwnerCurrent: assertCurrent,
+        runtimeContext,
+      }),
+    ).toContain("Refresh request-1 is queued");
+    expect(piControls.refresh).toHaveBeenCalledWith(chat, "initial", "request-1", assertCurrent);
+    const committed = {
+      expectedRevision: "initial",
+      operationId: "request-1",
+      candidateRevision: "candidate",
+    };
+    const pending = {
+      expectedRevision: "candidate",
+      operationId: "request-2",
+      candidateRevision: "candidate-two",
+    };
+    piControls.refresh.mockResolvedValue({ revision: "candidate", pending, committed });
+    piControls.binding.mockResolvedValue({ revision: "candidate", pending, committed });
+    const owner = { assertOwnerCurrent: assertCurrent, runtimeContext };
+    for (const args of ["refresh initial request-1", "binding"]) {
+      const status = await run(args, owner);
+      expect(status).toContain("Refresh request-1 committed.");
+      expect(status).toContain("Refresh request-2 is queued");
+    }
+  });
+
   it("lists the bound agent's sessions with resume hints", async () => {
     const { controls, run } = await setup();
-    const text = await run("threads parser");
-    expect(controls.list).toHaveBeenCalledWith(chat, expect.any(AbortSignal));
+    const lastPage = await controls.list(chat, AbortSignal.timeout(1000));
+    const nativeControls = createAcpNativeSessionControls({
+      agent: "antigravity",
+      label: "Google Antigravity",
+      api: createTestPluginApi({
+        id: "acpx",
+        pluginConfig: { agents: { antigravity: { command: process.execPath } } },
+        runtime: createPluginRuntimeMock(),
+      }),
+      getRuntime: async () => {
+        throw new Error("Unexpected runtime operation");
+      },
+    });
+    controls.list.mockImplementation((...args) => nativeControls.list(...args));
+    let deadline: AbortSignal | undefined;
+    const cursors = [undefined, "older", "oldest"].values();
+    vi.mocked(listAgentSessions).mockImplementation(async ({ cursor, signal, cwd }) => {
+      expect(cwd).toBe(chat.cwd);
+      expect(cursor).toBe(cursors.next().value);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal).toBe(controls.list.mock.lastCall?.[1]);
+      deadline ??= signal;
+      expect(signal).toBe(deadline);
+      if (cursor === "older") {
+        return { sessions: [], nextCursor: "oldest" };
+      }
+      if (cursor === "oldest") {
+        return lastPage;
+      }
+      return {
+        sessions: [{ sessionId: "new", cwd: "/ws", title: "Other work" }],
+        nextCursor: "older",
+      };
+    });
+    const text = await run("threads PaRsEr");
     expect(text).toContain("Google Antigravity sessions:");
     expect(text).toContain("- s-1 - Fix the parser (/ws, 2026-12-14)\n  Resume: /acpx resume s-1");
     expect(text).not.toContain("s-2");
     expect(text).toContain("Restricted turns run Google Antigravity in a private session store");
+  });
+
+  it("keeps found matches and reports when a continuation fails", async () => {
+    const { controls, run } = await setup();
+    const page = await controls.list(chat, AbortSignal.timeout(1000));
+    controls.list
+      .mockResolvedValueOnce({ ...page, nextCursor: "older" })
+      .mockRejectedValueOnce(new Error("Agent unavailable"));
+    const partial = await run("threads parser");
+    expect(partial).toContain("Resume: /acpx resume s-1");
+    expect(partial).toContain("The search did not finish. More sessions may match; try again.");
+    controls.list
+      .mockResolvedValueOnce({ sessions: [], nextCursor: "older" })
+      .mockRejectedValueOnce(new Error("Agent unavailable"));
+    const failed = await run("threads parser");
+    expect(failed).toContain("/acpx threads failed: Agent unavailable");
+    expect(failed).not.toContain("No Google Antigravity sessions");
   });
 
   it("uses --agent when the chat has no ACP binding and refuses without one", async () => {
@@ -109,8 +215,14 @@ describe("/acpx agent sessions", () => {
     );
     piControls.installed.mockReturnValueOnce(false);
     expect(await run("threads")).toContain("with one of: antigravity.");
+    piControls.list.mockResolvedValueOnce({
+      sessions: Array.from({ length: 12 }, (_, i) => ({ sessionId: `pi-${i + 1}`, cwd: "/ws" })),
+      nextCursor: "older",
+    });
     const text = await run("threads --agent pi");
     expect(piControls.list).toHaveBeenCalledOnce();
+    expect(text?.match(/Resume:/g)).toHaveLength(10);
+    expect(text).not.toContain("pi-11");
     expect(text).toContain("Resume: /acpx resume pi-1 --agent pi");
     expect(await run("threads --agent nope")).toContain("Unknown ACP agent nope.");
   });
@@ -182,6 +294,27 @@ describe("/acpx agent sessions", () => {
     expect(await run("resume s-1 --fork")).toBe(
       "Forked into s-1-fork, but attaching it failed: Resource not found. Run /acpx resume s-1-fork to attach the fork.",
     );
+  });
+
+  it("refuses a pending refresh before requesting a native fork", async () => {
+    const { piControls, run } = await setup({ agentHarnessId: "acp-pi" });
+    const assertCurrent = vi.fn();
+    piControls.binding.mockResolvedValue({
+      revision: "initial",
+      pending: {
+        expectedRevision: "initial",
+        operationId: "refresh-1",
+        candidateRevision: "candidate-1",
+      },
+    });
+    expect(
+      await run("resume pi-1 --fork", {
+        assertOwnerCurrent: assertCurrent,
+        runtimeContext: { withIdleSession: async (action) => action(assertCurrent) },
+      }),
+    ).toContain("A native session refresh is pending.");
+    expect(piControls.fork).not.toHaveBeenCalled();
+    expect(piControls.bind).not.toHaveBeenCalled();
   });
 
   it("keeps --agent in the fork recovery hint and names an unsupported resume", async () => {

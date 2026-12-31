@@ -90,11 +90,7 @@ type EnglishCatalog = TranslationMap & {
       sessionSharing: TranslationMap & Record<"draft", string>;
       workspaceFiles: TranslationMap & Record<"copyPath", string>;
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
-      systemNotice: TranslationMap &
-        Record<
-          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
-          TranslationMap
-        >;
+      systemNotice: TranslationMap & { guardian: TranslationMap };
       mermaid: TranslationMap;
       questions: TranslationMap;
       imageLightbox: TranslationMap;
@@ -234,7 +230,18 @@ type EnglishCatalog = TranslationMap & {
     failureGuidance: TranslationMap;
   };
   newSession: TranslationMap &
-    Record<"title" | "placementReloadBlocked" | "discardUnsavedAndReload", string>;
+    Record<
+      | "title"
+      | "placementReloadBlocked"
+      | "discardUnsavedAndReload"
+      | "starting"
+      | "followUpsPaused"
+      | "followUpsAdmissionFailed"
+      | "createFailed"
+      | "preferenceSaveUnconfirmed"
+      | "worktreeNameClearUnconfirmed",
+      string
+    >;
   commandPalette: TranslationMap;
   palette: TranslationMap & {
     placeholder: string;
@@ -302,7 +309,6 @@ type EnglishCatalog = TranslationMap & {
       | "showChildSessions"
       | "hideChildSessions"
       | "childSessions"
-      | "showMoreChildren"
       | "archived"
       | "unread"
       | "incognito"
@@ -348,6 +354,7 @@ const startupEnglish = {
     socketTimeout: "gateway websocket opening timed out after {milliseconds}ms",
   },
   pluginUi: {
+    messageActions: "More answer actions",
     retryView: "Retry plugin view",
     inlineLoading: "Loading plugin view…",
     inlineUnavailable:
@@ -589,54 +596,16 @@ const startupEnglish = {
     page: {},
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
-    status: "Update {status}: {reason}. {guidance}",
+    runStatusReadError: "Couldn’t check the update status. {error}",
+    skippedGuidance: "Update skipped. {guidance}",
     outcomeUnknown:
-      "Couldn’t confirm the update outcome. Run `openclaw triage` on the computer running OpenClaw and inspect the result before retrying.",
+      "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.",
     triage: {
       hostHint:
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",
     },
     report: {},
-    failureReasons: {
-      dirty: "Commit or stash changes, then retry.",
-      noUpstream: "Set an upstream branch, then retry.",
-      notGitInstall: "Use the original install method to update OpenClaw.",
-      notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
-      depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
-      buildFailed: "Couldn’t build the update. Fix the build error and retry.",
-      buildDirty:
-        "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
-      uiBuildFailed:
-        "OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
-      globalInstallFailed:
-        "The global package install did not verify on disk. Retry or reinstall from the CLI.",
-      restartDisabled:
-        "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
-      restartUnavailable:
-        "This global install cannot be safely replaced while restarts are disabled and no supervisor is present.",
-      externalSupervisorUpdateRequired:
-        "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
-      restartUnhealthy:
-        "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
-      restartRevisionMismatch:
-        "The Gateway is running a different Git commit. Check the service install root and retry.",
-      restartRevisionUnavailable:
-        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
-      alreadyCurrent: "This checkout is already at its tracked upstream revision.",
-      managedServiceHandoffAlreadyRunning:
-        "Another managed update is already running. Wait for it to complete, then refresh update status.",
-      managedServiceHandoffUnavailable:
-        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
-      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
-      managedServiceHandoffFailed:
-        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
-      managedServiceHandoffSpawnFailed:
-        "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
-      managedServiceHandoffParentTimeout:
-        "The Gateway stayed up too long for the update helper. Start the update again, or run `openclaw update`.",
-      default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
-    },
-    failedAtStep: "Couldn’t complete {step}: {cause}.",
+    failureReasons: {},
   },
   devices: {
     readOnly: {},
@@ -658,6 +627,16 @@ const startupEnglish = {
     title: "New session",
     placementReloadBlocked: "Page not reloaded. Reloading would discard an unsaved session start.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
+    starting: "Starting",
+    followUpsPaused:
+      "The first message was not sent. Review it before retrying these follow-up messages.",
+    followUpsAdmissionFailed:
+      "Your follow-up messages are held. Retry them after checking browser storage.",
+    createFailed: "OpenClaw couldn’t confirm the session was created.",
+    preferenceSaveUnconfirmed:
+      "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
+    worktreeNameClearUnconfirmed:
+      "OpenClaw couldn’t confirm it cleared the saved worktree name. Check Name before creating another worktree.",
   },
   dashboardsPage: {},
   dashboardDocument: {
@@ -725,7 +704,6 @@ const startupEnglish = {
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
     childSessions: "Child sessions",
-    showMoreChildren: "Show {count} more",
     archived: "Archived",
     unread: "Unread",
     incognito: "Incognito session",
@@ -795,7 +773,9 @@ const startupEnglish = {
       addFallback: {},
     },
     toolCatalog: {},
-    skillsPanel: {},
+    skillsPanel: {
+      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
+    },
     channels: {},
     cronPanel: {},
     files: {},
@@ -851,6 +831,8 @@ const startupEnglish = {
       messageSend: "Sends to {count} recipient(s) via {target}",
       payment: "Pays {amount} {currency} to {target}",
       externalPost: "Posts externally to {target}",
+      participantSessionGrant:
+        "Allow for this session lets {participant} use {tool} on their later messages here, until revoked or the session is reset",
     },
 
     reviewOnly: "You can review this request, but you don’t have permission to approve or deny it.",
@@ -1118,7 +1100,6 @@ const startupEnglish = {
     needsAttention: "Needs attention",
   },
   labsPage: {
-    sectionDescription: "Changes save without restarting the Gateway.",
     restartRequired: "Gateway restart required.",
     saveErrorTitle: "Couldn’t save this setting. Try again.",
     saveFailed: "The feature setting could not be saved.",
@@ -1265,13 +1246,18 @@ const startupEnglish = {
         "The website blocked access. Sign in again so images and files can load. Your chat and draft stay open.",
       action: "Sign in",
       dismiss: "Not now",
-      returnHint: {},
-      checkAgain: {},
-      checking: {},
-      stillRequired: {},
-      unavailable: {},
+      returnHint:
+        "Finish signing in in the new tab, then return here. Visible attachments will retry automatically.",
+      checkAgain: "Check again",
+      checking: "Checking access…",
+      stillRequired: "Sign-in is still required. Finish signing in, then check again.",
+      unavailable: "Couldn’t verify access. Check your connection and try again.",
+      gatewayAuthorizationUnavailable:
+        "Update the Gateway to use HTTP resources through this proxy login.",
+      gatewayAuthorizationRejected:
+        "HTTP authentication failed for this request. Check your Gateway secret and make sure the proxy forwards X-OpenClaw-Gateway-Authorization on every Gateway route.",
     },
-    connecting: "Connecting…",
+    connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",
     "reload-required": "Refresh required",
@@ -1301,7 +1287,7 @@ const startupEnglish = {
       },
       reconnecting: {
         title: "Still connecting",
-        description: "No answer from the Gateway yet. We’ll keep trying.",
+        description: "The Gateway hasn’t answered yet. Retrying automatically.",
       },
       pausing: {
         title: "OpenClaw is pausing",
@@ -1328,14 +1314,10 @@ const startupEnglish = {
     offlineChangesDiscarded: "OpenClaw discarded unsent changes ({count}).",
     offlineChangesReloadBlocked:
       "Reload blocked to keep your unsent changes. Wait for them to be sent, then reload.",
-    sessionMoveRefreshFailed:
-      "Couldn’t refresh sessions after the move. The move was saved. Try again. {error}",
-    sessionMoveUncertain:
-      "Couldn’t confirm the session move. Refresh and check its group before retrying. {error}",
-    sessionOperationCompletedPreviousConnection:
-      "The session operation completed on the previous connection. Check the current session list before continuing.",
-    sessionOperationCompletedPreviousConnectionWithRefreshError:
-      "Couldn’t refresh sessions. The operation completed on the previous connection. Try again. {error}",
+    sessionMoveRefreshFailed: {},
+    sessionMoveUncertain: {},
+    sessionOperationCompletedPreviousConnection: {},
+    sessionOperationCompletedPreviousConnectionWithRefreshError: {},
     scopeUpgrade: {},
     access: {},
     switchGateway: {},
@@ -1365,7 +1347,6 @@ const startupEnglish = {
     attachmentPrompt: "What would you like to do with these files?",
     categories: { navigation: "Navigation" },
   },
-  dreaming: {},
   modelProviders: {},
   searchPage: {},
   usage: {
@@ -1472,6 +1453,7 @@ const startupEnglish = {
     recovery: {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
+      offline: "Waiting for network",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
@@ -1491,7 +1473,13 @@ const startupEnglish = {
     copyError: "Copy error",
     providerAccessRemoved:
       "This reply stopped because the provider was signed out. Sign in again or choose another model.",
-    providerReview: {},
+    // Queue admission needs this copy before the review controller loads.
+    providerReview: {
+      pausedBody:
+        "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+      queuedInputHeld:
+        "Held when the provider paused this session. Review the findings before retrying this message.",
+    },
     providerPolicy: {},
     diskSpace: {},
     workerRuntimeInstall: {},
@@ -1526,6 +1514,7 @@ const startupEnglish = {
       creatingWorktree: "Creating worktree",
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
+      waitingForDevice: "Waiting for the device to reconnect",
       startingFromSnapshot: "Starting from snapshot",
       allocating: "Allocating cloud device",
       booting: "Booting cloud device",
@@ -1540,7 +1529,7 @@ const startupEnglish = {
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
       waitingForModelSlot: "Waiting for a free model slot",
-      waitingForState: "Temporarily busy—retrying",
+      waitingForState: "Temporarily busy—waiting",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",
     subagentViewOnly: "View-only subagent",
@@ -1632,6 +1621,8 @@ const startupEnglish = {
     outboxRecoveryConfirm: {},
     outboxRecoveryRestore: {},
     outboxRecoveryConflict: {},
+    outboxRecoveryDestinationMismatch: {},
+    outboxRecoveryDestinationUnavailable: {},
     outboxRecoveryStorageFailed: {},
     outboxRecoveryFull: {},
     outboxRecoveryDraft: {},
@@ -1660,9 +1651,6 @@ const startupEnglish = {
     newIncognitoSession: "New Incognito session",
     systemNotice: {
       guardian: {},
-      automationRecovery: {},
-      gatewayRestarted: {},
-      claudeCliTaskNotification: {},
     },
     skillLearned: {},
     progressLabels: {},
@@ -1737,7 +1725,11 @@ const startupEnglish = {
       send: "Send",
       sendMessage: "Send message",
     },
-    queue: {},
+    // First-turn admission can fail before the chat composer catalog loads.
+    queue: {
+      admissionUnverified:
+        "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
+    },
     goals: {},
     asyncQuestions: {},
     questions: {

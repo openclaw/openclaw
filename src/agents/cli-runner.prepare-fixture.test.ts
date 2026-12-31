@@ -2,12 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { createDeferredCore } from "../shared/deferred.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createCliRunnerPrepareFixture } from "./cli-runner.test-helpers.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 it("drains owned agent resources before removing preparation directories and preserves unrelated state", async () => {
   const fixture = createCliRunnerPrepareFixture(async () => {
@@ -19,16 +19,14 @@ it("drains owned agent resources before removing preparation directories and pre
     dir,
     database: openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: dir } }),
   }));
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   let resourceClosed = false;
   const unregister = registerOpenClawAgentDatabaseAsyncResource({
     agentId: "main",
     path: first.sessionTarget.storePath,
     revoke() {},
     async close() {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       resourceClosed = true;
     },
   });
@@ -52,10 +50,10 @@ it("drains owned agent resources before removing preparation directories and pre
   const cleanup = Promise.resolve().then(() => fixture.cleanup());
   void cleanup.catch(() => {});
   try {
-    await entered.promise;
+    await gate.entered;
     expect(removed).toEqual([]);
     expect(sessions.every(({ dir }) => fs.existsSync(dir))).toBe(true);
-    release.resolve();
+    gate.release();
     await cleanup;
     expect(removed).toEqual(sessions.map(({ dir }) => dir));
     expect(sessions.some(({ dir }) => fs.existsSync(dir))).toBe(false);
@@ -64,7 +62,7 @@ it("drains owned agent resources before removing preparation directories and pre
     );
     expect(unrelated.db.prepare("SELECT value FROM cleanup_probe").get()).toEqual({ value: 7 });
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([cleanup]);
     removal.mockRestore();
     for (const { sessionTarget } of sessions) {

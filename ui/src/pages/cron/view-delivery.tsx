@@ -84,7 +84,6 @@ function DeliveryRows(
           {...props}
           field="payloadIncludeReasoning"
           label={t("cron.form.includeReasoning")}
-          help={t("cron.form.includeReasoningHelp")}
         />
       ) : undefined}
       {props.selectedDeliveryMode !== "none" ? (
@@ -107,6 +106,7 @@ function DeliveryRows(
 }
 const ADVANCED_FIELDS = [
   "timeoutSeconds",
+  "tokenBudget",
   "triggerScript",
   "deliveryDirectPolicy",
   "failureAlertAfter",
@@ -151,30 +151,8 @@ export function Advanced(
             label={t("cron.form.description")}
             placeholder={t("cron.form.descriptionPlaceholder")}
           />
-          {props.editingJob ? (
-            <CronSelect
-              {...props}
-              field="ownerProfileId"
-              label={t("cron.form.humanOwner")}
-              help={t("cron.form.humanOwnerHelp")}
-              disabled={!props.canManage}
-              options={
-                props.ownerOptions ?? [
-                  {
-                    value: props.form.ownerProfileId,
-                    label: props.form.ownerProfileId || t("cron.form.ownerUnassigned"),
-                  },
-                ]
-              }
-            />
-          ) : undefined}
           {props.mode === "create" && props.form.payloadKind !== "script" ? (
-            <ToggleRow
-              {...props}
-              field="enabled"
-              label={t("cron.form.startEnabled")}
-              help={t("cron.form.startEnabledHelp")}
-            />
+            <ToggleRow {...props} field="enabled" label={t("cron.form.startEnabled")} />
           ) : undefined}
           {props.form.scheduleKind === "at" || props.form.scheduleKind === "on-exit" ? (
             <ToggleRow
@@ -218,6 +196,16 @@ export function Advanced(
                 errorKey="timeoutSeconds"
                 placeholder={t("cron.form.timeoutPlaceholder")}
               />
+              <Show when={props.form.sessionTarget === "isolated"}>
+                <CronInput
+                  {...props}
+                  field="tokenBudget"
+                  label={t("cron.form.tokenBudget")}
+                  help={t("cron.form.tokenBudgetHelp")}
+                  errorKey="tokenBudget"
+                  placeholder={t("cron.form.tokenBudgetPlaceholder")}
+                />
+              </Show>
               <ToggleRow
                 {...props}
                 field="payloadLightContext"
@@ -366,7 +354,6 @@ function FailureAlertRows(
         {...props}
         field="failureAlertMode"
         label={t("cron.form.failureAlertSend")}
-        help={t("cron.form.failureAlertsHelp")}
         options={[
           { value: "inherit", label: t("cron.form.failureAlertInherit") },
           { value: "disabled", label: t("cron.form.failureAlertDisabled") },

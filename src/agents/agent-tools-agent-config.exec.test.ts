@@ -83,12 +83,12 @@ describe("Agent-specific exec tool defaults", () => {
   });
 
   it.each([
-    { agentId: "main", runtimeTimeoutSec: undefined, expectedMs: 130_000 },
-    { agentId: "helper", runtimeTimeoutSec: undefined, expectedMs: 55_000 },
-    { agentId: "main", runtimeTimeoutSec: 180, expectedMs: 190_000 },
+    { agentId: "main", runtimeTimeoutSec: undefined, expectedMs: 180_000, zeroMs: 160_000 },
+    { agentId: "helper", runtimeTimeoutSec: undefined, expectedMs: 105_000, zeroMs: 85_000 },
+    { agentId: "main", runtimeTimeoutSec: 180, expectedMs: 240_000, zeroMs: 220_000 },
   ])(
     "carries $agentId's effective exec timeout through assembled node projection",
-    ({ agentId, runtimeTimeoutSec, expectedMs }) => {
+    ({ agentId, runtimeTimeoutSec, expectedMs, zeroMs }) => {
       const config: OpenClawConfig = {
         tools: { exec: { timeoutSeconds: 45 } },
         agents: {
@@ -103,7 +103,7 @@ describe("Agent-specific exec tool defaults", () => {
       const nodeTool = pinExecToolTarget(requireExecTool(tools), { host: "node" });
       expect(nodeTool.getExecutionTimeoutMs?.({ command: "echo ready" })).toBe(expectedMs);
       expect(nodeTool.getExecutionTimeoutMs?.({ command: "echo ready", timeoutSeconds: 0 })).toBe(
-        expectedMs,
+        zeroMs,
       );
     },
   );

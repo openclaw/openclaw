@@ -17,6 +17,7 @@ import {
   applyScriptRunResult,
   applyTriggerNoFireResult,
 } from "./timer-outcomes.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { applyTriggerRunResult } from "./timer-trigger.js";
 
 function resolveOneShotReplacementAtMs(job: CronJob, runningAtMs: number): number | undefined {
@@ -63,6 +64,10 @@ export function markInterruptedStartupRun(params: {
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";
   job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+  delete job.state.unreadNoticeThroughMs;
+  if (job.schedule.kind === "at" && canReceiveDeferredSessionEvents(job)) {
+    job.state.exposedNoticeThroughMs = runningAtMs;
+  }
   job.state.lastErrorReason = undefined;
   job.state.lastDurationMs = Math.max(0, nowMs - runningAtMs);
   job.state.lastDelivered = params.primaryDelivery?.delivered ?? false;
@@ -207,6 +212,9 @@ export function restoreFinalizedStartupRun(params: {
       (lastAlert === undefined || lastAlert < endedAt || lastAlert > state.deps.nowMs())
     ) {
       job.state.lastFailureAlertAtMs = endedAt;
+      if (entry.status === "skipped") {
+        job.state.failureAlertIncident = { scope: "run" };
+      }
     }
   }
   if (params.triggerEval) {

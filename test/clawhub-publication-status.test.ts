@@ -58,7 +58,44 @@ describe("ClawHub publication status", () => {
       finalization: ["@openclaw/finalizing"],
     });
     expect(summary.failedNames).toEqual(["@openclaw/failed"]);
+    expect(summary.allPublished).toBe(false);
+    expect(summary.publishedNames).toEqual(["@openclaw/public"]);
+    expect(summary.outstanding).toEqual([
+      { name: "@openclaw/missing", version, state: "absent" },
+      { name: "@openclaw/staging", version, state: "pending", stage: "staging" },
+      {
+        name: "@openclaw/checks",
+        version,
+        state: "pending",
+        stage: "checks",
+        attemptId: "attempt-checks",
+      },
+      {
+        name: "@openclaw/finalizing",
+        version,
+        state: "pending",
+        stage: "finalization",
+        attemptId: "attempt-finalizing",
+      },
+      {
+        name: "@openclaw/failed",
+        version,
+        state: "failed",
+        recoverable: true,
+        attemptId: "attempt-failed",
+      },
+    ]);
     expect(summary.stalled).toBeNull();
+  });
+
+  it("only reports a nonempty, fully public roster as published", () => {
+    expect(summarizeClawHubPublicationStatus([], { version, observedAt }).allPublished).toBe(false);
+    expect(
+      summarizeClawHubPublicationStatus(
+        [{ name: "@openclaw/public", publication: { state: "published" } }],
+        { version, observedAt },
+      ),
+    ).toMatchObject({ allPublished: true, outstanding: [] });
   });
 
   it("marks pending packages stalled only after the explicit no-progress threshold", () => {

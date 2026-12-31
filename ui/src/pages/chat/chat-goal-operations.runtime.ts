@@ -9,7 +9,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
-  chatGoalOperations,
   chatGoalPending,
   currentChatGoalSession,
   mutateChatGoal,
@@ -34,7 +33,6 @@ export async function executeChatGoalOperation(
     sessionId: string;
     rowAgentId: string | undefined;
     targetIsCurrent: () => boolean;
-    operations: ReturnType<typeof chatGoalOperations>;
   },
 ): Promise<boolean> {
   const { client, params, sessionKey, sessionId, rowAgentId, targetIsCurrent } = operation;
@@ -90,13 +88,12 @@ export async function executeChatGoalOperation(
     if (rowAgentId) {
       host.sessions.patchRowLocal(
         row.key,
-        { goal: result.goal },
+        { goal: result.goal, ...(result.goal?.status !== "active" && { goalRunState: undefined }) },
         { agentId: rowAgentId, sessionId },
       );
     }
     if (result.status === "started" && result.runId) {
       adoptStartedChatRun(host, result.runId, Date.now());
-      operation.operations.recordStartedExecution(params.goalId, result.runId, targetIsCurrent);
     }
   }
   return true;
@@ -114,6 +111,8 @@ export async function confirmChatGoalReplacement(
 ): Promise<boolean | { id: string; updatedAt: number }> {
   const { goal, scopeIsCurrent, sessionKey, agentId } = capture;
   const { id: goalId, objective: previousObjective, status, updatedAt } = goal;
+  const readRunId = () => host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
+  const confirmedRunId = readRunId();
   const { showConfirmDialog } = await retryControlUiImport(
     () => import("../../components/confirm-dialog.ts"),
   );
@@ -164,10 +163,13 @@ export async function confirmChatGoalReplacement(
   if (error) {
     return rejectGoalOperation(host, error);
   }
+  const runId = readRunId();
   if (status === "complete") {
+    if (runId && runId !== confirmedRunId) {
+      return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
+    }
     return { id: goalId, updatedAt };
   }
-  const runId = host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
   return await mutateChatGoal(
     host,
     runId

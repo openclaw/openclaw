@@ -27,7 +27,10 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { SessionTranscriptMessageCommittedError } from "../../sessions/session-manager-message-error.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
-import { runWithInFlightExecWork } from "../../tool-search-scheduling.js";
+import {
+  runOutsideInFlightExecWork,
+  runWithInFlightExecWork,
+} from "../../tool-search-scheduling.js";
 import { log } from "../logger.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { joinWithRunLivenessDeadline, RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
@@ -65,7 +68,7 @@ export async function runEmbeddedAttemptSettledPhase(
 ): Promise<EmbeddedRunAttemptWithReceiptEvidence> {
   const signal = input.preparedStreamRuntime.timeout.oneShotStopSignal;
   if (!signal) {
-    return runSettledPhase(input);
+    return runOutsideInFlightExecWork(() => runSettledPhase(input));
   }
   const execution: OneShotExecution = { work: new AsyncWorkScope(), signal };
   const requestOwners = captureExecRequestOwners(input.attempt);
@@ -129,7 +132,7 @@ async function runSettledPhase(
     isProbeSession,
     onBlockReplyFlush,
     stream: preparedStream,
-    timeout: attemptTimeout,
+    timeout: { clearTimers: clearAttemptTimeoutTimers },
   } = preparedStreamRuntime;
   const {
     subscription,
@@ -138,11 +141,6 @@ async function runSettledPhase(
     getBeforeAgentFinalizeRevisionEntryId,
   } = preparedStream;
   const { unsubscribe, waitForPendingEvents } = subscription;
-  const {
-    getRunAbortDeadlineAtMs,
-    onRunAbortDeadlineChanged,
-    clearTimers: clearAttemptTimeoutTimers,
-  } = attemptTimeout;
   let settledStream: Awaited<ReturnType<typeof settleEmbeddedAttemptStream>>;
   let messagesSnapshot: AgentMessage[] = [];
   let sessionIdUsed = activeSession.sessionId;
@@ -244,8 +242,6 @@ async function runSettledPhase(
           toolResultPromptProjectionState,
           withOwnedTranscriptWrite: input.sessionLock.withOwnedTranscriptWrite,
           state: streamSettleState,
-          getRunAbortDeadlineAtMs,
-          onRunAbortDeadlineChanged,
           shouldFlushForContextEngine: Boolean(
             input.activeContextEngine && !getBeforeAgentFinalizeRevisionReason(),
           ),

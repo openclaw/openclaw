@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { prepareGatewaySessionBackgroundProcessScope } from "../gateway/session-utils-core.js";
 import {
   prepareBackgroundProcessActivity,
   readBackgroundProcessActivity,
@@ -8,10 +9,13 @@ import {
 import {
   addSession,
   appendOutput,
+  beginNotifyOnExit,
   deleteSession,
   markBackgrounded,
   markExited,
   markProcessAwaitedByYield,
+  settleExecSessionFinalization,
+  settleNotifyOnExit,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
@@ -60,6 +64,88 @@ it("indexes unique scope matches with live foreground, exit, removal and global 
   markExited(canonical, 0, null, "completed");
   deleteSession("legacy");
   expect(prepareBackgroundProcessActivity()(query)).toEqual({ count: 2, waiting: false });
+});
+
+it.each([
+  { kind: "the agent yielded for", reportsEmptySuccess: true },
+  { kind: "whose result the agent promised", reportsEmptySuccess: true },
+  { kind: "whose result the agent promised", reportsEmptySuccess: false },
+])(
+  "keeps a chat waiting on a command $kind until the result reaches the agent (empty success reported: $reportsEmptySuccess)",
+  ({ kind, reportsEmptySuccess }) => {
+    const waits = () => [
+      readBackgroundProcessActivity(scope),
+      prepareBackgroundProcessActivity()(scope),
+    ];
+    const command = seed("awaited");
+    Object.assign(command, {
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: reportsEmptySuccess,
+      notifySessionTarget: {},
+    });
+    expect(waits()).toEqual([
+      { count: 1, waiting: false },
+      { count: 1, waiting: false },
+    ]);
+    if (kind === "the agent yielded for") {
+      void markProcessAwaitedByYield(command, "yielded-run");
+    } else {
+      command.replyOnExit = true;
+    }
+    expect(waits()).toEqual([
+      { count: 1, waiting: true },
+      { count: 1, waiting: true },
+    ]);
+    command.finalizing = true;
+    markExited(command, 0, null, "completed");
+    expect(waits()).toEqual([
+      { count: 0, waiting: true },
+      { count: 0, waiting: true },
+    ]);
+    beginNotifyOnExit(command);
+    delete command.notifyOnExit;
+    delete command.notifyOnExitEmptySuccess;
+    delete command.notifySessionTarget;
+    settleExecSessionFinalization(command);
+    deleteSession(command.id);
+    expect(waits()).toEqual([
+      { count: 0, waiting: true },
+      { count: 0, waiting: true },
+    ]);
+    settleNotifyOnExit(command);
+    expect(waits()).toEqual([
+      { count: 0, waiting: false },
+      { count: 0, waiting: false },
+    ]);
+  },
+);
+
+it("stops waiting on a server the agent only yielded next to once a later turn has answered", async () => {
+  const server = seed("dev-server");
+  await markProcessAwaitedByYield(server, "yielded-run");
+  const waits = (status?: "done") => {
+    const chat = prepareGatewaySessionBackgroundProcessScope({
+      cfg: {},
+      key: scope.scopeKeys[0]!,
+      agentId: "main",
+      entry: { sessionId: "owner", status },
+    });
+    return [
+      readBackgroundProcessActivity(chat).waiting,
+      prepareBackgroundProcessActivity()(chat).waiting,
+    ];
+  };
+  expect(waits()).toEqual([true, true]);
+  expect(waits("done")).toEqual([false, false]);
+  const command = seed("promised-command");
+  Object.assign(command, { notifyOnExit: true, notifySessionTarget: {}, replyOnExit: true });
+  await markProcessAwaitedByYield(command, "yielded-run");
+  expect(waits("done")).toEqual([true, true]);
+  markExited(command, 0, null, "completed");
+  beginNotifyOnExit(command);
+  expect(waits("done")).toEqual([true, true]);
+  settleNotifyOnExit(command);
+  expect(waits("done")).toEqual([false, false]);
 });
 
 it("keeps the observed incarnation through completion and refuses a same-slug successor", () => {

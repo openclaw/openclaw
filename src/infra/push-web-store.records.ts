@@ -2,6 +2,10 @@ import { isHttpsUrl } from "@openclaw/net-policy/url-protocol";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import type { Insertable, Selectable } from "kysely";
 import type { WebPushDevicePreferences } from "../../packages/gateway-protocol/src/schema/push.js";
+import {
+  openClawIdGrantPrincipalSchema,
+  type OpenClawIdGrantPrincipal,
+} from "../gateway/openclaw-id/tunnel-principal-schema.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { sha256HexPrefixCore } from "./crypto-digest.js";
 import { normalizeWebPushDevicePreferences } from "./push-web-preferences.js";
@@ -19,11 +23,31 @@ export type WebPushSubscription = {
   updatedAtMs: number;
 };
 
-export type BoundWebPushSubscription = WebPushSubscription & {
+export type WebPushSubscriptionBinding = {
   deviceId: string;
   userProfileId: string | null;
-  devicePreferences: WebPushDevicePreferences;
+  openclawIdPrincipal?: OpenClawIdGrantPrincipal;
 };
+
+export type BoundWebPushSubscription = WebPushSubscription &
+  WebPushSubscriptionBinding & {
+    devicePreferences: WebPushDevicePreferences;
+  };
+
+export function sameWebPushSubscriptionOwner(
+  a: WebPushSubscriptionBinding,
+  b: WebPushSubscriptionBinding,
+): boolean {
+  return (
+    a.deviceId === b.deviceId &&
+    a.userProfileId === b.userProfileId &&
+    webPushPrincipalJson(a.openclawIdPrincipal) === webPushPrincipalJson(b.openclawIdPrincipal)
+  );
+}
+
+export function webPushPrincipalJson(principal: OpenClawIdGrantPrincipal | undefined) {
+  return principal ? JSON.stringify(openClawIdGrantPrincipalSchema.parse(principal)) : null;
+}
 
 export type WebPushMutationProfiles = {
   original: string | null;
@@ -53,6 +77,7 @@ export type WebPushDatabase = Pick<
   | "config_machine_state"
   | "operator_approvals"
   | "web_push_approval_deliveries"
+  | "web_push_subscription_openclaw_id_grants"
   | "web_push_subscriptions"
 >;
 type WebPushSubscriptionRow = Selectable<WebPushDatabase["web_push_subscriptions"]>;
@@ -90,14 +115,23 @@ export function webPushSubscriptionFromRow(
 
 export function boundWebPushSubscriptionFromRow(
   row: WebPushSubscriptionRow,
+  principalJson?: string,
 ): BoundWebPushSubscription | null {
   if (!row.device_id) {
+    return null;
+  }
+  const principal =
+    principalJson === undefined
+      ? undefined
+      : openClawIdGrantPrincipalSchema.safeParse(safeParseJson(principalJson));
+  if (principal && !principal.success) {
     return null;
   }
   return {
     ...webPushSubscriptionFromRow(row),
     deviceId: row.device_id,
     userProfileId: row.user_profile_id,
+    ...(principal ? { openclawIdPrincipal: principal.data } : {}),
     devicePreferences: normalizeWebPushDevicePreferences(safeParseJson(row.preferences_json ?? "")),
   };
 }
@@ -105,7 +139,7 @@ export function boundWebPushSubscriptionFromRow(
 export function webPushSubscriptionToRow(params: {
   endpointHash: string;
   subscription: WebPushSubscription;
-  binding?: { deviceId: string; userProfileId: string | null };
+  binding?: WebPushSubscriptionBinding;
 }): WebPushSubscriptionInsert {
   return {
     endpoint_hash: params.endpointHash,

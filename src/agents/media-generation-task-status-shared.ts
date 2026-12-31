@@ -93,6 +93,13 @@ function selectActiveMediaGenerationTasks(
   ];
 }
 
+export type MediaGenerationDuplicateRequest = {
+  prompt?: string;
+  requestKey?: string;
+  agentId?: string;
+  modelOverride?: string;
+};
+
 async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   sessionKey?: string;
   agentId?: string;
@@ -100,13 +107,14 @@ async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   sourcePrefix: string;
   taskLabel?: string;
   requestKey?: string;
+  modelOverride?: string;
 }): Promise<MediaGenerationOperation | undefined> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
   if (!sessionKey) {
     return undefined;
   }
   const tasks = listMediaGenerationOperations(sessionKey, params.agentId).filter(
-    (task) => !task.superseded,
+    (task) => !task.superseded && !(params.modelOverride && task.usedFallback),
   );
   const active = selectActiveMediaGenerationTasks(params, tasks).find(
     (task) => !params.requestKey || task.requestKey === params.requestKey,
@@ -212,13 +220,14 @@ export function createMediaGenerationTaskStatusOwner(params: {
     findDuplicateGuardTaskForSession(
       this: void,
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) {
       return findDuplicateGuardMediaGenerationTaskForSession({
         ...taskIdentity,
         sessionKey,
         taskLabel: request?.prompt,
         requestKey: request?.requestKey,
+        modelOverride: request?.modelOverride,
         agentId: request?.agentId,
       });
     },

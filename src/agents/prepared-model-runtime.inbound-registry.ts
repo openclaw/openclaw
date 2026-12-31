@@ -4,7 +4,10 @@ import {
   createRuntimePluginManifestLookup,
 } from "../plugins/active-runtime-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { getPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
+import {
+  getPluginRegistryGatewayOwner,
+  isPluginRegistryRecordSetAdmitting,
+} from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getReusablePluginRuntimeActivation } from "../plugins/runtime/load-context.js";
@@ -77,6 +80,7 @@ function resolveInboundRegistryLoad(
   const gatewayRegistry = resolveLendingGatewayRegistry(input);
   const reusableGatewayRegistry =
     gatewayRegistry &&
+    isPluginRegistryRecordSetAdmitting(gatewayRegistry) &&
     getReusablePluginRuntimeActivation(gatewayRegistry, {
       config: input.config,
       env: process.env,
@@ -159,9 +163,13 @@ export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLo
       let sourceRegistry: PluginRegistry | undefined;
       const registry =
         reusableGatewayRegistry ??
-        (await loadAgentRuntimePluginRegistryHandleAsync(params, (source) => {
-          sourceRegistry = source;
-        }));
+        (await loadAgentRuntimePluginRegistryHandleAsync(
+          params,
+          (source) => {
+            sourceRegistry = source;
+          },
+          onRegistryReady,
+        ));
       prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
       onRegistryReady?.(registry);
       const primaryRegistry = sourceRegistry ?? registry;
@@ -189,9 +197,8 @@ export async function prepareWorkspacePluginRegistries(
   reusableGeneration?: PreparedModelRuntimePluginGeneration,
   getConfiguredHarnessRuntimes?: () => readonly string[],
   basePluginIds?: readonly string[],
-  loadRuntimeRegistry:
-    | PreparedModelRuntimeBuildResources["load"]
-    | typeof loadAgentRuntimePluginRegistryHandleAsync = loadAgentRuntimePluginRegistryHandleAsync,
+  loadRuntimeRegistry: PreparedModelRuntimeBuildResources["load"] = (params, onPrimary) =>
+    loadAgentRuntimePluginRegistryHandleAsync(params, onPrimary, retainRegistry),
   signal?: AbortSignal,
 ): Promise<PreparedWorkspacePluginRegistries> {
   if (input.readOnly && !input.loadRuntimePlugins && !input.runtimePluginSelections) {

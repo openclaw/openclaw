@@ -903,23 +903,14 @@ describe("memory index", () => {
       await diagnostic.sync({ reason: "cli", force: true });
 
       const db = Reflect.get(diagnostic, "db") as DatabaseSync;
-      memoryIndexFixtureWriter(diagnostic)
-        .prepare(`INSERT INTO memory_embedding_cache
-        (provider, model, provider_key, hash, embedding, dims, updated_at)
-        VALUES ('previous-provider', 'previous-model', 'previous-key', 'retained', ?, 2, 1)`)
-        .run(encodeMemoryEmbedding([0, 1]));
-      expect(diagnostic.status().storage).toMatchObject({
-        embeddingCacheEntries: 1,
-        embeddingCacheBytes: 16,
-      });
       const storedBytes = db
         .prepare(
           "SELECT SUM(length(CAST(text AS BLOB)) + length(CAST(embedding AS BLOB))) AS bytes FROM memory_index_chunks WHERE source = 'memory'",
         )
         .get()?.bytes;
-      const refreshedBytes = diagnostic.status().sourceCounts?.[0]?.chunkBytes;
+      const refreshedBytes = (await diagnostic.statusAsync()).sourceCounts?.[0]?.chunkBytes;
       expect(refreshedBytes).toBe(storedBytes);
-      expect(refreshedBytes).not.toBe(previousBytes);
+      expect(refreshedBytes).toBeGreaterThan(previousBytes ?? 0);
     } finally {
       await diagnostic.close();
     }
@@ -978,6 +969,43 @@ describe("memory index", () => {
     ).toBeUndefined();
     expect(Reflect.get(manager, "memoryFullRetryDirty")).toBe(true);
     await expect(manager.search("alpha")).resolves.not.toHaveLength(0);
+  });
+
+  it("keeps saved chats searchable on notes embedding failure", async () => {
+    const params = {
+      provider: "gemini",
+      rememberAcrossConversations: true,
+      fallback: "fallback-provider",
+    } as const;
+    await seedSession("chat", "Beta orchard trip.", { timestamp: Date.now(), role: "assistant" });
+    await indexAndClose(await getManager({ ...params, sources: ["memory", "sessions"] }));
+    await writeMemory("new.md", "Alpha memory entry.");
+    const manager = await getManager(params, "cli");
+    providerFixture.beforeEmbedBatch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(providerFixture.createLocalWorkerExitError())
+      .mockResolvedValue(undefined);
+
+    await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(/worker exited/);
+    const hits = await manager.search("orchard", { sources: ["sessions"], minScore: 0 });
+    expect(hits[0]?.snippet).toContain("orchard");
+  });
+
+  it("keeps saved chats searchable after disabled vector writes", async () => {
+    const params = { provider: "gemini", vectorEnabled: true, rememberAcrossConversations: true };
+    await indexAndClose(await getManager(params));
+    await seedSession("chat", "Beta orchard trip.", { timestamp: Date.now(), role: "assistant" });
+    const disabled = await getManager(
+      { ...params, vectorEnabled: false, sources: ["memory", "sessions"] },
+      "cli",
+    );
+    await disabled.sync({ reason: "cli" });
+    await disabled.close();
+
+    const manager = await getManager(params, "cli");
+    await manager.sync({ reason: "cli", force: true });
+    const hits = await manager.search("betabetabeta", { sources: ["sessions"], minScore: 0.1 });
+    expect(hits[0]?.snippet).toContain("orchard");
   });
 
   it("forces a rebuild after incremental writes while vectors are disabled", async () => {

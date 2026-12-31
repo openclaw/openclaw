@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
-  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -24,7 +22,6 @@ import {
   LegacyPluginSdkResourceHost,
 } from "../../plugins/legacy-sdk-resource-host.js";
 import { loadOpenClawPlugins } from "../../plugins/loader.js";
-import { waitForPluginCacheRetirement } from "../../plugins/plugin-cache.js";
 import {
   createPluginCommandRuntime,
   matchPluginCommandInvocation,
@@ -32,18 +29,20 @@ import {
 } from "../../plugins/plugin-command-runtime.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
-import {
-  disposePluginRegistryInstances,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "../../plugins/runtime.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import type { NativeSubagentRuntime } from "../../plugins/runtime/types-native-subagent.js";
 import type { PluginCommandContext, PluginCommandResult } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { buildPluginCommandContext } from "./commands-context.js";
+import {
+  readCommandUserMessages,
+  retireCommandPlugin,
+  writeCommandPlugin,
+} from "./commands-plugin-fixtures.test-support.js";
 import { handlePluginCommand } from "./commands-plugin.js";
 import {
   createPersistedPluginCommandParams,
@@ -94,48 +93,22 @@ async function withCommandPlugin(
       }),
     }));
     Reflect.set(globalThis, bridge, handler);
-    const pluginDir = state.path("controller-plugin");
-    await fs.mkdir(pluginDir);
-    const pluginFile = path.join(pluginDir, "index.cjs");
-    await fs.writeFile(
-      path.join(pluginDir, "openclaw.plugin.json"),
-      JSON.stringify({
-        id: pluginId,
-        configSchema: { type: "object", additionalProperties: false, properties: {} },
-        contracts: {
-          commandRuntimeCapabilities:
-            options.manifestCapabilities === undefined
-              ? ["subagents"]
-              : options.manifestCapabilities,
-        },
-      }),
-    );
-    const commands = options.commands ?? [declaredCommand, { name: "ordinary" }];
-    await fs.writeFile(
-      pluginFile,
-      `module.exports = { id: ` +
-        JSON.stringify(pluginId) +
-        `, register(api) {
-        for (const command of ` +
-        JSON.stringify(commands) +
-        `) {
-          api.registerCommand({ ...command, description: "Synthetic review command", acceptsArgs: true,
-            handler(ctx) { return globalThis[Symbol.for(` +
-        JSON.stringify(Symbol.keyFor(bridge)) +
-        `)](ctx); }
-          });
-        }
-      } };`,
-    );
+    const plugins = await writeCommandPlugin({
+      dir: state.path("controller-plugin"),
+      pluginId,
+      bridge,
+      commands: options.commands ?? [declaredCommand, { name: "ordinary" }],
+      description: "Synthetic review command",
+      contracts: {
+        commandRuntimeCapabilities:
+          options.manifestCapabilities === undefined ? ["subagents"] : options.manifestCapabilities,
+      },
+    });
     cfg.agents = { defaults: { workspace: state.workspaceDir, model: "openai/gpt-6-astra" } };
     cfg.commands = { ...cfg.commands, text: true };
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     cfg.session = { ...cfg.session, store: storePath };
-    cfg.plugins = {
-      allow: [pluginId],
-      load: { paths: [pluginFile] },
-      entries: { [pluginId]: { enabled: true } },
-    };
+    cfg.plugins = plugins;
     const inbound = await context(admins[0]!.identity.senderId);
     expectDefined(getCommandOwnerAuthority(inbound)?.operatorAuthority, "real ingress authority");
     const sessionKey = expectDefined(inbound.SessionKey, "real ingress session key");
@@ -145,19 +118,10 @@ async function withCommandPlugin(
     );
     await state.writeConfig(cfg);
     const params = createPersistedPluginCommandParams(cfg, inbound, state, sessionKey, storePath);
-    const userInputs = async () => {
-      const events = await loadTranscriptEvents({
-        agentId: "main",
-        sessionKey,
-        storePath,
-        sessionId: "command-parent",
-      });
-      return events.flatMap((event) => {
-        const record = asOptionalRecord(event);
-        const message = asOptionalRecord(record?.message);
-        return record?.type === "message" && message?.role === "user" ? [message.content] : [];
-      });
-    };
+    const userInputs = async () =>
+      (await readCommandUserMessages(sessionKey, storePath, "command-parent")).map(
+        (message) => message.content,
+      );
     let registry: PluginRegistry | undefined;
     try {
       registry = loadOpenClawPlugins({
@@ -191,15 +155,7 @@ async function withCommandPlugin(
           }),
       );
     } finally {
-      Reflect.deleteProperty(globalThis, bridge);
-      resetGlobalHookRunner();
-      resetPluginRuntimeStateForTest();
-      if (registry) {
-        await expect(disposePluginRegistryInstances(registry)).resolves.toMatchObject({
-          failures: [],
-        });
-      }
-      await expect(waitForPluginCacheRetirement()).resolves.toMatchObject({ failures: [] });
+      await retireCommandPlugin(bridge, registry);
       await sdkResources.close();
     }
   });
@@ -418,13 +374,20 @@ describe("command-scoped native subagent boundary", () => {
   );
 
   it.each([
-    { name: "both tools", allow: ["read"] },
-    { name: "sessions_spawn", allow: ["read", "agents_wait"] },
-    { name: "agents_wait", allow: ["read", "sessions_spawn"] },
-  ])("withholds the capability when real tool policy excludes $name", async ({ allow }) => {
+    { name: "neither required tool", options: { toolsAllow: ["read"] } },
+    { name: "missing sessions_spawn", options: { toolsAllow: ["read", "agents_wait"] } },
+    { name: "missing agents_wait", options: { toolsAllow: ["read", "sessions_spawn"] } },
+    { name: "disabled tools", options: { disableTools: true } },
+    { name: "an empty grant", options: { toolsAllow: [] } },
+    {
+      name: "an exact grant",
+      options: projectToolGrant(exactToolGrant(["sessions_spawn", "agents_wait", "write"])),
+    },
+  ])("withholds native delegation for $name", async ({ options }) => {
     await withCommandPlugin(async (fixture) => {
       const invocation = commandInvocation(fixture);
-      expectDefined(invocation.state.params.replyOptions, "reply authority").toolsAllow = allow;
+      const { params } = invocation.state;
+      params.replyOptions = { ...params.replyOptions, ...options };
       expect(await invocation.run()).toEqual({
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false }) },
@@ -574,23 +537,19 @@ describe("command-scoped native subagent boundary", () => {
 
   it("rejects registry changes during real command preparation before entering the handler", async () => {
     await withCommandPlugin(async (fixture) => {
-      const prepared = createDeferredCore();
-      const release = createDeferredCore();
+      const preparedGate = createEnteredGate();
       const invocation = commandInvocation(fixture);
-      invocation.state.assertCurrentBindingRoute = async () => {
-        prepared.resolve();
-        await release.promise;
-      };
+      invocation.state.assertCurrentBindingRoute = preparedGate.wait;
       const pending = invocation.run();
       try {
         expect(
           await Promise.race([
-            prepared.promise.then(() => "prepared"),
+            preparedGate.entered.then(() => "prepared"),
             pending.then(() => "finished"),
           ]),
         ).toBe("prepared");
         setActivePluginRegistry(createEmptyPluginRegistry());
-        release.resolve();
+        preparedGate.release();
         expect(await pending).toEqual({
           shouldContinue: false,
           reply: { text: "⚠️ Command failed. Please try again later." },
@@ -599,7 +558,7 @@ describe("command-scoped native subagent boundary", () => {
         expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
         expect(await fixture.userInputs()).toEqual([]);
       } finally {
-        release.resolve();
+        preparedGate.release();
         await pending;
       }
     });

@@ -11,7 +11,7 @@ import {
 } from "../../gateway/mcp-grant-store.js";
 import type { CliBackendTurnAssessment } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
@@ -713,6 +713,22 @@ describe("plugin-owned CLI same-turn input", () => {
           throw new Error("running CLI backend did not expose a registry injection target");
         }
         const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
+        const recording = await beginReplyMessageInjectionTarget(
+          target,
+          "What is making this sound?",
+          {
+            media: [
+              { url: "media://inbound/clip.wav", nativeAudio: true, contentType: "audio/wav" },
+            ],
+            ...(acceptsImages ? { images: [image] } : {}),
+          },
+        );
+        await expect(recording.acceptance).resolves.toBe(false);
+        await expect(recording.outcome).resolves.toMatchObject({
+          status: "rejected",
+          reason: "audio_input_unsupported",
+        });
+        expect(received).toEqual([]);
         const steered = await beginReplyMessageInjectionTarget(target, "look at this", {
           images: [image],
         });
@@ -920,7 +936,7 @@ it("permits admitted schema discovery with exec denied, without enabling executi
     openClaw: ["read"],
   };
   const decisions: CliBackendToolPermissionResult[] = [];
-  let retained: CliBackendExecuteContext["requestToolPermission"] | undefined;
+  let retained: CliBackendExecuteContextV2["requestToolPermission"] | undefined;
   await runPlugin(context, async function* (execution) {
     retained = execution.requestToolPermission;
     for (const toolName of ["ToolSearch", "Bash", "Agent"]) {

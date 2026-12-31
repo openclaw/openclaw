@@ -120,6 +120,7 @@ export async function runHeartbeatActiveHoursRuntime(options: HeartbeatRuntimeOp
         },
         onEvent: (event) => {
           if (event.action === "finished") {
+            cron.pauseScheduling();
             finished.push(event);
             onFinished?.();
           }
@@ -137,7 +138,6 @@ export async function runHeartbeatActiveHoursRuntime(options: HeartbeatRuntimeOp
           payload: { kind: "agentTurn", message: "Perform the scheduled check" },
           delivery: { mode: "none" },
         });
-        await cron.start();
         const fireNext = async (outcome: SchedulerObservation["outcome"]) => {
           const dueAtMs = cron.getJob(job.id)?.state.nextRunAtMs;
           if (typeof dueAtMs !== "number") {
@@ -146,8 +146,12 @@ export async function runHeartbeatActiveHoursRuntime(options: HeartbeatRuntimeOp
           const beforeCount = finished.length;
           const beforeExecutions = executions;
           const terminal = Promise.withResolvers<void>();
+          // Startup can admit an overdue occurrence before start() resolves. Arm the
+          // observer first, then let exactly one phase run before inspecting storage.
           onFinished = terminal.resolve;
           try {
+            cron.resumeScheduling();
+            await cron.start();
             await racePromiseWithAbortSignal(
               terminal.promise,
               AbortSignal.timeout(options.timeoutMs),
@@ -173,7 +177,7 @@ export async function runHeartbeatActiveHoursRuntime(options: HeartbeatRuntimeOp
               events[0]?.summary !== "Outside this automation's active hours")
           ) {
             throw new Error(
-              `Scheduled ${outcome} failed: ${JSON.stringify({ events, executions, state: persisted?.state })}`,
+              `Scheduled ${outcome} failed: ${JSON.stringify({ dueAtMs, events, beforeExecutions, executions, state: persisted?.state })}`,
             );
           }
           const observation = {
@@ -191,7 +195,6 @@ export async function runHeartbeatActiveHoursRuntime(options: HeartbeatRuntimeOp
         await cron.update(job.id, { activeHours: activeHours(false) });
         cron.stop();
         await cron.waitForIdle();
-        await cron.start();
         await fireNext("active-fire");
       } finally {
         cron.stop();

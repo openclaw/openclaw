@@ -227,6 +227,7 @@ async function loadSessionExport(
   const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
   return {
     page,
+    download,
     expectChanged: async (previousDownloads: number) => {
       await exportJson();
       await settleUsagePage(page);
@@ -244,6 +245,37 @@ async function loadSessionExport(
     },
   };
 }
+
+it("projects selected days only in Sessions CSV and preserves detailed exports", async () => {
+  const dailyBreakdown = [
+    { ...usageTotals(100, 1), cacheUnmeasuredInput: 40, date: "2026-08-06", tokens: 100, cost: 1 },
+    { ...usageTotals(300, 3), cacheUnmeasuredInput: 80, date: "2026-08-07", tokens: 300, cost: 3 },
+  ];
+  const dates = dailyBreakdown.map((day) => day.date);
+  const totals = { ...usageTotals(400, 4), cacheUnmeasuredInput: 120 };
+  const { page, download, downloadJson } = await loadSessionExport(totals, () => ({
+    key: "agent:main:planning",
+    usage: { ...totals, activityDates: dates, dailyBreakdown },
+  }));
+  page.read().callbacks.filters.onSelectDay(dates[0]!, false, dates);
+  await settleUsagePage(page);
+  expect(page.read().data.sessions[0]?.usage).toMatchObject({
+    ...usageTotals(100, 1),
+    cacheUnmeasuredInput: 40,
+  });
+  const json = await downloadJson();
+  expect(json.sessions[0]?.usage).toMatchObject({ ...totals, dailyBreakdown });
+  const menu = page.querySelector(".usage-export-menu")!;
+  await selectUsageExport(menu, "daily-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+  expect(download.mock.calls[1]![1].split("\n").slice(1)).toEqual([
+    "2026-08-06,100,0,0,0,100,1,0,0,0,1,40",
+    "2026-08-07,300,0,0,0,300,3,0,0,0,3,80",
+  ]);
+  await selectUsageExport(menu, "sessions-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(3));
+  expect(download.mock.calls[2]![1]).toMatch(/,100,0,0,0,100,1,40$/);
+});
 
 it.each([false, true])(
   "requires a refresh before exporting a replaced physical session (selected: %s)",

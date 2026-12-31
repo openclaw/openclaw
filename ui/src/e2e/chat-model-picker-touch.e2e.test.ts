@@ -41,10 +41,34 @@ async function openPickerByTouch(page: Page) {
   await trigger.tap();
   const toggle = picker.locator('[data-chat-model-provider-toggle="openai"]');
   await toggle.waitFor({ state: "visible" });
+  await picker.locator(".chat-picker-overlay").evaluate(async (sheet) => {
+    await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
+  });
   return { picker, toggle };
 }
 
 suite.define(() => {
+  it("opens without linking the sheet to its summary, which hangs iOS Safari", async () => {
+    await suite.withPage(touch, async ({ page }) => {
+      await page.addInitScript(() => {
+        document.addEventListener(
+          "beforetoggle",
+          (event) => {
+            const sheet = event.target;
+            if (sheet instanceof HTMLElement && sheet.matches(".chat-picker-overlay")) {
+              sheet.dataset.testSource = event.source === null ? "none" : event.source.localName;
+            }
+          },
+          true,
+        );
+      });
+      const { picker } = await openPickerByTouch(page);
+      const sheet = picker.locator(".chat-picker-overlay");
+      expect(await sheet.getAttribute("data-test-source")).toBe("none");
+      const search = picker.locator("[data-chat-model-search]");
+      expect(await search.evaluate((element) => document.activeElement === element)).toBe(true);
+    });
+  });
   it("selects a provider on touch when the tapped button does not take focus", async () => {
     await suite.withPage(touch, async ({ page }) => {
       await page.addInitScript({ content: iosButtonFocus });

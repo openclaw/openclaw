@@ -41,6 +41,7 @@ import {
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 import * as payloads from "./transcript-payload.js";
 
 vi.mock("./session-cold-storage-codec.js", async (importOriginal) => ({
@@ -329,18 +330,15 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
   withFixture(async (fixture) => {
     await replaceTranscriptEvents(
       fixture.scope,
-      Array.from({ length: 8 }, (_, index) => ({
-        type: "message",
-        id: `large-${index}`,
-        parentId: index ? `large-${index - 1}` : null,
-        message: {
+      Array.from({ length: 8 }, (_, index) =>
+        messageEvent(`large-${index}`, index ? `large-${index - 1}` : null, {
           role: "user",
           content:
             index === 3
               ? "x".repeat(TRANSCRIPT_PAYLOAD_SLICE_BYTES)
               : "synthetic repeated payload ".repeat(100),
-        },
-      })),
+        }),
+      ),
     );
     await waitForSessionTranscriptIndexReconcile(fixture.options);
     const database = fixture.database();
@@ -372,12 +370,20 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       const large = sweep(first.afterSeq, 256);
       expect(large).toEqual({ rows: 1, afterSeq: before[3]!.seq });
       expect(read().slice(4)).toEqual(before.slice(4));
-      expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(sweep(large.afterSeq, 256)).toEqual({
+        rows: 4,
+        afterSeq: before[7]!.seq,
+        phaseComplete: true,
+      });
       expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
       const updatesBeforeRepeat = work.counts.update;
       const repeatFirst = sweep(-1, 256);
       expect(repeatFirst).toEqual({ rows: 4, afterSeq: before[3]!.seq });
-      expect(sweep(repeatFirst.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(sweep(repeatFirst.afterSeq, 256)).toEqual({
+        rows: 4,
+        afterSeq: before[7]!.seq,
+        phaseComplete: true,
+      });
       expect(work.counts.update).toBe(updatesBeforeRepeat);
     } finally {
       work.restore();
@@ -387,24 +393,18 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
 it("precomputes cold navigation outside the write transaction and falls back on concurrent mutation", () =>
   withFixture(async (fixture) => {
     const database = fixture.database();
-    const message0 = JSON.stringify({
-      type: "message",
-      id: "pre-0",
-      parentId: null,
-      message: { role: "user", content: "legacy uncompressed message 0" },
-    });
-    const message1 = JSON.stringify({
-      type: "message",
-      id: "pre-1",
-      parentId: "pre-0",
-      message: { role: "assistant", content: "legacy uncompressed message 1" },
-    });
-    const message2 = JSON.stringify({
-      type: "message",
-      id: "pre-2",
-      parentId: "pre-1",
-      message: { role: "user", content: "already navigated message 2" },
-    });
+    const message0 = JSON.stringify(
+      messageEvent("pre-0", null, { role: "user", content: "legacy uncompressed message 0" }),
+    );
+    const message1 = JSON.stringify(
+      messageEvent("pre-1", "pre-0", {
+        role: "assistant",
+        content: "legacy uncompressed message 1",
+      }),
+    );
+    const message2 = JSON.stringify(
+      messageEvent("pre-2", "pre-1", { role: "user", content: "already navigated message 2" }),
+    );
     const nav2 = payloads.prepareColdTranscriptPayload(database, message2).navigation_json;
     assert(nav2);
     runOpenClawAgentWriteTransaction(({ db }) => {
@@ -492,12 +492,9 @@ it("precomputes cold navigation outside the write transaction and falls back on 
     };
     const stalePrepared = prepareColdSweepNavigation(stalePlan);
     assert(stalePrepared);
-    const message3 = JSON.stringify({
-      type: "message",
-      id: "pre-3",
-      parentId: "pre-2",
-      message: { role: "user", content: "concurrently added message 3" },
-    });
+    const message3 = JSON.stringify(
+      messageEvent("pre-3", "pre-2", { role: "user", content: "concurrently added message 3" }),
+    );
     runOpenClawAgentWriteTransaction(({ db }) => {
       db.prepare(
         "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,NULL,1)",
@@ -607,7 +604,7 @@ it("archives the next eligible window in the same pass after an oversized window
     expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
   }));
 
-function seedFileArchive(fixture: Fixture, archivedAt = 1) {
+function seedFileArchive(fixture: Fixture) {
   const hash = "a".repeat(64);
   const header = JSON.stringify({ type: "session", id: historicalId, version: 3 });
   runOpenClawAgentWriteTransaction(({ db }) => {
@@ -618,7 +615,7 @@ function seedFileArchive(fixture: Fixture, archivedAt = 1) {
     ).run(historicalId, header, Buffer.byteLength(header));
     db.prepare(
       "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'gen-1',?,?,1,100,100,0,?,'file')",
-    ).run(historicalId, `${hash}.jsonl.zst`, hash, archivedAt);
+    ).run(historicalId, `${hash}.jsonl.zst`, hash, 1);
   }, fixture.options);
   const maxSeq = Number(
     fixture

@@ -428,7 +428,6 @@ describe("cron stream trigger composition", () => {
       async (cron, job, storePath) => {
         await runBatch(cron, job, "failed batch", onTriggerDisposition);
         expect(onTriggerDisposition).toHaveBeenCalledExactlyOnceWith("error");
-        expect(onTriggerDisposition).not.toHaveBeenCalledWith("fired");
         expect(cron.getJob(job.id)?.state).toMatchObject({
           lastRunStatus: "error",
           lastError: "boom",

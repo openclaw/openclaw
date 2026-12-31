@@ -203,6 +203,20 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
   expect(archived.readStored(backup)).toBe(archived.raw);
 });
 
+it("reads each valid startup entry once and keeps repair and ACP identity checks separate", async () => {
+  const running = seedEntry("active", { status: "running" });
+  const stale = seedEntry("stale", {});
+  stale.writeRaw(JSON.stringify({ sessionId: "other", updatedAt: 42, status: "queued", acp: {} }));
+  const parse = vi.spyOn(JSON, "parse");
+  const plan = await entryRepairs.startupSessionReadOperations["startupSessions.repairs"](
+    { agentId: "main", expectedIdentity: readDatabasePathIdentitySync(running.databasePath) },
+    { env: state.env, path: running.databasePath, assertCurrent: () => {} },
+  );
+  expect(plan.runKeys).toEqual(new Set([running.sessionKey, stale.sessionKey]));
+  expect(plan.embeddedAcpSessionKey).toBeUndefined();
+  expect(parse.mock.calls.filter(([input]) => input === running.raw)).toHaveLength(1);
+});
+
 it("aggregates startup guidance for terminal unmatched custody without retiring it", async () => {
   const fields = {
     status: "failed",

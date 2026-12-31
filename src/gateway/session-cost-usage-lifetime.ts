@@ -6,6 +6,7 @@ import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requestCostUsageCacheRefresh } from "../infra/session-cost-usage-cache-runtime.js";
+import type { UsageCostRefreshRequest } from "../infra/session-cost-usage-refresh.types.js";
 import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -22,14 +23,22 @@ export function startSessionCostUsageProjectionLifetime(params: {
   const inOwnerContext = AsyncLocalStorage.snapshot();
   const work = new AsyncWorkScope();
   let backfillReady = !params.canStartBackfill;
+  let publishOnBackfill: Set<string> | true = new Set();
   const refreshAgent = (
     agentId: string,
     storePath?: string,
     sessionFiles?: string[],
     coalesce = false,
+    publish = false,
   ) =>
     inOwnerContext(() => {
-      if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
+      if (!backfillReady) {
+        if (publish && publishOnBackfill !== true) {
+          publishOnBackfill.add(agentId);
+        }
+        return;
+      }
+      if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
       const config = params.getConfig();
@@ -40,12 +49,19 @@ export function startSessionCostUsageProjectionLifetime(params: {
           storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, config),
           sessionFiles,
           coalesce,
+          publish,
         }),
       );
     });
-  const refreshAgents = (agentId?: string) =>
+  const refreshAgents = (agentId?: string, publish: boolean | ReadonlySet<string> = false) =>
     inOwnerContext(() => {
-      if (!backfillReady || work.isClosing) {
+      if (!backfillReady) {
+        if (publish === true) {
+          publishOnBackfill = true;
+        }
+        return;
+      }
+      if (work.isClosing) {
         return;
       }
       void work
@@ -53,7 +69,13 @@ export function startSessionCostUsageProjectionLifetime(params: {
           const { agents } = await listGatewayAgentsBasic(params.getConfig(), work.signal);
           for (const agent of agents) {
             if (agentId === undefined || agent.id === agentId) {
-              refreshAgent(agent.id);
+              refreshAgent(
+                agent.id,
+                undefined,
+                undefined,
+                false,
+                typeof publish === "boolean" ? publish : publish.has(agent.id),
+              );
             }
           }
         })
@@ -115,9 +137,9 @@ export function startSessionCostUsageProjectionLifetime(params: {
       !isIncognitoSessionKey(change.sessionKey)
     ) {
       if (change.agentId) {
-        refreshAgent(change.agentId, change.storePath);
+        refreshAgent(change.agentId, change.storePath, undefined, false, true);
       } else {
-        refreshAgents();
+        refreshAgents(undefined, true);
       }
     }
   });
@@ -135,13 +157,26 @@ export function startSessionCostUsageProjectionLifetime(params: {
   if (params.canStartBackfill) {
     void params.canStartBackfill.then((canStart) => {
       backfillReady = canStart;
-      refreshAgents();
+      const publish = publishOnBackfill;
+      publishOnBackfill = new Set();
+      refreshAgents(undefined, publish);
     });
   } else {
     refreshAgents();
   }
   return {
     name: "session-cost-usage",
+    requestBackfill: (target: UsageCostRefreshRequest) =>
+      inOwnerContext(() => {
+        if (!backfillReady || work.isClosing || readAgentDatabaseAdmissionRefusal(target.agentId)) {
+          return;
+        }
+        const config = params.getConfig();
+        if (config.session?.store !== target.config?.session?.store) {
+          return;
+        }
+        work.run(() => requestCostUsageCacheRefresh({ ...target, config }));
+      }),
     async stop() {
       offTranscript();
       offRows();

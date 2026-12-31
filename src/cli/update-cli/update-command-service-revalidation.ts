@@ -26,6 +26,7 @@ import {
   type GatewayLockIdentity,
 } from "../../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../../infra/gateway-process-argv.js";
+import { resolveGatewayServiceInspectionIdentity } from "../../infra/gateway-supervision.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
@@ -148,8 +149,17 @@ export async function assertManagedGatewayArtifactPublication(params: {
   params.assertCurrent();
   const serving = params.selected;
   const servingVerdict = serving?.serviceUpdateVerdict;
-  if (params.updateInstallKind === "package" && servingVerdict?.kind === "unavailable") {
-    await inspectGatewayArtifactConsumer({ ...params, verdict: servingVerdict });
+  const idle = process.platform === "win32" && params.phase !== "before-stop" && !serving?.running;
+  const unverified =
+    idle && servingVerdict?.kind === "owned"
+      ? {
+          kind: "unavailable" as const,
+          message:
+            "The service is stopped, but its Gateway lock may still be held. Check it with openclaw gateway recover-lock --json, using the same account, profile, state directory and config as this command. Only after verifying that every listed holder has stopped, on every host and in every container sharing this state, clear it with openclaw gateway recover-lock --confirm <confirmation>, then run openclaw update again.",
+        }
+      : servingVerdict;
+  if (params.updateInstallKind === "package" && unverified?.kind === "unavailable") {
+    await inspectGatewayArtifactConsumer({ ...params, verdict: unverified });
   }
   if (
     (params.phase !== "before-stop" || !params.shouldRestart) &&
@@ -331,7 +341,10 @@ export async function revalidateManagedGatewayServiceAfterUpdate(params: {
 }): Promise<ManagedGatewayUpdateVerdict> {
   const before = params.preManagedServiceStop;
   const verdict = before?.serviceUpdateVerdict;
-  assertGatewayServiceManagementAllowedForUpdate(params.state.env);
+  assertGatewayServiceManagementAllowedForUpdate(params.state.env, params.state);
+  if (resolveGatewayServiceInspectionIdentity(process.env) !== process.env) {
+    assertGatewayServiceManagementAllowedForUpdate(process.env, params.state);
+  }
   if (
     params.expectedDefinitionFingerprint !== undefined &&
     (await fingerprintGatewayServiceDefinition(params.state.command)) !==

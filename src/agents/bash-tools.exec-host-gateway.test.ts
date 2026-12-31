@@ -269,7 +269,7 @@ describe("processGatewayAllowlist", () => {
     gatewayMock.mockClear();
     approvalRouteFixture.id = "";
     hostPolicyMock.mockReset();
-    mockHostPolicy();
+    mockHostPolicy({ hostAsk: "on-miss" });
     runExecProcessMock.mockReset();
     startupCancellationMocks.spawn.mockReset();
     startupCancellationMocks.prepare.mockReset();
@@ -451,6 +451,7 @@ describe("processGatewayAllowlist", () => {
   }
 
   it("denies shell-expansion plan misses immediately when asking is off and fallback denies", async () => {
+    mockHostPolicy();
     const command = "grep -il needle -r /tmp --include=*.md";
     const authorizationPlan = await requireAuthorizationPlan({
       command,
@@ -583,6 +584,51 @@ describe("processGatewayAllowlist", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "keeps the reviewed target and localized argument intact (autoReview=%s)",
+    async (autoReview) => {
+      const cwd = makeExecApprovalsTempDir();
+      const executable = makeExecutable(cwd, "printf");
+      const command = 'printf %s $"text"';
+      const env = { PATH: cwd };
+      const { evaluateShellAllowlistWithAuthorization } = await vi.importActual<
+        typeof import("../infra/exec-approvals.js")
+      >("../infra/exec-approvals.js");
+      mockAllowlist(
+        await evaluateShellAllowlistWithAuthorization({
+          command,
+          env,
+          cwd,
+          allowlist: [],
+          safeBins: new Set(),
+        }),
+      );
+      durableApprovalMock.mockReturnValue(false);
+      requiresApprovalMock.mockReturnValue(true);
+      approvalDecisionMock.mockResolvedValueOnce("allow-once");
+      const result = await runGatewayAllowlist({
+        command,
+        env,
+        autoReview,
+        workdir: cwd,
+        turnSourceChannel: "webchat",
+      });
+
+      if (autoReview) {
+        expectCall(reviewerMock, { command, resolvedPath: executable, argv: undefined });
+        expect(approvalDecisionMock).not.toHaveBeenCalled();
+      } else {
+        expect(approvalDecisionMock).toHaveBeenCalledOnce();
+      }
+      expect(result.execCommandOverride).toBe(`'${executable}' %s $"text"`);
+      await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+      fs.writeFileSync(executable, "changed");
+      await expect(result.revalidateBeforeExecution?.()).resolves.toMatchObject({
+        details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      });
+    },
+  );
+
   it("returns repeated reviewer denials without prompting or authorizing execution", async () => {
     const command = "echo review";
     await configurePlanBackedCommand({ command });
@@ -617,6 +663,9 @@ describe("processGatewayAllowlist", () => {
     expect(result.deniedResult?.details).toMatchObject({
       status: "failed",
       failureKind: "approval_required",
+      aggregated: expect.stringContaining(
+        "this session can't ask for approval, so the command didn't run.",
+      ),
     });
     expect(commitAuthorizationMock).not.toHaveBeenCalled();
   });
@@ -925,6 +974,7 @@ describe("processGatewayAllowlist", () => {
       env,
       secretEgressBindings,
       autoReview: false,
+      shellPathBaseline: "/login/bin:/usr/bin",
       ...durable,
     });
     const expectedGitArgPattern = buildCwdBoundHashedArgPattern(
@@ -939,7 +989,13 @@ describe("processGatewayAllowlist", () => {
     expect(runExecProcessMock).not.toHaveBeenCalled();
     approval.resolve("allow-always");
     await waitForFollowup();
-    expectCall(runExecProcessMock, { env, secretEgressBindings, ...durable, notifyOnExit: false });
+    expectCall(runExecProcessMock, {
+      env,
+      secretEgressBindings,
+      shellPathBaseline: "/login/bin:/usr/bin",
+      ...durable,
+      notifyOnExit: false,
+    });
     expectCall(commitAuthorizationMock, {
       authorization: expect.objectContaining({ source: "explicit-approval" }),
       allowAlwaysDecision: {
@@ -1054,7 +1110,38 @@ describe("processGatewayAllowlist", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32").each(["cd /tmp && /bin/pwd", "sh -c '/bin/pwd'"])(
+    "withholds Gateway exact approval for uncertain scope: %s",
+    async (command) => {
+      const actual = await vi.importActual<typeof import("../infra/exec-approvals.js")>(
+        "../infra/exec-approvals.js",
+      );
+      const result = await actual.evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/",
+        allowlist: [],
+        safeBins: new Set(),
+      });
+      expect(result.uncertainCwd).toBe(true);
+      mockAllowlist(result);
+      mockExactTrust(command);
+      durableApprovalMock.mockReturnValue(false);
+      exactApprovalMock.mockReturnValue(false);
+      await expect(runGatewayAllowlist({ command, workdir: "/" })).rejects.toThrow(
+        "exec denied: allowlist miss",
+      );
+      expect(durableApprovalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandText: undefined }),
+      );
+      expect(exactApprovalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandText: undefined }),
+      );
+      expect(commitAuthorizationMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps denying allowlist misses when durable trust does not match", async () => {
+    mockHostPolicy();
     mockAllowlist({
       analysisOk: false,
       segments: [{ resolution: null, argv: ["node", "--version"] }],
@@ -1248,7 +1335,7 @@ describe("processGatewayAllowlist", () => {
     try {
       fs.writeFileSync(script, "#!/bin/sh\necho approved\n");
       mockAllowlist({
-        segments: [{ resolution: null, argv: ["sh", "script.sh"] }],
+        segments: [{ raw: command, resolution: null, argv: ["sh", "script.sh"] }],
         segmentSatisfiedBy: [],
       });
       mockExactTrust(command);
@@ -1274,6 +1361,60 @@ describe("processGatewayAllowlist", () => {
       fs.rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "login-shell script",
+    () => {
+      const command = "/bin/bash -lc ./report.sh";
+      async function withLoginShellScript(run: (workdir: string, script: string) => Promise<void>) {
+        const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-gateway-login-script-"));
+        const script = path.join(workdir, "report.sh");
+        try {
+          fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
+          mockAllowlist({
+            segments: [
+              { raw: command, resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] },
+            ],
+            segmentSatisfiedBy: [],
+          });
+          await run(workdir, script);
+        } finally {
+          fs.rmSync(workdir, { recursive: true, force: true });
+        }
+      }
+
+      it("keeps a saved exact-command rule running without a prompt", () =>
+        withLoginShellScript(async (workdir) => {
+          mockExactTrust(command);
+          const result = await runGatewayAllowlist({ command, workdir });
+          expect(approvalRouteMock).not.toHaveBeenCalled();
+          expect(result.pendingResult).toBeUndefined();
+          expect(result.deniedResult).toBeUndefined();
+        }));
+
+      it("offers a new card once and refuses a script changed while it is open", () =>
+        withLoginShellScript(async (workdir, script) => {
+          durableApprovalMock.mockReturnValue(false);
+          requiresApprovalMock.mockReturnValue(true);
+          mockHostPolicy({ hostAsk: "on-miss" });
+          approvalDecisionMock.mockImplementation(async () => {
+            fs.writeFileSync(script, "#!/bin/sh\necho mutated\n");
+            return "allow-once";
+          });
+          mockCompletedProcess(completedOutcome("approved"), "sess-login-script");
+
+          await runDetached({ command, workdir });
+          expect(pendingResultMock).toHaveBeenCalledWith(
+            expect.objectContaining({ allowedDecisions: ["allow-once", "deny"] }),
+          );
+          await waitForFollowup();
+          expect(requireSentFollowupText()).toContain(
+            "approval script operand changed before execution",
+          );
+          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
+        }));
+    },
+  );
 
   it("denies a detached approved process when restart drain wins admission", async () => {
     const approval = createDeferredCore<ExecApprovalDecision>();

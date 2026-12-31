@@ -22,11 +22,15 @@ export type CodexThreadConfigurationOptions = {
   preserveNativeCollaboration?: boolean;
   appServer: CodexAppServerRuntimeOptions;
   developerInstructions?: string;
-  onDeveloperInstructions?: (instructions: string) => void;
+  onDeveloperInstructions?: (
+    instructions: string,
+    modelProfile: PreparedCodexThreadPrompt["modelProfile"],
+  ) => void;
   systemPromptReplaced?: boolean;
   refreshableInstructions?: string;
   config?: JsonObject;
   nativeCodeModeEnabled?: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   nativeExecutionPolicy?: CodexNativeExecutionPolicy;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   nativeCodeModeOnlyEnabled?: boolean;

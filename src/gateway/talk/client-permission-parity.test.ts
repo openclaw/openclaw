@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { createExecTool } from "../../agents/bash-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentHarnessHostCapabilities } from "../../agents/harness/host-capability.js";
@@ -171,13 +172,15 @@ describe("authenticated Talk permission parity", () => {
         messageProvider: "webchat",
         workspaceDir: cwd,
         cwd,
-        sessionRoot: cwd,
-        permissionMode: "guarded",
         execSession: expect.objectContaining({
           execHost: "node",
           execNode: "session-node",
           execCwd: "/node/task",
         }),
+      });
+      expect(readRunExecutionGrant(params)).toEqual({
+        permissionMode: "guarded",
+        sessionRoot: cwd,
       });
       return { payloads: [{ text: "Prepared." }], meta: {} };
     });
@@ -193,6 +196,25 @@ describe("authenticated Talk permission parity", () => {
         confirmationId: "model-only-yes",
       }),
     ).toEqual({ text: "Prepared." });
+  });
+
+  it("lets the consult drive the Control UI tab that holds the Talk session", async () => {
+    await writeSession();
+    const tab = {
+      ...sharingPolicyClient({ user: "talk-tab-owner", scopes: ["operator.write"] }),
+      connId: "talk-tab",
+    };
+    model.run.mockImplementationOnce(async (params: RunEmbeddedAgentParams) => {
+      expect(params.gatewayUiCommandTarget).toEqual({
+        connId: "talk-tab",
+        profileId: "talk-tab-owner",
+      });
+      return { payloads: [{ text: "Focused." }], meta: {} };
+    });
+    const runner = createRunner({ authority: resolveTalkAgentConsultAuthority(tab) });
+    expect(await runner.runArgs({ question: "Focus the other session" })).toEqual({
+      text: "Focused.",
+    });
   });
 
   it("finishes an admitted native effect after device revocation but refuses the next consult", async () => {

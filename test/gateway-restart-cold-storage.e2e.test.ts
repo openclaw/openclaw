@@ -8,7 +8,10 @@ import { createSessionColdStorageFixture } from "../src/config/sessions/session-
 import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
+import { assertSqliteIntegrity } from "../src/infra/sqlite-integrity.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
+import { createNodeEvalArgs } from "../src/test-utils/node-process.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 import {
   connectRestartClient,
   restartModelConfig,
@@ -23,12 +26,13 @@ import {
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
+import { runNodeScript } from "./helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.skipIf(process.platform === "win32")(
-  "seals the databases after canceling a cold selection inside a native SQLite call",
+  "closes the databases after canceling a cold selection inside a native SQLite call",
   { timeout: 120_000 },
   async ({ signal }) => {
     const fixture = tempDirs.make("gateway-cold-storage-selection-");
@@ -63,9 +67,40 @@ it.skipIf(process.platform === "win32")(
     await runQaGatewayFixture(
       async () => {
         instance.state.applyEnv();
-        await createSessionColdStorageFixture(
-          resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
-        );
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env });
+        const { database } = await createSessionColdStorageFixture(storePath);
+        if (process.platform === "linux" && process.versions.bun) {
+          await cleanupSessionStateForTest({
+            stateDir: instance.stateDir,
+            rootPath: instance.state.root,
+          });
+          const verification = await runNodeScript(
+            [
+              ...createNodeEvalArgs(
+                `
+                  const { openOpenClawAgentDatabase } = await import(${JSON.stringify(new URL("../src/state/openclaw-agent-db.ts", import.meta.url).href)});
+                  const { openOpenClawStateDatabase } = await import(${JSON.stringify(new URL("../src/state/openclaw-state-db.ts", import.meta.url).href)});
+                  const { assertSqliteIntegrity } = await import(${JSON.stringify(new URL("../src/infra/sqlite-integrity.ts", import.meta.url).href)});
+                  const { cleanupSessionStateForTest } = await import(${JSON.stringify(new URL("../src/test-utils/session-state-cleanup.ts", import.meta.url).href)});
+                  const database = openOpenClawAgentDatabase({ agentId: "main", path: process.argv[1] });
+                  assertSqliteIntegrity(database.db, database.path);
+                  const state = openOpenClawStateDatabase();
+                  assertSqliteIntegrity(state.db, state.path);
+                  await cleanupSessionStateForTest({ stateDir: process.env.OPENCLAW_STATE_DIR });
+                  process.exit(0);
+                `,
+                { imports: [new URL("../scripts/tsx.mjs", import.meta.url).href] },
+              ),
+              storePath,
+            ],
+            instance.env,
+            30_000,
+            { signal },
+          );
+          expect(verification.status, verification.stderr).toBe(0);
+        } else {
+          assertSqliteIntegrity(database(), storePath);
+        }
         await instance.startGateway();
         client = await connectRestartClient(instance, { sharedStateMode: "read-only" }, signal);
         const before = await client.request<{ hash: string }>("config.get", {});
@@ -118,8 +153,8 @@ it.skipIf(process.platform === "win32")(
         expect(existsSync(flag("selection-returned"))).toBe(false);
         await vi.waitFor(
           () => {
-            expect(existsSync(flag("openclaw-agent.sqlite.seal")), instance.logs()).toBe(true);
-            expect(existsSync(flag("openclaw.sqlite.seal")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw-agent.sqlite.closed")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw.sqlite.closed")), instance.logs()).toBe(true);
           },
           { timeout: 30_000 },
         );
@@ -133,7 +168,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "seals both databases after SIGUSR2 revokes an in-flight cold archive transaction",
+  "closes both databases after SIGUSR2 revokes an in-flight cold archive transaction",
   { timeout: 120_000 },
   async ({ signal, onTestFinished }) => {
     const fixture = tempDirs.make("gateway-cold-storage-transaction-");
@@ -244,8 +279,8 @@ it.skipIf(process.platform === "win32")(
         await writeFile(flag("release"), "");
         await vi.waitFor(
           () => {
-            expect(existsSync(flag("openclaw-agent.sqlite.seal")), instance.logs()).toBe(true);
-            expect(existsSync(flag("openclaw.sqlite.seal")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw-agent.sqlite.closed")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw.sqlite.closed")), instance.logs()).toBe(true);
           },
           { timeout: 30_000 },
         );

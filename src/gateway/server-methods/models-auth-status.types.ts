@@ -1,6 +1,7 @@
 import type { AuthProviderHealth, AuthProviderHealthStatus } from "../../agents/auth-health.js";
 import type { ProviderUsageSnapshot } from "../../infra/provider-usage.types.js";
 import type { ProviderNativeAuthDisplay } from "../../plugins/provider-external-auth.types.js";
+import type { ModelProviderCapability } from "../../plugins/provider-login-options.js";
 
 export type ModelAuthExpiry = {
   at: number;
@@ -12,17 +13,22 @@ export type ModelAuthStatusProfile = Pick<
   AuthProviderHealth["profiles"][number],
   "profileId" | "type" | "status" | "reasonCode"
 > & {
+  provider?: string;
   expiry?: ModelAuthExpiry;
   refreshExpiresAt?: number;
   logoutSupported?: boolean;
   externallyManaged?: boolean;
   source?: "config" | "external" | "inherited" | "saved";
+  configuredForProvider?: true;
   displayName?: string;
   planLabel?: string;
+  accountUsage?: true;
   renameSupported?: true;
   nameManagedByConfig?: true;
   email?: string;
   lastUsedAt?: number;
+  reconnectRequired?: true;
+  shared?: true;
   cooldownUntil?: number;
   cooldownReason?: string;
   cooldownClassification?: string;
@@ -60,26 +66,30 @@ export type ModelAuthStatusProvider = {
   voiceApiKeyRequired?: true;
   usage?: Pick<
     ProviderUsageSnapshot,
-    "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId"
+    "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId" | "usageSource"
   > & {
     providerId: ProviderUsageSnapshot["provider"];
   };
 };
 
-export type ModelProviderCapability = {
-  provider: string;
-  apiKeySupported: boolean;
-  quickApiKeySetup: boolean;
-  quickApiKeyGroupLabel?: string;
-  quickApiKeyLabel?: string;
-  groupId?: string;
-  featured?: true;
-  loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
+export type PersonalModelAccountStatus = {
+  profileId: string;
+  reconnectUnavailable?: true;
+  reconnect?: {
+    provider: string;
+    displayName: string;
+    account?: string;
+    lastUsedAt?: number;
+    type: ModelAuthStatusProfile["type"];
+  };
 };
 
 export type ModelAuthStatusResult = {
   ts: number;
   providers: ModelAuthStatusProvider[];
+  sharedApiKeyProviders?: "all" | string[];
+  personalAccounts?: PersonalModelAccountStatus[];
+  personalExpiryAt?: number;
   usageRefreshAt?: number;
   unavailable?: {
     code: "PREPARED_MODEL_AUTH_UNAVAILABLE";

@@ -5,6 +5,7 @@ import type {
   ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   decodeOpenRouterDecisionResult,
   encodeOpenRouterDecisionRequest,
@@ -65,7 +66,8 @@ export function buildOpenRouterDecisionProvider(): DecisionProviderV2 {
       let baseUrl: string;
       try {
         baseUrl = resolveOpenRouterApiBaseUrl(
-          context.model.baseUrl ?? context.config.models?.providers?.openrouter?.baseUrl,
+          context.model.baseUrl ??
+            resolveMergedModelProviderConfig(context.config, "openrouter")?.baseUrl,
         );
       } catch {
         return { status: "unavailable", reason: "transport" };

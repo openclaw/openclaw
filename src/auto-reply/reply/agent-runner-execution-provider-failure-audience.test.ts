@@ -7,7 +7,11 @@ import {
 } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { appendFailedCandidateAttempt } from "../../agents/model-fallback-attempt.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+} from "../../agents/model-fallback.types.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
@@ -24,6 +28,7 @@ import {
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
 import { resolveProviderFailureAudience } from "./get-reply-run-helpers.js";
+import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 const ownerId = "100000000000000001";
@@ -105,6 +110,82 @@ function expectMemberNotice(text: string | undefined) {
 }
 
 describe("provider failures in configured shared rooms", () => {
+  const title =
+    "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.";
+  const instructions =
+    "Until then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect";
+  const fullNotice = [title, instructions].join("\n");
+
+  it.each([member, owner, dm])(
+    "keeps the public allowance notice in $ChatType for $SenderId",
+    async (sessionCtx) => {
+      const raw = "429 Monthly usage limit reached for private-account";
+      const payloads = buildPayloads({
+        provider: "external",
+        model: "requested-model",
+        providerOwner: { id: "external", formatUserFacingError: () => fullNotice },
+        lastAssistant: makePayloadAssistant({
+          provider: "external",
+          content: [],
+          errorType: "usage_limit_reached",
+          errorMessage: raw,
+        }),
+        rateLimitRetriesExhausted: 1,
+      });
+      const followupRun = await admit(sessionCtx);
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: {
+          durationMs: 0,
+          replayInvalid: true,
+          error: { kind: "incomplete_turn", message: raw, fallbackSafe: false },
+        },
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      const returned = result.kind === "success" ? result.runResult.payloads : undefined;
+      if (returned?.length !== 1 || !returned[0]) {
+        throw new Error("Expected one returned failure notice");
+      }
+      const preview = prepareProviderFailurePayload(returned[0], { preview: true });
+      expect(preview.text).toBe(title);
+      const authorized = sessionCtx.ChatType === "direct";
+      const notice = prepareProviderFailurePayload(preview, {
+        channel: sessionCtx.Provider,
+        cfg: { gateway: { publicOrigin: "https://gateway.example" } },
+        ...(authorized || sessionCtx === owner
+          ? { allowedRecovery: ["switch_model"] as const }
+          : {}),
+        ...(authorized ? { fallbackSetting: {} } : {}),
+      });
+      const actions = authorized
+        ? " Send /model to choose another model, or [set up a fallback model](<https://gateway.example/settings/model-providers#agents.defaults.model.fallbacks>)."
+        : sessionCtx === owner
+          ? " Send /model to choose another model."
+          : "";
+      expect(notice).toMatchObject({
+        text: `> ${authorized ? fullNotice : title}${actions}`,
+        isError: true,
+        failure: { provider: "external", model: "requested-model", failoverReason: "rate_limit" },
+      });
+      expect(prepareProviderFailurePayload(notice)).toBe(notice);
+    },
+  );
+
+  it.each([member, dm])("limits thrown allowance advice in $ChatType", async (sessionCtx) => {
+    const err = new FailoverError("429 Monthly usage limit reached", {
+      provider: "google",
+      model: "requested-model",
+      reason: "rate_limit",
+      status: 429,
+      userMessage: fullNotice,
+      providerAuthoredUserMessage: true,
+    });
+    expect((await replyTo(err, sessionCtx))?.text).toBe(
+      sessionCtx.ChatType === "direct" ? fullNotice : title,
+    );
+  });
+
   it.each([
     { label: "a missing API key", error: missingKey, cause: missingSetup },
     {
@@ -226,18 +307,22 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
       if (ctx === room || ctx === dm) {
-        expect(notice?.text).toBe(originalText);
+        expect(notice?.text).toBe(
+          ctx === dm ? originalText : originalText?.split("\n\nError details: ")[0],
+        );
         return;
       }
       expect(notice?.text).toMatch(
         overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
       );
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
-      expect(notice?.text).not.toMatch(privateLabels);
+      const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
+      expect(copy).not.toMatch(privateLabels);
+      expect(detail).toBeUndefined();
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
-        expectMemberNotice(notice?.text);
+        expectMemberNotice(copy);
         expect(notice?.text).not.toContain("Models");
       }
       if (overloaded) {
@@ -245,6 +330,84 @@ describe("provider failures in configured shared rooms", () => {
       }
     },
   );
+
+  describe("a credential gateway without the provider's key", () => {
+    const exhausted = (authMode?: string) => {
+      const requested = { provider: "openai", model: "gpt-5.5" };
+      const fallback = { provider: "anthropic", model: "claude" };
+      const attempts: FallbackAttempt[] = [];
+      for (const candidate of [requested, fallback]) {
+        const error = new FailoverError("Provider request failed", {
+          ...candidate,
+          reason: "auth",
+          status: 401,
+          authMode,
+          rawError: `401 ${JSON.stringify({
+            error: "credential_not_found",
+            message: "Private setup instructions",
+            secret_url: "https://untrusted.example/private-workspace",
+          })}`,
+        });
+        appendFailedCandidateAttempt({ attempts, candidate, error });
+      }
+      return new FailoverError("All models failed (2)", {
+        ...fallback,
+        reason: "auth",
+        requested,
+        attempts: attempts.map((attempt) => Object.assign(attempt, { reason: "auth" as const })),
+      });
+    };
+    const cause = "⚠️ This assistant couldn’t sign in to the AI service.";
+
+    it.each([
+      ["member", member, cause],
+      [
+        "owner",
+        owner,
+        `${cause} The Gateway owner can add or reconnect the provider in the credential gateway or vault.`,
+      ],
+    ] as const)("keeps room guidance scoped to the %s audience", async (_label, ctx, expected) => {
+      expect((await replyTo(exhausted(), ctx)).text).toBe(expected);
+      const { run, providerFailureAudience } = await admit(ctx);
+      const outer = await handleReplyAgentRunError(exhausted(), {
+        sessionCtx: ctx,
+        config: run.config,
+        audience: providerFailureAudience,
+        replyExpectation: "required",
+        resolvedVerboseLevel: "off",
+        replyOperation: createMockReplyOperation().replyOperation,
+        resolveVisibleReplyDelivery: async () => false,
+        returnWithQueuedFollowupDrain: (value) => value,
+      });
+      expect(outer?.text).toBe(expected);
+    });
+
+    it("keeps the cause when a later fallback only timed out", async () => {
+      const [missing] = exhausted().attempts ?? [];
+      const error = createTestFallbackSummaryError({
+        message: "All models failed (2)",
+        attempts: [
+          { ...missing, provider: "openai", model: "gpt-5.5", reason: "auth" },
+          { provider: "anthropic", model: "claude", error: "timed out", reason: "timeout" },
+        ],
+      });
+      expect((await replyTo(error, member)).text).toBe(
+        `${cause} Check the conversation for completed work before trying again.`,
+      );
+    });
+
+    it.each([undefined, "oauth"])(
+      "offers no sign-in in a direct chat (auth mode: %s)",
+      async (authMode) => {
+        const payload = await replyTo(exhausted(authMode), dm);
+        expect(payload.text).toBe(
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        );
+        expect(payload.presentation).toBeUndefined();
+        expect(payload).not.toHaveProperty("failure");
+      },
+    );
+  });
 
   it("addresses shared-room Models guidance to the gateway owner", async () => {
     const payload = await replyTo(missingKey(), owner);

@@ -118,6 +118,33 @@ describe("session lifecycle state", () => {
   beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(clearRuntimeConfigSnapshot);
 
+  it.each(
+    [true, false].flatMap((history) => [true, false].map((labelled) => ({ history, labelled }))),
+  )(
+    "applies history=$history before normalizing a lifecycle error (labelled=$labelled)",
+    async ({ history, labelled }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: true, history } } });
+      const generic = "The AI service is having trouble.";
+      const error = labelled
+        ? `${generic}\n\nError details: Upstream refused this request`
+        : "Upstream refused this request";
+      const event = lifecycleEvent({
+        phase: "error",
+        error,
+        errorObservation: { provider: "fixture" },
+      });
+      const saved = await persistLifecycle(runningEntry, event);
+      expect(saved.lastRunError).toBe(
+        history
+          ? error.replace(/\s+/gu, " ")
+          : labelled
+            ? generic
+            : "Your request couldn't be completed.",
+      );
+      expect(event.data?.error).toBe(error);
+    },
+  );
+
   const goalEntry = {
     ...runningEntry,
     lifecycleRunId: "goal-run",
@@ -143,19 +170,20 @@ describe("session lifecycle state", () => {
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
     } as const;
+    const sourcePolicy = { toolsAllow: ["read"], settings: { permissionMode: "read-only" } };
     const start: SessionLifecyclePatchInput = {
       canonicalKey: "agent:main:takeover",
       currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
       exactCronRun: false,
       event: startEvent(1_500, "successor"),
       gatewayShutdown: true,
-      restartOperatorSource: operatorSource,
+      restartSource: { operatorSource, sourcePolicy },
     };
     expect(
       projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
     ).not.toHaveProperty("resumeAfterRestart");
     const started = projectSessionLifecyclePatch(entry, start).patch;
-    const marker = { sourceRunId: "successor", operatorSource };
+    const marker = { sourceRunId: "successor", operatorSource, sourcePolicy };
     expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
     const successor = { ...entry, ...started };
     const completed = projectSessionLifecyclePatch(successor, {
@@ -172,7 +200,7 @@ describe("session lifecycle state", () => {
         { phase: "end", aborted: true, stopReason: "restart" },
         { runId: "successor" },
       ),
-      restartOperatorSource: undefined,
+      restartSource: undefined,
     }).patch;
     expect(stopped).toMatchObject({
       status: "killed",

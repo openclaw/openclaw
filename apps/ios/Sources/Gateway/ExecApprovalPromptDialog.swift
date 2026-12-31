@@ -104,6 +104,16 @@ private struct SessionApprovalCard: View {
         } content: {
             VStack(alignment: .leading, spacing: 10) {
                 self.request
+                if let detail = self.prompt.detailText, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(OpenClawType.mono)
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .lineLimit(6)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 2)
+                        .accessibilityIdentifier("chat-approval-arguments")
+                }
                 ApprovalScopeDetails(prompt: self.prompt)
                 if let warning = self.prompt.warningText, !warning.isEmpty {
                     Text(verbatim: warning)

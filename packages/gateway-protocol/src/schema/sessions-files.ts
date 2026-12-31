@@ -120,6 +120,7 @@ export const SessionsFilesStatResultSchema = closedObject({
     closedObject({
       path: sessionFileStatPathSchema,
       status: stringLiteralUnion(["file", "missing", "unknown"]),
+      retryable: Type.Optional(Type.Boolean()),
     }),
     { maxItems: SESSIONS_FILES_STAT_MAX_PATHS },
   ),

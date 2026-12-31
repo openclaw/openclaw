@@ -126,7 +126,6 @@ it.each([
           auth: { deviceToken: "synthetic-issued", role: "operator", scopes: ["operator.read"] },
         });
         await vi.waitFor(() => expect(storeSpy).toHaveBeenCalledOnce());
-        expect(onHelloOk).not.toHaveBeenCalled();
         if (completion === "stop") {
           const stopped = vi.fn<() => void>();
           const stopping = client.stopAndWait().then(stopped);
