@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { MCP_ELICITATION_TIMEOUT_MS } from "../agents/mcp-client-elicitation.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import type { GatewayClientRequestOptions } from "../gateway/client.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
@@ -155,12 +156,15 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         });
         const opened = await consumer.opened;
         signal.throwIfAborted();
-        const result =
-          request.command === "screen.snapshot"
-            ? await opened.snapshot(signal)
-            : await opened.act(parseComputerActParamsJSON(request.paramsJSON), signal);
-        signal.throwIfAborted();
-        payloadJSON = JSON.stringify(result);
+        if (request.command === "screen.snapshot") {
+          const snapshot = await opened.snapshot(signal);
+          signal.throwIfAborted();
+          payloadJSON = JSON.stringify(snapshot);
+        } else {
+          payloadJSON = JSON.stringify(
+            await opened.act(parseComputerActParamsJSON(request.paramsJSON), signal),
+          );
+        }
       }
     } catch {
       error = "UNAVAILABLE: native desktop consumer operation failed";
@@ -287,9 +291,10 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         this.writeMessage({ type: "native-desktop-cancel", generation, parentInvokeId, id });
         aborted.reject(operationSignal?.reason);
       };
+      const timeoutMs = resolveTimeoutMs("desktop.native-operation", 30_000);
       const pending = this.pending.add(id, {
         value: undefined,
-        timeoutMs: 30_000,
+        timeoutMs,
         timeoutError: () => new Error("native desktop request timed out"),
         onTimeout: () =>
           this.writeMessage({ type: "native-desktop-cancel", generation, parentInvokeId, id }),
@@ -304,6 +309,7 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         type: "native-desktop",
         generation,
         id,
+        timeoutMs,
         parentInvokeId,
         executionId,
         command,

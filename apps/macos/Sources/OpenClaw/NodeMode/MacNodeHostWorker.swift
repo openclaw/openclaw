@@ -784,7 +784,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
             paramsJSON: paramsJSON,
             nodeId: parent.request.nodeId,
             sessionKey: parent.request.sessionKey,
-            timeoutMs: 30000)
+            timeoutMs: message["timeoutMs"] as? Int ?? 30000)
         let closesExecution = request.command == "computer.act" &&
             params["action"] as? String == "__close_execution"
         let task = Task { [weak self] in

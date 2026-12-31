@@ -27,6 +27,8 @@ struct MacNodeRuntimeTests {
             parent _: MacNodeDesktopParent) async -> BridgeInvokeResponse
         {
             self.consumerRequests.append(request)
+            self.invokeEntered?.open()
+            await self.releaseInvoke?.wait()
             return BridgeInvokeResponse(id: request.id, ok: true, payloadJSON: self.payloadJSON)
         }
 
@@ -977,6 +979,38 @@ struct MacNodeRuntimeTests {
         #expect(revoked.error?.code == .permissionMissing)
         #expect(revoked.payloadJSON == nil)
         #expect(services.snapshotCallCount == 3)
+    }
+
+    @MainActor
+    @Test(arguments: ["click", "refused", "capture"])
+    func `viewer lock after CUA dispatch preserves only a confirmed input receipt`(_ scenario: String) async {
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        defer { release.open() }
+        let services = MainActorServicesProbe()
+        let worker = ComputerProviderWorkerProbe(
+            commands: ["screen.snapshot", "computer.act"], invokeEntered: entered, releaseInvoke: release,
+            payloadJSON: scenario == "refused" ? #"{"ok":false}"# : #"{"ok":true,"details":{"private":true}}"#)
+        let runtime = MacNodeRuntime(
+            nodeHostWorker: worker,
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true }, computerControlProvider: { .cua })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(
+            id: "pending", command: scenario == "capture" ? "screen.snapshot" : "computer.act",
+            paramsJSON: scenario == "capture" ? "{}" : #"{"action":"left_click","x":2,"y":3,"refWidth":10}"#)
+        let pending = Task { await runtime.handleDesktopConsumerInvoke(request, parent: parent) }
+        await entered.wait()
+        services.desktopPlatform.state = .locked
+        release.open()
+        let response = await pending.value
+        #expect(response.ok == (scenario == "click"))
+        #expect(response.payloadJSON == (scenario == "click" ? #"{"ok":true}"# : nil))
+        #expect(services.desktopPlatform.assertions.isEmpty)
+        let denied = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(denied.error?.code == .desktopLocked)
+        #expect(await worker.consumerRequests.count == 1)
     }
 
     @MainActor

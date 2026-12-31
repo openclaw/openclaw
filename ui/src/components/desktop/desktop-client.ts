@@ -101,6 +101,7 @@ function createDesktopViewport(host: HTMLElement) {
 export type DesktopConnectionHandle = {
   readonly clipboardText?: string;
   readonly rejectedPasteLimitKiB?: number;
+  sendNativePaste?(text: string): void;
   disconnect(): void;
   disableInput(): void;
   setPresented(presented: boolean): boolean;
@@ -252,7 +253,12 @@ export class DesktopClient {
       options.target.contains(options.target.ownerDocument.activeElement);
     const guestMeta = /^(darwin|macos)$/iu.test(options.platform ?? "");
     const clipboardPress = (key: string) => {
-      const held = [...heldKeys.values()].filter((e) => e.key === "Meta" || e.key === "Control");
+      const held = [...heldKeys.values()].filter(
+        (e) =>
+          e.key === "Meta" ||
+          e.key === "Control" ||
+          (options.nativeInput && key === "v" && (e.key === "Shift" || e.key === "Alt")),
+      );
       for (const event of held) {
         dispatchKeyboardEvent(cloneKeyboardEvent(event, "keyup"));
       }
@@ -281,6 +287,21 @@ export class DesktopClient {
         event.stopImmediatePropagation();
       }
     };
+    const sendNativePaste = (text: string) => {
+      if (!canInput()) {
+        return;
+      }
+      const bytes = new TextEncoder().encode(text);
+      const rejected = bytes.length > MAX_NATIVE_CLIPBOARD_BYTES;
+      if (pasteTooLarge !== rejected) {
+        pasteTooLarge = rejected;
+        options.onClipboardChange?.();
+      }
+      if (!rejected && bytes.length) {
+        rfb.clipboardPasteFrom(String.fromCharCode(...bytes));
+        clipboardPress("v");
+      }
+    };
     const paste = (event: ClipboardEvent) => {
       if (!event.isTrusted || !ownsClipboardGesture()) {
         return;
@@ -290,21 +311,13 @@ export class DesktopClient {
       if (!event.clipboardData?.types.includes("text/plain")) {
         return;
       }
-      let text = event.clipboardData.getData("text/plain");
+      const text = event.clipboardData.getData("text/plain");
       if (options.nativeInput) {
-        const bytes = new TextEncoder().encode(text);
-        const rejected = bytes.length > MAX_NATIVE_CLIPBOARD_BYTES;
-        if (pasteTooLarge !== rejected) {
-          pasteTooLarge = rejected;
-          options.onClipboardChange?.();
-        }
-        if (rejected) {
-          return;
-        }
-        text = String.fromCharCode(...bytes);
+        sendNativePaste(text);
+      } else {
+        rfb.clipboardPasteFrom(text);
+        clipboardPress("v");
       }
-      rfb.clipboardPasteFrom(text);
-      clipboardPress("v");
     };
     const trackPointerDown = (event: PointerEvent) => {
       cancelCopy();
@@ -442,6 +455,7 @@ export class DesktopClient {
       get clipboardText() {
         return rfb.viewOnly ? undefined : clipboardText;
       },
+      sendNativePaste: options.nativeInput ? sendNativePaste : undefined,
       get rejectedPasteLimitKiB() {
         return !rfb.viewOnly && pasteTooLarge ? MAX_NATIVE_CLIPBOARD_BYTES / 1024 : undefined;
       },

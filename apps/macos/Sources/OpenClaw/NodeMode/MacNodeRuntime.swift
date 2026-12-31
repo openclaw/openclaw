@@ -285,7 +285,18 @@ actor MacNodeRuntime {
                         }
                     }
                 }
-                try await desktop.validate(permit)
+                do {
+                    try await desktop.validate(permit)
+                } catch {
+                    guard desktopParent != nil, req.command == OpenClawComputerCommand.act.rawValue,
+                          response.ok,
+                          let receipt = try? Self.decodeParams(
+                              OpenClawComputerActResult.self, from: response.payloadJSON),
+                          receipt.ok
+                    else { throw error }
+                    await desktop.finishInvocation(permit)
+                    return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
+                }
             } catch {
                 if requiresControl, !self.computerControlEnabled() {
                     await desktop.invalidate(permit, reason: "computer-disabled")

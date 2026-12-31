@@ -115,6 +115,7 @@ export async function installScriptedRfbServer(
         this.closeHandler = handler;
       }
       private handshake = 0;
+      private cutText: Uint8Array | undefined;
       private readonly id: number;
       authenticated = false;
       constructor() {
@@ -140,8 +141,14 @@ export async function installScriptedRfbServer(
       }
       send(data: Uint8Array): void {
         if (this.authenticated) {
-          if (data[0] === 6) {
-            events.push(`cut-text:${data.join(",")}`);
+          if (this.cutText || data[0] === 6) {
+            const bytes = this.cutText ? new Uint8Array([...this.cutText, ...data]) : data.slice();
+            if (bytes.length < 8 || bytes.length < 8 + new DataView(bytes.buffer).getUint32(4)) {
+              this.cutText = bytes;
+              return;
+            }
+            this.cutText = undefined;
+            events.push(`cut-text:${bytes.join(",")}`);
           } else if (data[0] === 4) {
             const bytes = data.slice();
             if (

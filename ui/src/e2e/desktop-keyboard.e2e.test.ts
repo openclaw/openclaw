@@ -93,6 +93,40 @@ function keyPresses(keysyms: readonly number[]) {
 }
 
 suite.define(() => {
+  it("rejects an oversized native keyboard replacement before sending any edits", async () => {
+    await suite.withPage(
+      {
+        serviceWorkers: "block",
+        viewport: { width: 412, height: 780 },
+        hasTouch: true,
+        permissions: ["clipboard-write"],
+      },
+      async ({ page }) => {
+        const { panel, peer, input } = await openKeyboard(page, undefined, "none");
+        const notice = panel.getByRole("status").filter({ hasText: "Paste failed" });
+        const text = "🦀".repeat(4096);
+        const padding = await input.inputValue();
+        await input.selectText();
+        await input.evaluate(dispatchInput, { text: text + "a", inputType: "insertFromPaste" });
+        expect(await peer.keyEvents()).toEqual([]);
+        expect(await peer.events()).toEqual(["authenticated:1"]);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        expect(await input.inputValue()).toBe(padding);
+        await input.selectText();
+        await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+        await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+        await expect.poll(() => notice.isVisible()).toBe(false);
+        expect(await peer.events()).toEqual([
+          "authenticated:1",
+          `cut-text:${[6, 0, 0, 0, 0, 0, 64, 0, ...Buffer.from(text)].join(",")}`,
+        ]);
+        expect((await peer.keyEvents()).filter(({ keysym }) => keysym < 0xffe0)).toEqual(
+          keyPresses([0x76]),
+        );
+      },
+    );
+  });
+
   it.each(["none", "ard-account", "vnc-password"] as const)(
     "sends a trusted canvas paste via preauthenticated noVNC (%s)",
     async (auth) => {

@@ -94,13 +94,13 @@ struct MacNodeHostWorkerTests {
               ;;
             *'"id":"orphan"'*)
               printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
-                '"id":"capture","parentInvokeId":"stream",' \
+                '"id":"capture","parentInvokeId":"stream","timeoutMs":45000,' \
                 '"executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}'
               ;;
             *'"id":"capture"'*)
               if [ '\#(disposition)' = input-denied ]; then
                 printf '{"type":"native-desktop","generation":%s,%s%s%s\n' "$generation" \
-                  '"id":"click","parentInvokeId":"stream",' \
+                  '"id":"click","parentInvokeId":"stream","timeoutMs":250,' \
                   '"executionId":"00000000-0000-4000-8000-000000000001","command":"computer.act",' \
                   '"params":{"action":"left_click","x":1,"y":2,"refWidth":10}}'
                 IFS= read -r line || exit 1
@@ -108,7 +108,7 @@ struct MacNodeHostWorkerTests {
               reply=$line
               if [ '\#(disposition)' != unfinished ]; then
                 printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
-                  '"id":"explicit-close","parentInvokeId":"stream",' \
+                  '"id":"explicit-close","parentInvokeId":"stream","timeoutMs":500,' \
                   '"executionId":"00000000-0000-4000-8000-000000000001","command":"close","params":{}}'
               else
                 printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true}}\n' "$generation"
@@ -169,23 +169,27 @@ struct MacNodeHostWorkerTests {
             var iterator = requests.makeAsyncIterator()
             let capture = try #require(await iterator.next())
             #expect(capture.command == "screen.snapshot")
+            #expect(capture.timeoutMs == 45000)
             #expect(capture.nodeId == "test-node")
             #expect(capture.sessionKey == "test-session")
             var closingExecutionID = "00000000-0000-4000-8000-000000000001"
             if disposition == "input-denied" {
                 let click = try #require(await iterator.next())
                 #expect(click.command == "computer.act")
+                #expect(click.timeoutMs == 250)
                 #expect(click.paramsJSON?.contains("left_click") == true)
             }
             if disposition != "unfinished" {
                 let explicitClose = try #require(await iterator.next())
                 #expect(explicitClose.id == "explicit-close")
+                #expect(explicitClose.timeoutMs == 500)
                 #expect(explicitClose.command == "computer.act")
                 #expect(explicitClose.paramsJSON?.contains("__close_execution") == true)
                 if disposition != "close-failed" {
                     let replacement = try #require(await iterator.next())
                     try #require(replacement.command == "screen.snapshot")
                     #expect(replacement.id == "replacement")
+                    #expect(replacement.timeoutMs == 30000)
                     closingExecutionID = "00000000-0000-4000-8000-000000000002"
                 }
             }

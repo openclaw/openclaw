@@ -36,6 +36,7 @@ Native sharing is off by default. It starts only when the default loopback port 
 
 Keep these limits in mind:
 
+- Native sharing accepts up to 16 KiB of UTF-8 text per paste, including from the mobile keyboard. If a selection is too large, paste it in smaller pieces.
 - A Gateway that runs as a service outside the graphical session may have no desktop to show.
 - Windows UAC screens and locked sessions may not be visible.
 - An Android connection saved with a TLS fingerprint cannot show the desktop.

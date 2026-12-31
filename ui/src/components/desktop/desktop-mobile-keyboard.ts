@@ -10,6 +10,7 @@ export function createDesktopMobileKeyboard(
 ) {
   let value = MOBILE_KEYBOARD_SENTINEL;
   let field: HTMLTextAreaElement | undefined;
+  let selection: { start: number; end: number } | undefined;
   let modifierConnection: DesktopConnectionHandle | null = null;
   const modifiers = new Map<string, KeyboardEvent>();
   onSettled(() => {
@@ -48,6 +49,7 @@ export function createDesktopMobileKeyboard(
   }
 
   function reset(input?: HTMLTextAreaElement): void {
+    selection = undefined;
     if (!input) {
       modifiers.clear();
       modifierConnection = null;
@@ -86,17 +88,36 @@ export function createDesktopMobileKeyboard(
     event.preventDefault();
   }
 
+  function rememberSelection(input: HTMLTextAreaElement): void {
+    if (input.value === value) {
+      selection = { start: input.selectionStart, end: input.selectionEnd };
+    }
+  }
+
   function handleInput(event: InputEvent): void {
     const input = event.currentTarget as HTMLTextAreaElement;
+    const previous = selection;
+    selection = undefined;
     const connection = currentConnection();
     if (!connection) {
       reset(input);
       return;
     }
     const nextValue = input.value;
-    const pastedModifiers = event.inputType === "insertFromPaste" ? [...modifiers.values()] : [];
-    for (const modifier of pastedModifiers) {
-      connection.sendKeyboardEvent(new KeyboardEvent("keyup", modifier));
+    const pasted = event.inputType === "insertFromPaste";
+    if (pasted && connection.sendNativePaste) {
+      const before = value.slice(0, previous?.start ?? value.length);
+      const after = value.slice(previous?.end ?? value.length);
+      const matches =
+        nextValue.length >= before.length + after.length &&
+        nextValue.startsWith(before) &&
+        nextValue.endsWith(after);
+      const text =
+        event.data ??
+        (matches ? nextValue.slice(before.length, nextValue.length - after.length) : nextValue);
+      reset(input);
+      connection.sendNativePaste(text);
+      return;
     }
     let prefixLength = 0;
     for (const character of value) {
@@ -104,6 +125,10 @@ export function createDesktopMobileKeyboard(
         break;
       }
       prefixLength += character.length;
+    }
+    const pastedModifiers = pasted ? [...modifiers.values()] : [];
+    for (const modifier of pastedModifiers) {
+      connection.sendKeyboardEvent(new KeyboardEvent("keyup", modifier));
     }
     for (
       let remaining = Array.from(value.slice(prefixLength)).length;
@@ -151,6 +176,7 @@ export function createDesktopMobileKeyboard(
       field = element;
       field.value = value;
     },
+    rememberSelection,
     focus,
     reset,
     handleKeyboardEvent,

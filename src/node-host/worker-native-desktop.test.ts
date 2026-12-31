@@ -1,4 +1,8 @@
-import { assert, describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { NodeHostWorkerBridgeClient } from "./worker-support.js";
 
 describe("private native desktop bridge", () => {
@@ -19,6 +23,7 @@ describe("private native desktop bridge", () => {
       generation: 7,
       parentInvokeId: "stream-1",
       command: "screen.snapshot",
+      timeoutMs: 30_000,
     });
     expect(frame.params.executionId).toBe(frame.executionId);
     expect(frame.params).toMatchObject({ maxWidth: 1600, quality: 0.72, format: "jpeg" });
@@ -50,6 +55,39 @@ describe("private native desktop bridge", () => {
     await desktop.close("again");
     await expect(desktop.snapshot(abort.signal)).rejects.toThrow("session is closed");
     expect(write).toHaveBeenCalledTimes(2);
+    client.close();
+  });
+
+  it("uses the configured deadline for capture, input and close, including cancellation", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      clearRuntimeConfigSnapshot();
+    });
+    const write = vi.fn();
+    const client = new NodeHostWorkerBridgeClient(write);
+    client.setConnection(1, true);
+    const signal = new AbortController().signal;
+    const desktop = await client.openNativeDesktop("viewer", signal);
+    for (const [command, timeoutMs, run] of [
+      ["screen.snapshot", 45_000, () => desktop.snapshot(signal)],
+      ["computer.act", 250, () => desktop.act({ action: "left_click", x: 1, y: 2 }, signal)],
+      ["close", 500, () => desktop.close("done")],
+    ] as const) {
+      setRuntimeConfigSnapshot({ timeouts: { "desktop.native-operation": timeoutMs } });
+      const pending = run();
+      const request = write.mock.calls.at(-1)?.[0];
+      expect(request).toMatchObject({ type: "native-desktop", command, timeoutMs });
+      const failed = expect(pending).rejects.toThrow("native desktop request timed out");
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(write.mock.calls.at(-1)?.[0]).toBe(request);
+      await vi.advanceTimersByTimeAsync(1);
+      await failed;
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({
+        type: "native-desktop-cancel",
+        id: request.id,
+      });
+    }
     client.close();
   });
 
@@ -93,18 +131,24 @@ describe("private native desktop bridge", () => {
   it("borrows one registered consumer per native parent and releases it even after route loss", async () => {
     const write = vi.fn();
     const consumer = {
-      snapshot: vi.fn(async () => ({
-        format: "jpeg" as const,
-        base64: "eA==",
-        width: 1280,
-        height: 720,
-        referenceWidth: 1600,
-      })),
-      act: vi.fn(async () => ({ ok: true })),
+      snapshot: vi.fn(async () => {
+        client.cancelDesktopConsumerInvoke("capture");
+        return {
+          format: "jpeg" as const,
+          base64: "eA==",
+          width: 1280,
+          height: 720,
+          referenceWidth: 1600,
+        };
+      }),
+      act: vi.fn(async () => {
+        client.cancelDesktopConsumerInvoke("input");
+        return { ok: true };
+      }),
       close: vi.fn(async () => {}),
     };
     const open = vi.fn(async () => consumer);
-    const client = new NodeHostWorkerBridgeClient(write, open);
+    const client: NodeHostWorkerBridgeClient = new NodeHostWorkerBridgeClient(write, open);
     client.setConnection(1, true);
     const desktop = await client.openNativeDesktop("viewer", new AbortController().signal);
     await client.handleDesktopConsumer({
@@ -134,9 +178,14 @@ describe("private native desktop bridge", () => {
     expect(open).toHaveBeenCalledTimes(1);
     expect(consumer.snapshot).toHaveBeenCalledTimes(1);
     expect(consumer.act).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls.at(-2)?.[0].result).toEqual({
+      id: "capture",
+      ok: false,
+      error: expect.objectContaining({ code: "UNAVAILABLE" }),
+    });
     expect(write.mock.calls.at(-1)?.[0]).toMatchObject({
       type: "invoke-result",
-      result: { id: "input", ok: true },
+      result: { id: "input", ok: true, payloadJSON: JSON.stringify({ ok: true }) },
     });
     client.setConnection(2, false);
     await desktop.close("parent gone");

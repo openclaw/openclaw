@@ -246,6 +246,8 @@ For native sharing on macOS, enable **Computer Control** and grant the signed
 OpenClaw app Screen Recording and Accessibility access. For VNC, turn on
 **System Settings → General → Sharing → Screen Sharing**.
 
+On the paired Mac, set `"desktop.native-operation"` in the [timeouts map](/gateway/configuration-reference#operation-timeouts) to change how long the native bridge waits for each capture, input, or close request. The default is 30,000 ms. Disconnecting can cancel a request sooner.
+
 On Windows, native sharing of the signed-in desktop requires the [unsupported non-MSIX npm CLI workaround](/nodes/computer-use#windows-msix-desktop-exception). Windows Hub lacks `desktop.stream`, and the Store CLI runs in an isolated session.
 
 A choice made in a desktop app wins over that computer's local config.
