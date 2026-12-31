@@ -83,7 +83,7 @@ export function createApplicationOverlays(
     grantGeneration: number;
     id: string;
   } | null = null;
-  type UnsettledApproval = { approval: ExecApprovalRequest; error: unknown; reading: boolean };
+  type UnsettledApproval = { approval: ExecApprovalRequest; error?: unknown; reading?: boolean };
   const unsettledApprovals = new Map<string, UnsettledApproval>();
   type PairingModule = typeof import("./overlays-pairing.ts");
   let pairing: ReturnType<PairingModule["createOverlayPairing"]> | null = null;
@@ -128,11 +128,7 @@ export function createApplicationOverlays(
     gateway.snapshot.client === client &&
     gateway.snapshot.phase === "connected";
 
-  const presentOutcome = (
-    approval: ExecApprovalRequest,
-    outcome: ApprovalOutcome,
-    error?: unknown,
-  ) => {
+  const presentOutcome = ({ approval, error }: UnsettledApproval, outcome: ApprovalOutcome) => {
     if (outcome === "pending") {
       promptState.execApprovalErrors.set(approval.id, describeUnsavedDecision(error));
       return;
@@ -148,12 +144,12 @@ export function createApplicationOverlays(
   };
 
   const readBackDecision = async (unsettled: UnsettledApproval) => {
-    const { approval, error } = unsettled;
+    const { approval } = unsettled;
     const client = activeClient;
     const epoch = connectedEpoch;
     const deadline = Date.now() + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     unsettled.reading = true;
-    promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionUnconfirmed"));
+    promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionChecking"));
     publish();
     if (!client) {
       return;
@@ -174,12 +170,14 @@ export function createApplicationOverlays(
       }
       if (outcome) {
         unsettledApprovals.delete(approval.id);
-        presentOutcome(approval, outcome, error);
+        presentOutcome(unsettled, outcome);
         publish();
         return;
       }
       if (!retryDelayMs || Date.now() + retryDelayMs >= deadline) {
         unsettled.reading = false;
+        promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionUnconfirmed"));
+        publish();
         return;
       }
       await new Promise((resolve) => {
@@ -315,6 +313,7 @@ export function createApplicationOverlays(
       accessTransition.reviewChanged ||
       accessTransition.grantRevoked
     ) {
+      unsettledApprovals.forEach((_, id) => promptState.execApprovalErrors.delete(id));
       unsettledApprovals.clear();
     }
     if (identityChanged || !next.client) {
@@ -353,9 +352,7 @@ export function createApplicationOverlays(
     }
     if (connectedSourceChanged) {
       connectedEpoch += 1;
-      for (const unsettled of unsettledApprovals.values()) {
-        void readBackDecision(unsettled);
-      }
+      unsettledApprovals.forEach((unsettled) => void readBackDecision(unsettled));
     }
     if (
       (connectedSourceChanged || accessTransition.reviewChanged) &&
@@ -473,15 +470,10 @@ export function createApplicationOverlays(
           (projectedApproval?.id === approvalId ? projectedApproval : undefined))
         : promptState.execApprovalQueue[0];
       const client = gateway.snapshot.client;
-      if (
-        !active ||
-        promptState.execApprovalBusy ||
-        unsettledApprovals.get(active.id)?.reading ||
-        disposed
-      ) {
+      if (!active || promptState.execApprovalBusy || unsettledApprovals.has(active.id)) {
         return;
       }
-      if (!client || gateway.snapshot.phase !== "connected") {
+      if (disposed || !client || gateway.snapshot.phase !== "connected") {
         return;
       }
       if (
@@ -493,7 +485,6 @@ export function createApplicationOverlays(
       }
       promptState.execApprovalBusy = true;
       promptState.execApprovalErrors.delete(active.id);
-      unsettledApprovals.delete(active.id);
       const operation = {
         client,
         epoch: connectedEpoch,
@@ -517,7 +508,7 @@ export function createApplicationOverlays(
           return;
         }
         if (outcome) {
-          presentOutcome(active, outcome);
+          presentOutcome({ approval: active }, outcome);
         } else {
           clearResolvedExecApprovalPrompt(promptState, active.id);
         }
@@ -528,7 +519,7 @@ export function createApplicationOverlays(
           operation.accessGeneration === approvalAccessGeneration &&
           operation.grantGeneration === approvalGrantGeneration
         ) {
-          const unsettled = { approval: active, error, reading: true };
+          const unsettled = { approval: active, error };
           unsettledApprovals.set(active.id, unsettled);
           readBack = readBackDecision(unsettled);
         }
@@ -540,6 +531,12 @@ export function createApplicationOverlays(
         }
       }
       await readBack;
+    },
+    async checkDecision(approvalId) {
+      const unsettled = unsettledApprovals.get(approvalId);
+      if (unsettled && !unsettled.reading) {
+        await readBackDecision(unsettled);
+      }
     },
     async openDevicePairSetup() {
       const client = gateway.snapshot.client;

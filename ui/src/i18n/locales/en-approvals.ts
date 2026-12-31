@@ -32,8 +32,9 @@ const enApprovals = {
     offline: "Disconnected",
     gone: "Expired or no longer available",
     decisionNotSaved: "Your decision wasn’t saved. Choose again.",
-    decisionUnconfirmed:
-      "Couldn’t confirm your decision. Refresh to check its status before trying again.",
+    decisionUnconfirmed: "Couldn’t check whether your decision was saved.",
+    decisionChecking: "Checking whether your decision was saved…",
+    checkAgain: "Check again",
     deny: "Deny",
     details: "Details",
     showAllArguments: "Show all",

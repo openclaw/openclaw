@@ -1,4 +1,5 @@
 import "../../styles/approval.css";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   action,
@@ -288,11 +289,15 @@ function createApprovalPage(
     }
     notify();
     try {
-      const result = await client.request<ApprovalGetResult>("approval.get", {
-        id,
-        includeParticipation: true,
-        includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
-      });
+      const result = await client.request<ApprovalGetResult>(
+        "approval.get",
+        {
+          id,
+          includeParticipation: true,
+          includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
+        },
+        ...(unsavedReason ? [{ timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS }] : []),
+      );
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
@@ -412,7 +417,7 @@ function createApprovalPage(
     clearPollTimer();
     state.resolvingDecision = decision;
     state.requestError = null;
-    state.decisionError = null;
+    state.decisionError = t("execApproval.decisionUnconfirmed");
     unsavedReason = describeUnsavedDecision();
     notify();
     const pending = applyDecision(client);
