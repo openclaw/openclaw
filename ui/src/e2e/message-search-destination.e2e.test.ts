@@ -351,6 +351,7 @@ suite.define(() => {
       await gw.waitForRequest("chat.history", { match, after: failedAttempts });
       if (source === "rename") {
         await rename("Final expenses", "/chat/main/final-expenses-12345678");
+        await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=17"));
       }
       await gw.resolveDeferred("chat.history", older, { match });
       await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });

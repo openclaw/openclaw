@@ -1,5 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sameRouteLocation } from "../../app-route-paths.ts";
 import { selectShellRouteState } from "../../app/app-host-route-state.ts";
 import { t } from "../../i18n/index.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -85,7 +84,8 @@ export async function revealOriginalMessage(
       pane.context.router.getState(),
     );
     if (
-      !sameRouteLocation(committedLocation, next) ||
+      committedLocation?.pathname !== next.pathname ||
+      committedLocation.search !== next.search ||
       !areUiSessionKeysEquivalent(committedSessionKey, state.sessionKey)
     ) {
       return false;

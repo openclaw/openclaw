@@ -474,6 +474,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           const fragment = new URLSearchParams(location.hash.slice(1));
           return {
             id,
+            location,
             transcript: search.get("transcript"),
             passage: fragment.has("hit") ? fragment.getAll("line").join(",") : undefined,
           };
@@ -505,7 +506,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             const target = next.selected;
             if (!target) {
               opened = undefined;
-            } else if (next.ready) {
+            } else if (
+              next.ready &&
+              target.location.pathname === window.location.pathname &&
+              target.location.search === window.location.search
+            ) {
               if (
                 target.id !== opened?.id ||
                 target.transcript !== opened.transcript ||
