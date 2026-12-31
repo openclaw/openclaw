@@ -843,17 +843,21 @@ export async function startSessionsSendAgentRun(
         runId: string;
         admissionPending?: boolean;
       }>(request);
-      return await (accepted ? Promise.race([accepted.promise, pending]) : pending);
-    };
-    let response = await send().catch(async (error: unknown) => {
-      if (await hasReceivedMessage(params, fallbackSessionKey)) {
-        return { runId: params.runId, admissionPending: false };
+      try {
+        return await (accepted ? Promise.race([accepted.promise, pending]) : pending);
+      } catch (error) {
+        if (await hasReceivedMessage(params, fallbackSessionKey)) {
+          return { runId: params.runId, admissionPending: false };
+        }
+        throw error;
       }
+    };
+    let response = await send().catch((error: unknown) => {
       if (!isGatewayTransportError(error)) {
         throw error;
       }
       assertSendCurrent?.();
-      return await send();
+      return send();
     });
     while (response?.admissionPending === true) {
       await setTimeout(250);

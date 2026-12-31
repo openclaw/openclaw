@@ -145,6 +145,7 @@ it.for<Scenario>([
               code: 1006,
               reason: "answer lost",
               connectionDetails: { url: "ws://127.0.0.1", urlSource: "test", message: "test" },
+              requestDispatched: true,
             });
           };
         });
