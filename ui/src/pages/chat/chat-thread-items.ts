@@ -17,6 +17,7 @@ import {
   type CanvasToolPreview,
 } from "../../lib/chat/tool-cards.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -298,6 +299,7 @@ export function readPendingSendStatus(
   presentation?: "footer",
 ): {
   recording?: "local" | "refused" | "unsaved" | "pending";
+  recordingDownload?: { href: string; name: string };
   checkDelivery?: true;
   reconciling?: true;
   error?: string;
@@ -327,9 +329,24 @@ export function readPendingSendStatus(
   ) {
     return null;
   }
+  const blocks =
+    metadata.recording === "local" && presentation === "footer"
+      ? asRecord(message)?.content
+      : undefined;
+  const clip = Array.isArray(blocks)
+    ? asRecord(blocks.find((block) => asRecord(block)?.nativeAudio === true))
+    : null;
+  const attachment = asRecord(clip?.attachment);
+  const href =
+    typeof attachment?.url === "string" && /^(blob:|data:audio\/)/i.test(attachment.url)
+      ? safeMediaAttachmentHref(attachment.url, "audio")
+      : undefined;
   return {
     id,
     state,
+    ...(href && typeof attachment?.label === "string"
+      ? { recordingDownload: { href, name: attachment.label } }
+      : {}),
     ...(metadata.recording === "local" ||
     metadata.recording === "unsaved" ||
     metadata.recording === "refused" ||

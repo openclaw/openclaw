@@ -38,7 +38,7 @@ function requestTimeout(method: string) {
   return new GatewayProtocolRequestTimeoutError({ method, timeoutMs: 30_000, requestSent: true });
 }
 function failStorage() {
-  vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+  return vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
     throw new Error("quota");
   });
 }
@@ -89,7 +89,7 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
-  it.each(["quota", "ack", "lost ack"] as const)(
+  it.each(["quota", "ack", "reload after lost ack", "reconnect after lost ack"] as const)(
     "commits the reviewed key and leaf before writing a frame (%s)",
     async (scenario) => {
       const pending = new GatewayPendingRequests({
@@ -98,6 +98,7 @@ describe("transient outbox delivery recovery", () => {
         nowMs: Date.now,
       });
       const frames: RequestFrame[] = [];
+      const issued = Promise.withResolvers<void>();
       let stored: ChatQueueItem | undefined;
       const history = {
         messages: [{ role: "assistant", content: "Previous" }],
@@ -143,6 +144,8 @@ describe("transient outbox delivery recovery", () => {
                       ok: true,
                       payload: started(params),
                     });
+                  } else if (scenario === "reconnect after lost ack") {
+                    issued.resolve();
                   } else {
                     pending.flush(new Error("gateway closed (1006)"));
                   }
@@ -160,7 +163,15 @@ describe("transient outbox delivery recovery", () => {
       const failed = host.chatQueue[0]!;
       expect(failed.sendState).toBe("failed");
       host.chatMessage = "New draft";
-      await retryQueuedChatMessage(host, failed.id, { source: "user" });
+      const retry = retryQueuedChatMessage(host, failed.id, { source: "user" });
+      if (scenario === "reconnect after lost ack") {
+        await Promise.race([issued.promise, retry]);
+        expect(frames).toHaveLength(1);
+        host.connected = false;
+        markQueuedChatSendsWaitingForReconnect(host);
+        pending.flush(new Error("gateway closed (1006)"));
+      }
+      await retry;
       expect(host.chatMessage).toBe("New draft");
       if (scenario === "quota") {
         expect(frames).toHaveLength(0);
@@ -178,6 +189,19 @@ describe("transient outbox delivery recovery", () => {
       });
       if (scenario === "ack") {
         expectDrained(host);
+        return;
+      }
+      if (scenario === "reconnect after lost ack") {
+        host.connected = true;
+        host.connectionEpoch++;
+        host.chatDisplayedLeafEntryId = "other";
+        await resumeStoredChatOutboxes(host);
+        expect(frames).toHaveLength(1);
+        expect(host.chatQueue[0]).toMatchObject({
+          sendState: "held",
+          expectedLeafEntryId: "anchor",
+          sendRunId: key,
+        });
         return;
       }
       reloadChatDocumentStorage([]);
@@ -201,75 +225,6 @@ describe("transient outbox delivery recovery", () => {
       });
     },
   );
-
-  it("does not replay a written reviewed frame after losing its acknowledgement", async () => {
-    const frames: RequestFrame[] = [];
-    const issued = Promise.withResolvers<void>();
-    const pending = new GatewayPendingRequests({
-      createRequestId: () => "request",
-      createRequestError: (error) => new GatewayRequestError(error),
-      nowMs: Date.now,
-    });
-    let first = true;
-    const host = makeChatHost({
-      currentSessionId: "original",
-      chatDisplayedLeafEntryId: "anchor",
-      chatMessage: "Original question",
-      client: clientWithRequest((method, params, options) => {
-        if (method !== "chat.send") {
-          return Promise.resolve({
-            messages: [{ role: "assistant", content: "Prior" }],
-            sessionId: "original",
-            sessionInfo: {
-              ...idleChatHistory().sessionInfo,
-              sessionId: "original",
-              activeLeafEntryId: "anchor",
-              lifecycleRevision: "one",
-            },
-          });
-        }
-        if (first) {
-          first = false;
-          return Promise.reject(
-            new GatewayRequestError({ code: "INVALID_REQUEST", message: "Rejected" }),
-          );
-        }
-        return pending.request(
-          {
-            send(raw) {
-              frames.push(JSON.parse(raw));
-              issued.resolve();
-            },
-          },
-          method,
-          params,
-          options,
-        );
-      }),
-    });
-    await loadChatHistory(host, { deferBranches: true });
-    await handleSendChat(host);
-    const failed = host.chatQueue[0]!;
-    expect(failed.sendState).toBe("failed");
-
-    const retry = retryQueuedChatMessage(host, failed.id, { source: "user" });
-    await Promise.race([issued.promise, retry]);
-    expect(frames).toHaveLength(1);
-    host.connected = false;
-    markQueuedChatSendsWaitingForReconnect(host);
-    pending.flush(new Error("gateway closed (1006)"));
-    await retry;
-    host.connected = true;
-    host.connectionEpoch++;
-    host.chatDisplayedLeafEntryId = "other";
-    await resumeStoredChatOutboxes(host);
-    expect(frames).toHaveLength(1);
-    expect(host.chatQueue[0]).toMatchObject({
-      sendState: "held",
-      expectedLeafEntryId: "anchor",
-      sendRunId: requireRecord(frames[0]!.params, "frame").idempotencyKey,
-    });
-  });
 
   it("does not infer that an unqualified media failure is safe to repeat after reload", async () => {
     const send = vi
@@ -628,7 +583,6 @@ describe("transient outbox delivery recovery", () => {
     "cancelled",
     "interrupted",
     "quota",
-    "stale",
     "reload",
     "anchored",
     "in-flight",
@@ -645,9 +599,10 @@ describe("transient outbox delivery recovery", () => {
     } else if (!healthy) {
       send.mockRejectedValueOnce(unavailable());
     }
+    let retirementFailure: ReturnType<typeof failStorage> | undefined;
     const recover = vi.fn(() => {
       if (scenario === "retirement") {
-        failStorage();
+        retirementFailure = failStorage();
       }
       return {
         status:
@@ -759,10 +714,24 @@ describe("transient outbox delivery recovery", () => {
       expect(peer.chatDisplayedLeafEntryId).toBe("later");
       await handleSendChat(peer);
       expect(send).toHaveBeenCalledOnce();
-      expect(peer.chatQueue[0]).toMatchObject({
+      const preserved = peer.chatQueue[0]!;
+      expect(preserved).toMatchObject({
         recordingResult: "local",
+        sendState: "failed",
         attachments: [{ recordingBinding: meta!.binding }],
       });
+      expect(await prepareOutboxPayload(peer, preserved, "handoff")).toMatchObject({
+        status: "ready",
+        update: {
+          attachments: [
+            {
+              recordingBinding: meta!.binding,
+              dataUrl: restored[0]!.dataUrl,
+            },
+          ],
+        },
+      });
+      expect(recover).not.toHaveBeenCalled();
       return;
     }
     if (scenario === "reload") {
@@ -812,30 +781,6 @@ describe("transient outbox delivery recovery", () => {
     if (scenario === "quota") {
       failStorage();
     }
-    if (scenario === "stale") {
-      host.chatDisplayedLeafEntryId = "later";
-      await handleSendChat(host);
-      expect(send).not.toHaveBeenCalled();
-      const saved = host.chatQueue[0]!;
-      expect(saved).toMatchObject({
-        recordingResult: "local",
-        sendState: "failed",
-        attachments: [{ recordingBinding: meta!.binding }],
-      });
-      expect(await prepareOutboxPayload(host, saved, "handoff")).toMatchObject({
-        status: "ready",
-        update: {
-          attachments: [
-            {
-              recordingBinding: meta!.binding,
-              dataUrl: expect.stringContaining("data:audio/wav;"),
-            },
-          ],
-        },
-      });
-      expect(recover).not.toHaveBeenCalled();
-      return;
-    }
     await handleSendChat(host);
     expect(send).toHaveBeenCalledOnce();
     const first = requireRecord(send.mock.calls[0]![0], "first");
@@ -865,7 +810,7 @@ describe("transient outbox delivery recovery", () => {
       return;
     }
     if (scenario === "retirement") {
-      vi.mocked(sessionStorage.setItem).mockRestore();
+      retirementFailure?.mockRestore();
       host.chatMessage = "Later";
       await handleSendChat(host);
       expect(send).toHaveBeenCalledTimes(2);

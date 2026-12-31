@@ -42,15 +42,15 @@ export function recordingKey(binding: RecordingBinding, attempt = 0) {
         !Number.isSafeInteger(parsed.lastSeq) ||
         !/^[a-f0-9]{32}$/.test(parsed.generation)
       ) {
-        return;
+        return undefined;
       }
       generation = parsed.generation;
       seq = parsed.lastSeq;
     } catch {
-      return;
+      return undefined;
     }
   } else if (expectedLeafEntryId !== null || !lifecycleRevision) {
-    return;
+    return undefined;
   }
   const base = [
     "rc1",
@@ -69,7 +69,7 @@ export function recordingRequest(
 ) {
   const binding = clip.recordingBinding;
   if (!binding || !run || host.selfUser?.id !== binding.profileId) {
-    return;
+    return undefined;
   }
   const attempt = Number(run.split(".").at(-1));
   const key = recordingKey(binding, attempt);
@@ -81,7 +81,7 @@ export function recordingRequest(
     key.idempotencyKey !== run ||
     key.tag !== clip.recordingRevision
   ) {
-    return;
+    return undefined;
   }
   const {
     sessionKey,
@@ -148,7 +148,7 @@ export function prepareRecordingRequest(
 }
 export function captureRecording(host: ChatHost | undefined, destination: string | undefined) {
   if (!host?.hello?.features?.methods?.includes("chat.recording.recover")) {
-    return;
+    return undefined;
   }
   const row = getAcceptedChatHistorySession(host);
   const profileId = host.selfUser?.id;

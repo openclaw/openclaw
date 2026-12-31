@@ -98,6 +98,16 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         separator={!props.status?.checkDelivery}
         label={props.status?.checkDelivery ? t("chat.queue.checkDelivery") : action()?.label}
       />
+      <Show when={props.status?.recordingDownload}>
+        {(clip) => (
+          <span class="chat-send-status__part">
+            <span aria-hidden="true">{"·"}</span>
+            <a class="chat-send-status__action" href={clip().href} download={clip().name}>
+              {t("chat.attachments.download")}
+            </a>
+          </span>
+        )}
+      </Show>
       <SendStatusAction
         kind="discard"
         id={props.status!.id}

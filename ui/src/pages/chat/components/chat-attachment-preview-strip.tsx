@@ -227,7 +227,14 @@ function AttachmentTile(props: {
                   {(source) => (
                     <>
                       <span class="chat-attachment-file__name" title={att().fileName}>
-                        {att().fileName || t("chat.attachments.audio")}
+                        <Show
+                          when={att().unsavedRecording}
+                          fallback={att().fileName || t("chat.attachments.audio")}
+                        >
+                          <a href={source()} download={att().fileName}>
+                            {t("chat.attachments.download")}
+                          </a>
+                        </Show>
                       </span>
                       <audio
                         controls
@@ -235,11 +242,6 @@ function AttachmentTile(props: {
                         src={source()}
                         aria-label={att().fileName || t("chat.attachments.audio")}
                       />
-                      <Show when={att().unsavedRecording}>
-                        <a href={source()} download={att().fileName}>
-                          {t("chat.attachments.download")}
-                        </a>
-                      </Show>
                     </>
                   )}
                 </Show>
