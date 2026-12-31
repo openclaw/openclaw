@@ -220,6 +220,9 @@ function attachDurableDms(queue: SlackIngressQueue) {
   const handler = testHandler({ ctx });
   const { app, ingress, receive } = attachBoltIngress(queue);
   app.event("message", async ({ event, context }) => {
+    if ("subtype" in event && event.subtype === "message_deleted") {
+      return;
+    }
     await handler(event as SlackMessageEvent, {
       awaitDispatch: true,
       turnAdoptionLifecycle: resolveSlackIngressTurnLifecycle(context) ?? undefined,
@@ -347,6 +350,85 @@ describe("createSlackMessageHandler", () => {
       expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
     });
   });
+
+  it.each([0, 1, 2, "all"] as const)(
+    "keeps a queued batch's survivors in place after deleting %s",
+    async (deleted) => {
+      await withDurableDms(async ({ flush, receive, receiveDm, queue }) => {
+        const queued: PreparedSlackMessage[] = [];
+        const texts = ["first", "middle", "last"];
+        const timestamps = ["1.0", "1.1", "1.2"];
+        prepareMock.mockImplementation(async (params) => {
+          const content = await resolveSlackMessageContent({
+            message: params!.message,
+            isThreadReply: false,
+            threadStarter: null,
+            isBotMessage: false,
+            botToken: "xoxb-fixture",
+            mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
+          });
+          if (!content) {
+            throw new Error("Batch fixture has no message content");
+          }
+          return {
+            ctxPayload: { BodyForAgent: content.rawBody },
+            queuedMessage: content.queuedMessage,
+            route: { sessionKey: "shared" },
+          };
+        });
+        dispatchMock.mockImplementation(async (prepared) => {
+          prepared.turnAdoptionLifecycle?.onDeferred?.();
+          queued.push(prepared);
+        });
+        try {
+          for (const [index, text] of texts.entries()) {
+            await receiveDm(text, timestamps[index]!, { text });
+          }
+          await flush(...timestamps);
+          await vi.waitFor(() => expect(queued).toHaveLength(1));
+          await receiveDm("later", "2.0", { text: "later" });
+          await flush("2.0");
+          await vi.waitFor(() => expect(queued).toHaveLength(2));
+          for (const [index, ts] of timestamps.entries()) {
+            if (deleted !== "all" && index !== deleted) {
+              continue;
+            }
+            const notification = createReceiverEvent("delete-" + index);
+            notification.body.event = {
+              type: "message",
+              subtype: "message_deleted",
+              channel: "D_TEST",
+              deleted_ts: ts,
+            };
+            await receive(notification);
+            await vi.waitFor(async () =>
+              expect((await queue.listClaims()).some((row) => row.id === texts[index])).toBe(false),
+            );
+          }
+          const delivered: string[] = [];
+          for (const turn of queued) {
+            const turnLifecycle = turn.turnAdoptionLifecycle!;
+            if (turnLifecycle.abortSignal?.aborted) {
+              await turnLifecycle.onAbandoned?.();
+              continue;
+            }
+            const body =
+              (await turnLifecycle.queuedMessage?.read(new AbortController().signal)) ??
+              turn.ctxPayload.BodyForAgent!;
+            await turnLifecycle.onAdopted();
+            delivered.push(body);
+          }
+          const survivors = texts.filter((_, index) => deleted !== "all" && index !== deleted);
+          expect(delivered).toEqual([...(survivors.length ? [survivors.join("\n")] : []), "later"]);
+          expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+        } finally {
+          dispatchMock.mockImplementation(async (prepared) => {
+            await prepared.turnAdoptionLifecycle?.onAdopted();
+          });
+        }
+      });
+    },
+  );
 
   it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
     const now = Date.now.bind(Date);

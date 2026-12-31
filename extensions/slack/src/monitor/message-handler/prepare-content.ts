@@ -103,33 +103,36 @@ export async function resolveSlackMessageContent(params: {
   const effectiveDirectMedia = attachmentContent?.media.length ? attachmentContent.media : null;
   const mediaPlaceholder = effectiveDirectMedia?.map((item) => item.placeholder).join(" ");
 
-  let botAttachmentText: string | undefined;
-  if (params.isBotMessage) {
-    botAttachmentText =
-      (params.message.attachments ?? [])
-        .filter((attachment) => attachment.is_share !== true)
-        .map(
-          (attachment) =>
-            normalizeOptionalString(attachment.text) ??
-            normalizeOptionalString(attachment.fallback),
-        )
-        .filter(Boolean)
-        .join("\n") || undefined;
-  }
-
   const forwards = attachmentContent?.textByAttachment;
   const batch = params.message[slackBatch];
-  const textParts =
-    batch && forwards?.size
-      ? batch.flatMap(({ text, attachments }) => [
-          text,
-          attachments
-            ?.map((attachment) => forwards.get(attachment))
+  const collectTextParts = (message: SlackMessageEvent) => {
+    const parts = message[slackBatch];
+    const textParts =
+      parts && forwards?.size
+        ? parts.flatMap(({ text, attachments }) => [
+            text,
+            attachments
+              ?.map((attachment) => forwards.get(attachment))
+              .filter(Boolean)
+              .join("\n\n"),
+          ])
+        : [resolveSlackMessageText(message), forwards && [...forwards.values()].join("\n\n")];
+    textParts.push(
+      params.isBotMessage
+        ? (message.attachments ?? [])
+            .filter((attachment) => attachment.is_share !== true)
+            .map(
+              (attachment) =>
+                normalizeOptionalString(attachment.text) ??
+                normalizeOptionalString(attachment.fallback),
+            )
             .filter(Boolean)
-            .join("\n\n"),
-        ])
-      : [resolveSlackMessageText(params.message), forwards && [...forwards.values()].join("\n\n")];
-  textParts.push(botAttachmentText);
+            .join("\n") || undefined
+        : undefined,
+    );
+    return textParts;
+  };
+  const textParts = collectTextParts(params.message);
   const { renderedMentions, render } = await resolveSlackUserMentions(
     textParts,
     params.resolveUserName,
@@ -140,17 +143,48 @@ export async function resolveSlackMessageContent(params: {
   );
   const commandSourceText = commandSource.text;
 
-  const body = [...textParts.map(render), mediaPlaceholder].filter(Boolean).join("\n");
-  const rawBody = formatSlackUnavailableMedia({
-    body,
-    files: attachmentContent?.files,
-    unavailableMediaCount: attachmentContent?.unavailableMediaCount ?? 0,
-  });
+  const formatBody = (parts: Array<string | undefined>) =>
+    formatSlackUnavailableMedia({
+      body: [...parts.map(render), mediaPlaceholder].filter(Boolean).join("\n"),
+      files: attachmentContent?.files,
+      unavailableMediaCount: attachmentContent?.unavailableMediaCount ?? 0,
+    });
+  const rawBody = formatBody(textParts);
   const mentionStripPatterns = [...renderedMentions.values()].flatMap((rendered) =>
     rendered ? [rendered] : [],
   );
+  const queuedMessage = batch?.some((part) => part.isWithdrawn)
+    ? {
+        original: rawBody,
+        read: async (signal: AbortSignal) => {
+          signal.throwIfAborted();
+          const remaining = batch.filter((part) => !part.isWithdrawn?.());
+          if (remaining.length === batch.length) {
+            return undefined;
+          }
+          return formatBody(
+            collectTextParts({
+              ...params.message,
+              text: remaining
+                .map((part) => part.text)
+                .filter(Boolean)
+                .join("\n"),
+              attachments: remaining.flatMap((part) => part.attachments ?? []),
+              [slackBatch]: remaining,
+            }),
+          );
+        },
+      }
+    : undefined;
   return rawBody
-    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
+    ? {
+        rawBody,
+        effectiveDirectMedia,
+        commandSourceText,
+        commandSource,
+        mentionStripPatterns,
+        queuedMessage,
+      }
     : null;
 }
 
