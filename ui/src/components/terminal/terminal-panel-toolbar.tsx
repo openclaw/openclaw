@@ -9,7 +9,7 @@ import type { PanelTabStripTab } from "../panel-tab-strip-types.ts";
 import { MaterialIcon, type MaterialIconName } from "../solid/material-icon.tsx";
 import { PhoneSheet } from "../solid/phone-sheet.tsx";
 import type { PopoverHandle } from "../solid/popover.tsx";
-import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
+import { terminalTabStatusLabel, type TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
 
 registerEnglishCatalog(registerTerminalEnglish);
@@ -35,6 +35,10 @@ function TabMark(props: { tab: TerminalPanelTab; active: boolean }) {
       <MaterialIcon name="stop" size={16} />
     </Show>
   );
+}
+
+function exitLabel(tab: TerminalPanelTab): string | null {
+  return tab.status === "exited" ? terminalTabStatusLabel(tab) : null;
 }
 
 function SheetRow(props: { icon: MaterialIconName; label: string; onClick: () => void }) {
@@ -114,7 +118,7 @@ export function TerminalToolbar(props: {
         >
           <MaterialIcon name="arrow_back" size={24} />
         </button>
-        <h2 class="tp-toolbar__title">
+        <h2 id={`${props.idPrefix}-title`} class="tp-toolbar__title">
           <Show
             when={props.state.tabs.length > 1}
             fallback={
@@ -164,7 +168,7 @@ export function TerminalToolbar(props: {
               <div class="tp-sheet__info">
                 <strong>{name(tab())}</strong>
                 <small>
-                  {[tab().shellName, gatewayName(), toolbarStatus(tab())]
+                  {[tab().shellName, gatewayName(), exitLabel(tab()) ?? toolbarStatus(tab())]
                     .filter(Boolean)
                     .join(" · ")}
                 </small>
@@ -186,7 +190,12 @@ export function TerminalToolbar(props: {
                   }}
                 />
               </Show>
-              <Show when={props.state.tabs.length === 1 || tab().status === "exited"}>
+              <Show
+                when={
+                  tab().status === "exited" ||
+                  (props.state.connected && props.state.tabs.length === 1)
+                }
+              >
                 <SheetRow
                   icon="close"
                   label={t("terminal.closeSessionAction")}

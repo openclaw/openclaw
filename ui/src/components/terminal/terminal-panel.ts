@@ -393,7 +393,8 @@ export function createTerminalPanel(
       const tab = terminalSessions.state.tabs.find((entry) => entry.id === id);
       const client = element.client;
       if (
-        tab?.status === "live" &&
+        tab &&
+        (tab.status === "live" || (tab.status === "connecting" && !tab.pendingOpen)) &&
         (element.toolbar !== undefined || (element.mobile && !tab.agentOwned))
       ) {
         let confirmed: boolean;

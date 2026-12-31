@@ -14,6 +14,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.ContextThemeWrapper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -219,6 +220,12 @@ internal fun ControlUiWebView(
       factory = {
         val webView =
           object : WebView(controlUiWebViewContext(context, darkAppearance)) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+              // The terminal cancels its own taps, so the page never asks Android for focus and the keyboard stays closed.
+              if (terminalToolbar != null && event.actionMasked == MotionEvent.ACTION_DOWN && !hasFocus()) requestFocus()
+              return super.dispatchTouchEvent(event)
+            }
+
             override fun onDetachedFromWindow() {
               releaseControlUiInputFocus(this, focusManager)
               super.onDetachedFromWindow()
