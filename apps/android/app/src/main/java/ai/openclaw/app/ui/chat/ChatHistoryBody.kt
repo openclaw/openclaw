@@ -10,6 +10,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
@@ -141,6 +142,8 @@ internal fun ChatMessageList(
   sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
+  peers: Map<String, ChatPeer>,
+  origins: ChatOriginNavigation,
   onReact: ((String, String, Boolean) -> Unit)?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
@@ -230,6 +233,8 @@ internal fun ChatMessageList(
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
       historyPaging = historyPaging,
+      arriving = origins.arriving,
+      onArrived = origins.onArrived,
       onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(ChatHistoryPart.Older) },
     )
 
@@ -237,6 +242,13 @@ internal fun ChatMessageList(
   val density = LocalDensity.current
   val listState = readerScroll.listState
   val touchTarget = ClawTheme.spacing.touchTarget
+
+  fun peerOf(item: ChatTimelineItem?): ChatPeer? = (item as? ChatTimelineItem.Message)?.let { peers[it.message.id] }
+
+  fun returnPoint(item: ChatTimelineItem): ChatReturnPoint {
+    val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chatTimelineItemKey(item) }
+    return ChatReturnPoint(sessionKey, fullMessageOwner.agentId, item.sourceEntryId, row?.offset ?: 0)
+  }
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val jumpFadeStart = 80.dp
@@ -287,6 +299,40 @@ internal fun ChatMessageList(
         ) { openFullMessage, loadedMessage ->
           // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
           val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
+          val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
+            val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
+            ChatBubble(
+              messageId = item.message.id,
+              entryId = item.message.entryId,
+              role = item.message.role,
+              live = false,
+              content = item.message.content.filter { it.toolActivity == null },
+              agentName = agentName,
+              details = chatMessageDetails(item.message),
+              interrupted = item.message.interrupted,
+              reactions = messageReactions[item.message.entryId].orEmpty(),
+              reactionViewerId = reactionViewerId,
+              onReact = onReact,
+              onReplyMessage = onReplyMessage,
+              sessionActionsEnabled = sessionActionsEnabled,
+              onRewindMessage = onRewindMessage,
+              onForkMessage = onForkMessage,
+              speechState = speechState,
+              onToggleListen = onToggleListen,
+              inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+              embedScriptsAllowed = embedScriptsAllowed,
+              inlineWidgetResolverReady = healthOk,
+              resolveInlineWidgetResource = resolveInlineWidgetResource,
+              loadImageArtifact = loadImageArtifact,
+              loadMediaArtifact = loadMediaArtifact,
+              inboundMediaBasePath = inboundMediaBasePath,
+              peer = peers[item.message.id],
+              onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+              fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+              truncated = item.message.canReadFullMessage,
+              folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
+            )
+          }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
               modifier =
@@ -326,53 +372,42 @@ internal fun ChatMessageList(
                 }
               }
               itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { index, item ->
-                val spacing = chatRowSpacing(timeline.items.getOrNull(index + 1), item, startsList = !historyPaging.hasOlder && !historyPaging.olderComplete)
+                val spacing = chatRowSpacing(timeline.items.getOrNull(index + 1), item, startsList = !historyPaging.hasOlder && !historyPaging.olderComplete, peer = peerOf(item) != null)
                 ChatTimelineRow(chatTimelineItemKey(item), spacing) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
-                      val messageBubble: @Composable () -> Unit = {
-                        ChatBubble(
-                          messageId = item.message.id,
-                          entryId = item.message.entryId,
-                          role = item.message.role,
-                          live = false,
-                          content = item.message.content.filter { it.toolActivity == null },
-                          agentName = agentName,
-                          details = chatMessageDetails(item.message),
-                          interrupted = item.message.interrupted,
-                          reactions = messageReactions[item.message.entryId].orEmpty(),
-                          reactionViewerId = reactionViewerId,
-                          onReact = onReact,
-                          onReplyMessage = onReplyMessage,
-                          sessionActionsEnabled = sessionActionsEnabled,
-                          onRewindMessage = onRewindMessage,
-                          onForkMessage = onForkMessage,
-                          speechState = speechState,
-                          onToggleListen = onToggleListen,
-                          inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-                          embedScriptsAllowed = embedScriptsAllowed,
-                          inlineWidgetResolverReady = healthOk,
-                          resolveInlineWidgetResource = resolveInlineWidgetResource,
-                          loadImageArtifact = loadImageArtifact,
-                          loadMediaArtifact = loadMediaArtifact,
-                          inboundMediaBasePath = inboundMediaBasePath,
-                          senderLabel = item.message.senderLabel,
-                          onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
-                          fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
-                          truncated = item.message.canReadFullMessage,
-                          folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
-                        )
+                      val message: @Composable () -> Unit = {
+                        val origin = item.message.origin
+                        val peer = peerOf(item)
+                        when {
+                          origin != null -> {
+                            Column(verticalArrangement = Arrangement.spacedBy((-2).dp)) {
+                              ChatOriginLine(origin, origins) { returnPoint(item) }
+                              messageBubble(item)
+                            }
+                          }
+
+                          peer != null && peer.key != peerOf(timeline.items.getOrNull(index + 1))?.key -> {
+                            Column {
+                              ChatPeerName(peer, origins)
+                              messageBubble(item)
+                            }
+                          }
+
+                          else -> {
+                            messageBubble(item)
+                          }
+                        }
                       }
                       key(fullMessageOwner, selectionGeneration) {
                         val sentMessage: @Composable () -> Unit =
                           if (item.message.submittedContext.isEmpty()) {
-                            messageBubble
+                            message
                           } else {
                             {
                               Column {
                                 ChatSubmittedContextCard(item.message.submittedContext)
-                                messageBubble()
+                                message()
                               }
                             }
                           }
@@ -394,6 +429,10 @@ internal fun ChatMessageList(
                           }
                         }
                       }
+                    }
+
+                    is ChatTimelineItem.IncomingMessages -> {
+                      key(fullMessageOwner, selectionGeneration) { ChatIncomingMessages(item, origins, { returnPoint(item) }, messageBubble) }
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
