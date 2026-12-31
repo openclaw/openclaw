@@ -79,6 +79,7 @@ export function createCronAgentWatchdog(params: {
   let approvalWait: AgentRunApprovalWait | undefined;
   let waitingForLane = false;
   let executionDeadlineExceeded = false;
+  let resultWindowGranted = false;
 
   const setTimedOut = (reason: string, executionDeadline = false) => {
     if (state === "timed_out" || state === "disposed") {
@@ -241,7 +242,8 @@ export function createCronAgentWatchdog(params: {
         return;
       }
       noteExecutionProgress(info);
-      if (info.phase === "result_ready") {
+      if (info.phase === "result_ready" && !resultWindowGranted) {
+        resultWindowGranted = true;
         remainingTimeoutMs = Math.max(readRemainingTimeoutMs(), CRON_RESULT_DELIVERY_WINDOW_MS);
         clearTimeout(timeoutId);
         timeoutId = undefined;

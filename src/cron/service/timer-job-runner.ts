@@ -518,12 +518,15 @@ async function executeJobCoreWithTimeoutUnfinalized(
       }
     });
     let executionPending = true;
+    const deliveryNotStarted = () =>
+      opts?.runReceipt !== undefined && !progress.deliveryMayHaveStarted;
     const executionSettlement = runPromise.then(
       (result) => {
         executionPending = false;
         hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
         return {
           hadPotentialSideEffects,
+          deliveryNotStarted: !hadPotentialSideEffects && deliveryNotStarted(),
           usage: result.usage,
           sessionId: result.sessionId,
           sessionKey: result.sessionKey,
@@ -531,7 +534,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
       () => {
         executionPending = false;
-        return { hadPotentialSideEffects };
+        return { hadPotentialSideEffects, deliveryNotStarted: deliveryNotStarted() };
       },
     );
     try {
@@ -694,6 +697,7 @@ export async function executeJobCoreWithTimeout(
     job,
     result,
     opts?.runReceipt !== undefined &&
+      !result.executionSettlement &&
       !progress.deliveryMayHaveStarted &&
       !result.hadPotentialSideEffects,
   );

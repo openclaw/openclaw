@@ -138,15 +138,13 @@ export async function finalizeCompletedCronRunOutcomes(
             waitForAbortSignal(shutdown, decision).then(() => "stopped" as const),
           ])
         : await decision;
-      const mayHaveSent =
-        settled === "effect" ||
-        (typeof settled === "object" && settled.hadPotentialSideEffects === true);
+      const notSent = typeof settled === "object" && settled.deliveryNotStarted === true;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
-            ...(mayHaveSent && result.delivered === undefined
-              ? authorCronRunCompletion(result.job, { ...result, deliveryState: undefined })
+            ...(notSent && result.deliveryState?.status === "unknown"
+              ? authorCronRunCompletion(result.job, { ...result, deliveryState: undefined }, true)
               : result),
             runReceiptContext: result.runReceiptContext ?? context,
             ...(settled === "effect" || settled === "stopped"
