@@ -123,7 +123,7 @@ return {
 };
 ```
 
-- Code-mode calls return the tool's structured `details` directly. Snapshot and text observations include bounded `text` with the same untrusted-content wrapper as direct tool output. Keep that wrapper when returning page data to the model. Existing identity, `stats`, and dialog fields remain available.
+- Code-mode calls return the tool's structured `details` directly. Snapshot and text observations include bounded `text`. Existing identity, `stats`, and dialog fields remain available.
 - To read visible prose inside code mode, request `text` with a narrow selector. It does not require the evaluate capability:
 
 ```javascript

@@ -305,9 +305,9 @@ merge a nested value such as voice settings.
     required.
 
     During automatic web fetch fallback, `context.sourceMaxChars` is the most
-    extracted text the host needs. Return it unwrapped in `text` and set
-    `truncated` if the body is incomplete. The host wraps it and enforces
-    `maxChars`. When your provider is called directly, it owns wrapping and limits.
+    extracted text the host needs. Return it in `text` and set
+    `truncated` if the body is incomplete. The host enforces
+    `maxChars`. When your provider is called directly, it owns limits.
 
     For OpenAI Responses hosted search, implement the model provider's
     [`resolveNativeWebSearch` policy hook](/plugins/sdk-provider-plugins/runtime-hooks#policy-artifact-hooks)

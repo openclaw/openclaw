@@ -10,7 +10,6 @@ import {
 } from "./code-mode-json.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { toolResultFitsBudget } from "./tool-result-limits.js";
-import { serializeToolSearchControlResult } from "./tool-search-control-result.js";
 
 function reference(bytes: number, preview: string, id = "result_synthetic") {
   return { id, bytes, count: 1, shape: "object", preview, previewTruncated: true };
@@ -144,7 +143,7 @@ describe("Code Mode JSON normalization", () => {
       const project = state["createProjector"](params, metadata);
       for (const limit of [maxBytes, 0, 1, maxBytes - 1, 128, 4_096, 512]) {
         const measured = project(limit, "budget");
-        const json = serializeToolSearchControlResult({ ...metadata, ...project(limit).channels });
+        const json = JSON.stringify({ ...metadata, ...project(limit).channels });
         expect(measured, `repeat=${repeat}, limit=${limit}`).toEqual({
           chars: estimateToolResultTextChars(json),
           contextChars: estimateToolResultTextChars(json, { minimumRawWeight: 2 }),

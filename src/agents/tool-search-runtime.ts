@@ -58,7 +58,6 @@ import {
   resolveCatalog,
   visibleCatalogEntries,
 } from "./tool-search-catalog.js";
-import { serializeToolSearchControlResult } from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
   CatalogVisibilityOptions,
@@ -830,7 +829,7 @@ export function formatToolSearchControlResult<T>(
     content: options.modelContent ?? [
       {
         type: "text",
-        text: serializeToolSearchControlResult(
+        text: JSON.stringify(
           "modelPayload" in options ? options.modelPayload : payload,
         ),
       },

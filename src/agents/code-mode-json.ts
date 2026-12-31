@@ -7,7 +7,6 @@ import {
 } from "./code-mode-result-preview.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "./tool-result-limits.js";
-import { serializeToolSearchControlResult } from "./tool-search-control-result.js";
 
 export function toCodeModeJsonSafe(value: unknown): unknown {
   if (value === undefined) {
@@ -297,7 +296,7 @@ export class CodeModeOutputState {
       };
       const fits = (candidate: ReturnType<typeof project>) =>
         toolResultFitsBudget(
-          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }),
+          JSON.stringify({ ...metadata, ...candidate.channels }),
           this.modelBudget,
         );
       const projection =
@@ -460,7 +459,7 @@ export class CodeModeOutputState {
             ...(params.error === undefined ? {} : { error: null }),
           };
           const measured = jsonBudget(
-            serializeToolSearchControlResult({ ...metadata, ...placeholders }),
+            JSON.stringify({ ...metadata, ...placeholders }),
           );
           const nullChars = Object.keys(placeholders).length * 4;
           envelopeBudget = {
