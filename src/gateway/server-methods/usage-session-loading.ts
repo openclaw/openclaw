@@ -205,7 +205,10 @@ export async function loadUsageSessionSummaries(params: {
               usageByEntryIndex[session.entryIndex] = { ...summary, ...identity };
               continue;
             }
-            usage ??= createSessionCostSummaryAccumulator(identity);
+            usage ??= createSessionCostSummaryAccumulator(
+              identity,
+              Boolean(params.verifyCreatorModel),
+            );
             usage.add(summary);
           }
           if (usage && agentSessions[offset + index + 1]?.entryIndex !== session.entryIndex) {

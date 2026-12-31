@@ -17,6 +17,7 @@ export function createCreatorModelScope(
   overviewLoading: () => boolean,
 ) {
   let model: CreatorModel | undefined;
+  let requested: SessionUsageQuery | undefined;
   let report:
     | {
         query: SessionUsageQuery;
@@ -57,33 +58,46 @@ export function createCreatorModelScope(
       report = undefined;
     },
   });
+  function cancel() {
+    requested = undefined;
+    request.cancel();
+  }
   function load() {
     const connection = client();
     if (!model || !connection || overviewLoading()) {
       return false;
     }
-    void request.run({ client: connection, query: currentQuery(), model });
+    const { offset: _offset, sort: _sort, sortDirection: _direction, ...query } = currentQuery();
+    requested = query;
+    void request.run({ client: connection, query, model });
     return true;
   }
   return {
-    cancel: request.cancel,
+    cancel,
+    get selected() {
+      return model !== undefined;
+    },
     select(next: CreatorModel | undefined) {
       if (sameCreatorModel(model, next)) {
         return;
       }
-      request.cancel();
+      cancel();
       model = next;
       report = undefined;
       if (!next || !load()) {
         notify();
       }
     },
-    refresh: load,
-    resume() {
+    beginOverview(refresh: boolean) {
       if (
-        !request.pending &&
-        (!report || !matchesFilters(report.query) || report.query.query !== currentQuery().query)
+        requested &&
+        (refresh || !matchesFilters(requested) || requested.query !== currentQuery().query)
       ) {
+        cancel();
+      }
+    },
+    resume() {
+      if (!requested) {
         load();
       }
     },

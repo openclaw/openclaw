@@ -117,6 +117,9 @@ export function createUsagePage(context: ApplicationContext) {
         return;
       }
       refreshPolicy.interrupt();
+      if (creatorModels.selected) {
+        refreshPolicy.markLoadDeferred();
+      }
       manualRefreshQuery = null;
       usageRequest.reset();
       creatorModels.cancel();
@@ -158,7 +161,6 @@ export function createUsagePage(context: ApplicationContext) {
       { signal },
     ) => {
       refreshPolicy.beginSessionsLoad();
-      creatorModels.cancel();
       return {
         query,
         refreshSessionKey,
@@ -176,7 +178,7 @@ export function createUsagePage(context: ApplicationContext) {
           result,
         };
         usageError = null;
-        creatorModels.refresh();
+        creatorModels.resume();
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
@@ -457,6 +459,7 @@ export function createUsagePage(context: ApplicationContext) {
     routeDataEnabled = false;
     usageError = null;
     latestUsageRead = { query, querySubmission };
+    creatorModels.beginOverview(Boolean(refresh));
     return usageRequest.run({ client, query, refreshSessionKey });
   }
 

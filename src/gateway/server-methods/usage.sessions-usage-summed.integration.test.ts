@@ -431,6 +431,63 @@ it("reloads a keyed read after any session is created, since a new exact key can
   );
 });
 
+it("keeps the dominant measured session group while comparing exact recorded models", async () => {
+  await withOpenClawTestState({ label: "usage-measured-model" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const target = dashboardScope(
+      "measured-model",
+      path.join(state.sessionsDir("main"), "sessions.json"),
+    );
+    const start = Date.now() - 3_600_000;
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: start });
+    const entries = [
+      ["cloud", "unknown", 80],
+      ["cloud", undefined, 20],
+      ["local", "Atlas", 90],
+    ] as const;
+    await persistSessionTranscriptTurn(target, {
+      cwd: state.workspaceDir,
+      updateMode: "none",
+      messages: entries.map(([provider, model, tokens], index) => {
+        const now = start + index * 900_000;
+        const message = { ...usageMessage(tokens, now), provider };
+        if (model === undefined) {
+          Reflect.deleteProperty(message, "model");
+        } else {
+          message.model = model;
+        }
+        return { message, now };
+      }),
+    });
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    const params = { agentId: "main", range: "7d" };
+    const detail = await readUsage(params, undefined, config);
+    expect(detail.sessions).toMatchObject([
+      {
+        modelProvider: "cloud",
+        model: "unknown",
+        usage: {
+          totalTokens: 190,
+          modelUsage: [
+            { provider: "cloud", model: "unknown", count: 2, totals: { totalTokens: 100 } },
+            { provider: "local", model: "Atlas", count: 1, totals: { totalTokens: 90 } },
+          ],
+        },
+      },
+    ]);
+    for (const [provider, model, tokens] of entries) {
+      const report = await readUsage(
+        { ...params, projection: "overview", creatorModel: { provider, model: model ?? null } },
+        undefined,
+        config,
+      );
+      expect(report.totals.totalTokens).toBe(190);
+      expect(report.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens }]);
+    }
+  });
+});
+
 it.each([false, true])(
   "recovers merged model identities without replacing a deleted session's spend (archive: %s)",
   async (archive) => {

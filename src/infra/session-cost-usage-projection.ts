@@ -1,3 +1,4 @@
+import type { UsageCreatorModelVerification } from "../shared/usage-creator-model.js";
 import { createTimeZoneDayKeyFormatter } from "./format-time/format-datetime.js";
 import type {
   SessionCostUsageDeferredMetadata,
@@ -289,6 +290,7 @@ export function finishUsageCostSummary(params: {
 
 export async function projectSessionCostSummaries(
   params: UsageCostRollupRowSource & {
+    verifyCreatorModel?: UsageCreatorModelVerification;
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
     sqliteMutationTimes?: ReadonlyMap<string, number>;
@@ -353,6 +355,7 @@ export async function projectSessionCostSummaries(
       const fresh = isFresh(entry.checkpoint, file);
       summaries[index] = {
         ...buildSessionCostSummaryFromRollup({
+          exactModels: Boolean(params.verifyCreatorModel),
           rollup: entry.rollup,
           civilDays: params.dayBucket?.civilDays,
           sessionId: session.sessionId,

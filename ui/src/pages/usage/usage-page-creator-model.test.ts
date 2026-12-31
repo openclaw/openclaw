@@ -112,6 +112,64 @@ it.each([false, true])(
   },
 );
 
+function creatorSessions(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...session("Person" + (i % 9), [["first", i + 1]]),
+    key: "agent:main:example-" + i,
+  }));
+}
+
+it("reuses pending and completed comparisons across roster changes but refreshes the population", async () => {
+  const many = creatorSessions(59);
+  const held = Promise.withResolvers<ReturnType<typeof report>>();
+  const comparisons: Params[] = [];
+  const { context, page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    if (params?.creatorModel) {
+      comparisons.push(params);
+      if (comparisons.length === 1) {
+        return held.promise;
+      }
+    }
+    return report(params, many);
+  });
+  await pick(page.element, "shared, first");
+  const { display, filters } = page.read().callbacks;
+  display.onPageChange(50);
+  await settleUsagePage(page);
+  expect(page.read().data.overview?.offset).toBe(50);
+  expect(comparisons).toHaveLength(1);
+  held.resolve(report(comparisons[0], many));
+  await waitForSolid(() => expect(cells(page.element)).toHaveLength(9));
+  const original = cells(page.element);
+  display.onChange({ sessionSort: "messages", sessionSortDir: "asc" });
+  await settleUsagePage(page);
+  expect(page.read().data.overview?.offset).toBe(0);
+  display.onPageChange(50);
+  await settleUsagePage(page);
+  expect(cells(page.element)).toEqual(original);
+  expect(comparisons).toHaveLength(1);
+  await page.refresh();
+  await waitForSolid(() => expect(comparisons).toHaveLength(2));
+  filters.onQueryDraftChange("model:shared");
+  filters.onApplyQuery();
+  await waitForSolid(() => expect(comparisons).toHaveLength(3));
+  expect(comparisons[2]?.query).toBe("model:shared");
+  context.publishUsage({ usageUpdatedAt: Date.now() });
+  await waitForSolid(() => expect(comparisons).toHaveLength(4));
+  context.setGatewaySnapshot({ phase: "reconnecting" });
+  context.setGatewaySnapshot({ phase: "connected" });
+  await waitForSolid(() => expect(comparisons).toHaveLength(5));
+  await waitForSolid(() => expect(cells(page.element)).toEqual(original));
+  for (const query of comparisons) {
+    expect(query).not.toHaveProperty("offset");
+    expect(query).not.toHaveProperty("sort");
+    expect(query).not.toHaveProperty("sortDirection");
+  }
+});
+
 it.each([
   [false, 0],
   [true, 0],
@@ -119,10 +177,7 @@ it.each([
 ] as const)(
   "retains expanded creators through both stages of a search (scoped: %s, offset: %i)",
   async (scoped, offset) => {
-    const many = Array.from({ length: offset + 9 }, (_, i) => ({
-      ...session("Person" + (i % 9), [["first", i + 1]]),
-      key: "agent:main:example-" + i,
-    }));
+    const many = creatorSessions(offset + 9);
     const held = Promise.withResolvers<ReturnType<typeof report>>();
     const breakdown = Promise.withResolvers<ReturnType<typeof report>>();
     const pair = { model: "shared", provider: "first" };
