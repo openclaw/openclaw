@@ -47,7 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
@@ -80,6 +82,7 @@ internal fun ChatHeader(
   contextUsage: ChatContextUsage,
   contextEnabled: Boolean,
   onOpenContext: () -> Unit,
+  onFind: () -> Unit,
   activeAgent: GatewayAgentSummary?,
   projectLabel: String?,
   sessionTitle: String,
@@ -106,6 +109,7 @@ internal fun ChatHeader(
 ) {
   var actionsMenuExpanded by remember(sessionOwner) { mutableStateOf(false) }
   val newChatInWorktreeLabel = stringResource(R.string.new_chat_in_worktree)
+  val findIcon = ImageVector.vectorResource(R.drawable.ic_symbol_search)
   val statusLabel =
     when {
       sessionCreating -> nativeString("Loading")
@@ -259,6 +263,7 @@ internal fun ChatHeader(
                   },
                 ),
               )
+              add(FoldAwareMenuItem("find", nativeString("Find in chat"), onFind, findIcon))
               if (branches.size > 1) {
                 add(
                   FoldAwareMenuItem(

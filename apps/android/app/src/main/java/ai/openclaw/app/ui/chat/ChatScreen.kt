@@ -54,6 +54,7 @@ import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -783,6 +784,7 @@ internal fun ChatScreen(
     }
   }
 
+  var findQuery by rememberSaveable(composerOwner) { mutableStateOf<String?>(null) }
   val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { onJumpToLatest, dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
@@ -791,6 +793,10 @@ internal fun ChatScreen(
       onOpenContext = {
         dismissDetails()
         contextPicker.open(composerOwner, sessionKey)
+      },
+      onFind = {
+        dismissDetails()
+        findQuery = ""
       },
       activeAgent = activeAgent,
       projectLabel = activeProjectLabel,
@@ -931,6 +937,8 @@ internal fun ChatScreen(
     reactionViewerId = reactionViewerId,
     peers = peers,
     origins = origins,
+    findQuery = findQuery,
+    onFindClose = { findQuery = null },
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->
@@ -1017,7 +1025,13 @@ internal fun ChatScreen(
       }
     },
     header = { onJumpToLatest, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
+      val query = findQuery
+      if (query != null) {
+        BackHandler { findQuery = null }
+        ChatFindHeader(query) { findQuery = it }
+      } else if ((!compactHeight || tabletop) && !detailsExpanded) {
+        headerContent(onJumpToLatest) { detailsExpanded = false }
+      }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(

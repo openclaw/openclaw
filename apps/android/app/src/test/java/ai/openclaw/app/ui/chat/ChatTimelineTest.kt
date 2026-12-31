@@ -21,6 +21,23 @@ import org.junit.Test
 
 class ChatTimelineTest {
   @Test
+  fun findInChatListsVisibleMatchesOldestFirst() {
+    fun saved(
+      id: String,
+      role: String,
+      text: String,
+    ) = ChatTimelineItem.Message(ChatMessage(id, role, listOf(ChatMessageContent(text = text)), 0, entryId = id))
+    val newestFirst = listOf(saved("answer", "assistant", "word ".repeat(80) + "The Launch is on Friday."), saved("other", "assistant", "Nothing here."), saved("question", "user", "Find the launch date."))
+
+    val matches = findInChat(newestFirst, " launch ")
+
+    assertEquals(listOf("question", "answer"), matches.map { it.entryId })
+    assertEquals(listOf("launch", "Launch"), matches.map { it.text.substring(it.start, it.end) })
+    assertTrue(matches.last().text.startsWith("…") && matches.last().text.length < 200)
+    assertTrue(findInChat(newestFirst, " ").isEmpty())
+  }
+
+  @Test
   fun preparedQuietHistoryKeepsRawDetailsAndUnknownOutcomes() {
     val quiet = ChatToolActivity("wait", "process", "action: poll", "raw result", false)
     val unknown = ChatAgentActivity("tool:unknown", "tool", "end", "Outcome unknown", toolCallId = "unknown")

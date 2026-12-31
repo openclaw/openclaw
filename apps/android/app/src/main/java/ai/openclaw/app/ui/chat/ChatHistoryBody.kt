@@ -95,6 +95,8 @@ internal fun ChatMessageList(
   reactionViewerId: String?,
   peers: Map<String, ChatPeer>,
   origins: ChatOriginNavigation,
+  findQuery: String?,
+  onFindClose: () -> Unit,
   onReact: ((String, String, Boolean) -> Unit)?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
@@ -170,6 +172,8 @@ internal fun ChatMessageList(
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
         )
     }
+  val findMatches = remember(timeline.items, findQuery) { findQuery?.takeIf(String::isNotBlank)?.let { findInChat(timeline.items, it) } }
+  var findTarget by remember(fullMessageOwner, selectionGeneration) { mutableStateOf<ChatReturnPoint?>(null) }
   val readerScroll =
     rememberChatReaderScrollController(
       sessionKey = readerKey,
@@ -178,12 +182,12 @@ internal fun ChatMessageList(
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
       historyPaging = historyPaging,
-      arriving = origins.arriving,
-      onArrived = origins.onArrived,
+      arriving = findTarget ?: origins.arriving,
+      onArrived = { if (findTarget == null) origins.onArrived() else findTarget = null },
       onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(ChatHistoryPart.Older) },
     )
 
-  val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
+  val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest && findMatches == null }
   val density = LocalDensity.current
   val listState = readerScroll.listState
 
@@ -273,7 +277,12 @@ internal fun ChatMessageList(
           }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier =
+                Modifier
+                  .fillMaxSize()
+                  .nestedScroll(readerScroll.nestedScrollConnection)
+                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced)
+                  .then(if (findMatches == null) Modifier else Modifier.clearAndSetSemantics {}),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.Top,
@@ -446,6 +455,19 @@ internal fun ChatMessageList(
                   onLoadHistoryPage(ChatHistoryPart.Older)
                 }
               }
+            }
+
+            if (findMatches != null) {
+              ChatFindResults(
+                matches = findMatches,
+                hasOlder = historyPaging.hasOlder && !gatewayOffline,
+                onLoadOlder = { onLoadHistoryPage(ChatHistoryPart.Older) },
+                onOpen = { match ->
+                  onFindClose()
+                  if (match.insideWork) openActivity = match.entryId else findTarget = ChatReturnPoint(sessionKey, fullMessageOwner.agentId, match.entryId, 0)
+                },
+                contentPadding = remember(headerInset) { TranscriptPadding(headerInset) },
+              )
             }
 
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
