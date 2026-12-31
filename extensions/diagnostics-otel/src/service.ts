@@ -625,6 +625,7 @@ export function createDiagnosticsOtelService(
         ...diagnosticMetrics,
         ...diagnosticsTrace,
         captureContent,
+        captureModelServerAddress: otel.captureModelServerAddress === true,
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
@@ -657,6 +658,7 @@ export function createDiagnosticsOtelService(
             : {
                 exclude: ["diagnostic.phase.completed", "worker.request"],
                 includePromptStats: false,
+                includeOutputTiming: false,
               }
           : tracesActive
             ? {
@@ -770,7 +772,9 @@ export function createDiagnosticsOtelService(
             },
             resolveTraceContext(traceContext, purpose) {
               const dispatch =
-                purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
+                purpose === "postgres" || purpose === "node"
+                  ? dispatchSpans.liveContext(traceContext)
+                  : undefined;
               const retained =
                 purpose === "postgres" && !dispatch
                   ? dispatchSpans.parentContext(traceContext)

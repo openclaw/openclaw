@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { listAgentIds } from "../agents/agent-roster.js";
-import { resolveAgentDir } from "../agents/agent-scope-config.js";
+import { resolveAgentDir, resolveAgentEntry } from "../agents/agent-scope-config.js";
 import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
@@ -113,8 +113,8 @@ export function createGatewayModelRuntimeReload() {
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       const agentId = agentIds?.size === 1 ? agentIds.values().next().value : undefined;
-      const before = agentId && baseline.config.agents?.entries?.[agentId]?.model;
-      const after = agentId && nextConfig.agents?.entries?.[agentId]?.model;
+      const before = agentId && resolveAgentEntry(baseline.config, agentId)?.model;
+      const after = agentId && resolveAgentEntry(nextConfig, agentId)?.model;
       const primaryEdit =
         agentId !== undefined &&
         resolveAgentModelPrimaryValue(before) !== resolveAgentModelPrimaryValue(after) &&

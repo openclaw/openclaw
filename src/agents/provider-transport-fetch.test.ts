@@ -124,6 +124,26 @@ function observeResendFloor(apiKey: string, retryAfterMs: number) {
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
 
+  it.each([200, 400])("reports the responding endpoint after a redirect (%i)", async (status) => {
+    const finalUrl = "https://answer.example.test/v1/responses";
+    fetchWithSsrFGuardMock.mockImplementation(
+      async (params: { onDispatch?: (origin: string) => void }) => {
+        params.onDispatch?.(new URL(model.baseUrl).origin);
+        params.onDispatch?.(new URL(finalUrl).origin);
+        return { response: new Response("ok", { status }), finalUrl, release: async () => {} };
+      },
+    );
+    const onEndpoint = vi.fn();
+    const response = await withModelTransportContext({ requestId: "redirect", onEndpoint }, () =>
+      request(),
+    );
+    expect(await response.text()).toBe("ok");
+    expect(onEndpoint.mock.calls).toEqual([
+      [new URL(model.baseUrl).origin],
+      [new URL(finalUrl).origin],
+    ]);
+  });
+
   it.each([
     { stderrTail: "", callerTimeoutMs: undefined, source: "retry.provider.timeoutMs" },
     {
@@ -506,6 +526,25 @@ describe("buildGuardedModelFetch", () => {
     expect(release).toHaveBeenCalledOnce();
     expect(managedStreamCleanupRegistrations).toHaveLength(0);
   });
+
+  it.each([true, false])(
+    "only records a buffered response for synthesized SSE (synthesized=%s)",
+    async (synthesized) => {
+      const payload = {
+        choices: [{ index: 0, delta: { content: "reply" }, finish_reason: "stop" }],
+      };
+      const json = JSON.stringify(payload);
+      const input = synthesized ? json : "data: " + json + "\n\ndata: [DONE]\n\n";
+      mockStream([input], "application/json");
+      const onBufferedResponse = vi.fn();
+      const response = await withModelTransportContext(
+        { requestId: "buffered", onBufferedResponse },
+        () => request(streaming),
+      );
+      await expect(parseSse(response)).resolves.toEqual([payload]);
+      expect(onBufferedResponse).toHaveBeenCalledTimes(synthesized ? 1 : 0);
+    },
+  );
 
   it.each([undefined, "\n", "\r\n", "\r"])("synthesizes %j JSON", async (ending) => {
     const payload = { text: "first\nsecond 🦞", nested: { ok: true } };

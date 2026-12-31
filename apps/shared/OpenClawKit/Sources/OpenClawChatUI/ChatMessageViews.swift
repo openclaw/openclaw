@@ -706,7 +706,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
         } else {
             // Replies span the reading column; only the avatar gutter (wide panes) narrows them.
             HStack(alignment: .top, spacing: 8) {
-                if self.showsAssistantAvatar, !self.isRunContent {
+                if self.showsAssistantAvatar, !self.isRunContent, !self.isForwardedRun {
                     ChatAssistantAvatar()
                         .padding(.top, 1)
                 }
@@ -1225,7 +1225,7 @@ extension ChatMessageBubble {
                 self.assistantText(prose, color: color)
                     .environment(\.openClawChatFragmentCodeOffsets, offsets[index])
             case let .plugin(id, name):
-                self.pluginTile?(id, name)
+                self.pluginTile?.content(id, name)
             case let .attachments(range):
                 let carousel = self.message.role.lowercased() == "assistant" && range.count > 1 &&
                     self.message.content[range].allSatisfy { AttachmentRow.rendersImage($0, sentPhotos: false) }
