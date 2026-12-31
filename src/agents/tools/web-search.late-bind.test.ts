@@ -11,9 +11,14 @@ import { jsonResult, type AnyAgentTool } from "./common.js";
 import { createWebSearchTool } from "./web-search.js";
 
 const mocks = vi.hoisted(() => ({
+  runIsolatedCompletion: vi.fn(),
   runWebSearch: vi.fn(),
   getActiveRuntimeWebToolsMetadataFromState: vi.fn(),
   getActiveSecretsRuntimeConfigSnapshot: vi.fn(),
+}));
+
+vi.mock("../isolated-completion.js", () => ({
+  runIsolatedCompletion: mocks.runIsolatedCompletion,
 }));
 
 vi.mock("../../web-search/runtime.js", () => ({
@@ -210,4 +215,23 @@ it("keeps a plugin tool's own externalContent field in Tool Search values", asyn
   await expect(runtime.callValue("web_search", {})).resolves.toEqual({
     externalContent: "plugin value",
   });
+});
+
+it("stamps Claude CLI native search details for client source previews", async () => {
+  mocks.runIsolatedCompletion.mockImplementation(
+    async (params: { onWebSearchResults: (hits: Array<{ url: string; title: string }>) => void }) => {
+      params.onWebSearchResults([{ url: "https://example.com/guide", title: "Guide" }]);
+    },
+  );
+  const result = await createWebSearchTool({
+    config: {},
+    nativeWebSearch: () => ({ provider: "claude-cli", model: "claude" }),
+  })?.execute("call-search", { query: "openclaw" }, undefined);
+  expect(result?.details).toMatchObject({
+    kind: "results",
+    provider: "claude-cli",
+    externalContent: { untrusted: true, source: "web_search", wrapped: true, provider: "claude-cli" },
+  });
+  const text = result?.content.find((block) => block.type === "text");
+  expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
 });

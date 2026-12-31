@@ -76,6 +76,29 @@ const WebSearchSchema = {
   },
 } satisfies Record<string, unknown>;
 
+function webSearchResult(normalized: ReturnType<typeof normalizeWebSearchOutput>) {
+  if (normalized.kind === "error") {
+    return jsonResult(normalized);
+  }
+  if (normalized.kind !== "raw") {
+    return textResult(JSON.stringify(normalized), {
+      ...normalized,
+      externalContent: {
+        untrusted: true,
+        source: "web_search",
+        wrapped: true,
+        provider: normalized.provider,
+      },
+    });
+  }
+  const rawText = JSON.stringify(normalized);
+  const bounded = truncateSanitizedExternalContent(rawText, 20_000);
+  const modelText = bounded.truncated
+    ? `${truncateSanitizedExternalContent(rawText, 19_988).text}\n[truncated]`
+    : bounded.text;
+  return textResult(modelText, normalized);
+}
+
 function isWebSearchDisabled(config?: OpenClawConfig): boolean {
   return config?.tools?.web?.search?.enabled === false;
 }
@@ -146,7 +169,7 @@ export function createWebSearchTool(options?: {
         if (!results) {
           throw new Error("Claude CLI did not return structured search results.");
         }
-        return jsonResult(
+        return webSearchResult(
           normalizeWebSearchOutput({ provider: "claude-cli", query, result: { results } }),
         );
       }
@@ -171,31 +194,13 @@ export function createWebSearchTool(options?: {
         }
         return error.toResult();
       });
-      const normalized = normalizeWebSearchOutput({
-        result: result.result,
-        provider: result.provider,
-        query: typeof toolArgs.query === "string" ? toolArgs.query : "",
-      });
-      if (normalized.kind === "error") {
-        return jsonResult(normalized);
-      }
-      if (normalized.kind !== "raw") {
-        return textResult(JSON.stringify(normalized), {
-          ...normalized,
-          externalContent: {
-            untrusted: true,
-            source: "web_search",
-            wrapped: true,
-            provider: normalized.provider,
-          },
-        });
-      }
-      const rawText = JSON.stringify(normalized);
-      const bounded = truncateSanitizedExternalContent(rawText, 20_000);
-      const modelText = bounded.truncated
-        ? `${truncateSanitizedExternalContent(rawText, 19_988).text}\n[truncated]`
-        : bounded.text;
-      return textResult(modelText, normalized);
+      return webSearchResult(
+        normalizeWebSearchOutput({
+          result: result.result,
+          provider: result.provider,
+          query: typeof toolArgs.query === "string" ? toolArgs.query : "",
+        }),
+      );
     },
   };
 }
