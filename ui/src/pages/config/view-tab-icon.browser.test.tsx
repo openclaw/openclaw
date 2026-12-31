@@ -11,6 +11,7 @@ import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { emulateOverlayMedia } from "../../test-helpers/overlay-browser-media.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { TabIconRow, type TabIconViewProps } from "./view-tab-icon.tsx";
 
@@ -129,21 +130,18 @@ it("makes the Home Screen help available by keyboard", async () => {
   expect(document.activeElement).toBe(info);
 });
 
-it("shakes only the mock tab for pointer and keyboard activation and honors reduced motion", async () => {
+it("honors reduced motion for the logo choices and tab shake", async () => {
+  onTestFinished(() => emulateOverlayMedia({ reducedMotion: null }));
+  await emulateOverlayMedia({ reducedMotion: "no-preference" });
   const { button, container, props } = setup();
   const close = button("Close preview tab");
   const tab = container.querySelector(".settings-tab-icon__browser-tab")!;
   const homeScreenIcon = container.querySelector(".settings-tab-icon__home-screen")!;
-  const nativeMatchMedia = window.matchMedia.bind(window);
-  let reduce = false;
-  const media = vi
-    .spyOn(window, "matchMedia")
-    .mockImplementation((query) =>
-      nativeMatchMedia(
-        query === "(prefers-reduced-motion: reduce)" ? (reduce ? "all" : "not all") : query,
-      ),
-    );
-  onTestFinished(() => media.mockRestore());
+  const logos = [button("Default"), button(AGENT)].map((choice) =>
+    choice.querySelector<HTMLImageElement>(".identity-avatar__fallback img")!,
+  );
+  const sources = () => logos.map((image) => new URL(image.src).pathname);
+  expect(sources()).toEqual(["/favicon.svg", "/favicon.svg"]);
   const start = tab.getBoundingClientRect();
   const homeStart = homeScreenIcon.getBoundingClientRect();
   const url = location.href;
@@ -167,7 +165,8 @@ it("shakes only the mock tab for pointer and keyboard activation and honors redu
   expect(first.playState).toBe("idle");
   expect(document.activeElement).toBe(close);
 
-  reduce = true;
+  await emulateOverlayMedia({ reducedMotion: "reduce" });
+  await waitForSolid(() => expect(sources()).toEqual(["/favicon-still.svg", "/favicon-still.svg"]));
   await userEvent.keyboard(" ");
   expect(tab.getAnimations()).toHaveLength(0);
   expect(tab.getBoundingClientRect().x).toBe(start.x);

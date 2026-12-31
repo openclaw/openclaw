@@ -14,6 +14,7 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
   IdentityAvatarImage,
+  createClawAvatarSource,
   createIdentityAvatarPresentation,
 } from "../../components/solid/identity-avatar-image.tsx";
 import { SettingsRow, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
@@ -106,9 +107,8 @@ function TabIconPick(props: {
 }
 
 export function TabIconRow(props: TabIconViewProps) {
-  const defaultSource = createMemo(
-    () => controlUiFaviconBaseSvg() ?? inferControlUiPublicAssetPath("favicon.svg"),
-  );
+  const clawSource = createClawAvatarSource();
+  const defaultSource = createMemo(() => controlUiFaviconBaseSvg() ?? clawSource());
   const lobsterdexEnabled = () => props.lobsterdexEnabled !== false;
   const lobsters = createMemo(() => (lobsterdexEnabled() ? (props.tabIconLobsters ?? []) : []));
   const lobsterMode = () => lobsterdexEnabled() && (props.tabIcon?.startsWith("lobster:") ?? false);
