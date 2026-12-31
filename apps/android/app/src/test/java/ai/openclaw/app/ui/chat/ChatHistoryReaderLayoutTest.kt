@@ -70,12 +70,12 @@ class ChatHistoryReaderLayoutTest {
       }
     }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
-    composeRule.onNodeWithText("Load older messages").assertDoesNotExist()
+    composeRule.onNodeWithText("Load earlier messages").assertDoesNotExist()
     composeRule.runOnIdle { paging = ChatHistoryPaging(olderComplete = true) }
     composeRule.onNodeWithText("Beginning of conversation").assertIsDisplayed()
     composeRule.runOnIdle { paging = ChatHistoryPaging(hasOlder = true) }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Load earlier messages").assertIsDisplayed()
     composeRule.runOnIdle { paging = ChatHistoryPaging() }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
   }
@@ -205,10 +205,10 @@ class ChatHistoryReaderLayoutTest {
     assertEquals(1, loadCalls)
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size) } }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertIsDisplayed()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("Loading messages…").assertIsDisplayed()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertDoesNotExist()
+    composeRule.onNodeWithText("Couldn’t load messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Try again").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Earlier messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Couldn’t load messages").assertDoesNotExist()
     assertEquals(2, loadCalls)
   }
 

@@ -40,8 +40,8 @@ class ChatScreenTest {
   @Test
   fun richAssistantContentKeepsRoomWhileUserBubblesReserveATrailingGutter() {
     assertEquals(1f, chatBubbleWidthFraction(isUser = false), 0.0001f)
-    assertEquals(0.78f, chatBubbleWidthFraction(isUser = true), 0.0001f)
-    assertEquals(24, CHAT_BUBBLE_CORNER_RADIUS_DP)
+    assertEquals(0.82f, chatBubbleWidthFraction(isUser = true), 0.0001f)
+    assertEquals(0.68f, chatBubbleWidthFraction(isUser = true, wide = true), 0.0001f)
   }
 
   @Test
