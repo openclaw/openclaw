@@ -1,4 +1,3 @@
-import { isNativeError } from "node:util/types";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -280,8 +279,12 @@ function readFailureData(source: unknown, key: PropertyKey): unknown {
   }
 }
 
-export function providerFailureUsesSelectedCredential(rejection: unknown): boolean {
+function providerFailureUsesSelectedCredential(rejection: unknown): boolean {
   return readFailureData(rejection, selectedRequestCredential) === true;
+}
+
+function isNativeError(error: unknown): error is Error {
+  return "isError" in Error && typeof Error.isError === "function" && Error.isError(error) === true;
 }
 
 function responseUsesSelectedCredential(error: unknown): error is Error {

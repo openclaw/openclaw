@@ -18,7 +18,6 @@ import { projectProviderError } from "../../packages/ai/src/utils/provider-error
 import {
   captureApiRejection,
   linkProviderFailure,
-  providerFailureUsesSelectedCredential,
 } from "../../packages/ai/src/utils/provider-failure.js";
 import { verifyBuiltGatewayHead } from "../../test/helpers/gateway-built-fixture.js";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
@@ -39,6 +38,11 @@ import { attachModelProviderRequestTransport } from "./provider-request-config.j
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+function providerFailureUsesSelectedCredential(failure: unknown) {
+  const receipt = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
+  return typeof failure === "object" && failure !== null && Reflect.get(failure, receipt) === true;
+}
 
 it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
   "shares provider failure evidence between the packaged transport and Gateway",
@@ -356,6 +360,13 @@ it("preserves only the managed sender's credential evidence through Responses fa
       expect(failures.map(providerFailureUsesSelectedCredential), scenario.id).toEqual(
         Array.from({ length: failures.length }, () => scenario.matched),
       );
+      for (const forged of [
+        new Proxy(sdkError, {}),
+        Object.create(sdkError, Object.getOwnPropertyDescriptors(sdkError)),
+      ]) {
+        const failure = captureApiRejection(sdkError.message, forged);
+        expect(providerFailureUsesSelectedCredential(failure)).toBe(false);
+      }
       for (const failure of failures) {
         const json = JSON.stringify(failure);
         const decoded: unknown = JSON.parse(json);
