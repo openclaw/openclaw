@@ -107,6 +107,32 @@ describe("MiniMax tool envelopes", () => {
     }
   });
 
+  it.each([
+    [
+      "namespaced",
+      '<minimax:tool_call><invoke name="read" />The report is ready.<invoke name="exec">ls</invoke></minimax:tool_call>',
+      "The report is ready.",
+    ],
+    [
+      "namespaced with surrounding prose",
+      'Before.\n<minimax:tool_call><invoke name="read" />After.\nDone.',
+      "Before.\nAfter.\nDone.",
+    ],
+  ])("preserves prose after a self-closing %s invoke", (_name, input, expected) => {
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "final-answer-delivery")).toBe(expected);
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "delivery")).toBe(expected);
+
+    const projection = createTextProjection(
+      assistantVisibleTextFilters("final-answer-delivery", true),
+    );
+    let delivered = "";
+    for (const char of input) {
+      const result = projection.append(char);
+      delivered = result.delta === null ? result.text : delivered + result.delta;
+    }
+    expect(projection.text).toBe(expected);
+    expect(delivered).toBe(expected);
+  });
   it("removes the internal envelope and retains surrounding prose in final answers", () => {
     const input = [
       "Before",

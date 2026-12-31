@@ -46,13 +46,11 @@ export function metadataBlockEnd(text: string, header: TextLine): number {
           isRecord(metadata.requester_profile) &&
           !("requester_profile_hint" in metadata))
       ) {
-        // The old companion belongs to this block, not to later quoted user text.
         return skipEmptyLines(text, hint.next);
       }
     }
     return close.next;
   }
-  // Generated prose context ends at the next blank separator, including its blanks.
   while (line && line.trimmed !== "") {
     line = readTextLine(text, line.next);
   }
@@ -66,7 +64,6 @@ function removeLineSpans(text: string, spans: LineSpan[]): string {
   const parts: string[] = [];
   let cursor = 0;
   for (const span of spans) {
-    // A removed final line also owns the preceding separator, like split/filter/join.
     const start = span.next > text.length && span.start > 0 ? span.start - 1 : span.start;
     parts.push(text.slice(cursor, Math.max(cursor, start)));
     cursor = span.next;
@@ -86,7 +83,6 @@ function stripActiveMemoryPromptPrefixBlocks(text: string): string {
     let next = header.next;
     if (open?.trimmed === ACTIVE_MEMORY_OPEN_TAG) {
       const close = findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next);
-      // The search covered the whole tail, so no later block can close either.
       if (!close) {
         break;
       }
@@ -128,7 +124,6 @@ export function stripInboundMetadata(text: string): string {
   if (!hasInboundMetadataSentinel(withoutTimestamp)) {
     return withoutTimestamp;
   }
-  // Active-memory removal precedes fence parsing, including blocks inside metadata JSON.
   const source = stripActiveMemoryPromptPrefixBlocks(withoutTimestamp);
   const spans: LineSpan[] = [];
   const tokens = new RegExp(METADATA_TOKENS_RE);
@@ -196,7 +191,6 @@ function parseInboundMetaBlock(text: string, label: string): Record<string, unkn
 function firstNonEmptyString(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) {
-      // Only selected label strings escape the parser; do not recursively clone metadata.
       return value.trim().replaceAll("`\u200b``", "```");
     }
   }

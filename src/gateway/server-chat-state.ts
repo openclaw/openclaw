@@ -1,3 +1,4 @@
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentPlanStep } from "../channels/streaming.js";
 import type { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import type { AgentEventPayload, AgentAssistantSourceReceipt } from "../infra/agent-events.js";
@@ -118,10 +119,21 @@ type PendingEvictionCursor = {
   pendingEvictedDelta?: string;
 };
 
-// Keep incremental projector state bounded without rebuilding on every capped delta.
-// A full compaction costs one canonical pass over the retained window and happens only
-// after half a window of additional raw input.
 const LIVE_PROJECTION_COMPACT_CHARS = MAX_LIVE_CHAT_BUFFER_CHARS + MAX_LIVE_CHAT_BUFFER_CHARS / 2;
+
+function capPublishedLiveText(text: string): string {
+  return text.length <= MAX_LIVE_CHAT_BUFFER_CHARS
+    ? text
+    : sliceUtf16Safe(text, -MAX_LIVE_CHAT_BUFFER_CHARS);
+}
+
+function capPublishedProjection<T extends { text: string; suppress: boolean }>(projection: T): T {
+  if (projection.text.length <= MAX_LIVE_CHAT_BUFFER_CHARS) {
+    return projection;
+  }
+  const text = capPublishedLiveText(projection.text);
+  return { ...projection, text, suppress: !text };
+}
 
 function clearProjectionCursor(cursor: PendingEvictionCursor): void {
   delete cursor.projectedRawStart;
@@ -318,7 +330,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     }
     const source = record.rawBuffer;
     if (source === undefined) {
-      return projectLiveAssistantBufferedText(record.buffer ?? "");
+      return projectLiveAssistantBufferedText(capPublishedLiveText(record.buffer ?? ""));
     }
     const projectionOptions = {
       ...options,
@@ -341,7 +353,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       finalMode: boolean,
     ): LiveDisplayState["current"] => {
       if (tail === source) {
-        return full;
+        return capPublishedProjection(full);
       }
       if (full.suppress) {
         return { ...full, text: "", suppress: true };
@@ -352,11 +364,11 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
             ...projectionOptions,
             final: finalMode,
           });
-      return {
+      return capPublishedProjection({
         ...full,
         text,
         suppress: !text,
-      };
+      });
     };
     const advanceCursor = (
       cursor: PendingEvictionCursor,
@@ -388,7 +400,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     };
     let display = record.display;
     if (options?.final) {
-      const complete = createProjector(true).replace(projectorSource);
+      const complete = capPublishedProjection(createProjector(true).replace(projectorSource));
       return {
         ...complete,
         ...(tail !== source || contextEvicted
@@ -451,7 +463,10 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     const record = store.getOrCreate(runId);
     const display = (record.display ??= {
       projector: createLiveAssistantTextProjection(),
-      current: { ...projectLiveAssistantBufferedText(record.buffer ?? ""), delta: null },
+      current: {
+        ...projectLiveAssistantBufferedText(capPublishedLiveText(record.buffer ?? "")),
+        delta: null,
+      },
       unsentDelta: null,
     });
     const visible = projected.suppress ? "" : projected.text;

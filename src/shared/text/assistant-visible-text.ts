@@ -1,4 +1,3 @@
-// Assistant visible text helpers strip hidden reasoning and control marker text.
 import {
   createPlainTextToolCallBraceProbe,
   projectPlainTextToolCallBlocks,
@@ -65,7 +64,6 @@ const invisibleTextFilter: TextFilter = {
       (input) => {
         if (!visible) {
           const appended = trailingHighSurrogate + (input.delta ?? input.text);
-          // A split supplementary character cannot permanently establish visibility yet.
           trailingHighSurrogate = /[\uD800-\uDBFF]$/.test(appended) ? appended.slice(-1) : "";
           visible = Boolean(
             stripInvisibleAssistantText(trailingHighSurrogate ? appended.slice(0, -1) : appended),
@@ -84,13 +82,6 @@ const invisibleTextFilter: TextFilter = {
 
 const profileFilters = new Map<string, readonly TextFilter[]>();
 
-// Normalize the carried tail and the incoming delta together, so whitespace runs
-// spanning many appends collapse into one char instead of pushing the opening ``<``
-// out of the bounded tail. ``shape`` and the optional ``requires`` marker are latched
-// independently: the canonical MiniMax transform needs its marker anywhere in the
-// accumulated text, so the invocation shape may arrive first. A bare mention alone
-// satisfies neither shape nor marker (when required) and stays off the re-scan.
-// One char after a shape match is required to confirm a delta-split word boundary.
 type IncrementalTagScan = {
   text: string;
   suppressRawAppends?: boolean;
@@ -224,9 +215,6 @@ function createBoundedTagProjector(
         /[`~]|\t| {4}/u.test(sourceTail + input.delta) ||
         (codeSyntax && /[\x5b\x5d()<>"'\\]/u.test(input.delta));
       codeSyntax ||= /[`~]|\t| {4}/u.test(sourceTail + input.delta);
-      // Append provenance lets settled tag tails extend without comparing the complete
-      // accumulated reply. Replacement snapshots are explicitly flagged by the projection
-      // pipeline and still revalidate every prefix-sensitive decision.
       const sourceChanged =
         !sourceIsAppend || input.text.length !== rawSource.length + input.delta.length;
       const ownershipChanged =
@@ -315,7 +303,6 @@ export function assistantVisibleTextFilters(
   const reasoning = reasoningTagTextFilter({
     mode: preserve ? "preserve" : "strict",
     scope: leadingDelivery ? "leading" : "all",
-    // An unfinished stream cannot use terminal malformed-output recovery.
     recoverUnclosed: !streaming,
   });
   if (preserve) {
@@ -358,12 +345,6 @@ export function assistantVisibleTextFilters(
   return filters;
 }
 
-// Activation is a necessary condition only; the canonical parsers still own
-// syntax, code protection, and later corrections once a marker has appeared.
-// The canonical transform also removes completed <invoke> blocks whenever the
-// ``minimax:tool_call`` marker occurs, even without an exact envelope token, so
-// activation needs that marker plus an invocation/tag shape. A bare mention alone
-// has no such shape and stays off the whole-reply re-scan.
 const encodedMinimaxBoundary = escapeRegExp("<]minimax[>[");
 const encodedMinimaxOpen = escapeRegExp("<]minimax[>[<tool_call>");
 const minimaxShape = new RegExp(`<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxBoundary}`);
@@ -519,7 +500,6 @@ export const assistantTraceTextFilter: TextFilter = {
             }
             return true;
           });
-          // The canonical transform owns code protection and corrections after activation.
           if (active) {
             return true;
           }

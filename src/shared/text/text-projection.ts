@@ -319,9 +319,6 @@ export function createTextProjector(filters: readonly TextFilter[]) {
         if (anchors.length === 0) {
           return undefined;
         }
-        // Later stages synthesize complete blocks that can already include a code fence
-        // opener the inline directive stage rebuilt on its own. Replaying both would
-        // duplicate the fence and either strand a fence or hide the reconstructed header.
         const fenceLine = /(?:^|\r?\n)[ \t]{0,3}(?:`{3,}|~{3,})/u;
         const fenceOnly = /^(?: {0,3}(?:`{3,}|~{3,})\r?\n?[`~]*| {4})$/u;
         const hasFenceAnchor = anchors.some(
@@ -334,9 +331,6 @@ export function createTextProjector(filters: readonly TextFilter[]) {
           return undefined;
         }
         remaining.sort((left, right) => left.order - right.order || left.index - right.index);
-        // Anchors that land on the same offset describe the same source syntax. A later
-        // stage can refine an earlier prefix (for example adding the managed media URL),
-        // so keep the longer prefix and drop an unrelated later interpretation.
         const coalesced: typeof remaining = [];
         for (const anchor of remaining) {
           const current = coalesced.at(-1);

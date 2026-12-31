@@ -356,6 +356,32 @@ it.each([
   expectPrefixParity(testCase.source, { managedMediaUrls: testCase.managedMediaUrls });
 });
 
+it("keeps buffered single-letter prose while withholding unfinished relative media", () => {
+  expect(normalizeLiveAssistantBufferedText("O")).toBe("O");
+  expect(normalizeLiveAssistantBufferedText("N")).toBe("N");
+  expect(normalizeLiveAssistantBufferedText("Nice")).toBe("Nice");
+  expect(normalizeLiveAssistantBufferedText("Intro.\nMEDIA:chart.png")).toBe("Intro.\n");
+});
+
+it.each([
+  "` MEDIA:chart.png `",
+  "``  MEDIA:chart.png  ``",
+  "  ` MEDIA:chart.png `  ",
+  "``` MEDIA:chart.png ```",
+] as const)("matches canonical backtick-wrapped media during appends: %s", (line) => {
+  expectPrefixParity(`Intro.\n${line}\nAfter.`, { managedMediaUrls: ["chart.png"] });
+});
+
+it("finds a long interior whitespace run without rescanning the reply", () => {
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls: ["chart.png"] });
+  expect(projection.append("MEDIA:chart.png\n").text).toBe("");
+  const appended = `${" ".repeat(128_000)}After.`;
+  const startedAt = performance.now();
+  const result = projection.append(appended);
+  expect(result.text).toBe(appended);
+  expect(performance.now() - startedAt).toBeLessThan(1000);
+});
+
 it("bounds all directive stages through the Gateway chat state entry point", () => {
   const source = [
     "[[audio_as_voice]]",

@@ -80,27 +80,26 @@ export function createInboundMetadataStreamProjector(options?: {
   let metadataSentinelActive = false;
   let metadataSentinelProbe = createInboundMetadataProbe();
   let passthroughStart: number | null = 0;
+  let passthroughScan = 0;
+  let passthroughHasVisibleText = false;
   let activeMemorySourceStart: number | null = null;
   let activeMemoryOutputStart: number | null = null;
   let activeMemoryOpen = false;
-  let unclosedActiveMemorySourceStart: number | null = null;
-  let pendingActiveMemorySourceStart: number | null = null;
   let provisionalActiveMemoryCloseStart: number | null = null;
-  let provisionalActiveMemorySourceStart: number | null = null;
   let channelContextStart = 0;
   let heldBlockAnchor: TextProjectionEvictionPrefix | null = null;
   let heldLineAnchor: TextProjectionEvictionPrefix | null = null;
   let appendOnly = true;
+  let leadingTimestampConsumed = false;
+  let metadataBlockRemoved = false;
+  let postMetadataTimestampConsumed = false;
 
-  // Internal active-memory reparses retain the already delivered output baseline.
-  const reset = (preservePublished = false) => {
+  const reset = () => {
     body = "";
     cursor = 0;
     lineStart = 0;
     lineBodyStart = 0;
-    if (!preservePublished) {
-      published = "";
-    }
+    published = "";
     discardSuffix = false;
     holdLine = false;
     holdLineMayBeRejected = false;
@@ -111,17 +110,19 @@ export function createInboundMetadataStreamProjector(options?: {
     metadataSentinelActive = false;
     metadataSentinelProbe = createInboundMetadataProbe();
     passthroughStart = 0;
+    passthroughScan = 0;
+    passthroughHasVisibleText = false;
     activeMemorySourceStart = null;
     activeMemoryOutputStart = null;
     activeMemoryOpen = false;
-    unclosedActiveMemorySourceStart = null;
-    pendingActiveMemorySourceStart = null;
     provisionalActiveMemoryCloseStart = null;
-    provisionalActiveMemorySourceStart = null;
     channelContextStart = 0;
     heldBlockAnchor = null;
     heldLineAnchor = null;
     appendOnly = true;
+    leadingTimestampConsumed = false;
+    metadataBlockRemoved = false;
+    postMetadataTimestampConsumed = false;
   };
 
   const materializeTo = (text: string, end: number) => {
@@ -134,30 +135,20 @@ export function createInboundMetadataStreamProjector(options?: {
   const resumePassthrough = (end: number) => {
     if (body.length === 0) {
       passthroughStart = end;
+      passthroughScan = end;
+      passthroughHasVisibleText = false;
     }
   };
   const currentText = (text: string) => {
     if (provisionalActiveMemoryCloseStart !== null) {
-      // The close tag is not a settled line yet; any bytes after it on the same line
-      // belong to the provisional block rather than the visible prefix.
-      return options?.preserveBoundaryWhitespace ? body : trimInboundStreamBoundary(body);
+      const prefix =
+        activeMemoryOutputStart !== null ? body.slice(0, activeMemoryOutputStart) : body;
+      return options?.preserveBoundaryWhitespace ? prefix : trimInboundStreamBoundary(prefix);
     }
-    if (options?.withholdUnclosedActiveMemory) {
-      const withheldStart =
-        activeMemorySourceStart ??
-        pendingActiveMemorySourceStart ??
-        unclosedActiveMemorySourceStart;
-      if (withheldStart !== null) {
-        const prefix =
-          activeMemorySourceStart !== null && activeMemoryOutputStart !== null
-            ? passthroughStart !== null
-              ? text.slice(passthroughStart, activeMemorySourceStart)
-              : body.slice(0, activeMemoryOutputStart)
-            : passthroughStart !== null
-              ? text.slice(passthroughStart, withheldStart)
-              : text.slice(0, withheldStart);
-        return prefix.replace(/^(?:\r?\n)+/u, "");
-      }
+    if (options?.withholdUnclosedActiveMemory && activeMemorySourceStart !== null) {
+      const prefix =
+        activeMemoryOutputStart !== null ? body.slice(0, activeMemoryOutputStart) : body;
+      return prefix.replace(/^(?:\r?\n)+/u, "");
     }
     if (
       skipBlankLines &&
@@ -165,13 +156,10 @@ export function createInboundMetadataStreamProjector(options?: {
       !text.slice(cursor).includes("\n") &&
       text.slice(cursor).trim() === ""
     ) {
-      // An unfinished blank tail can still gain content; withhold it until settled.
       const visible = passthroughStart !== null ? text.slice(passthroughStart, cursor) : body;
       return options?.preserveBoundaryWhitespace ? visible : trimInboundStreamBoundary(visible);
     }
     if (!removedMetadata && !metadataSentinelActive && !hasPotentialLeadingTimestamp(text)) {
-      // Marker-free streams keep their requested boundary whitespace; the canonical
-      // sanitizer is the identity transform there.
       return text;
     }
     const projected =
@@ -190,19 +178,30 @@ export function createInboundMetadataStreamProjector(options?: {
     }
     cursor = end;
   };
-  // Canonical stripping removes leading timestamps only while the reply has no visible
-  // prefix. Passthrough spans can already own that prefix, so `body` alone cannot decide.
+  const scanPassthrough = (text: string, end: number) => {
+    if (passthroughStart === null || passthroughHasVisibleText) {
+      return;
+    }
+    while (passthroughScan < end) {
+      const code = text.charCodeAt(passthroughScan++);
+      if (code !== 10 && code !== 13) {
+        passthroughHasVisibleText = true;
+        return;
+      }
+    }
+  };
   const hasVisiblePrefix = (text: string) => {
     if (body.length > 0) {
       return true;
     }
-    return passthroughStart !== null && /[^\r\n]/.test(text.slice(passthroughStart, cursor));
+    scanPassthrough(text, cursor);
+    return passthroughHasVisibleText;
   };
-  // Separators consumed after a removed block belong to that block; keep them out of the
-  // passthrough span so boundary whitespace stays canonical.
   const consumePassthroughSeparators = (text: string, end: number) => {
-    if (passthroughStart !== null && !/[^\r\n]/.test(text.slice(passthroughStart, end))) {
+    scanPassthrough(text, end);
+    if (passthroughStart !== null && !passthroughHasVisibleText) {
       passthroughStart = end;
+      passthroughScan = end;
     }
   };
   const prepareCurrentLine = (text: string) => {
@@ -245,8 +244,6 @@ export function createInboundMetadataStreamProjector(options?: {
       }
       return { prefix: `${headerLine}\n`, order: header.start };
     }
-    // The only non-fenced hold is a historical requester companion waiting after a
-    // qualifying JSON block. Reconstruct only the semantic state, not the payload.
     const close = first?.trimmed === "```json" ? findTextLine(text, "```", first.next) : undefined;
     let candidate = "";
     if (close) {
@@ -267,16 +264,18 @@ export function createInboundMetadataStreamProjector(options?: {
       order: header.start,
     };
   };
-  const settleLeadingTimestamp = (text: string) => {
-    if (!holdLine) {
-      return false;
-    }
-    const timestamp = LEADING_TIMESTAMP_PREFIX_RE.exec(text.slice(lineStart));
-    if (timestamp?.index !== 0) {
-      return false;
+  const canConsumeLeadingTimestamp = (text: string, offset: number) =>
+    ((offset === 0 && !leadingTimestampConsumed) ||
+      (metadataBlockRemoved && !postMetadataTimestampConsumed && !hasVisiblePrefix(text))) &&
+    cursor === offset;
+
+  const consumeLeadingTimestamp = (text: string, timestampEnd: number, offset: number) => {
+    if (offset === 0) {
+      leadingTimestampConsumed = true;
+    } else {
+      postMetadataTimestampConsumed = true;
     }
     prepareCurrentLine(text);
-    const timestampEnd = lineStart + timestamp[0].length;
     removedMetadata = true;
     appendOnly = false;
     resumePassthrough(timestampEnd);
@@ -286,6 +285,17 @@ export function createInboundMetadataStreamProjector(options?: {
     lineMayStartMetadata = true;
     holdLine = false;
     holdLineMayBeRejected = false;
+  };
+
+  const settleLeadingTimestamp = (text: string) => {
+    if (!holdLine || !canConsumeLeadingTimestamp(text, lineStart)) {
+      return false;
+    }
+    const timestamp = LEADING_TIMESTAMP_PREFIX_RE.exec(text.slice(lineStart));
+    if (timestamp?.index !== 0) {
+      return false;
+    }
+    consumeLeadingTimestamp(text, lineStart + timestamp[0].length, lineStart);
     return true;
   };
 
@@ -313,14 +323,11 @@ export function createInboundMetadataStreamProjector(options?: {
     ) {
       return true;
     }
-    // The historical companion only joins after a blank separator, so a line at the
-    // fence boundary can never become part of this block.
     let line = readTextLine(text, close.next);
     while (line && line.trimmed === "") {
       line = readTextLine(text, line.next);
     }
     if (!line) {
-      // The next non-empty line may still be the companion.
       return false;
     }
     if (line.start === close.next) {
@@ -328,19 +335,16 @@ export function createInboundMetadataStreamProjector(options?: {
     }
     const rawLine = text.slice(line.start, line.end).replace(/\r$/u, "");
     if (line.next > text.length) {
-      // The candidate line is still growing: wait only while it can become the exact hint.
       return !LEGACY_REQUESTER_PROFILE_HINT.startsWith(line.trimmed);
     }
     if (rawLine !== LEGACY_REQUESTER_PROFILE_HINT) {
       return true;
     }
-    // A following line decides whether this exact hint belongs to the metadata block.
     const separator = readTextLine(text, line.next);
     if (!separator) {
       return false;
     }
     if (separator.next > text.length) {
-      // A partial blank separator can still become authored prose.
       return separator.trimmed !== "";
     }
     return true;
@@ -349,8 +353,6 @@ export function createInboundMetadataStreamProjector(options?: {
   const processCompleteLine = (text: string, newline: number): boolean => {
     const next = newline + 1;
     if (holdLine) {
-      // The incomplete candidate was projected separately so prefix output stayed
-      // canonical. The complete line now owns that output and replaces it atomically.
       body = body.slice(0, lineBodyStart);
       appendOnly = false;
       cursor = lineStart;
@@ -358,17 +360,6 @@ export function createInboundMetadataStreamProjector(options?: {
       holdLineMayBeRejected = false;
     }
     const trimmed = text.slice(lineStart, newline).trim();
-
-    // A block whose provisional closer was invalidated can still be closed by a later
-    // exact closing line; canonical pairing then removes the whole block.
-    if (pendingActiveMemorySourceStart !== null && trimmed === ACTIVE_MEMORY_CLOSE_TAG) {
-      pendingActiveMemorySourceStart = null;
-      unclosedActiveMemorySourceStart = null;
-      reset(true);
-      sourceLength = text.length;
-      process(text);
-      return false;
-    }
 
     if (activeMemorySourceStart !== null) {
       if (activeMemoryOpen) {
@@ -379,6 +370,7 @@ export function createInboundMetadataStreamProjector(options?: {
             body = body.slice(0, activeMemoryOutputStart);
           }
           removedMetadata = true;
+          metadataBlockRemoved = true;
           appendOnly = false;
           activeMemorySourceStart = null;
           activeMemoryOutputStart = null;
@@ -404,7 +396,8 @@ export function createInboundMetadataStreamProjector(options?: {
       appendOnly = false;
     }
 
-    if (trimmed === ACTIVE_MEMORY_CONTEXT_HEADER && lineStart !== unclosedActiveMemorySourceStart) {
+    if (trimmed === ACTIVE_MEMORY_CONTEXT_HEADER) {
+      prepareCurrentLine(text);
       activeMemorySourceStart = lineStart;
       activeMemoryOutputStart = body.length;
       appendOnly = false;
@@ -416,6 +409,7 @@ export function createInboundMetadataStreamProjector(options?: {
     if (isMessageToolDeliveryHintLine(trimmed)) {
       prepareCurrentLine(text);
       removedMetadata = true;
+      metadataBlockRemoved = true;
       appendOnly = false;
       resumePassthrough(next);
       startNextLine(next);
@@ -424,11 +418,10 @@ export function createInboundMetadataStreamProjector(options?: {
     if (trimmed === CHANNEL_CONTEXT_HEADER) {
       prepareCurrentLine(text);
       removedMetadata = true;
+      metadataBlockRemoved = true;
       appendOnly = false;
       channelContextStart = lineStart;
       discardSuffix = true;
-      // Canonical stripping removes the header and every following byte, including the
-      // separator before the header. No passthrough span may own later appends.
       body = stripTrailingLineBreaks(body);
       passthroughStart = null;
       cursor = text.length;
@@ -444,6 +437,7 @@ export function createInboundMetadataStreamProjector(options?: {
         return false;
       }
       removedMetadata = true;
+      metadataBlockRemoved = true;
       resumePassthrough(blockEnd);
       startNextLine(blockEnd);
       return true;
@@ -460,25 +454,8 @@ export function createInboundMetadataStreamProjector(options?: {
       activeMemoryOpen &&
       text.slice(lineStart).trim() === ACTIVE_MEMORY_CLOSE_TAG
     ) {
-      const closeLineStart = lineStart;
-      const activeMemorySource = activeMemorySourceStart;
-      if (passthroughStart !== null) {
-        materializeTo(text, activeMemorySourceStart);
-      } else if (activeMemoryOutputStart !== null) {
-        body = body.slice(0, activeMemoryOutputStart);
-      }
-      removedMetadata = true;
-      appendOnly = false;
-      activeMemorySourceStart = null;
-      activeMemoryOutputStart = null;
-      activeMemoryOpen = false;
-      cursor = text.length;
-      resumePassthrough(cursor);
-      lineStart = cursor;
-      lineBodyStart = body.length;
-      provisionalActiveMemoryCloseStart = closeLineStart;
-      provisionalActiveMemorySourceStart = activeMemorySource;
-      skipBlankLines = true;
+      advanceRaw(text, text.length);
+      provisionalActiveMemoryCloseStart = lineStart;
       return;
     }
     if (activeMemorySourceStart !== null && !activeMemoryOpen && activeMemoryOutputStart !== null) {
@@ -520,13 +497,9 @@ export function createInboundMetadataStreamProjector(options?: {
       !lineStartCandidate &&
       markerStart < 0 &&
       markerTail === 0 &&
-      // Trailing whitespace still leaves a header-shaped line canonical metadata.
       !isInboundContextHeaderLine(text.slice(lineStart).trim()) &&
       !hasPotentialLeadingTimestamp(text.slice(lineStart))
     ) {
-      // Rejected candidates are ordinary prose. The earlier canonical hold replaced the
-      // candidate line with its canonical projection, so restore the line's own bytes
-      // before appending the settled suffix.
       holdLine = false;
       holdLineMayBeRejected = false;
       body = body.slice(0, lineBodyStart);
@@ -534,8 +507,6 @@ export function createInboundMetadataStreamProjector(options?: {
       cursor = lineStart;
     }
     if (holdLine || markerStart >= 0 || lineStartCandidate || markerTail > 0) {
-      // The mutable candidate is bounded by one line. Canonicalizing that line keeps
-      // every streamed prefix consistent without rescanning the settled reply.
       prepareCurrentLine(text);
       appendOnly = false;
       const candidateLine = text.slice(lineStart);
@@ -590,18 +561,11 @@ export function createInboundMetadataStreamProjector(options?: {
         }
       }
 
-      if ((cursor === 0 || removedMetadata) && !hasVisiblePrefix(text)) {
+      if (!hasVisiblePrefix(text) && canConsumeLeadingTimestamp(text, cursor)) {
         const remaining = text.slice(cursor);
         const timestamp = LEADING_TIMESTAMP_PREFIX_RE.exec(remaining);
         if (timestamp?.index === 0) {
-          const timestampEnd = cursor + timestamp[0].length;
-          materializeTo(text, cursor);
-          resumePassthrough(timestampEnd);
-          removedMetadata = true;
-          appendOnly = false;
-          cursor = timestampEnd;
-          lineStart = cursor;
-          lineBodyStart = body.length;
+          consumeLeadingTimestamp(text, cursor + timestamp[0].length, cursor);
           continue;
         }
         if (hasPotentialLeadingTimestamp(remaining)) {
@@ -671,27 +635,17 @@ export function createInboundMetadataStreamProjector(options?: {
       const newline = closeLine.indexOf("\n");
       const settledLine = newline < 0 ? closeLine : closeLine.slice(0, newline);
       const validClose = settledLine.trim() === ACTIVE_MEMORY_CLOSE_TAG;
+      sourceLength = input.text.length;
       if (!validClose) {
-        const unclosedSourceStart = provisionalActiveMemorySourceStart;
         provisionalActiveMemoryCloseStart = null;
-        provisionalActiveMemorySourceStart = null;
-        reset(true);
-        unclosedActiveMemorySourceStart = unclosedSourceStart;
-        pendingActiveMemorySourceStart = unclosedSourceStart;
-        sourceLength = input.text.length;
-        observeMetadataSentinel(input, true);
         process(input.text);
         return result(input, currentText(input.text), input.delta);
       }
-      sourceLength = input.text.length;
       if (newline >= 0) {
-        // The closing line is settled; no later byte can reject it.
         provisionalActiveMemoryCloseStart = null;
-        provisionalActiveMemorySourceStart = null;
         process(input.text);
       } else {
-        // Whitespace still leaves the closer provisional: a later non-whitespace byte
-        // must be able to prove it authored text instead of a closing tag.
+        advanceRaw(input.text, input.text.length);
         cursor = input.text.length;
       }
       return result(input, currentText(input.text), input.delta);
@@ -714,20 +668,10 @@ export function createInboundMetadataStreamProjector(options?: {
   };
 
   projector.getEvictionPrefix = () => {
-    if (
-      activeMemorySourceStart !== null ||
-      pendingActiveMemorySourceStart !== null ||
-      unclosedActiveMemorySourceStart !== null ||
-      provisionalActiveMemoryCloseStart !== null
-    ) {
+    if (activeMemorySourceStart !== null || provisionalActiveMemoryCloseStart !== null) {
       return {
         prefix: `${ACTIVE_MEMORY_CONTEXT_HEADER}\n${ACTIVE_MEMORY_OPEN_TAG}\n`,
-        order:
-          provisionalActiveMemorySourceStart ??
-          pendingActiveMemorySourceStart ??
-          unclosedActiveMemorySourceStart ??
-          activeMemorySourceStart ??
-          0,
+        order: activeMemorySourceStart ?? provisionalActiveMemoryCloseStart ?? 0,
       };
     }
     if (discardSuffix) {
@@ -761,7 +705,6 @@ export function stripUnclosedActiveMemorySuffix(text: string): string {
     if (open?.trimmed === ACTIVE_MEMORY_OPEN_TAG) {
       const close = findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next);
       if (!close) {
-        // The block never settled, so no later byte can prove the tail is authored text.
         return text.slice(0, header.start);
       }
     }
@@ -806,7 +749,6 @@ export function createInboundMetadataProbe(): (input: TextProjection) => boolean
     }
     let timestampTail = appended;
     if (timestampHead !== null) {
-      // The fixed timestamp grammar through minutes is 21 ASCII characters.
       const needed = 21 - timestampHead.length;
       timestampHead += appended.slice(0, needed);
       timestampTail = appended.slice(needed);
@@ -836,8 +778,6 @@ export function createInboundMetadataProbe(): (input: TextProjection) => boolean
         contextOffset = -1;
       }
     }
-    // Complete lines follow JavaScript's line boundaries, like the canonical sentinel.
-    // At EOF, don't latch: the next delta may turn Context: into ordinary inline prose.
     return contextOffset === ACTIVE_MEMORY_CONTEXT_HEADER.length;
   };
 }

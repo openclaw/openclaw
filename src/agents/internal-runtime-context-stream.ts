@@ -13,7 +13,6 @@ import {
   stripInternalRuntimeContext,
 } from "./internal-runtime-context.js";
 
-// Complete generated delimiters avoid activating on ordinary prose.
 const STREAM_DELIMITERS = [
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
@@ -235,9 +234,6 @@ function carrierEvictionPrefix(probe: CarrierProbe): string | undefined {
 
 function primeCarrierProbe(text: string): CarrierProbe {
   const probe = createCarrierProbe();
-  // Replacements may contain an arbitrarily long whitespace gap between a carrier
-  // header and its notice. Prime from the full replacement once; ordinary appends
-  // only advance this probe by the newly appended bytes.
   advanceCarrierProbe(probe, text, false);
   return probe;
 }
@@ -296,7 +292,6 @@ function stripCompletedLegacyRuntimeEvents(text: string): string {
     }
     const paragraph = next.indexOf("\n\n", start + INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX.length);
     if (paragraph === -1) {
-      // An unfinished event still owns the tail; keep its inner markers visible to wait detection.
       return next;
     }
     const before = next.slice(0, start).trimEnd();
@@ -307,14 +302,10 @@ function stripCompletedLegacyRuntimeEvents(text: string): string {
 }
 
 function openBoundary(text: string): WaitingBoundary | null {
-  // A delimiter followed by a lone CR is one LF short of matching the canonical
-  // CRLF line grammar. Treat it as the same provisional boundary until that byte arrives.
   const boundaryText = text.endsWith("\r") ? text.slice(0, -1) : text;
   if (hasOpenProtectedBlock(boundaryText)) {
     return "protected";
   }
-  // Canonical stripping removes protected blocks, then completed legacy events, before
-  // current headers. An inner header from a removed block must not keep later text withheld.
   const openable = stripCompletedLegacyRuntimeEvents(
     stripCompletedProtectedRuntimeContext(boundaryText),
   );
@@ -450,9 +441,6 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     previousPrefixOnly = prefixOnly,
   ): ReturnType<TextProjector> => {
     const retained = input.retained;
-    // Both transports need the same settled boundary. A probe-only stage maps an
-    // upstream mutable tail while it emits an unchanged source prefix, and drops
-    // the map as soon as a canonical rewrite can change ownership.
     const mapped =
       prefixOnly &&
       previousPrefixOnly &&
@@ -490,8 +478,6 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     lineStart = atLineStart(text);
     provisionalProtectedOpening =
       waiting === "protected" && hasProvisionalProtectedOpening(input.text);
-    // A header that is the whole unterminated final line can still become prose;
-    // a later non-whitespace byte must be allowed to re-run the canonical scrubber.
     provisionalCurrentOpening =
       waiting === "current" && canonicalLastLine(input.text).trim() === RUNTIME_CONTEXT_HEADER;
     const partialLine = canonicalLastLine(input.text).trim();
@@ -576,9 +562,6 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     const candidate =
       newline >= 0 ? complete.slice(newline + 1) : withheld || lineStart ? complete : undefined;
     if (candidate !== undefined && isPartialDelimiter(candidate)) {
-      // `streaming` treats the whitespace before a tentative delimiter as part
-      // of the hidden tail. Derive the withheld bytes from the canonical,
-      // non-streaming result so an earlier protected block cannot be restored.
       const safe = stripInternalRuntimeContext(input.text);
       const safeNewline = Math.max(safe.lastIndexOf("\n"), safe.lastIndexOf("\r"));
       const safeCandidate = safe.slice(safeNewline + 1);

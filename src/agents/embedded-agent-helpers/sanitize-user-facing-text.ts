@@ -54,11 +54,6 @@ function stripInternalPlaceholderLines(text: string): string {
   return stripLinesOutsideCode(text, isInternalPlaceholderLine);
 }
 
-// Quotes of an empty command transcript latch this stage for the rest of the reply. The canonical
-// scan (and the Markdown code scan it needs) used to run on the whole reply for every delta: 17.9 s
-// for a 16 KB reply that opens with a fenced transcript, 1.4 s for the same reply as a blockquote.
-// Two cheap probes keep ordinary replies away from it: only a completed (or currently unfinished)
-// line that the strip predicate accepts can change the output, and completed lines never change.
 const internalPlaceholderLinesTextFilter: TextFilter = {
   transform: stripInternalPlaceholderLines,
   create: createInternalPlaceholderLinesProjector,
@@ -68,7 +63,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
   let matched = false;
   let lineTail: string | null = "";
   let allowToolCallsOmitted = true;
-  // Reject a nonmatching line until its newline; retain only a possible literal token prefix.
   const scanAppendedLines = (appended: string): boolean => {
     let start = 0;
     while (true) {
@@ -76,7 +70,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
       if (lineTail !== null) {
         const line = lineTail + appended.slice(start, newline === -1 ? undefined : newline);
         const candidate = line.trimStart();
-        // Only the exec placeholder accepts Unicode padding; the bracket token accepts ASCII.
         allowToolCallsOmitted &&= /^[ \t]*$/u.test(line.slice(0, line.length - candidate.length));
         const normalized = candidate.replace(/\r$/u, "");
         if (
@@ -106,8 +99,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
         return true;
       }
       if (input.delta === null) {
-        // A replacement can end mid-placeholder. Re-scan it through the append scanner so the
-        // unfinished tail is carried into the next delta instead of being dropped.
         matched = false;
         lineTail = "";
         allowToolCallsOmitted = true;
@@ -117,7 +108,6 @@ function createInternalPlaceholderLinesProjector(): TextProjector {
       matched = scanAppendedLines(input.delta);
       return matched;
     },
-    // Completed lines never change again, so only the unfinished tail needs the canonical scan.
     (text, settledBoundary) =>
       projectLinesOutsideCode(text, isInternalPlaceholderLine, settledBoundary),
   );
@@ -190,7 +180,6 @@ function stripVerifiedConversationContext(
         .join(`(?:\\r\\n?|\\n)${MARKDOWN_LINE_PREFIX}`);
       context.copiedPrompt = new RegExp(`(?:^${MARKDOWN_LINE_PREFIX})?${promptPattern}`, "gmu");
     }
-    // Markdown formatting does not make an exact owner-bound private prompt safe to disclose.
     result = text.replace(context.copiedPrompt, "");
   }
   if (!streaming) {
@@ -201,7 +190,6 @@ function stripVerifiedConversationContext(
   const firstSourceLine = (context.firstSourceLine ??=
     normalizedSource.split("\n", 1)[0] ?? normalizedSource);
   const completedSourceStart = result.indexOf(firstSourceLine);
-  // Anchor every completed prompt start; wrappers can be arbitrarily wide and markers can repeat.
   const searchStart =
     completedSourceStart === -1
       ? Math.max(0, result.length - normalizedSource.length * 2)
@@ -226,7 +214,6 @@ function stripVerifiedConversationContext(
       candidateStart = result.indexOf(sourceStart, candidateStart + 1);
       continue;
     }
-    // Bound attacker-controlled full-marker floods without releasing an ambiguous private suffix.
     if (++completedCandidates > 16) {
       return result.slice(0, searchStart);
     }
@@ -257,7 +244,6 @@ function stripVerifiedConversationContext(
       (unwrappedSuffix.length < normalizedSource.length &&
         normalizedSource.startsWith(unwrappedSuffix))
     ) {
-      // A later stream update can complete private prompt bytes that cannot be retracted once sent.
       return result.slice(0, candidateStart);
     }
     candidateStart = result.indexOf(sourceStart, candidateStart + 1);
@@ -285,7 +271,6 @@ export function createVerifiedConversationContextStreamFilter(
       preparedConversationContext,
       true,
     );
-    // An unchanged unowned source keeps the known prefix; changing ownership must recheck it.
     if (
       releasedText === null ||
       ((sourceChanged || preparedConversationContext) && !safeText.startsWith(releasedText))
@@ -299,7 +284,6 @@ export function createVerifiedConversationContextStreamFilter(
   };
 }
 
-// Share descriptors only; createTextProjection owns each stream's mutable state.
 const userFacingFilters: Partial<
   Record<`${"normal" | "error"}${"" | "-stream"}`, readonly TextFilter[]>
 > = {};

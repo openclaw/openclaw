@@ -25,7 +25,6 @@ function hasDirectiveCodePrefixOpportunity(source: string, delta: string): boole
   const deltaStart = source.length - delta.length;
   const start = Math.max(0, deltaStart - 4);
   let separator = -1;
-  // A following line can close block code without a blank separator; ownership proves stability.
   for (const match of source.slice(start).matchAll(/(?:\r\n|\n|\r)[^\S\r\n]*\S/g)) {
     if (start + match.index + match[0].length > deltaStart) {
       separator = start + match.index;
@@ -125,8 +124,6 @@ function openCodeEvictionPrefix(source: string): TextProjectionEvictionPrefix | 
   if (openFence) {
     const markerLength = Math.min(openFence.markerLen, 64);
     const opener = `${openFence.indent}${openFence.markerChar.repeat(markerLength)}\n`;
-    // A retained suffix can complete a closing fence whose prefix was evicted. Keep
-    // only that marker run, never the payload between the opener and the current line.
     const lineBreak = Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r"));
     const currentLine = lineBreak >= last.start ? source.slice(lineBreak + 1) : "";
     const closingPrefix = /^( {0,3})([`~]+)[ \t]*$/u.exec(currentLine);
@@ -142,8 +139,6 @@ function openCodeEvictionPrefix(source: string): TextProjectionEvictionPrefix | 
       order: last.start,
     };
   }
-  // Indented code has no explicit closer. When the cap cuts inside an indented line,
-  // a synthetic four-space prefix keeps the retained continuation in the same block.
   if (!/^(?: {4}| {0,3}\t)/u.test(source.slice(last.start)) || /[\r\n]$/u.test(source)) {
     return undefined;
   }
@@ -160,7 +155,6 @@ function partialInlineDirectivePrefix(source: string, marker: number): string | 
   if (trimmed.includes("\n") || trimmed.includes("\r")) {
     return undefined;
   }
-  // A visible closing bracket can be split from its pair at the eviction edge.
   const closingBracket = trimmed.endsWith("]");
   const content = closingBracket ? trimmed.slice(0, -1).trimEnd() : trimmed;
   if (content.includes("]")) {
@@ -179,8 +173,6 @@ function partialInlineDirectivePrefix(source: string, marker: number): string | 
     return `[[${word}${suffix}`;
   }
   if (lowerWord === "reply_to" && /^\s*:/u.test(rest)) {
-    // Reply IDs are not visible. A placeholder keeps the explicit tag valid when the
-    // retained suffix starts immediately at the closing brackets.
     return `[[reply_to:x${suffix}`;
   }
   return undefined;
@@ -198,8 +190,6 @@ function inlineDirectiveEvictionPrefix(source: string): TextProjectionEvictionPr
       return { prefix, order: marker };
     }
   }
-  // Carry an open fence or indented block so a literal directive in the retained
-  // window is still recognized as Markdown code after its opener is evicted.
   return openCodeEvictionPrefix(source);
 }
 
@@ -213,7 +203,6 @@ export const inlineDirectiveDisplayTextFilter: TextFilter = {
     let source = "";
     let visible = "";
     let identity = true;
-    // A settled reply only re-parses when a delta can still change directive syntax.
     let settledMarker = true;
     let visibleMarker = false;
     let visibleHasMarker = false;
@@ -242,8 +231,6 @@ export const inlineDirectiveDisplayTextFilter: TextFilter = {
       if (appended === "") {
         return { text: visible, delta: "" };
       }
-      // The projection owner extends its settled result instead of re-parsing the whole
-      // reply per delta once no `[`, code marker, or open directive can still change it.
       const audioAppendSafe =
         audioDirective &&
         !(visible.slice(-1) + appended).includes("[[") &&

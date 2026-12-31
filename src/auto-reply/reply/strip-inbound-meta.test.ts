@@ -7,6 +7,7 @@ import { createTextProjection } from "../../shared/text/text-projection.js";
 import type { TemplateContext } from "../templating.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
+import { stripUnclosedActiveMemorySuffix } from "./strip-inbound-meta-stream.js";
 import {
   createInboundMetadataStreamProjector,
   extractInboundSenderLabel,
@@ -64,6 +65,10 @@ describe("stripInboundMetadata", () => {
         create: createInboundMetadataStreamProjector,
       },
     ]);
+  const withUnclosed = (withhold: boolean) => (text: string) =>
+    withhold
+      ? stripUnclosedActiveMemorySuffix(stripInboundMetadata(text))
+      : stripInboundMetadata(text);
 
   it.each([
     ["Context header text", "\nContext: my project uses TypeScript\n"],
@@ -237,6 +242,98 @@ describe("stripInboundMetadata", () => {
     expect(result.text).toBe(stripInboundMetadata(`${source}x`));
     expect(result.text).toContain("secret");
   });
+
+  it.each([false, true])(
+    "keeps filtered metadata out of active-memory reparse output (withhold=%s)",
+    (withholdUnclosedActiveMemory) => {
+      const transform = withUnclosed(withholdUnclosedActiveMemory);
+      const source =
+        'Before.\nSender: ⟦openclaw:ctx⟧\n```json\n{"label":"PRIVATE_SENDER"}\n```\n' +
+        "\nContext:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+      const projection = createTextProjection([
+        {
+          transform,
+          create: () =>
+            createInboundMetadataStreamProjector({
+              preserveBoundaryWhitespace: true,
+              withholdUnclosedActiveMemory,
+            }),
+        },
+      ]);
+
+      expect(projection.append(source).text).toBe("Before.\n\n");
+      const invalidated = projection.append("x");
+      expect(invalidated.text).toBe(transform(`${source}x`));
+      expect(invalidated.text).not.toContain("openclaw:ctx");
+      expect(invalidated.text).not.toContain("PRIVATE_SENDER");
+
+      const terminal = createTextProjection([
+        {
+          transform,
+          create: () =>
+            createInboundMetadataStreamProjector({
+              withholdUnclosedActiveMemory,
+            }),
+        },
+      ]).replace(`${source}x`);
+      expect(terminal.text).toBe(invalidated.text);
+
+      const closing = "\n</active_memory_plugin>\nAnswer";
+      const closed = projection.append(closing);
+      expect(closed.text).toBe(transform(`${source}x${closing}`));
+      expect(closed.text).not.toContain("openclaw:ctx");
+      expect(closed.text).not.toContain("PRIVATE_SENDER");
+    },
+  );
+  it.each([
+    { withhold: false, chunkSize: 1 },
+    { withhold: false, chunkSize: 4 },
+    { withhold: false, chunkSize: 17 },
+    { withhold: true, chunkSize: 1 },
+    { withhold: true, chunkSize: 4 },
+    { withhold: true, chunkSize: 17 },
+  ])(
+    "matches canonical active-memory reparse output during chunked recovery ($withhold, chunk $chunkSize)",
+    ({ withhold: withholdUnclosedActiveMemory, chunkSize }) => {
+      const transform = withUnclosed(withholdUnclosedActiveMemory);
+      const source =
+        'Before.\nSender: ⟦openclaw:ctx⟧\n```json\n{"label":"PRIVATE_SENDER"}\n```\n' +
+        "\nContext:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+      const closing = "x\n</active_memory_plugin>\nAnswer";
+      const projection = createTextProjection([
+        {
+          transform,
+          create: () =>
+            createInboundMetadataStreamProjector({
+              preserveBoundaryWhitespace: true,
+              withholdUnclosedActiveMemory,
+            }),
+        },
+      ]);
+      let delivered = "";
+      const appendChunks = (value: string, expectMetadataFiltered = false) => {
+        for (let offset = 0; offset < value.length; offset += chunkSize) {
+          const chunk = value.slice(offset, offset + chunkSize);
+          const result = projection.append(chunk);
+          if (expectMetadataFiltered) {
+            expect(result.text).not.toContain("openclaw:ctx");
+            expect(result.text).not.toContain("PRIVATE_SENDER");
+          }
+          delivered = result.delta === null ? result.text : delivered + result.delta;
+          expect(delivered).toBe(result.text);
+        }
+      };
+
+      appendChunks(source);
+      expect(projection.text).toBe("Before.\n\n");
+      appendChunks(closing, true);
+
+      expect(projection.text).toBe(transform(`${source}${closing}`));
+      expect(projection.text).toBe("Before.\n\nAnswer");
+      expect(projection.text).not.toContain("openclaw:ctx");
+      expect(projection.text).not.toContain("PRIVATE_SENDER");
+    },
+  );
 
   it("strips a channel context suffix like canonical stripping at every prefix", () => {
     const header = markInboundContextLabel("Context:");
@@ -443,6 +540,17 @@ describe("stripInboundMetadata", () => {
     expect(result.text.endsWith("Answer")).toBe(true);
   });
 
+  it("keeps adjacent timestamps when no metadata sentinel follows the first", () => {
+    const source = "[Mon 2026-10-24 12:34 UTC] [Tue 2026-10-25 12:34 UTC] Adjacent prose.";
+    const expected = stripInboundMetadata(source);
+    expect(expected).toBe("[Tue 2026-10-25 12:34 UTC] Adjacent prose.");
+
+    const projection = streamProjection();
+    for (let offset = 0; offset < source.length; offset += 3) {
+      projection.append(source.slice(offset, offset + 3));
+    }
+    expect(projection.text).toBe(expected);
+  });
   it("keeps a later leading timestamp once passthrough text is visible", () => {
     const source = "[Mon 2026-10-24 12:34 UTC] First\n[Tue 2026-10-25 12:34 UTC] Second";
     const projection = createTextProjection([

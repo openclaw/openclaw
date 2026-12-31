@@ -18,14 +18,12 @@ const traceChannelHeads = ["tool call", "tool result", "function call"].flatMap(
     [":", "="].map((delimiter) => [name.replace(" ", separator), delimiter]),
   ),
 );
-// Literal head parts, separated by optional whitespace, own both batch and stream activation.
 const traceLineRules = [
   {
     heads: traceIconHeads,
     body: /\s*(?:Session Status|Exec|Read|Edit|Write|Patch|Search|Open|Click|Find|Screenshot|Update Plan|Tool Call|Tool Result|Function Call|Shell|Command)\s*:/,
   },
   {
-    // Historical warnings include the older "(agent) failed" shape.
     heads: [["⚠️", "🛠️"]],
     body: /\s+(?:(?:Exec|Bash)\s+failed(?:(?:\s+\(exit\s+-?\d+\))|(?:\s*:[^\r\n]*))?|\S[^\r\n]*\s+\(agent\)`{0,2}\s+failed(?:\s*:[^\r\n]*)?)\s*$/,
   },
@@ -156,7 +154,6 @@ export function scanMinimaxToolCallXml(
       closeMatch = encodedToolCallCloseRe.exec(text);
     }
     if (!closeMatch) {
-      // The encoded envelope owns everything after an opening marker that has no close yet.
       normalized += text.slice(envelopeCursor, start);
       pending = true;
       envelopeCursor = text.length;
@@ -205,33 +202,33 @@ export function scanMinimaxToolCallXml(
         cursor = normalized.length;
         continue;
       }
-      // Literal closers in JSON arguments or code do not end the invocation.
-      const isInsideQuote = /^\s*[{[]/.test(normalized.slice(tag.end))
-        ? createQuotedStringScanner(normalized, tag.end)
-        : undefined;
-      const closeRe = /<\/invoke>/gi;
-      closeRe.lastIndex = tag.end;
-      let close = closeRe.exec(normalized);
-      const recoveryClose = close;
-      while (
-        close &&
-        (isInsideQuote ? isInsideQuote(close.index) : isInsideCode(close.index, codeRegions))
-      ) {
-        close = closeRe.exec(normalized);
+      if (tag.isSelfClosing) {
+        end = tag.end;
+      } else {
+        const isInsideQuote = /^\s*[{[]/.test(normalized.slice(tag.end))
+          ? createQuotedStringScanner(normalized, tag.end)
+          : undefined;
+        const closeRe = /<\/invoke>/gi;
+        closeRe.lastIndex = tag.end;
+        let close = closeRe.exec(normalized);
+        const recoveryClose = close;
+        while (
+          close &&
+          (isInsideQuote ? isInsideQuote(close.index) : isInsideCode(close.index, codeRegions))
+        ) {
+          close = closeRe.exec(normalized);
+        }
+        if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
+          close = recoveryClose;
+        }
+        if (!close) {
+          pending = true;
+          result += normalized.slice(cursor, start);
+          cursor = normalized.length;
+          continue;
+        }
+        end = close.index + close[0].length;
       }
-      // Only terminal text can recover the legacy boundary when no unquoted close remains.
-      if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
-        close = recoveryClose;
-      }
-      if (!close) {
-        // An unfinished invocation must never publish its arguments while the provider streams.
-        // Keeping the whole suffix hidden also preserves the boundary for a later real closer.
-        pending = true;
-        result += normalized.slice(cursor, start);
-        cursor = normalized.length;
-        continue;
-      }
-      end = close.index + close[0].length;
     }
     result += normalized.slice(cursor, start);
     cursor = end;
@@ -246,8 +243,6 @@ export function scanMinimaxToolCallXml(
   return {
     text: result,
     pending,
-    // A truncated invocation head can still resolve into a different tag name, so
-    // the next append must re-check it while output stays suppressed.
     rescanWhileSuppressed:
       incompleteEncodedStart !== undefined || incompleteInvocationStart !== undefined,
   };
@@ -272,8 +267,6 @@ export function scanLegacyBracketToolCallBlocks(
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
-  // An unfinished header can cross a Markdown checkpoint before its closing bracket.
-  // An ordinary unmatched bracket is not a tool-call candidate and must not pin the reply.
   const pendingStart = text.lastIndexOf("[");
   const pendingTail =
     pendingStart > text.lastIndexOf("]")
@@ -303,7 +296,6 @@ export function scanLegacyBracketToolCallBlocks(
         /\b(?:tool|result|output|content)\s*:/i.test(payload)
       : /\btool\s*=>\s*["'][A-Za-z_][A-Za-z0-9_.:-]{0,119}["']/i.test(payload) &&
         /\bargs\s*=>/i.test(payload);
-    // A later close can complete the hidden payload or the payload test.
     pending ||= !closeMatch;
     if (!isToolPayload) {
       continue;
@@ -374,7 +366,6 @@ export function stripRelevantMemoriesTags(text: string): string {
 }
 
 export function stripAssistantInternalTraceLines(text: string): string {
-  // Every removable line contains a canonical head, even when whitespace precedes it.
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }

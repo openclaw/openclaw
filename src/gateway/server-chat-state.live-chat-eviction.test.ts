@@ -122,7 +122,7 @@ describe("live assistant eviction carry", () => {
     expect(final).toBe("After.");
   });
 
-  it("keeps directive and media syntax intact across eviction edges", () => {
+  it("keeps filtered directive and media syntax hidden across eviction edges", () => {
     const audioBase = "Before.\n[[audio_as_voice]]\nAfter.";
     const audioCut = "Before.\n[[audio_as_vo".length;
     const audioSource = audioBase + "x".repeat(CAP + audioCut - audioBase.length);
@@ -145,7 +145,8 @@ describe("live assistant eviction carry", () => {
     const unmanagedSource = unmanagedBase + "x".repeat(CAP + 12 - unmanagedBase.length);
     const unmanaged = projectState(unmanagedSource, [manifest]);
     expect(unmanaged.live).toBe(unmanaged.final);
-    expect(unmanaged.live).toContain("MEDIA:generated/unmanaged-report.png");
+    expect(unmanaged.live).toHaveLength(CAP);
+    expect(unmanaged.live.startsWith("A:generated/unmanaged-report.png")).toBe(true);
     expect(unmanaged.live).toContain("After.");
   });
 
@@ -191,6 +192,78 @@ describe("live assistant eviction carry", () => {
 
     replaced.updateBuffer("reply", { delta: " More." });
     expect(replaced.resolveBuffer("reply").text).toBe("After. More.");
+  });
+
+  it("keeps published snapshots capped across continuation, replacement, and final projection", () => {
+    const state = createChatRunState();
+    const runId = "capped-reply";
+    const managedMediaUrls = ["chart.png"];
+
+    state.updateBuffer(runId, { delta: "Start.\n", managedMediaUrls });
+    let live = state.resolveBuffer(runId);
+    let sent = "";
+    const publish = () => {
+      live = state.resolveBuffer(runId);
+      expect(live.text.length).toBeLessThanOrEqual(CAP);
+      expect(live.text).not.toContain("openclaw:ctx");
+      expect(live.text).not.toContain("PRIVATE_SENDER");
+      expect(live.text).not.toContain("MEDIA:");
+      const delta = state.takeBufferDelta(runId, live.text);
+      if (delta?.replace) {
+        sent = delta.deltaText;
+      } else if (delta?.deltaText) {
+        sent += delta.deltaText;
+      }
+      expect(sent).toBe(live.text);
+    };
+
+    publish();
+    state.updateBuffer(runId, {
+      delta:
+        'Sender: ⟦openclaw:ctx⟧\n```json\n{"label":"PRIVATE_SENDER"}\n```\n\n' +
+        "MEDIA:chart.png\nVisible.\n",
+      managedMediaUrls,
+    });
+    publish();
+    expect(live.text).toBe("Start.\n\nVisible.");
+
+    const fillLength = CAP - live.text.length;
+    for (let offset = 0; offset < fillLength; offset += 16_384) {
+      state.updateBuffer(runId, { delta: "A".repeat(Math.min(16_384, fillLength - offset)) });
+    }
+    publish();
+    expect(live.text).toHaveLength(CAP);
+    expect(state.runs.get(runId)?.buffer).toBe(live.text);
+
+    state.updateBuffer(runId, { delta: "BC" });
+    publish();
+    expect(live.text).toHaveLength(CAP);
+    expect(live.delta).toBeNull();
+    expect(live.text).toBe(sent);
+
+    state.updateBuffer(runId, { delta: "DEF" });
+    publish();
+    expect(live.text).toHaveLength(CAP);
+    expect(live.delta).toBeNull();
+    expect(live.text.endsWith("BCDEF")).toBe(true);
+    expect(state.runs.get(runId)?.display?.unsentDelta).toBe("");
+
+    state.updateBuffer(runId, {
+      delta: '\nConversation info: ⟦openclaw:ctx⟧\n```json\n{"label":"PRIVATE_SENDER"}\n```\n\n',
+      managedMediaUrls,
+    });
+    publish();
+    expect(live.text).not.toContain("openclaw:ctx");
+    expect(live.text).not.toContain("PRIVATE_SENDER");
+
+    const final = state.resolveBuffer(runId, { final: true });
+    expect(final.text.length).toBeLessThanOrEqual(CAP);
+    expect(final.text.endsWith("BCDEF")).toBe(true);
+    expect(final.text).not.toContain("openclaw:ctx");
+    expect(final.text).not.toContain("PRIVATE_SENDER");
+    const capturedFinal = state.captureFinalBuffer(runId)();
+    expect(capturedFinal.text).toBe(final.text);
+    expect(capturedFinal.text.length).toBeLessThanOrEqual(CAP);
   });
 
   it("does not carry a completed tool call into the next window", () => {

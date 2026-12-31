@@ -9,11 +9,7 @@ const CHANNEL_CONTEXT_HEADER = `Context: ${INBOUND_CONTEXT_MARKER}`;
 const ACTIVE_MEMORY_CONTEXT_HEADER = "Context:";
 const ACTIVE_MEMORY_OPEN_TAG = "<active_memory_plugin>";
 const ACTIVE_MEMORY_CLOSE_TAG = "</active_memory_plugin>";
-// Carry marker for a requester-profile block whose JSON prefix was evicted with the
-// bounded stream window. Canonical stripping treats its trailing legacy hint as part
-// of the block even though the retained JSON suffix can no longer be parsed alone.
 const EVICTED_REQUESTER_PROFILE_HEADER = `Conversation info [stream window]: ${INBOUND_CONTEXT_MARKER}`;
-// Historical producer bytes: this companion preceded the marked JSON hint field.
 const LEGACY_REQUESTER_PROFILE_HINT =
   'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.';
 const INBOUND_METADATA_SENTINELS = [INBOUND_CONTEXT_MARKER, ...MESSAGE_TOOL_DELIVERY_HINTS];
@@ -54,7 +50,6 @@ function skipEmptyLines(
   let line = readTextLine(text, next);
   while (line && (trimmed ? line.trimmed === "" : line.start === line.end)) {
     if (terminatedOnly && line.end >= text.length) {
-      // An unterminated blank line can still gain content; keep it mutable.
       break;
     }
     next = line.next;
@@ -75,7 +70,6 @@ function hasInboundMetadataSentinel(text: string): boolean {
   return (
     text.includes(INBOUND_CONTEXT_MARKER) ||
     MESSAGE_TOOL_DELIVERY_HINTS.some((hint) => text.includes(hint)) ||
-    // Bare Context: is a sentinel only as a complete line.
     (text.includes(ACTIVE_MEMORY_CONTEXT_HEADER) && /^[ \t]*Context:[ \t]*$/m.test(text))
   );
 }

@@ -359,8 +359,6 @@ export function stripInternalRuntimeContext(
       [INTERNAL_RUNTIME_CONTEXT_BEGIN, INTERNAL_RUNTIME_CONTEXT_END, RUNTIME_CONTEXT_HEADER].some(
         (marker) => tail.length < marker.length && marker.startsWith(tail),
       );
-    // Canonical line delimiters accept CRLF, not a lone trailing CR. Hold a complete
-    // delimiter through that intermediate boundary until the following LF arrives.
     const carriageTerminatedMarker =
       line.endsWith("\r") &&
       [INTERNAL_RUNTIME_CONTEXT_BEGIN, INTERNAL_RUNTIME_CONTEXT_END, RUNTIME_CONTEXT_HEADER].some(

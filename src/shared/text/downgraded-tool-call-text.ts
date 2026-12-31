@@ -120,8 +120,6 @@ function downgradedToolCallEvictionPrefix(text: string): TextProjectionEvictionP
     const compact = compactJsonPrefix(text, cursor);
     return { prefix: (text.slice(start, cursor) + compact).slice(0, 512), order: start };
   }
-  // A complete non-arguments header is safe to drop by itself. Keep it as an anchor
-  // only when the evicted tail could still be the start of an arguments payload.
   return cursor >= text.length ? boundedDowngradedPrefix(text, start) : undefined;
 }
 
