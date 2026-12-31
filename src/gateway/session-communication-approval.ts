@@ -18,13 +18,10 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 
-function canApproveSessionCommunication(params: {
-  client: GatewayClient | null;
-  endpoint: CommunicationEndpoint;
-  context: Pick<GatewayRequestContext, "getRuntimeConfig">;
-  target?: Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "entry"> | null;
-}): boolean {
-  const { client, endpoint } = params;
+export function canApproveSessionRequest(
+  client: GatewayClient | null,
+  context: Pick<GatewayRequestContext, "getRuntimeConfig">,
+): client is GatewayClient {
   if (
     !client ||
     (client.connect.role ?? "operator") !== "operator" ||
@@ -38,13 +35,27 @@ function canApproveSessionCommunication(params: {
     return false;
   }
   try {
-    if (authorizeCurrentOperatorRoleScopes(client, params.context.getRuntimeConfig())) {
+    if (authorizeCurrentOperatorRoleScopes(client, context.getRuntimeConfig())) {
       return false;
     }
     const scopes = client.connect.scopes ?? [];
-    if (!operatorScopeSatisfied("operator.sessions.write", scopes)) {
-      return false;
-    }
+    return operatorScopeSatisfied("operator.sessions.write", scopes);
+  } catch {
+    return false;
+  }
+}
+
+function canApproveSessionCommunication(params: {
+  client: GatewayClient | null;
+  endpoint: CommunicationEndpoint;
+  context: Pick<GatewayRequestContext, "getRuntimeConfig">;
+  target?: Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "entry"> | null;
+}): boolean {
+  const { client, endpoint } = params;
+  if (!canApproveSessionRequest(client, params.context)) {
+    return false;
+  }
+  try {
     if (
       params.target &&
       (params.target.agentId !== endpoint.agentId ||
@@ -60,7 +71,7 @@ function canApproveSessionCommunication(params: {
       return false;
     }
     if (!entry) {
-      return scopes.includes("operator.admin");
+      return client.connect.scopes?.includes("operator.admin") === true;
     }
     return canManageSessionSharing(
       resolveSessionSharingRole({

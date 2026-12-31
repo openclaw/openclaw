@@ -16,6 +16,9 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
     return undefined;
   }
   try {
+    if (fixed.method === "node.describe" && !captured.operatorAuthority?.grant.owner) {
+      throw new Error("Node check requires its requesting Gateway owner.");
+    }
     await captured.run(async () => {
       const resolved = resolveInProcessGatewayDispatch(fixed.method, fixed.params, {
         forceSyntheticClient: true,
@@ -77,6 +80,9 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
           method: fixed.method,
           params: fixed.params,
           sessionMutationCommitGuard: options.assertCurrent,
+          ...(fixed.method === "node.describe"
+            ? { assertDispatchCurrent: options.assertCurrent }
+            : {}),
           signal: options.signal,
           timeoutMs: null,
         }),
@@ -88,6 +94,9 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
         typeof import("../auto-reply/reply/session-event-handoff.js").enqueueSessionEventForHost
       >[1],
     ) {
+      if (fixed.method !== "plugins.reload") {
+        throw new Error("This request cannot start a conversation turn.");
+      }
       const { enqueueSessionEventForHost } =
         await import("../auto-reply/reply/session-event-handoff.js");
       const { runOutsidePluginRuntimeRegistryScope } =

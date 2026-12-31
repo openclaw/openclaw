@@ -208,6 +208,63 @@ describe("typed in-process agent continuation authorization", () => {
       });
     }));
 
+  it("consumes a fixed node read once without admitting a model turn", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const requests: unknown[] = [];
+      const describeNode: GatewayRequestHandler = ({ params, respond }) => {
+        requests.push(params);
+        respond(true, { nodeId: "device-a" });
+      };
+      setRuntimeConfigSnapshot({});
+      const owner = ensureGatewayOwnerProfile("Local Owner");
+      const client = createOperatorClient({ profileId: owner.id, scopes: ["operator.admin"] });
+      client.internal = { authenticatedOperator: true };
+      const context = createContext([["node.describe", "operator.read", "nodes", describeNode]]);
+      context.resolveGatewayContext = () => context;
+      await inScope({ context }, async () => {
+        await expect(
+          captureOperatorToolGatewayRequestContinuationContext(
+            { sessionKey: "agent:main:dashboard:check" },
+            { method: "node.describe", params: { nodeId: "device-a" } },
+          ),
+        ).rejects.toThrow("requesting Gateway owner");
+      });
+      await inScope({ context, client, resolveGatewayContext: () => context }, async () => {
+        const target = { sessionKey: "agent:main:dashboard:check" };
+        const request = { method: "node.describe", params: { nodeId: "device-a" } };
+        await expect(
+          captureOperatorToolGatewayRequestContinuationContext(target, {
+            ...request,
+            method: "node.invoke",
+          }),
+        ).rejects.toThrow("Unsupported request");
+        const captured = await captureOperatorToolGatewayRequestContinuationContext(
+          target,
+          request,
+        );
+        assert(captured);
+        try {
+          request.method = "node.invoke";
+          request.params.nodeId = "device-b";
+          await expect(
+            captured.enqueueSessionEvent("start a turn", {
+              ...target,
+              agentId: "main",
+              source: "node",
+            }),
+          ).rejects.toThrow("cannot start");
+          const options = { assertCurrent: () => {}, signal: new AbortController().signal };
+          const first = captured.dispatch(options);
+          await expect(captured.dispatch(options)).rejects.toThrow("already dispatched");
+          await expect(first).resolves.toEqual({ nodeId: "device-a" });
+          await expect(captured.dispatch(options)).rejects.toThrow("already dispatched");
+          expect(requests).toEqual([{ nodeId: "device-a" }]);
+        } finally {
+          captured.release();
+        }
+      });
+    }));
+
   it.each(["parent settled", "parent retired before acceptance"] as const)(
     "checks an accepted child independently of recovered parent work: %s",
     (boundary) =>

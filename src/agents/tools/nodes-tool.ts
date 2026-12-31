@@ -59,6 +59,7 @@ const NODE_READ_ACTION_COMMANDS = {
 const NODES_TOOL_ACTIONS = [
   "status",
   "describe",
+  "check_later",
   "pending",
   "approve",
   "reject",
@@ -187,6 +188,8 @@ const NodesToolSchema = Type.Object({
 
 export function createNodesTool(options?: {
   agentSessionKey?: string;
+  sessionId?: string;
+  runId?: string;
   agentId?: string;
   config?: OpenClawConfig;
   modelHasVision?: boolean;
@@ -202,15 +205,19 @@ export function createNodesTool(options?: {
     label: "Nodes",
     name: "nodes",
     description:
-      "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
+      "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. check_later: with explicit owner approval, check once whether an exact device ID (node) advertises invokeCommand after delayMs. Set timeoutMs greater than delayMs. Never invokes the command. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
     parameters: NodesToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       const gatewayOpts = readGatewayCallOptions(params);
 
       try {
         switch (action) {
+          case "check_later": {
+            const { scheduleNodeCheck } = await import("./nodes-tool-check-later.js");
+            return await scheduleNodeCheck(options, params, signal);
+          }
           case "status": {
             const result = await callGatewayTool<{ nodes: NodeListNode[] }>(
               "node.list",
