@@ -697,15 +697,17 @@ function resolveSpeechProviderConfiguration(
     return undefined;
   }
   const chosenProvider = resolveChosenTtsProvider(config, selection?.prefs, registry);
-  const persona = chosenProvider
-    ? resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {})
-    : undefined;
+  const allowSavedKey =
+    chosenProvider === resolvedProvider.id ||
+    resolveConfiguredSpeechVoiceModelRefs(effectiveCfg, [resolvedProvider], registry).length > 0;
+  const persona =
+    chosenProvider || allowSavedKey
+      ? resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {})
+      : undefined;
   return {
     provider: resolvedProvider,
     allowSavedKey:
-      (chosenProvider === resolvedProvider.id ||
-        resolveConfiguredSpeechVoiceModelRefs(effectiveCfg, [resolvedProvider], registry).length >
-          0) &&
+      allowSavedKey &&
       (persona?.fallbackPolicy !== "fail" ||
         resolvePersonaProviderConfig(persona, resolvedProvider) !== undefined),
     context: {

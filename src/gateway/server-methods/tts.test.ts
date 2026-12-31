@@ -147,6 +147,7 @@ describe("ttsHandlers", () => {
           [true, "present", false, true, false],
           [true, "missing", true, true, false],
           [true, undefined, false, true, true],
+          [true, "missing", false, false, true],
         ] as const
       ).map(([configuredFallback, binding, directKey, ready, inventoryMiss]) => ({
         method,
@@ -183,7 +184,10 @@ describe("ttsHandlers", () => {
             agents: {
               defaults: {
                 voiceModel: {
-                  fallbacks: ["openai/openai-speech-model", "elevenlabs/elevenlabs-speech-model"],
+                  fallbacks: [
+                    ...(inventoryMiss ? [] : ["openai/openai-speech-model"]),
+                    "elevenlabs/elevenlabs-speech-model",
+                  ],
                 },
               },
             },
