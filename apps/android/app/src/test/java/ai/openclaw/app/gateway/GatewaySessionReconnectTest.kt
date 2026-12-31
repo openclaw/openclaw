@@ -800,6 +800,12 @@ class GatewaySessionReconnectTest {
       awaitConnected()
       send("sessions.changed", full("idle"))
       assertEquals(json.parseToJsonElement("""{"session":{"key":"main","status":"idle"}}"""), nextPayload())
+
+      send("sessions.changed", """{"session":{"label":"Notes","key":"main","color":null},"sessionFieldRefs":[0,2]}""")
+      assertEquals(
+        json.parseToJsonElement("""{"label":"Notes","color":null,"session":{"label":"Notes","key":"main","color":null}}"""),
+        nextPayload(),
+      )
     }
 
   private class EventScenario(

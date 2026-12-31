@@ -31,14 +31,6 @@ class GatewaySessionRowProjectionTest {
   }
 
   @Test
-  fun referencesAlsoRestoreFromPlainRows() {
-    assertEquals(
-      json("""{"label":"Notes","color":null,"session":{"label":"Notes","key":"main","color":null}}"""),
-      project("""{"session":{"label":"Notes","key":"main","color":null},"sessionFieldRefs":[0,2]}"""),
-    )
-  }
-
-  @Test
   fun ancestorsAndAgentsKeepSeparateBaselines() {
     project("""{"session":${full("child", 1)},"ancestorSessions":[${full("parent", 2)}]}""")
     assertNotNull(project("""{"session":${patch("parent", 2, 3)}}"""))
@@ -72,6 +64,10 @@ class GatewaySessionRowProjectionTest {
   fun wrongBasesAndInvalidReferencesNeedANewBaseline() {
     for (bad in listOf(
       """{"session":${patch("main", 9, 10)}}""",
+      """{"session":${patch("main", 1, 1)}}""",
+      """{"session":${patch("main", 1, 2, remove = "1")}}""",
+      """{"session":${patch("main", 1, 2, """"label":"New"""", """"label"""")}}""",
+      """{"session":${patch("main", 1, 2, """"label":"New"""")},"sessionFieldRefs":[1,1]}""",
       """{"session":${patch("main", 1, 2)},"sessionFieldRefs":[1]}""",
       """{"session":${patch("main", 1, 2)},"sessionFieldRefs":[4294967296]}""",
       """{"key":"main","session":${patch("main", 1, 2)},"sessionFieldRefs":[0]}""",

@@ -36,7 +36,7 @@ internal class GatewaySessionRowProjection {
         val index = ref.asJsonIntegerLongOrNull()
         require(index != null && index in fields.indices)
         val field = fields[index.toInt()]
-        require(field !in payload)
+        require(field !in decoded)
         decoded[field] = row.getValue(field)
       }
     }
@@ -53,9 +53,11 @@ internal class GatewaySessionRowProjection {
       if ("full" in wire) {
         requireNotNull(wire["full"] as? JsonObject)
       } else {
-        require(previous != null && previous.version == wire["base"].asJsonIntegerLongOrNull())
-        val removed = requireNotNull(wire["remove"] as? JsonArray).map { it.asJsonStringOrNull() }
-        JsonObject((previous.fields + requireNotNull(wire["set"] as? JsonObject)).filterKeys { it !in removed })
+        require(previous != null && previous.version == wire["base"].asJsonIntegerLongOrNull() && version > previous.version)
+        val set = requireNotNull(wire["set"] as? JsonObject)
+        val removed = requireNotNull(wire["remove"] as? JsonArray).map { requireNotNull(it.asJsonStringOrNull()) }
+        require(removed.none(set::containsKey))
+        JsonObject((previous.fields + set).filterKeys { it !in removed })
       }
     require(row["key"] == wire["key"] && row["agentId"] == wire["agentId"])
     if (wire["retain"] != JsonPrimitive(false)) {
