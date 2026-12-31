@@ -37,6 +37,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         let request: ChatMermaidRequest
         var completions: [UUID: Completion]
         var phase = Phase.loading
+        var hasRestarted = false
 
         init(request: ChatMermaidRequest, token: UUID, completion: @escaping Completion) {
             self.request = request
@@ -57,7 +58,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     private var queued: [Job] = []
     private var active: Job?
     private var timeout: Task<Void, Never>?
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
+    var silenceLimit: Duration = .seconds(8)
     private var documentReady = false
     #if DEBUG
     private var traceDocumentID: UUID?
@@ -145,16 +147,21 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
             self.finish(job, result: .failure(.unavailable))
             return
         }
+        self.watch(job)
+        self.start(job)
+    }
+
+    private func watch(_ job: Job) {
+        let limit = job.hasRestarted ? .seconds(20) : self.silenceLimit
         // Native cancellation can replace WebKit even if synchronous diagram
         // layout prevents the JavaScript watchdog from running.
+        self.timeout?.cancel()
         self.timeout = Task { [weak self, weak job] in
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            do { try await Task.sleep(for: limit) } catch { return }
             guard let self, let job, self.active === job else { return }
             self.trace("watchdog-expired", job: job)
-            self.retireDocument()
-            self.finish(job, result: .failure(.timedOut))
+            self.restart(job, failure: .timedOut)
         }
-        self.start(job)
     }
 
     private func prepareDocument(width: Int) throws {
@@ -190,6 +197,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         else { return }
         self.layout(webView, size: CGSize(width: job.request.width, height: 1))
         job.phase = .rendering
+        if !job.hasRestarted { self.watch(job) }
         self.trace("javascript-started", job: job)
         #if DEBUG
         // Return only an entry timestamp; keep the render promise's existing lifetime.
@@ -214,8 +222,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                 self.trace("javascript-returned", job: job, javascriptEnteredAtMs: value as? Double)
             case let .failure(error):
                 self.trace("javascript-failed", job: job, error: error)
-                self.retireDocument()
-                self.finish(job, result: .failure(.unavailable))
+                self.restart(job)
             }
         }
     }
@@ -257,8 +264,13 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         // device scale. Read that producer fact instead of assuming UIScreen's scale.
         webView.evaluateJavaScript("window.devicePixelRatio") { [weak self, weak webView, weak job] value, error in
             guard let self, let webView, let job, self.isCurrent(job, webView: webView) else { return }
-            guard error == nil, let scale = value as? Double, scale.isFinite, scale > 0 else {
+            if let error {
                 self.trace("scale-failed", job: job, error: error)
+                self.restart(job)
+                return
+            }
+            guard let scale = value as? Double, scale.isFinite, scale > 0 else {
+                self.trace("scale-failed", job: job)
                 self.retireDocument()
                 self.finish(job, result: .failure(.invalidResult))
                 return
@@ -416,9 +428,25 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
 
     private func documentFailed(_ webView: WKWebView) {
         guard self.webView === webView else { return }
-        let active = self.active
+        if let active = self.active { self.restart(active) } else { self.retireDocument() }
+    }
+
+    private func restart(_ job: Job, failure: ChatMermaidFailure = .unavailable) {
         self.retireDocument()
-        if let active { self.finish(active, result: .failure(.unavailable)) }
+        guard !job.hasRestarted else {
+            self.finish(job, result: .failure(failure))
+            return
+        }
+        job.hasRestarted = true
+        job.phase = .loading
+        self.trace("restarted", job: job)
+        do {
+            try self.prepareDocument(width: job.request.width)
+            self.watch(job)
+        } catch {
+            self.trace("prepare-failed", job: job, error: error)
+            self.finish(job, result: .failure(.unavailable))
+        }
     }
 
     /// Temporary incident trace for Debug screenshot fixtures; never retain diagram content or error descriptions.
