@@ -1,13 +1,6 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import {
-  asOptionalObjectRecord,
-  asOptionalRecord,
-} from "@openclaw/normalization-core/record-coerce";
-import {
-  hasNonEmptyString,
-  normalizeOptionalLowercaseString as normalizeEvidenceStatus,
-} from "@openclaw/normalization-core/string-coerce";
-import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../delivery-evidence-values.js";
 import type { ReplyDeliveryState } from "../reply-completion.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
@@ -133,67 +126,6 @@ function hasVisibleMessagingToolTarget(value: unknown): boolean {
   );
 }
 
-function getPayloadDeliveryOutcomes(
-  result: Pick<AgentDeliveryEvidence, "deliveryStatus">,
-): unknown[] | undefined {
-  const outcomes = asOptionalObjectRecord(result.deliveryStatus)?.payloadOutcomes;
-  return Array.isArray(outcomes) ? outcomes : undefined;
-}
-
-export function getAutomaticDeliveryEvidence(
-  result: Pick<AgentDeliveryEvidence, "deliveryStatus">,
-): { mayHaveSent: boolean; suppressionReason?: string } {
-  let suppressionReason =
-    normalizeEvidenceStatus(result.deliveryStatus?.status) === "suppressed" &&
-    typeof result.deliveryStatus?.reason === "string"
-      ? result.deliveryStatus.reason
-      : undefined;
-  let mayHaveSent =
-    normalizeEvidenceStatus(result.deliveryStatus?.status) === "partial_failed" ||
-    suppressionReason === "adapter_returned_no_identity";
-  for (const outcome of getPayloadDeliveryOutcomes(result) ?? []) {
-    const record = asOptionalRecord(outcome);
-    const status = normalizeEvidenceStatus(record?.status);
-    mayHaveSent ||=
-      status === "sent" ||
-      record?.sentBeforeError === true ||
-      (status === "suppressed" && record?.reason === "adapter_returned_no_identity");
-    if (
-      status === "suppressed" &&
-      typeof record?.reason === "string" &&
-      (!suppressionReason || suppressionReason === "no_visible_payload")
-    ) {
-      suppressionReason = record.reason;
-    }
-  }
-  return { mayHaveSent, suppressionReason };
-}
-
-export function getGatewayAgentResult(response: unknown): AgentDeliveryEvidence | null {
-  const record = asOptionalObjectRecord(response);
-  const candidate =
-    record &&
-    (hasAgentDeliveryEvidenceShape(record) ? record : asOptionalObjectRecord(record.result));
-  if (!candidate || !hasAgentDeliveryEvidenceShape(candidate)) {
-    return null;
-  }
-  return candidate as AgentDeliveryEvidence;
-}
-
-function hasAgentDeliveryEvidenceShape(value: object): boolean {
-  return (
-    "payloads" in value ||
-    "deliveryStatus" in value ||
-    "didSendViaMessagingTool" in value ||
-    "messagingToolSentTexts" in value ||
-    "messagingToolSentMediaUrls" in value ||
-    "messagingToolSentTargets" in value ||
-    "acceptedSessionSpawns" in value ||
-    "successfulCronAdds" in value ||
-    "meta" in value
-  );
-}
-
 export function hasMessagingToolDeliveryEvidence(result: AgentDeliveryEvidence): boolean {
   return (
     result.didSendViaMessagingTool === true || hasCommittedMessagingToolDeliveryEvidence(result)
@@ -210,58 +142,6 @@ export function hasCommittedMessagingToolDeliveryEvidence(
     hasNonEmptyStringArray(result.messagingToolSentTexts) ||
     hasNonEmptyStringArray(result.messagingToolSentMediaUrls) ||
     (Array.isArray(result.messagingToolSentTargets) && result.messagingToolSentTargets.length > 0)
-  );
-}
-
-function hasUnaccountedStrings(aggregate: string[], accounted: string[]): boolean {
-  const remaining = new Map<string, number>();
-  for (const value of accounted) {
-    remaining.set(value, (remaining.get(value) ?? 0) + 1);
-  }
-  for (const value of aggregate) {
-    const count = remaining.get(value) ?? 0;
-    if (count === 0) {
-      return true;
-    }
-    remaining.set(value, count - 1);
-  }
-  return false;
-}
-
-export function hasUnaccountedMessagingToolAggregateEvidence(
-  result: Pick<
-    AgentDeliveryEvidence,
-    | "didSendViaMessagingTool"
-    | "messagingToolSentTexts"
-    | "messagingToolSentMediaUrls"
-    | "messagingToolSentTargets"
-  >,
-): boolean {
-  const routeCheckableTargets = Array.isArray(result.messagingToolSentTargets)
-    ? result.messagingToolSentTargets.flatMap((target) => {
-        const record = asOptionalRecord(target);
-        return record && hasNonEmptyString(record.to) ? [record] : [];
-      })
-    : [];
-  const aggregateTexts = normalizeTrimmedStringList(result.messagingToolSentTexts);
-  const aggregateMediaUrls = normalizeTrimmedStringList(result.messagingToolSentMediaUrls);
-  const accountedTexts = routeCheckableTargets.flatMap((target) =>
-    typeof target.text === "string" && target.text.trim() ? [target.text.trim()] : [],
-  );
-  const accountedMediaUrls = routeCheckableTargets.flatMap((target) =>
-    normalizeTrimmedStringList(target.mediaUrls),
-  );
-  if (
-    hasUnaccountedStrings(aggregateTexts, accountedTexts) ||
-    hasUnaccountedStrings(aggregateMediaUrls, accountedMediaUrls)
-  ) {
-    return true;
-  }
-  return (
-    result.didSendViaMessagingTool === true &&
-    routeCheckableTargets.length === 0 &&
-    aggregateTexts.length === 0 &&
-    aggregateMediaUrls.length === 0
   );
 }
 
@@ -313,16 +193,4 @@ export function hasOutboundDeliveryEvidence(result: AgentDeliveryEvidence): bool
     hasCommittedOutboundDeliveryEvidence(result) ||
     asPositiveFiniteNumber(result.meta?.toolSummary?.calls) !== undefined
   );
-}
-
-export function getAgentCommandDeliveryFailure(result: AgentDeliveryEvidence): string | undefined {
-  const status = normalizeEvidenceStatus(result.deliveryStatus?.status);
-  if (status !== "failed" && status !== "partial_failed") {
-    return undefined;
-  }
-  const message = result.deliveryStatus?.errorMessage;
-  if (hasNonEmptyString(message)) {
-    return message;
-  }
-  return status === "partial_failed" ? "agent delivery partially failed" : "agent delivery failed";
 }

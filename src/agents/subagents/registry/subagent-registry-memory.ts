@@ -10,14 +10,9 @@ import {
   clearGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
-import {
-  isCompletionReportInputProvenance,
-  type InputProvenance,
-} from "../../../sessions/input-provenance.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
-import { transferFollowupCohort } from "../completion/session-followup-cohort.js";
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
@@ -31,10 +26,7 @@ import {
   selectCompletionAuthorityBatch,
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
-import {
-  isTerminalDiscardedSubagentRun,
-  projectSubagentRunForSessionList,
-} from "./subagent-delivery-state.js";
+import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import {
   bindSubagentExecRequestOwners,
   readSubagentExecRequestOwners,
@@ -93,9 +85,7 @@ export function compactSubagentRunForMemory(entry: SubagentRunRecord): SubagentR
   if (
     isSubagentRunPayloadEvicted(entry) ||
     needsSubagentActivation(entry) ||
-    entry.delivery?.status === "pending" ||
-    entry.delivery?.status === "in_progress" ||
-    entry.delivery?.status === "suspended"
+    entry.delivery?.status === "pending"
   ) {
     return immutableSubagentRun(entry);
   }
@@ -103,15 +93,11 @@ export function compactSubagentRunForMemory(entry: SubagentRunRecord): SubagentR
     ...entry,
     task: Buffer.from(truncateUtf16Safe(entry.task, 160), "utf16le").toString("utf16le"),
     ...(entry.completion ? { completion: { ...entry.completion } } : {}),
-    ...(entry.delivery ? { delivery: { ...entry.delivery } } : {}),
   });
   if (compact.completion) {
     delete compact.completion.resultText;
     delete compact.completion.fallbackResultText;
     delete compact.completion.terminalReply;
-  }
-  if (compact.delivery) {
-    delete compact.delivery.payload;
   }
   bindGatewayContextResolver(compact, getGatewayContextResolver(entry));
   recordSubagentRunPayloadEviction(compact, entry);
@@ -128,9 +114,6 @@ export function restoreSubagentRunPayload(
   const restored = copySubagentRunRuntimeOwner(resident, {
     ...resident,
     task: full.task,
-    ...(resident.delivery
-      ? { delivery: { ...resident.delivery, payload: full.delivery?.payload } }
-      : {}),
     ...(resident.completion
       ? {
           completion: {
@@ -306,6 +289,11 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     this.releaseCompletionAuthority(entry);
   }
 
+  /** After a restart: the result is delivered again, and its stored row decides who may read it. */
+  resumeCompletionDelivery(entry: SubagentRunRecord): void {
+    this.retiredCompletionEntries.delete(getSubagentRunRuntimeKey(entry));
+  }
+
   isCompletionAuthorityRetired(entry: SubagentRunRecord): boolean {
     return this.retiredCompletionEntries.has(getSubagentRunRuntimeKey(entry));
   }
@@ -373,34 +361,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     return isSameSubagentRunOwner(this.get(entry.runId), entry)
       ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.producingRunModel
       : undefined;
-  }
-
-  getCompletionProducingRunModel(
-    requesterSessionKey: string | undefined,
-    turn: {
-      internalEvents?: readonly { childSessionKey: string }[];
-      inputProvenance?: InputProvenance;
-    },
-  ) {
-    if (!requesterSessionKey) {
-      return undefined;
-    }
-    const childSessionKeys = new Set(turn.internalEvents?.map((event) => event.childSessionKey));
-    if (
-      turn.inputProvenance?.sourceSessionKey &&
-      isCompletionReportInputProvenance(turn.inputProvenance)
-    ) {
-      childSessionKeys.add(turn.inputProvenance.sourceSessionKey);
-    }
-    for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {
-      const model = childSessionKeys.has(child.childSessionKey)
-        ? this.getProducingRunModel(child)
-        : undefined;
-      if (model) {
-        return model;
-      }
-    }
-    return undefined;
   }
 
   recordRequesterCompletion(sessionKey: string, agentId: string, runId: string): void {
@@ -490,7 +450,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   }
 
   transferCompletionAuthority(previous: SubagentRunRecord, next: SubagentRunRecord): void {
-    transferFollowupCohort(previous, next);
     if (
       previous.runId !== next.runId &&
       matchesSubagentChildSessionOwner(previous, next.childSessionKey, next.childAgentId) &&
@@ -541,12 +500,8 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
         !isSameSubagentRunOwner(this.get(entry.runId), entry) ||
         record.generation !== entry.generation ||
         ((!record.requesterTurnRunId || record.expectsCompletionMessage === false) &&
-          !record.requesterSettleWake &&
           !isSubagentPausedByYield(record) &&
-          (record.cleanupCompletedAt !== undefined ||
-            record.delivery?.status === "suspended" ||
-            isTerminalDiscardedSubagentRun(record) ||
-            record.suppressCompletionDelivery === true))
+          (record.cleanupCompletedAt !== undefined || record.suppressCompletionDelivery === true))
       ) {
         this.releaseCompletionAuthority(entry);
       }

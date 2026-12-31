@@ -47,7 +47,6 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   | "memberRoleIds"
   | "spawnedBy"
   | "inputProvenance"
-  | "trustedInternalHandoff"
   | "toolsAllow"
   | "disableTools"
   | "runtimePluginToolGrant"

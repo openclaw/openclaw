@@ -1,16 +1,12 @@
 import path from "node:path";
-import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { prepareEmbeddedSessionState } from "../agents/command/session-preparation.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
-import * as embeddedAgent from "../agents/embedded-agent.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveAgentRunErrorLifecycleFields } from "../agents/run-termination.js";
-import { runAnnounceAgentCall } from "../agents/subagents/announce/subagent-announce-completion-delivery.js";
 import { listRunsForControllerFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
 import { loadSubagentRegistryFromSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import {
@@ -22,9 +18,6 @@ import {
   getSubagentRunByChildSessionKey,
   releaseSubagentRun,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { captureRuntimeConfigAsyncReader, writeConfigFile } from "../config/config.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import * as pendingInputs from "../config/sessions/session-accessor.pending-inputs.js";
@@ -32,19 +25,15 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { emitAgentEvent } from "../infra/agent-events.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
   getCurrentSessionControllerOwner,
-  captureSessionControllerSettlement,
   runSessionMutation,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
 import { listRpcSourceEntries } from "../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
-import { classifySessionStateActor } from "../sessions/session-state-events.js";
-import { subagentCompletionForOutcome } from "../shared/subagent-completion.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -59,30 +48,22 @@ import * as chatAbort from "./chat-abort.js";
 import { refusePendingInputCommit } from "./pending-input-commit.test-support.js";
 import { createTestGate } from "./server-close.lifecycle.test-support.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
-import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
-import {
-  createPrivateCompletionRequest,
-  readPrivateCompletionRecorder,
-  registerSessionsSendPrivateCompletionTests,
-} from "./server.private-completion.sessions-send.test-support.js";
 import { registerPrivateCompletionStopTests } from "./server.private-completion.stop.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import * as lifecycleState from "./session-lifecycle-state.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
+import { withSessionSendDelivery } from "./session-send-delivery.js";
 import {
   agentCommandMock,
-  gatewayReplyMock,
   installGatewayTestHooks,
   prepareGatewayReplyRuntimeForTest,
-  onceMessage,
-  rpcReq,
   testState,
   writeSessionStore,
 } from "./test-helpers.js";
 
-describe("private subagent completion processing receipts", () => {
+describe("peer message processing receipts", () => {
   let harness: GatewayServerHarness;
   let kernel: Awaited<ReturnType<(typeof import("./server-kernel.js"))["createGatewayKernel"]>>;
   let sequence = 0;
@@ -143,32 +124,47 @@ describe("private subagent completion processing receipts", () => {
   const completions = () => rows("session_input_completions");
   const pending = () => rows("session_pending_inputs");
   const transcript = () => sessionAccessor.loadTranscriptEventsSync(scope());
-  const request = (message?: string) =>
-    createPrivateCompletionRequest({ sessionKey, sessionId, runId, message });
+  const peerSessionKey = "agent:main:synthetic-peer";
   const gatewayContext = () => kernel.gatewayRequestContext;
   const rpcOptions = () => ({
     forceSyntheticClient: true,
     operatorRoleActor: { kind: "system" as const },
     resolveGatewayContext: gatewayContext,
   });
-  const dispatchInput = (params: ReturnType<typeof request>, onAccepted?: () => void) =>
-    dispatchGatewayMethodInProcess<Record<string, unknown>>("agent", params, {
-      ...rpcOptions(),
-      privateCompletion: true,
-      expectFinal: true,
-      onAccepted,
-    });
-  const dispatch = (message?: string, onAccepted?: () => void) =>
-    dispatchInput(request(message), onAccepted);
-  const announce = (overrides: Partial<Parameters<typeof runAnnounceAgentCall>[0]> = {}) =>
-    runAnnounceAgentCall({
-      agentParams: request(),
-      privateCompletion: true,
-      expectFinal: true,
-      isExecutionAllowed: () => true,
-      resolveGatewayContext: gatewayContext,
-      ...overrides,
-    });
+  const dispatch = (
+    message = "Synthetic private child marker",
+    onAccepted?: () => void,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ) =>
+    withSessionSendDelivery(
+      {
+        delivery: {
+          version: 1,
+          runId,
+          source: { agentId: "main", sessionKey: peerSessionKey, sessionId: "synthetic-peer" },
+          target: { agentId: "main", sessionKey, sessionId },
+          sandboxed: false,
+          message,
+        },
+      },
+      () =>
+        dispatchGatewayMethodInProcess<Record<string, unknown>>(
+          "agent",
+          {
+            sessionKey,
+            expectedExistingSessionId: sessionId,
+            idempotencyKey: runId,
+            message,
+            deliver: false,
+            inputProvenance: {
+              kind: "inter_session",
+              sourceTool: "sessions_send",
+              sourceSessionKey: peerSessionKey,
+            },
+          },
+          { ...rpcOptions(), expectFinal: true, onAccepted, ...options },
+        ),
+    );
   const processed = { status: "ok", inputProcessingCompleted: true };
   const completionOutcome = () => JSON.parse(String(completions()[0]?.outcome_json));
   const hasFailureNotice = () =>
@@ -204,7 +200,11 @@ describe("private subagent completion processing receipts", () => {
     await prepareGatewayReplyRuntimeForTest({ force: true });
     expect(kernel.gatewayRequestContext.dedupe).not.toBe(previousDedupe);
   }
-  const recorder = (input: unknown) => readPrivateCompletionRecorder(input, sessionId);
+  const recorder = (input: unknown) => {
+    const command = input as AgentCommandOpts;
+    expect(command).toMatchObject({ deliver: false, sessionId });
+    return expectDefined(command.userTurnTranscriptRecorder, "peer message recorder");
+  };
   const agentResult = (meta: Partial<EmbeddedAgentRunResult["meta"]> = {}) =>
     ({ payloads: [], meta: { durationMs: 1, ...meta } }) satisfies EmbeddedAgentRunResult;
   const expectProcessed = async (calls = 1) => {
@@ -229,330 +229,28 @@ describe("private subagent completion processing receipts", () => {
     source,
     agentCommandMock,
   });
-  registerSessionsSendPrivateCompletionTests(() => ({
-    ...fixture(),
-    verifyChatSuccessor: async (signal) => {
-      const successorRunId = `chat-after-private-${sequence}`;
-      const entered = createDeferred();
-      const execution = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async () => {
-        entered.resolve();
-        return { payloads: [{ text: "Synthetic successor answer" }], meta: { durationMs: 0 } };
-      });
-      gatewayReplyMock.mockImplementation(getReplyFromConfig);
-      await prepareGatewayReplyRuntimeForTest();
-      const { ws } = await harness.openClient({
-        browserOrigin: "http://private-completion.test",
-        client: {
-          id: "openclaw-control-ui",
-          version: "test",
-          platform: "test",
-          mode: "webchat",
-        },
-      });
-      const terminal = onceMessage(
-        ws,
-        (frame) =>
-          frame.type === "event" &&
-          frame.event === "chat" &&
-          frame.payload?.runId === successorRunId &&
-          ["final", "error", "aborted"].includes(String(frame.payload?.state)),
-        signal,
-      );
-      void terminal.catch(() => undefined);
-      try {
-        const acknowledged = await rpcReq(ws, "chat.send", {
-          sessionKey,
-          message: "Please answer after the retained child completion.",
-          idempotencyKey: successorRunId,
-        });
-        expect(acknowledged).toMatchObject({
-          ok: true,
-          payload: { runId: successorRunId, status: "started" },
-        });
-        await createTestGate(signal)(
-          entered.promise,
-          terminal,
-          "Successor terminated before reaching the real runner's embedded-agent boundary",
-        );
-        const final = await terminal;
-        expect(final.payload?.state).toBe("final");
-        await withinTest(
-          withPluginRuntimeGatewayContextResolver(resolveGatewayContext(), () =>
-            captureSessionControllerSettlement({
-              scope: storePath,
-              identities: [sessionKey, sessionId],
-            }),
-          ) ?? Promise.resolve(),
-          signal,
-        );
-        expect(execution).toHaveBeenCalledOnce();
-        expect(pending()).toEqual([]);
-      } finally {
-        ws.close();
-        gatewayReplyMock.mockReset();
-        execution.mockRestore();
-      }
-    },
-  }));
-
-  async function processPrivateInput(input: unknown) {
+  async function processPeerInput(input: unknown) {
     await recorder(input).persistApproved();
     return agentResult({ terminalReply: { disposition: "silent" } });
   }
 
-  it("keeps private completion streams and retained followups private before the next public turn", async () => {
-    const { ws } = await harness.openClient({ scopes: ["operator.admin"] });
-    onTestFinished(() => ws.close());
-    expect((await rpcReq(ws, "sessions.messages.subscribe", { key: sessionKey })).ok).toBe(true);
-    const frames: unknown[] = [];
-    const followupDelivery: Array<boolean | undefined> = [];
-    ws.on("message", (frame) => frames.push(JSON.parse(rawDataToString(frame))));
-    const privateText = "Internal review note after the permitted message-tool update";
-    const publicText = "The next ordinary answer is visible";
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as AgentCommandOpts;
-      await command.userTurnTranscriptRecorder?.persistApproved();
-      await command.onExecutionStarted?.();
-      const text = command.privateCompletion ? privateText : publicText;
-      const currentRunId = expectDefined(command.runId, "Expected admitted run id");
-      await prepareEmbeddedSessionState({
-        cfg: gatewayContext().getRuntimeConfig(),
-        opts: command,
-        sessionKey,
-        sessionId: command.sessionId ?? sessionId,
-        storePath,
-        sessionAgentId: "main",
-        lifecycleGeneration: expectDefined(command.lifecycleGeneration, "admitted lifecycle"),
-        runId: currentRunId,
-        executionWorkspaceDir: expectDefined(command.workspaceDir, "admitted workspace"),
-        watchSkills: false,
-        isNewSession: false,
-        isSubagentLaneTurn: false,
-        suppressVisibleSessionEffects: command.sessionEffects === "internal",
-        sessionStateActor: classifySessionStateActor(command),
-      });
-      const operationalRunInstance = expectDefined(
-        command.operationalRunInstance,
-        "Expected admitted operational instance",
-      );
-      const followupTarget = await withGatewayToolCallerIdentity(
-        {
-          agentId: "main",
-          sessionKey,
-          operationalRunInstance,
-          receiptAuthority: () => {
-            if (
-              source(currentRunId)?.adapter.operationalRunInstance !== operationalRunInstance ||
-              command.abortSignal?.aborted
-            ) {
-              throw new Error("agent tool caller authority is no longer active");
-            }
-          },
-        },
-        () => captureSessionEventTargetForHost("main", sessionKey),
-      );
-      expect(followupTarget.privateParentCompletion).toBe(command.privateCompletion);
-      followupDelivery.push(followupTarget.deliver);
-      emitAgentEvent({ runId: currentRunId, stream: "lifecycle", data: { phase: "start" } });
-      emitAgentEvent({
-        runId: currentRunId,
-        stream: "assistant",
-        data: { text, delta: text },
-      });
-      emitAgentEvent({ runId: currentRunId, stream: "lifecycle", data: { phase: "end" } });
-      return {
-        payloads: [{ text, mediaUrl: null }],
-        meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
-      } satisfies Awaited<ReturnType<typeof agentCommandMock>>;
-    });
-    expect(await dispatch()).toMatchObject({ status: "ok" });
-    const nextRunId = `ordinary-after-${runId}`;
-    const visible = onceMessage(
-      ws,
-      (event) => event.type === "event" && JSON.stringify(event).includes(publicText),
-    );
-    expect(
-      await dispatchGatewayMethodInProcess(
-        "agent",
-        {
-          sessionKey,
-          idempotencyKey: nextRunId,
-          message: "What is the current result?",
-          deliver: false,
-        },
-        { ...rpcOptions(), expectFinal: true },
-      ),
-    ).toMatchObject({ status: "ok" });
-    await visible;
-    expect(JSON.stringify(frames)).not.toContain(privateText);
-    expect(followupDelivery).toEqual([false, undefined]);
-  });
-
-  it("binds a settle handoff to the accepted source in its live batch", async () => {
-    const sourceSessionKeys = ["agent:main:subagent:first", "agent:main:subagent:second"] as const;
-    const stage = pendingInputs.stageSessionPendingInput;
-    const seed = vi
-      .spyOn(pendingInputs, "stageSessionPendingInput")
-      .mockImplementationOnce(async (target, options) => {
-        return stage(target, {
-          ...options,
-          message: {
-            ...options.message,
-            provenance: {
-              ...options.message.provenance,
-              kind: "inter_session",
-              sourceSessionKey: sourceSessionKeys[1],
-            },
-          },
-        });
-      });
-    agentCommandMock.mockImplementationOnce(async (input) => {
-      const command = input as AgentCommandOpts;
-      expect(command.inputProvenance?.sourceSessionKey).toBe(sourceSessionKeys[1]);
-      expect(command.trustedInternalHandoff?.sourceSessionKey).toBe(sourceSessionKeys[1]);
-      expect(command.replyExpectation).toBe("optional");
-      await recorder(input).persistApproved();
-      return agentResult({ terminalReply: { disposition: "empty" } });
-    });
-    try {
-      const result = await announce({
-        agentParams: {
-          ...request(),
-          inputProvenance: {
-            kind: "inter_session",
-            sourceTool: "subagent_settle",
-            sourceSessionKey: sourceSessionKeys[0],
-          },
-        },
-        replyExpectation: "optional",
-        settleWakeSourceSessionKeys: sourceSessionKeys,
-        delegatedToolPolicyHandoff: {
-          sourceSessionKey: sourceSessionKeys[0],
-          targetSessionKey: sessionKey,
-          targetSessionId: sessionId,
-          idempotencyKey: runId,
-          settleBatch: { sourceSessionKeys, isCurrent: () => true },
-        },
-      });
-      expect(result).toMatchObject(processed);
-      expect(agentCommandMock).toHaveBeenCalledOnce();
-    } finally {
-      seed.mockRestore();
-    }
-  });
-
-  it.each(["rpc", "stop", "restart", "foreign-session"])(
+  it.each(["rpc", "stop"])(
     "preserves only a matching intentional pre-admission stop: %s",
     async (reason) => {
-      const intentional = reason === "rpc" || reason === "stop";
       setAbortedAgentDedupeEntries({
         dedupe: kernel.gatewayRequestContext.dedupe,
         keys: [`agent:${runId}`],
         runId,
         agentId: "main",
-        sessionKey: reason === "foreign-session" ? "agent:main:other-parent" : sessionKey,
-        stopReason: reason === "foreign-session" ? "rpc" : reason,
+        sessionKey,
+        stopReason: reason,
       });
-      agentCommandMock.mockImplementationOnce(processPrivateInput);
-      if (intentional) {
-        expect(await dispatch()).toMatchObject({ status: "timeout", stopReason: reason });
-        expect(agentCommandMock).not.toHaveBeenCalled();
-        expect(pending()).toEqual([]);
-        expect(completions()).toEqual([]);
-        expect(await dispatch()).toMatchObject({ status: "timeout", stopReason: reason });
-        expect(agentCommandMock).not.toHaveBeenCalled();
-      } else {
-        await expectProcessed();
-      }
-    },
-  );
-
-  it.each(["caller presentation", "committed projection"])(
-    "resumes a consumed public settle input after restart changes %s",
-    async (variation) => {
-      const childSessionKey = "agent:main:subagent:synthetic-child";
-      const client = createSyntheticPluginRuntimeClient({ operatorRoleActor: { kind: "system" } });
-      client.internal!.senderAttribution = {
-        id: "synthetic-requester",
-        name: "Synthetic requester",
-      };
-      const settle = async () => {
-        const facade = await kernel.gatewayRequestContext.createAgentTurnFacade!({ client });
-        return facade.dispatch<Record<string, unknown>>(
-          {
-            ...request("The completed child found the synthetic result."),
-            sourceReplyDeliveryMode: "automatic",
-            inputProvenance: {
-              kind: "inter_session",
-              sourceTool: "subagent_settle",
-              sourceSessionKey: childSessionKey,
-            },
-          },
-          {
-            expectFinal: true,
-            subagentCompletions: [
-              expectDefined(
-                subagentCompletionForOutcome(
-                  { runId: "synthetic-child", sessionKey: childSessionKey, label: undefined },
-                  "ok",
-                ),
-                "child completion",
-              ),
-            ],
-            settleWakeReplay: { sourceSessionKeys: [childSessionKey], assertCurrent: () => {} },
-          },
-        );
-      };
-      const consumed = createDeferred();
-      agentCommandMock.mockImplementationOnce(async (input) => {
-        const command = input as AgentCommandOpts;
-        const inputRecorder = expectDefined(command.userTurnTranscriptRecorder, "settle recorder");
-        await command.onExecutionStarted?.();
-        expect(await inputRecorder.persistApproved()).toMatchObject({ appended: true });
-        const stopped = createDeferred();
-        command.abortSignal!.addEventListener("abort", () => stopped.resolve(), { once: true });
-        consumed.resolve();
-        await stopped.promise;
-        command.abortSignal!.throwIfAborted();
-      });
-      const interrupted = observe(settle());
-      await consumed.promise;
-      const entry = expectDefined(source(), "accepted settle source");
-      chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
-        diagnosticReason: "restart",
-        runId,
-        expectedEntry: entry,
-        stopReason: "restart",
-      });
-      await interrupted;
-      await expectDrained([{ runId, entry }]);
-      expect(completionOutcome()).toMatchObject({ reason: "cancelled", stopReason: "restart" });
-      const committed = transcript();
-      await restart();
-      if (variation === "caller presentation") {
-        client.internal!.senderAttribution = { id: "synthetic-requester" };
-      }
-      agentCommandMock.mockImplementationOnce(async (input) => {
-        const command = input as AgentCommandOpts;
-        const inputRecorder = expectDefined(command.userTurnTranscriptRecorder, "resumed recorder");
-        await command.onExecutionStarted?.();
-        expect(await inputRecorder.persistApproved()).toMatchObject({ appended: false });
-        return {
-          payloads: [
-            { text: "The parent's answer includes the synthetic child result.", mediaUrl: null },
-          ],
-          meta: { durationMs: 1 },
-        } satisfies Awaited<ReturnType<typeof agentCommandMock>>;
-      });
-      expect(await settle()).toMatchObject({
-        status: "ok",
-        result: {
-          payloads: [{ text: "The parent's answer includes the synthetic child result." }],
-        },
-      });
-      expect(agentCommandMock).toHaveBeenCalledTimes(2);
-      expect(completionOutcome()).toMatchObject({ reason: "completed" });
-      expect(transcript()).toEqual(committed);
+      expect(await dispatch()).toMatchObject({ status: "timeout", stopReason: reason });
+      expect(agentCommandMock).not.toHaveBeenCalled();
+      expect(pending()).toEqual([]);
+      expect(completions()).toEqual([]);
+      expect(await dispatch()).toMatchObject({ status: "timeout", stopReason: reason });
+      expect(agentCommandMock).not.toHaveBeenCalled();
     },
   );
 
@@ -594,16 +292,19 @@ describe("private subagent completion processing receipts", () => {
       } else {
         expect(await dispatch()).toMatchObject(processed);
       }
-      const replay = stopped ? { status: "error", stopReason: "rpc" } : processed;
       expect(completions()).toMatchObject([{ run_id: runId, succeeded: stopped ? 0 : 1 }]);
       expect(pending()).toEqual([]);
       const committed = transcript();
       expect(JSON.stringify(committed).includes("Synthetic private child marker")).toBe(
         kind === "yielded",
       );
-      expect(await dispatch()).toMatchObject(replay);
+      expect(await dispatch()).toMatchObject(
+        stopped ? { status: "timeout", stopReason: "rpc" } : processed,
+      );
       await restart();
-      expect(await dispatch()).toMatchObject(replay);
+      expect(await dispatch()).toMatchObject(
+        stopped ? { status: "error", stopReason: "rpc" } : processed,
+      );
       expect(agentCommandMock).toHaveBeenCalledOnce();
       expect(transcript()).toEqual(committed);
       expect(pending()).toEqual([]);
@@ -611,20 +312,12 @@ describe("private subagent completion processing receipts", () => {
     },
   );
 
-  it("preserves a paused owner when replaying a completed private settle input", async () => {
-    const settleRequest = {
-      ...request(),
-      inputProvenance: {
-        ...request().inputProvenance,
-        sourceTool: "subagent_settle",
-      },
-    };
-    const dispatchSettle = () => dispatchInput(settleRequest);
+  it("preserves a paused owner when replaying a completed peer message", async () => {
     agentCommandMock.mockImplementationOnce(async (input) => {
       await recorder(input).persistApproved();
       return agentResult();
     });
-    expect(await dispatchSettle()).toMatchObject(processed);
+    expect(await dispatch()).toMatchObject(processed);
     const completed = completions();
     expect(completed).toMatchObject([{ run_id: runId, succeeded: 1 }]);
     const committed = transcript();
@@ -654,7 +347,7 @@ describe("private subagent completion processing receipts", () => {
     });
     kernel.gatewayRequestContext.dedupe.delete(`agent:${runId}`);
     try {
-      expect(await dispatchSettle()).toMatchObject(processed);
+      expect(await dispatch()).toMatchObject(processed);
       expect(agentCommandMock).toHaveBeenCalledOnce();
       expect(await getSubagentRunByChildSessionKey(sessionKey)).toEqual(paused);
       expect(
@@ -670,89 +363,63 @@ describe("private subagent completion processing receipts", () => {
     }
   });
 
-  it.for(["source changed", "provider failed"] as const)(
-    "settles private execution without confusing cancellation and failure: %s",
-    async (cause, { signal }) => {
-      const gate = createEnteredGate();
-      let allowed = true;
-      let processingCount = 0;
-      signal.addEventListener("abort", () => gate.release(), { once: true });
-      agentCommandMock.mockImplementationOnce(async (input) => {
-        const command = input as AgentCommandOpts;
-        await gate.wait();
-        try {
-          markReplyOperationExecutionStarted(
-            expectDefined(getCurrentSessionControllerOwner(), "admitted command owner"),
-          );
-          await command.onExecutionStarted?.();
-          processingCount += 1;
-          throw new Error("synthetic provider failure");
-        } catch (error) {
-          await lifecycleState.persistGatewaySessionLifecycleEvent({
-            sessionKey,
-            event: {
-              runId,
-              sessionId,
-              ts: Date.now(),
-              data: {
-                phase: "error",
-                error: error instanceof Error ? error.message : String(error),
-                ...resolveAgentRunErrorLifecycleFields(error, command.abortSignal),
-              },
+  it("records a provider failure of a peer message as failed, not cancelled", async ({
+    signal,
+  }) => {
+    const gate = createEnteredGate();
+    let processingCount = 0;
+    signal.addEventListener("abort", () => gate.release(), { once: true });
+    agentCommandMock.mockImplementationOnce(async (input) => {
+      const command = input as AgentCommandOpts;
+      await gate.wait();
+      try {
+        markReplyOperationExecutionStarted(
+          expectDefined(getCurrentSessionControllerOwner(), "admitted command owner"),
+        );
+        await command.onExecutionStarted?.();
+        processingCount += 1;
+        throw new Error("synthetic provider failure");
+      } catch (error) {
+        await lifecycleState.persistGatewaySessionLifecycleEvent({
+          sessionKey,
+          event: {
+            runId,
+            sessionId,
+            ts: Date.now(),
+            data: {
+              phase: "error",
+              error: error instanceof Error ? error.message : String(error),
+              ...resolveAgentRunErrorLifecycleFields(error, command.abortSignal),
             },
-          });
-          throw error;
-        }
-      });
-      const observation = announce({
-        signal,
-        isExecutionAllowed: () => allowed,
-      });
-      const observed = expect(observation).rejects.toThrow(
-        cause === "source changed"
-          ? "subagent source lifecycle changed before completion delivery"
-          : "synthetic provider failure",
-      );
-      await gate.entered;
-      const active = expectDefined(source(runId), "private source");
-      allowed = cause !== "source changed";
-      gate.release();
-      await observed;
-      await active.input.settlement.promise;
-      await expectDrained([{ runId, entry: active }]);
-      expect(source(runId)).toBeUndefined();
-      const cancelled = cause === "source changed";
-      expect(processingCount).toBe(cancelled ? 0 : 1);
-      expect.soft(hasFailureNotice()).toBe(!cancelled);
-      const session = (await loadSessionEntryAsync(sessionKey)).entry;
-      expect.soft(session?.status === "failed").toBe(!cancelled);
-      expect(kernel.gatewayRequestContext.dedupe.get(`agent:${runId}`)).toMatchObject({
-        ok: cancelled,
-        payload: cancelled ? { status: "timeout", stopReason: "rpc" } : { status: "error" },
-      });
-      if (cancelled) {
-        expect(completions()).toMatchObject([{ run_id: runId, succeeded: 0 }]);
-        expect(completionOutcome()).toMatchObject({
-          reason: "cancelled",
-          stopReason: "rpc",
+          },
         });
-        expect(pending()).toEqual([]);
-        kernel.gatewayRequestContext.dedupe.delete(`agent:${runId}`);
-        expect(await dispatch()).toMatchObject({ status: "error", stopReason: "rpc" });
-        await restart();
-        expect(await dispatch()).toMatchObject({ status: "error", stopReason: "rpc" });
-        expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(hasFailureNotice()).toBe(false);
-      } else {
-        expect(completionOutcome()).toMatchObject({
-          reason: "failed",
-          error: "synthetic provider failure",
-        });
+        throw error;
       }
-    },
-  );
+    });
+    const observed = expect(dispatch(undefined, undefined, { signal })).rejects.toThrow(
+      "synthetic provider failure",
+    );
+    await gate.entered;
+    const active = expectDefined(source(runId), "private source");
+    gate.release();
+    await observed;
+    await active.input.settlement.promise;
+    await expectDrained([{ runId, entry: active }]);
+    expect(source(runId)).toBeUndefined();
+    expect(processingCount).toBe(1);
+    expect.soft(hasFailureNotice()).toBe(true);
+    expect.soft((await loadSessionEntryAsync(sessionKey)).entry?.status).toBe("failed");
+    expect(kernel.gatewayRequestContext.dedupe.get(`agent:${runId}`)).toMatchObject({
+      ok: false,
+      payload: { status: "error" },
+    });
+    expect(completionOutcome()).toMatchObject({
+      reason: "failed",
+      error: "synthetic provider failure",
+    });
+  });
 
-  it("retries a private queue timeout and settles processing without caller-thread pending-input writes", async ({
+  it("settles a peer message queue timeout and the next message without caller-thread pending-input writes", async ({
     signal,
   }) => {
     const hostSql = observeHostDataSql();
@@ -780,10 +447,11 @@ describe("private subagent completion processing receipts", () => {
       expect(timedOut).toMatchObject({ status: "timeout", stopReason: "timeout" });
       await expectDrained(aborted);
       expect(agentCommandMock).not.toHaveBeenCalled();
-      expect(pending()).toMatchObject([{ state: "cancelled" }]);
-      agentCommandMock.mockImplementationOnce(processPrivateInput);
+      expect(pending()).toMatchObject([{ run_id: runId, state: "cancelled" }]);
+      runId = `${runId}-next`;
+      agentCommandMock.mockImplementationOnce(processPeerInput);
       await expectProcessed();
-      expect(pending()).toEqual([]);
+      expect(completions()).toMatchObject([{ run_id: runId, succeeded: 1 }]);
       expect(
         hostSql.queries.filter((sql) =>
           /^\s*(?:insert|update|delete|replace)\b.*\b(?:session_pending_inputs|session_input_completions)\b/is.test(
@@ -799,11 +467,10 @@ describe("private subagent completion processing receipts", () => {
     }
   });
 
-  it.for(["processed", "cancelled"] as const)(
-    "keeps delayed private admission %s after the announcement wait expires",
-    async (outcome, { signal }) => {
+  it.for(["processed"] as const)(
+    "keeps delayed peer message admission %s after the sender stops waiting",
+    async (_outcome, { signal }) => {
       const gate = createEnteredGate();
-      const caller = new AbortController();
       const mutation = withPluginRuntimeGatewayContextResolver(resolveGatewayContext(), () =>
         runSessionMutation({
           scope: storePath,
@@ -812,7 +479,7 @@ describe("private subagent completion processing receipts", () => {
         }),
       );
       await gate.entered;
-      agentCommandMock.mockImplementationOnce(processPrivateInput);
+      agentCommandMock.mockImplementationOnce(processPeerInput);
       const sourceRegistered = createDeferred<RpcSourceRef>();
       const registerChatAbortController = chatAbort.registerChatAbortController;
       const sourceRegistration = vi
@@ -836,10 +503,7 @@ describe("private subagent completion processing receipts", () => {
         }
       };
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const observation = announce({
-        timeoutMs: 200,
-        signal: caller.signal,
-      });
+      const observation = dispatch(undefined, undefined, { timeoutMs: 200 });
       const timedOut = expect(observation).rejects.toThrow("gateway request timeout for agent");
       try {
         await createTestGate(signal)(
@@ -853,23 +517,10 @@ describe("private subagent completion processing receipts", () => {
         expect(await dispatch()).toMatchObject({ status: "in_flight", admissionPending: true });
         expect(agentCommandMock).not.toHaveBeenCalled();
         expect(completions()).toEqual([]);
-        if (outcome === "cancelled") {
-          caller.abort(new Error("requester stopped"));
-        }
         gate.release();
         await mutation;
         await joinRequests();
-        expect(completions()).toMatchObject([
-          { run_id: runId, succeeded: outcome === "processed" ? 1 : 0 },
-        ]);
-        if (outcome === "cancelled") {
-          expect(completionOutcome()).toMatchObject({
-            reason: "cancelled",
-            stopReason: "rpc",
-          });
-          expect(agentCommandMock).not.toHaveBeenCalled();
-          return;
-        }
+        expect(completions()).toMatchObject([{ run_id: runId, succeeded: 1 }]);
         await expectProcessed();
         expect(pending()).toEqual([]);
       } finally {
@@ -887,7 +538,7 @@ describe("private subagent completion processing receipts", () => {
   );
 
   it.each(["admission", "queued-abort", "processed"] as const)(
-    "publishes failure and retains retry when the worker commit refuses %s",
+    "publishes failure without a second run when the worker commit refuses %s",
     async (phase) => {
       ensureSessionPendingInputsSchema(database().db);
       ensureSessionInputCompletionsSchema(database().db);
@@ -900,7 +551,7 @@ describe("private subagent completion processing receipts", () => {
       const aborted: Array<{ runId: string; entry: RpcSourceRef }> = [];
       let acceptedSource: RpcSourceRef | undefined;
       if (phase === "processed") {
-        agentCommandMock.mockImplementation(processPrivateInput);
+        agentCommandMock.mockImplementation(processPeerInput);
       }
       try {
         await expect(
@@ -935,11 +586,13 @@ describe("private subagent completion processing receipts", () => {
       } finally {
         refusal.mockRestore();
       }
-      agentCommandMock.mockImplementationOnce(processPrivateInput);
-      await expectProcessed(phase === "processed" ? 2 : 1);
-      if (phase === "processed") {
-        expect(completions()).toMatchObject([{ succeeded: 1 }]);
+      if (phase === "admission") {
+        agentCommandMock.mockImplementationOnce(processPeerInput);
+        await expectProcessed();
+        return;
       }
+      await expect(dispatch()).rejects.toThrow("synthetic private transaction failure");
+      expect(agentCommandMock).toHaveBeenCalledTimes(phase === "processed" ? 1 : 0);
     },
   );
 

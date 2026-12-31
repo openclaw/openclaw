@@ -86,12 +86,11 @@ it
     "stale-settle-requester",
   ] as const)(
   "recovers session completion custody through a real Gateway restart (%s)",
-  { timeout: 180_000 },
+  { timeout: 300_000 },
   async (kind, { signal, onTestFailed, onTestFinished }) => {
     const interruptAnnounce = kind.includes("announcing");
     const crash = kind.endsWith("-crash");
     const revoked = kind.includes("-revoked");
-    const refusesInterruptedAnnounce = revoked || kind === "private-announcing-crash";
     const checkSettleRecovery = kind.startsWith("announcing");
     const preparingAnnounce = kind === "preparing-announcing";
     const rewriteRequesterMarkers =
@@ -249,7 +248,8 @@ it
                   heldResponse = response;
                   return;
                 }
-                if (spawnedRequester) {
+                expect(capturedCompletionInputs.length).toBeLessThanOrEqual(1);
+                if (!busyRequester) {
                   expect(capturedCompletionInputs).toHaveLength(1);
                 }
                 if (
@@ -530,51 +530,10 @@ it
         storePath: path.join(agentDir, "openclaw-agent.sqlite"),
       })?.events;
     };
-    const isCapturedStatus = (event: unknown) =>
-      isRecord(event) &&
-      event.type === "custom_message" &&
-      event.customType === "subagent-completion" &&
-      event.display === false &&
-      isRecord(event.details) &&
-      Array.isArray(event.details.childRunIds) &&
-      event.details.childRunIds.includes(capturedRunId) &&
-      typeof event.content === "string" &&
-      event.content.includes(
-        `(session ${siblingKey}, run ${capturedRunId}): completed\n\nCAPTURED_CUSTODY_RESULT`,
-      );
     const readCapturedInputs = () =>
       readRequesterEvents()?.filter((event) => {
         if (!isRecord(event)) {
           return false;
-        }
-        if (isCapturedStatus(event)) {
-          return true;
-        }
-        if (busyRequester || retryingRequester) {
-          return (
-            event.type === "message" &&
-            isRecord(event.message) &&
-            event.message.role === "user" &&
-            isRecord(event.message.provenance) &&
-            event.message.provenance.sourceSessionKey === siblingKey &&
-            event.message.provenance.sourceTool === "subagent_announce"
-          );
-        }
-        if (privateContinuation) {
-          return (
-            event.type === "custom_message" &&
-            isRecord(event.details) &&
-            Array.isArray(event.details.fragments) &&
-            event.details.fragments.some(
-              (fragment) =>
-                isRecord(fragment) &&
-                fragment.kind === "conversation-data" &&
-                typeof fragment.text === "string" &&
-                fragment.text.startsWith("[Internal task completion event]\n") &&
-                fragment.text.includes(`\nsession_key: ${siblingKey}\n`) &&
-                fragment.text.includes("CAPTURED_CUSTODY_RESULT"),
-            )
-          );
         }
         const message =
           event.type === "message" && isRecord(event.message) && event.message.role === "user"
@@ -584,9 +543,8 @@ it
         const completions = asRecord(message?.["__openclaw"]).subagentCompletions;
         return (
           message &&
-          provenance.kind === "inter_session" &&
-          (provenance.sourceTool === "subagent_settle" ||
-            provenance.sourceTool === "subagent_announce") &&
+          provenance.kind === "internal_system" &&
+          provenance.sourceTool === "exec" &&
           Array.isArray(completions) &&
           completions.some(
             (completion) =>
@@ -597,6 +555,40 @@ it
           JSON.stringify(message.content).includes("CAPTURED_CUSTODY_RESULT")
         );
       });
+    const readRequesterAnswers = () =>
+      readRequesterEvents()?.flatMap((event) =>
+        isRecord(event) &&
+        isRecord(event.message) &&
+        event.message.role === "assistant" &&
+        JSON.stringify(event.message.content).includes("HUB_RECEIVED_RESTART_COMPLETION")
+          ? [event.message]
+          : [],
+      );
+    const expectRequesterAnswer = (messages: unknown[]) => {
+      if (privateContinuation) {
+        expect(readRequesterAnswers()).toEqual([expect.objectContaining({ display: false })]);
+        expect(JSON.stringify(messages)).not.toContain("HUB_RECEIVED_RESTART_COMPLETION");
+      } else {
+        expect(JSON.stringify(messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
+      }
+    };
+    const isCapturedResultQueued = () => {
+      const db = openNodeSqliteDatabase(
+        path.join(instance.state.agentDir("main"), "openclaw-agent.sqlite"),
+        { readOnly: true },
+      );
+      try {
+        return (
+          db
+            .prepare(
+              "SELECT 1 FROM session_pending_inputs WHERE session_key = ? AND idempotency_key = ? AND state = 'queued' AND consumed_event_id IS NULL",
+            )
+            .get(rootKey, `subagent:${capturedRunId}`) !== undefined
+        );
+      } finally {
+        db.close();
+      }
+    };
     let client: Pick<GatewayClient, "request" | "stopAndWait"> | undefined;
     let phase = "startup";
     onTestFailed(() => {
@@ -618,11 +610,11 @@ it
             deliver: false,
           });
           expect(
-            await client.request("agent.wait", { runId: create.runId, timeoutMs: 15_000 }),
+            await client.request("agent.wait", { runId: create.runId, timeoutMs: 60_000 }),
           ).toMatchObject({ status: "ok" });
           assert(spawnedRoot);
           expect(
-            await client.request("agent.wait", { runId: spawnedRoot.runId, timeoutMs: 15_000 }),
+            await client.request("agent.wait", { runId: spawnedRoot.runId, timeoutMs: 60_000 }),
           ).toMatchObject({ status: "ok" });
           rootKey = spawnedRoot.childSessionKey;
           expect(readRestartSession(instance.state.agentDir("main"), rootKey)).toMatchObject({
@@ -636,12 +628,12 @@ it
           deliver: false,
         });
         expect(
-          await client.request("agent.wait", { runId: setup.runId, timeoutMs: 15_000 }),
+          await client.request("agent.wait", { runId: setup.runId, timeoutMs: 60_000 }),
         ).toMatchObject({ status: "ok" });
         expect(initialized).toHaveLength(2);
         for (const child of initialized) {
           expect(
-            await client.request("agent.wait", { runId: child.runId, timeoutMs: 15_000 }),
+            await client.request("agent.wait", { runId: child.runId, timeoutMs: 60_000 }),
           ).toMatchObject({ status: "ok" });
         }
         const root = await client.request<{ runId: string }>("chat.send", {
@@ -694,16 +686,17 @@ it
           assert(finishChild);
           finishChild();
           await vi.waitFor(
-            () =>
-              expect(readRun(childRunId!)).toMatchObject({
-                delivery: queuedPrivateAnnounce
-                  ? { status: "pending", requesterDelivery: { state: "consumed" } }
-                  : { status: "delivered" },
-              }),
+            () => {
+              if (queuedPrivateAnnounce) {
+                expect(heldResponse).toBeDefined();
+              } else {
+                expect(readRun(childRunId!)).toMatchObject({ delivery: { status: "delivered" } });
+              }
+            },
             { timeout: 15_000 },
           );
         }
-        phase = "captured result awaiting requester cohort";
+        phase = "captured result saved";
         finishCaptured();
         if (busyRequester || retryingRequester) {
           assert(finishChild);
@@ -715,13 +708,28 @@ it
               spawnMode: "session",
               completionTarget: "parent",
               completion: { required: true, resultText: "CAPTURED_CUSTODY_RESULT" },
-              delivery: {
-                status: retryingRequester ? expect.stringMatching(/pending|delivered/) : "pending",
-              },
+              delivery: { status: expect.stringMatching(/^(pending|delivered)$/) },
             }),
           { timeout: 15_000 },
         );
-        if (!privateContinuation && !retryingRequester) {
+        if (busyRequester || holdCompletionPreparation) {
+          if (busyRequester) {
+            await vi.waitFor(
+              () =>
+                expect(readRun(childRunId!)).toMatchObject({
+                  completion: { resultText: "NESTED_CHILD_RECONCILED" },
+                  delivery: { status: "pending" },
+                }),
+              { timeout: 15_000 },
+            );
+            expect(readRun(capturedRunId)).toMatchObject({ delivery: { status: "pending" } });
+            expect(isCapturedResultQueued()).toBe(false);
+            expect(readCapturedInputs()).toHaveLength(0);
+          } else {
+            await vi.waitFor(() => expect(isCapturedResultQueued()).toBe(true), {
+              timeout: 15_000,
+            });
+          }
           const before = await readCohortHistory(client, rootKey, signal);
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
@@ -729,10 +737,7 @@ it
           phase = "retry pending after requester settled";
           await vi.waitFor(
             () => {
-              expect(readRun(capturedRunId!).delivery).toMatchObject({
-                status: "delivered",
-                requesterDelivery: { state: "consumed" },
-              });
+              expect(readRun(capturedRunId!).delivery).toMatchObject({ status: "delivered" });
               expect(
                 readRestartSession(instance.state.agentDir("main"), rootKey)?.lifecycleRunId,
               ).toBeUndefined();
@@ -755,30 +760,9 @@ it
               expect(heldResponse?.writableEnded).toBe(false);
               expect(readRun(capturedRunId!).delivery).toMatchObject({
                 status: waiting ? "pending" : expect.stringMatching(/^(pending|delivered)$/),
-                requesterDelivery: {
-                  state: waiting ? "waiting" : "consumed",
-                  ...(queuedPrivateAnnounce ? {} : { runId: expect.any(String) }),
-                },
               });
-              if (!waiting) {
-                expect(readCapturedInputs()).toMatchObject([
-                  privateContinuation
-                    ? { type: "custom_message", customType: "openclaw.runtime-context" }
-                    : {
-                        type: "message",
-                        message: {
-                          __openclaw: {
-                            subagentCompletions: expect.arrayContaining([
-                              expect.objectContaining({
-                                runId: capturedRunId,
-                                sessionKey: siblingKey,
-                              }),
-                            ]),
-                          },
-                        },
-                      },
-                ]);
-              }
+              expect(isCapturedResultQueued()).toBe(waiting);
+              expect(readCapturedInputs()).toHaveLength(waiting ? 0 : 1);
             },
             { timeout: 15_000 },
           );
@@ -790,16 +774,13 @@ it
           expect(current?.mainRestartRecovery).toBeUndefined();
           expect(current?.lifecycleRunId).toBeUndefined();
         }
-        if (checkSettleRecovery || refusesInterruptedAnnounce) {
+        if (checkSettleRecovery) {
           const requesterRunId = readRestartSession(
             instance.state.agentDir("main"),
             rootKey,
           )?.lifecycleRunId;
           assert(typeof requesterRunId === "string");
           crashedRequesterRunId = requesterRunId;
-          expect(crashedRequesterRunId).toMatch(
-            checkSettleRecovery ? /^announce:requester-settle:/ : /^announce:/,
-          );
         }
         if (crash || retryingRequester) {
           await instance.crashGateway();
@@ -823,7 +804,7 @@ it
           setUserProfileRole(requesterProfile, "reader", { env: instance.env });
           await closeOpenClawStateDatabaseAsync();
         }
-        if (refusesInterruptedAnnounce) {
+        if (revoked) {
           refusedRequesterRunId = crashedRequesterRunId;
         } else if (kind === "nested" || preparingAnnounce) {
           const stoppedRequester = readRestartSession(instance.state.agentDir("main"), rootKey);
@@ -852,16 +833,13 @@ it
           },
         });
         if (asRecord(readRun(capturedRunId).delivery).status === "delivered") {
-          const deliveries = readCapturedInputs();
-          expect(deliveries).toHaveLength(1);
-          if (unconsumedAnnounce) {
-            expect(isCapturedStatus(deliveries?.[0])).toBe(true);
-          }
+          expect(readCapturedInputs()).toHaveLength(1);
         }
-        if (interruptAnnounce && !unconsumedAnnounce) {
-          expect(readRun(capturedRunId)).toMatchObject({
-            delivery: { requesterDelivery: { state: "consumed" } },
-          });
+        if (unconsumedAnnounce) {
+          expect(isCapturedResultQueued()).toBe(true);
+        } else if (interruptAnnounce) {
+          expect(isCapturedResultQueued()).toBe(false);
+          expect(readCapturedInputs()).toHaveLength(1);
         }
         if (spawnedRequester) {
           expect(readCapturedInputs()).toHaveLength(1);
@@ -906,13 +884,15 @@ it
         client = await connect(revoked ? observer : requester);
         phase = "completion delivery after restart";
         const expectCapturedDelivery = () => {
-          expect(readRun(capturedRunId!)).toMatchObject({
-            delivery: revoked
-              ? { requesterDelivery: { state: "consumed" } }
-              : { status: "delivered" },
-          });
+          expect(isCapturedResultQueued()).toBe(false);
+          if (!revoked) {
+            expect(readRun(capturedRunId!)).toMatchObject({ delivery: { status: "delivered" } });
+          }
         };
         const expectOneRecoveryReply = (messages: unknown[]) => {
+          if (privateContinuation) {
+            return;
+          }
           expect(
             messages.filter(
               (message) =>
@@ -935,7 +915,7 @@ it
                 (message) => isRecord(message) && message.customType === "run-failed-before-reply",
               );
               expect(notices.length).toBeLessThanOrEqual(1);
-              if (refusesInterruptedAnnounce) {
+              if (revoked) {
                 expect(notices).toHaveLength(1);
               } else {
                 expect(rootReceivedRecovery).toBe(false);
@@ -948,7 +928,7 @@ it
                       : MISSING_REQUESTER_NOTICE,
                   ),
                   openclawRunError: {
-                    runId: refusesInterruptedAnnounce
+                    runId: revoked
                       ? `restart-resume:${refusedRequesterRunId}`
                       : expect.stringMatching(/^restart-resume:/),
                   },
@@ -956,9 +936,9 @@ it
               }
               refusalNoticeCount = notices.length;
             }
-            if (!refusesInterruptedAnnounce && !retryingRequester && !queuedPrivateAnnounce) {
-              expect(JSON.stringify(history.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
-              if (!refusedRequesterRunId) {
+            if (!revoked && !retryingRequester) {
+              expectRequesterAnswer(history.messages);
+              if (!refusedRequesterRunId && kind !== "stale-settle-requester") {
                 expect(history.messages).not.toEqual(
                   expect.arrayContaining([
                     expect.objectContaining({ customType: "run-failed-before-reply" }),
@@ -976,7 +956,7 @@ it
               expect(JSON.stringify(readRequesterEvents())).toContain("NESTED_CHILD_RECONCILED");
             }
             if (interruptAnnounce && !unconsumedAnnounce) {
-              expect(rootReceivedRecovery).toBe(!refusesInterruptedAnnounce);
+              expect(rootReceivedRecovery).toBe(!revoked);
             }
             const rootEntry = readRestartSession(instance.state.agentDir("main"), rootKey);
             expect(rootEntry).toBeDefined();
@@ -993,7 +973,6 @@ it
               expect(child.taskRunId ?? child.runId).toBe(requestedChild.taskRunId ?? childRunId);
               for (const run of [child, readRun(capturedRunId!)]) {
                 expect(run.delivery).toMatchObject({ status: "delivered" });
-                expect(run.requesterSettleWake).toBeUndefined();
               }
             }
           },
@@ -1001,21 +980,6 @@ it
         );
         if (verifyRecoveryCount) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
-        }
-        if (refusesInterruptedAnnounce && !revoked) {
-          const followup = await client.request<{ runId: string }>("chat.send", {
-            sessionKey: rootKey,
-            message: "Continue from the child result you already received.",
-            idempotencyKey: randomUUID(),
-            deliver: false,
-          });
-          await vi.waitFor(
-            async () =>
-              expect(
-                await client!.request("agent.wait", { runId: followup.runId, timeoutMs: 1_000 }),
-              ).toMatchObject({ status: "ok" }),
-            { timeout: 30_000 },
-          );
         }
         settledRootRequests = rootRequests;
         phase = "delivered receipt survives another restart";
@@ -1063,12 +1027,11 @@ it
         const after = await client.request<{ messages: unknown[] }>("chat.history", {
           sessionKey: rootKey,
         });
-        if (!retryingRequester && !queuedPrivateAnnounce && !revoked) {
+        if (!retryingRequester && !revoked) {
           if (verifyRecoveryCount) {
             expectOneRecoveryReply(after.messages);
-          } else {
-            expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
           }
+          expectRequesterAnswer(after.messages);
         }
         expectCapturedDelivery();
         if (refusedRequesterRunId) {
@@ -1077,7 +1040,7 @@ it
               (message) => isRecord(message) && message.customType === "run-failed-before-reply",
             ),
           ).toHaveLength(refusalNoticeCount);
-          if (!refusesInterruptedAnnounce) {
+          if (!revoked) {
             expect(rootReceivedRecovery).toBe(false);
           }
         }

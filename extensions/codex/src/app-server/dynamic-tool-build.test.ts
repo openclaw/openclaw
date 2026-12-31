@@ -748,6 +748,42 @@ it("offers a supplied scribe its exact tool names on Codex", async () => {
   ]);
 });
 
+const resultTurn = {
+  kind: "internal_system",
+  sourceTool: "exec",
+  sourceRole: "subagent",
+} as const;
+
+it.each([true, false])("limits owner tools on a result turn (owner: %s)", async (owner) => {
+  params.inputProvenance = resultTurn;
+  params.senderIsOwner = owner;
+  params.model = { ...createCodexTestModel("openai"), input: ["text", "image"] };
+  realTools("computer", "plugins");
+
+  const tools = await buildTools({ sandbox: null });
+
+  for (const name of ["computer", "plugins"]) {
+    const tool = toolNamed(tools, name);
+    expect(isCodexDynamicToolCallable(tool), name).toBe(owner);
+    if (!owner) {
+      expect(await tool.execute(name, {}), name).toMatchObject({ details: { gated: true } });
+    }
+  }
+});
+
+it.each([
+  { disableTools: false, expected: ["sessions_send", "sessions_spawn"] },
+  { disableTools: true, expected: [] },
+])("offers helper tools on a result turn only with tools on (%j)", async (row) => {
+  params.inputProvenance = resultTurn;
+  params.disableTools = row.disableTools;
+  realTools("sessions_send", "sessions_spawn");
+
+  const tools = await buildTools({ sandbox: null });
+
+  expect(tools.map((tool) => tool.name).toSorted()).toEqual(row.expected);
+});
+
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
   async (policy) => {

@@ -1042,7 +1042,6 @@ describe("mcp loopback server", () => {
         "x-openclaw-current-channel-id": "telegram:victim-chat",
         "x-openclaw-current-thread-ts": "999",
         "x-openclaw-source-reply-delivery-mode": "automatic",
-        "x-openclaw-source-reply-only": "true",
         "x-openclaw-inbound-event-kind": "room_event",
       },
     });
@@ -1060,7 +1059,6 @@ describe("mcp loopback server", () => {
     expect(call.currentChannelId).toBeUndefined();
     expect(call.currentThreadTs).toBeUndefined();
     expect(call.sourceReplyDeliveryMode).toBeUndefined();
-    expect(call.sourceReplyOnly).toBeUndefined();
     expect(call.inboundEventKind).toBeUndefined();
     expect(call.conversationReadOrigin).toBe("delegated");
     expect(call.includeNodeExecTool).toBe(false);
@@ -1152,10 +1150,8 @@ describe("mcp loopback server", () => {
       accountId: "bound-account",
       inboundEventKind: "user_request",
       sourceReplyDeliveryMode: "message_tool_only",
-      sourceReplyOnly: true,
       toolsAllow: ["message"],
       nativeCronCreatorToolAllowlist: ["read", "write", "edit", "apply_patch", "exec", "process"],
-      delegationCapability: "report_only",
       taskSuggestionDeliveryMode: "gateway",
       requireExplicitMessageTarget: true,
       senderIsOwner: false,

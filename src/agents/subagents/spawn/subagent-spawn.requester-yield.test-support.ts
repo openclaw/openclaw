@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -14,6 +15,7 @@ import {
   getAdmittedRunDelegatedAuthority,
 } from "../../admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent.js";
+import { captureOperatorModelPolicySnapshot } from "../../operator-model-policy.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -51,13 +53,6 @@ export function registerYieldedRequesterBatchCase(
         await import("../registry/subagent-registry-state.fixture.test-support.js");
       const { settleSubagentRegistryPersistenceWork } =
         await import("../registry/subagent-registry.persistence.test-support.js");
-      const announce = await import("../announce/subagent-announce.js");
-      const nativeAnnounce = await vi.importActual<typeof announce>(
-        "../announce/subagent-announce.js",
-      );
-      vi.mocked(announce.runSubagentAnnounceFlow).mockImplementation(
-        nativeAnnounce.runSubagentAnnounceFlow,
-      );
       const guest = actor === "guest" ? await options.createGuestParent(false) : undefined;
       const bound = guest?.bound ?? (await options.createBoundParent());
       const { context, runtime } = await options.createBoundGateway(bound);
@@ -75,21 +70,16 @@ export function registerYieldedRequesterBatchCase(
         }
         return waitFacade.wait<T>(params, timeoutMs, waitCleanup.signal);
       };
-      const delivery = await import("../announce/subagent-announce-delivery.js");
-      const deliver = delivery.deliverSubagentAnnouncement;
-      const delivered = createDeferred<Awaited<ReturnType<typeof deliver>>>();
-      const deliveryObserver = vi
-        .spyOn(delivery, "deliverSubagentAnnouncement")
-        .mockImplementation(async (params) => {
-          const result = await deliver(params);
-          if (
-            params.sourceTool === "subagent_settle" &&
-            params.requesterSessionKey === bound.parentSessionKey
-          ) {
-            delivered.resolve(result);
-          }
-          return result;
-        });
+      const results = await import("../result.js");
+      const native = await vi.importActual<typeof results>("../result.js");
+      const delivered = createDeferred();
+      vi.mocked(results.deliverSubagentResult).mockImplementation((...args) => {
+        const result = native.deliverSubagentResult(...args);
+        if (args[0].requesterSessionKey === bound.parentSessionKey) {
+          void result.then(delivered.resolve, delivered.reject);
+        }
+        return result;
+      });
       const childStarts = Array.from({ length: actor === "cancel-and-replace" ? 3 : 1 }, () =>
         createDeferred(),
       );
@@ -105,7 +95,15 @@ export function registerYieldedRequesterBatchCase(
             const authority = readAdmittedRunOperatorAuthority(admitted);
             expect(authority?.profileId).toBe(guest.source.authority.profileId);
             expect(authority?.scopes).toEqual(["operator.sessions.write"]);
-            expect(authority?.modelPolicy).toBe(guest.source.authority.modelPolicy);
+            expect(captureOperatorModelPolicySnapshot(authority?.modelPolicy)).toEqual(
+              expectDefined(
+                captureOperatorModelPolicySnapshot(guest.source.authority.modelPolicy),
+                "guest model policy",
+              ),
+            );
+            expect(authority?.modelPolicy?.allows({ provider: "custom", model: "forbidden" })).toBe(
+              false,
+            );
           }
           await params.onExecutionStarted?.();
           if (params.sessionKey !== bound.parentSessionKey) {
@@ -129,7 +127,8 @@ export function registerYieldedRequesterBatchCase(
             await recordFinal(bound, params, "Nested child result.");
             return result;
           }
-          expect(subagentRuns.get(params.runId)?.childSessionKey).toBe(bound.parentSessionKey);
+          expect(getAgentRunContext(params.runId)?.resumesRunId).toBe(bound.parentRunId);
+          expect(subagentRuns.get(bound.parentRunId)?.childSessionKey).toBe(bound.parentSessionKey);
           expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
           parentCalls.push(params.prompt);
           parentStarted.resolve();
@@ -238,17 +237,15 @@ export function registerYieldedRequesterBatchCase(
           }),
         ).toBe(true);
         expect(subagentRuns.get(bound.parentRunId)?.pauseReason).toBe("sessions_yield");
-        expect(subagentRuns.get(childRunId)?.requesterSettleWake).toMatchObject({
-          requesterYieldBatch: true,
-          rearmGeneration: 1,
-          batchRunIds: [childRunId],
+        expect(subagentRuns.get(childRunId)).toMatchObject({
+          requesterTurnRunId: bound.parentRunId,
+          requesterTurnYielded: true,
         });
         bound.admission.close();
         bound.parent.cleanup();
         guest?.source.closeRequest();
         childResult.resolve(visibleResult("Nested child result."));
-        const deliveryResult = await withinTest(delivered.promise, signal);
-        expect(deliveryResult, JSON.stringify(deliveryResult)).toMatchObject({ delivered: true });
+        await withinTest(delivered.promise, signal);
         await options.waitForEmbeddedRun(
           bound,
           bound.parentRunId,
@@ -259,14 +256,13 @@ export function registerYieldedRequesterBatchCase(
         expect(admissionFailures).toEqual([]);
         expect(parentCalls).toHaveLength(1);
         expect(parentCalls[0]).toContain("Nested child result.");
-        const durable = loadSubagentRegistryFromSqlite().get(childRunId);
-        expect(durable?.delivery?.status).toBe("delivered");
-        expect(durable?.requesterSettleWake).toBeUndefined();
+        expect(loadSubagentRegistryFromSqlite().get(childRunId)?.delivery?.status).toBe(
+          "delivered",
+        );
       } catch (error) {
         failures.push(error);
       } finally {
         childResult.resolve(visibleResult("Nested child result."));
-        deliveryObserver.mockRestore();
         runtime.lifecycle.waitForAgent = waitForRegisteredParent;
         waitCleanup.abort(new Error("yielded requester wait cleanup"));
         failures.push(...(await options.closeBoundGateway(bound, runtime, childRunId)));

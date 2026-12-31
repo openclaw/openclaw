@@ -350,7 +350,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     ) {
       params.onObservedModel?.(parsed.model);
       try {
-        params.onNativeTools?.(parsed.tools, pickCliSessionId(parsed, backend));
+        params.onNativeTools?.(parsed.tools);
       } catch (error) {
         parseErrorText = truncateUtf16Safe(formatErrorMessage(error), 500);
         return;

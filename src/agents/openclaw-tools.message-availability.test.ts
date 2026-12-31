@@ -93,21 +93,16 @@ it("retains a configured offline outbound-only adapter without an inbound channe
       (tool) => tool.name === "message",
     ),
   ).toBe(true);
-  const render = (
-    sourceReplyOnly: boolean,
-    sourceReplyDeliveryMode: "automatic" | "message_tool_only" = "automatic",
-  ) =>
+  const render = (sourceReplyDeliveryMode: "automatic" | "message_tool_only") =>
     createOpenClawTools({
       config: cfg,
       agentSessionKey: sessionKey,
-      sourceReplyOnly,
       sourceReplyDeliveryMode,
     }).find((tool) => tool.name === "message");
-  const normal = render(false);
+  const normal = render("automatic");
   expect(normal).toBeDefined();
-  expect(render(true)?.parameters).toEqual(normal?.parameters);
-  expect(render(false)?.parameters).toEqual(normal?.parameters);
-  const toolOnly = render(false, "message_tool_only");
+  expect(render("automatic")?.parameters).toEqual(normal?.parameters);
+  const toolOnly = render("message_tool_only");
   expect(toolOnly?.description).toBe(normal?.description);
   expect(toolOnly?.parameters).toEqual(normal?.parameters);
   expect(toolOnly?.parameters).toMatchObject({ properties: { final: { type: "boolean" } } });
@@ -119,23 +114,6 @@ it("retains a configured offline outbound-only adapter without an inbound channe
   });
   expect(sendText).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(result)).toContain("synthetic-receipt");
-  const sourceOnly = createOpenClawTools({
-    config: cfg,
-    agentSessionKey: "agent:main:signal:direct:+15550000001",
-    agentChannel: "signal",
-    currentMessagingTarget: "+15550000001",
-    sourceReplyOnly: true,
-  }).find((tool) => tool.name === "message")!;
-  for (const args of [
-    { action: "send", target: "+15550000002", message: "Wrong target" },
-    { action: "broadcast", targets: ["+15550000001"], message: "Broadcast" },
-    { action: "react", messageId: "other", emoji: "✅" },
-  ]) {
-    await expect(sourceOnly.execute("source-negative", args)).rejects.toThrow(
-      /Completion source replies/,
-    );
-  }
-  expect(sendText).toHaveBeenCalledTimes(1);
 });
 
 it("uses runtime configuration for omitted-config discovery without freezing invocation settings", async () => {

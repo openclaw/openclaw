@@ -12,7 +12,7 @@ import type { TalkRunCancelContext } from "./realtime-run-control.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 export type TalkRequesterFinalBinding = {
-  append: (text: string, hasPendingSiblings?: boolean) => boolean;
+  append: (text: string) => boolean;
 };
 
 export type TalkAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0] & {

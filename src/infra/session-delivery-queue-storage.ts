@@ -41,7 +41,7 @@ export function sessionDeliveryRequesterMatchesConfiguredStore(
   );
 }
 
-export async function withSessionDeliveryEnqueueAdmission<T>(
+async function withSessionDeliveryEnqueueAdmission<T>(
   payload: QueuedSessionDeliveryPayload,
   context: OpenClawStateWorkerContext,
   run: (assertCurrent: () => void) => T | Promise<T>,

@@ -1,10 +1,8 @@
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import { captureRequesterCronAuthorityAdmissionAssertion } from "../../agents/subagents/requester-cron-authority.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveAgentIdFromSessionKey } from "../../config/sessions.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
@@ -12,7 +10,6 @@ import {
   retargetSessionControllerSource,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
@@ -25,17 +22,6 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import type { AgentRequestPreflight } from "./agent-request-preflight.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
 import type { AgentTurnIo, AgentTurnPrincipal } from "./types.js";
-
-export function captureAgentTurnRequesterAuthority(params: PrepareAgentRunDispatchParams) {
-  const assertCurrent = captureRequesterCronAuthorityAdmissionAssertion({
-    runId: params.runId,
-    sessionKey: params.resolvedSessionKey,
-    sessionId: params.getAdmittedSessionId(),
-    inputProvenance: params.inputProvenance,
-  });
-  assertCurrent?.();
-  return assertCurrent;
-}
 
 export async function authorizeAgentTurnSession({
   cfg,
@@ -84,7 +70,6 @@ export async function retainAgentTurnOperatorRun({
   activeSessionAgentId,
   getAdmittedSessionId,
   lifecycleStorePath,
-  privateCompletion,
   ...operator
 }: Parameters<typeof retainGatewayOperatorRun>[0] &
   Pick<
@@ -94,7 +79,6 @@ export async function retainAgentTurnOperatorRun({
     | "activeSessionAgentId"
     | "getAdmittedSessionId"
     | "lifecycleStorePath"
-    | "privateCompletion"
   > & { assertInputCurrent: () => void }) {
   let invocationAuthority: Parameters<typeof retainGatewayOperatorRun>[0]["invocationAuthority"];
   if (
@@ -143,35 +127,11 @@ export async function retainAgentTurnOperatorRun({
   let retained: Awaited<ReturnType<typeof retainGatewayOperatorRun>> | undefined;
   try {
     assertInputCurrent();
-    try {
-      retained = await retainGatewayOperatorRun({
-        ...operator,
-        agentId: activeSessionAgentId,
-        invocationAuthority,
-      });
-    } catch (error) {
-      if (
-        privateCompletion &&
-        resolvedSessionKey &&
-        lifecycleStorePath &&
-        !isOperatorAuthorityUnavailable(error)
-      ) {
-        await recordGatewaySessionRunFailure({
-          target: {
-            agentId: activeSessionAgentId,
-            sessionKey: resolvedSessionKey,
-            sessionId: getAdmittedSessionId(),
-            storePath: lifecycleStorePath,
-          },
-          runId: operator.runId,
-          error,
-          notice:
-            "withheld: The returned result could not start under your current access. Send a new message to continue.",
-          assertCommitAllowed: assertInputCurrent,
-        });
-      }
-      throw error;
-    }
+    retained = await retainGatewayOperatorRun({
+      ...operator,
+      agentId: activeSessionAgentId,
+      invocationAuthority,
+    });
     return retained;
   } catch (error) {
     retained?.release();

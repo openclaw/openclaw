@@ -12,7 +12,6 @@ export function canResolveScheduledConfiguredMcpCreatorAuthority(params: {
   hasFreshCreatorAuthority?: boolean;
   senderId?: string | null;
   inputProvenance?: unknown;
-  trustedInternalHandoff?: unknown;
   spawnedBy?: string | null;
   scheduledToolPolicy?: unknown;
   hasStaticConfiguredMcp: boolean;
@@ -28,7 +27,6 @@ export function canResolveScheduledConfiguredMcpCreatorAuthority(params: {
     (params.senderIsOwner === true || params.hasFreshCreatorAuthority === true) &&
     (!params.senderId || params.hasFreshCreatorAuthority === true) &&
     params.inputProvenance === undefined &&
-    params.trustedInternalHandoff === undefined &&
     !params.spawnedBy &&
     params.scheduledToolPolicy === undefined &&
     params.hasStaticConfiguredMcp

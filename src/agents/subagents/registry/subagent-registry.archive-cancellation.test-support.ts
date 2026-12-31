@@ -181,7 +181,7 @@ export function registerArchiveCancellationTests({
     expect(requesterRuns()).toHaveLength(0);
   });
 
-  it("retains newly rearmed requester custody while superseded cleanup is awaiting", async () => {
+  it("retains a row that a paused parent claims while superseded cleanup is awaiting", async () => {
     const mod = getRegistry();
     vi.mocked(getAgentRunContext).mockReturnValue({} as never);
     vi.mocked(hasLiveAgentRunContext).mockReturnValue(true);
@@ -231,13 +231,8 @@ export function registerArchiveCancellationTests({
               runId,
               {
                 ...current,
-                requesterSettleWake: {
-                  status: "pending",
-                  attemptCount: 0,
-                  rearmGeneration: 2,
-                  batchRunIds: [runId],
-                  requesterYieldBatch: true,
-                },
+                requesterTurnRunId: "paused-parent",
+                requesterTurnYielded: true,
               },
             ],
           ]),
@@ -248,10 +243,9 @@ export function registerArchiveCancellationTests({
       await pending;
       cleanup.mockRestore();
     }
-    expect(subagentRuns.get(runId)?.requesterSettleWake?.rearmGeneration).toBe(2);
-    expect(loadSubagentRegistryFromSqlite().get(runId)?.requesterSettleWake?.rearmGeneration).toBe(
-      2,
-    );
+    const claimed = { requesterTurnRunId: "paused-parent", requesterTurnYielded: true };
+    expect(subagentRuns.get(runId)).toMatchObject(claimed);
+    expect(loadSubagentRegistryFromSqlite().get(runId)).toMatchObject(claimed);
     expect(subagentRuns.has(successorRunId)).toBe(false);
   });
 

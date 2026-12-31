@@ -10,7 +10,6 @@ import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
-import { prepareDelegationCapability } from "../../delegation-capability.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
 import {
@@ -400,14 +399,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sandbox: pluginSandbox,
     sessionAgentId: workspaceResolution.agentId,
   });
-  const delegationCapability = await prepareDelegationCapability({
-    fallbackActive,
-    run: params,
-    sessionKey: resolvedSessionKey,
-    sessionId,
-    modelProvider: provider,
-    modelId,
-  });
   assertActiveRun();
   const { memoryAudience, release: releaseMemoryAudience } =
     await resolveEmbeddedAttemptMemoryAudience({
@@ -588,7 +579,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     requestedModelId,
     fallbackActive,
     fallbackReason,
-    delegationCapability,
     isFinalFallbackAttempt: params.isFinalFallbackAttempt,
     agentHarnessId: runtime.agentHarness.id,
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
@@ -701,7 +691,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
     typedInChatWindow: params.typedInChatWindow,
     inputProvenance: params.inputProvenance,
-    trustedInternalHandoff: params.trustedInternalHandoff,
     scheduledToolPolicy: params.scheduledToolPolicy,
     runtimePluginToolGrant: params.runtimePluginToolGrant,
     cronCreatorAuthorityCapability: params.cronCreatorAuthorityCapability,
@@ -752,7 +741,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     blindPrompt: params.blindPrompt,
     forceMessageTool: params.forceMessageTool,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
-    internalEvents: params.internalEvents,
     runtimeContextFragments,
     bootstrapPromptWarningSignaturesSeen: input.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: input.bootstrapPromptWarningSignaturesSeen.at(-1),

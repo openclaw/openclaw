@@ -1903,12 +1903,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const params = createParams(sessionFile, workspaceDir);
     params.toolsAllow = ["message"];
     params.sourceReplyDeliveryMode = "message_tool_only";
-    params.delegationCapability = "report_only";
     params.inputProvenance = {
-      kind: "inter_session",
-      sourceSessionKey: "agent:main:subagent:child",
-      sourceChannel: "internal",
-      sourceTool: "subagent_announce",
+      kind: "internal_system",
+      sourceTool: "exec",
+      sourceRole: "subagent",
     };
     let nextThread = 1;
     const request = vi.fn(async (method: string, _requestParams?: unknown) => {
@@ -2735,7 +2733,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.modelProvider).toBe("lmstudio");
   });
 
-  it("keeps the retained primary subscribed across a transient report-only turn", async () => {
+  it("keeps the retained primary subscribed across a transient turn without tools", async () => {
     const { sessionFile, workspaceDir } = createPaths();
     const params = createParams(sessionFile, workspaceDir);
 
@@ -2753,7 +2751,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       }
       throw new Error(`unexpected method: ${method}`);
     });
-    const client = createUnobservedThreadClient("client-report-only", request) as never;
+    const client = createUnobservedThreadClient("client-without-tools", request) as never;
     ensureCodexAppServerClientRuntime(client, { agentDir: workspaceDir });
 
     const started = await startOrResumeThread({
@@ -2761,13 +2759,13 @@ describe("Codex app-server thread lifecycle bindings", () => {
       params,
     });
     await retainThread(client, started);
-    params.delegationCapability = "report_only";
+    params.disableTools = true;
     const restrictedBinding = await startOrResumeThread({
       client,
       params,
     });
     const savedAfterRestriction = await readCodexAppServerBinding(sessionFile);
-    params.delegationCapability = "full";
+    params.disableTools = false;
     const resumedBinding = await startOrResumeThread({
       client,
       params,
@@ -2869,30 +2867,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "tools.web_search.allowed_domains": ["example.com"],
       },
     });
-  });
-
-  it("preserves the chat thread when a helper returns with a changed tool catalog", async () => {
-    const { sessionFile, workspaceDir } = createPaths();
-    await writeEmptyToolsBinding(sessionFile, workspaceDir);
-    const { client } = await createBoundThreadHarness("thread-helper");
-    const params = createParams(sessionFile, workspaceDir);
-    params.pluginHarnessToolPolicyScope = "conversation";
-    params.trustedInternalHandoff = {
-      kind: "subagent-completion",
-      sourceSessionKey: "agent:main:subagent:helper",
-      targetSessionKey: "agent:main:session-1",
-      targetSessionId: params.sessionId,
-      provider: params.provider,
-      model: params.modelId,
-    };
-
-    const result = await startOrResumeThread({
-      client,
-      params,
-      dynamicTools: [createNamedDynamicTool("read")],
-    });
-    expect(result.threadId).toBe("thread-helper");
-    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-existing");
   });
 
   it("starts a fresh Codex thread when dynamic tools switch from deferred to direct", async () => {

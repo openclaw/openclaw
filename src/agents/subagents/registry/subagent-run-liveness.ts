@@ -87,14 +87,6 @@ export function isYieldedSubagentRun(entry: SubagentRunRecord): boolean {
   );
 }
 
-export function isRequesterSettleMemberReady(entry: SubagentRunRecord): boolean {
-  return (
-    entry.execution.status !== "running" &&
-    !isSubagentPausedByYield(entry) &&
-    hasSubagentRunEnded(entry)
-  );
-}
-
 export function getSubagentRunStaleAt(entry: SubagentRunLivenessRecord): number {
   if (hasSubagentRunEnded(entry)) {
     return Infinity;

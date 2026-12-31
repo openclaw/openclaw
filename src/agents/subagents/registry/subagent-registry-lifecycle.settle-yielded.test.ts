@@ -31,7 +31,6 @@ function fixture(overrides: RunEntryOverrides = {}) {
         throw new Error("Unexpected Gateway call");
       },
       cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
-      ownersByEntry: new Map(),
     },
   );
   const complete = (request: Omit<Partial<SubagentCompletionRequest>, "runId"> = {}) =>

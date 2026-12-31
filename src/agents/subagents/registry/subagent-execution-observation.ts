@@ -58,7 +58,6 @@ export function observeSubagentExecution(
           child.suppressAnnounceReason !== "steer-restart" &&
           (isYieldedSubagentRun(child) ||
             !hasSubagentRunEnded(child) ||
-            child.requesterSettleWake !== undefined ||
             typeof child.cleanupCompletedAt !== "number"),
       )
       .toSorted((left, right) => left.runId.localeCompare(right.runId));

@@ -21,17 +21,14 @@ import {
   type ScheduledToolPolicyContext,
 } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementSandboxToolPolicy } from "./session-placement-computer.js";
-import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import type {
   PreparedSessionCapabilityEntry,
   SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
-import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
-  expandToolGroups,
   hasRestrictiveAllowPolicy,
   mergeAlsoAllowPolicy,
   readToolAllowlistIntersection,
@@ -101,7 +98,6 @@ export type ConversationCapabilityProfileParams = {
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
   inputProvenance?: InputProvenance;
-  trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   scheduledOwnerSender?: ScheduledToolPolicyContext["ownerSender"];
 };
@@ -153,13 +149,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),
   });
-  const {
-    groupPolicy,
-    senderPolicy,
-    subagentPolicy,
-    inheritedToolPolicy,
-    sessionInheritedToolPolicy,
-  } = requesterPolicies;
+  const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(effective.profile),
     resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.profile),
@@ -195,7 +185,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     profilePolicy,
     providerProfilePolicy,
     ...configuredOverridePolicies,
-    sessionInheritedToolPolicy,
+    inheritedToolPolicy,
     runtimeToolPolicy,
   ];
   const inheritedToolPolicyForSpawn =
@@ -223,11 +213,9 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     sandboxSessionRenameOnly,
     subagentPolicy,
     inheritedToolPolicy,
-    sessionInheritedToolPolicy,
     inheritedToolPolicyForSpawn,
     delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
-    inheritedToolPolicyScope: requesterPolicies.inheritedToolPolicyScope,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
     runtimeToolPolicyForInheritance,
@@ -305,13 +293,8 @@ export function prepareDelegatedToolDenyFloor(
   ) {
     return undefined;
   }
-  const completionPolicy =
-    !continuation &&
-    policy.requesterPolicySource === "completion-handoff" &&
-    policy.inheritedToolPolicyForSpawn;
   if (
     !continuation &&
-    !(delegateAllow && completionPolicy) &&
     policy.inheritancePolicies.some(
       (limit) =>
         (!delegateAllow || limit !== policy.agentPolicy) && hasRestrictiveAllowPolicy(limit),
@@ -354,11 +337,6 @@ export function prepareDelegatedToolDenyFloor(
           }),
         }
       : {}),
-    ...(completionPolicy && {
-      completionBlocksGrant:
-        delegateAllow ||
-        !expandToolGroups(policy.agentPolicy?.deny).some(createToolPolicyMatcher(completionPolicy)),
-    }),
     deny: normalizeInheritedToolDenylist([
       ...collectExplicitDenylist(retainedPolicies),
       ...additionalDeny,

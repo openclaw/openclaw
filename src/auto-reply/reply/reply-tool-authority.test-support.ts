@@ -51,7 +51,6 @@ export function toolAuthorityOverlay(
     senderE164: run.run.senderE164,
     senderIsOwner: run.run.senderIsOwner === true,
     inputProvenance: run.run.inputProvenance,
-    trustedInternalHandoff: run.run.trustedInternalHandoff,
     scheduledToolPolicy: run.run.scheduledToolPolicy,
     runtimePluginToolGrant: run.run.runtimePluginToolGrant,
     toolsAllow: run.toolsAllow,

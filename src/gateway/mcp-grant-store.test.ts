@@ -172,7 +172,6 @@ describe("mcp-grant-store", () => {
       sessionKey: " agent:main:telegram:group:1 ",
       clientCaps: ["tool-events"],
       pinnedWidgetAuthoring: true,
-      sourceReplyOnly: true,
       toolsAllow: ["message"],
       senderIsOwner: false,
     };
@@ -185,11 +184,9 @@ describe("mcp-grant-store", () => {
 
     context.clientCaps.push("caller-mutation");
     context.pinnedWidgetAuthoring = false;
-    context.sourceReplyOnly = false;
     context.toolsAllow.push("exec");
     grant.context.clientCaps?.push("return-value-mutation");
     grant.context.pinnedWidgetAuthoring = false;
-    grant.context.sourceReplyOnly = false;
     grant.context.toolsAllow?.push("write");
 
     const resolved = resolveClient(grantParams(grant.token, "capture-one"));
@@ -200,7 +197,6 @@ describe("mcp-grant-store", () => {
       sessionKey: "agent:main:telegram:group:1",
       clientCaps: ["tool-events"],
       pinnedWidgetAuthoring: true,
-      sourceReplyOnly: true,
       toolsAllow: ["message"],
     });
   });

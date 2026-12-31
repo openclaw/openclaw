@@ -134,25 +134,7 @@ function retainedRun(index: number, options: TeamShapeExtrasOptions): SubagentRu
       cancelled || collector
         ? { status: "not_required" }
         : pending
-          ? {
-              status: "pending",
-              createdAt: endedAt,
-              attemptCount: 1,
-              lastAttemptAt: endedAt,
-              lastError: "Synthetic requester temporarily unavailable",
-              nextAttemptAt: options.now + DAY_MS,
-              payload: {
-                requesterSessionKey: parent.sessionKey,
-                requesterDisplayKey: parent.sessionKey,
-                childSessionKey: child.sessionKey,
-                childRunId: runId,
-                task,
-                startedAt,
-                endedAt,
-                outcome,
-                expectsCompletionMessage: true,
-              },
-            }
+          ? { status: "pending" }
           : { status: "delivered", deliveredAt: endedAt + 500 },
     ...(!pending ? { cleanupHandled: true, cleanupCompletedAt: endedAt + 1_000 } : {}),
   };

@@ -6,6 +6,7 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isSubagentResultInputProvenance } from "../../sessions/input-provenance.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   combineNonStreamingReplyParts,
@@ -265,6 +266,12 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           })
         : prepareReplyPayloadForDispatcher(params.dispatcher, kind, payload);
       if (prepared.kind === "suppress") {
+        if (
+          prepared.reason === "silent" &&
+          isSubagentResultInputProvenance(params.ctx.InputProvenance)
+        ) {
+          state.suppressionReason = prepared.reason;
+        }
         if (prepared.reason === "channel_transform") {
           state.suppressionReason = prepared.reason;
           coverFinalBlockText(payload);

@@ -3,7 +3,6 @@ import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { createOpenClawCodingToolsAsync } from "../../plugin-sdk/agent-harness.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
-import { AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION } from "../internal-event-contract.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../internal-runtime-context.js";
 import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { runAgentHarnessAttempt } from "./selection.js";
@@ -53,27 +52,15 @@ export function registerSelectionContextCases({
     },
   );
 
-  it("carries a runtime-event completion result into the plugin harness inbound context", async () => {
+  it("carries the run's extra context into the plugin harness inbound context", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("native"));
     registerHarness({ runAttempt });
     const params = {
       ...createAttemptParams(),
       agentHarnessId: "codex",
       prompt: RUNTIME_EVENT_USER_PROMPT,
-      internalEvents: [
-        {
-          type: AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION,
-          source: "subagent" as const,
-          childSessionKey: "agent:main:subagent:child-a",
-          announceType: "subagent task",
-          taskLabel: "child A",
-          status: "ok" as const,
-          statusLabel: "completed successfully",
-          result: "CHILD_RESULT_A_DONE",
-          replyInstruction: "Summarize the child result for the user.",
-        },
-      ],
       runtimeContextFragments: [
+        { kind: "conversation-data" as const, text: "RESULT_A_DONE" },
         { kind: "runtime-instruction" as const, text: "SUPPLEMENTAL_RUNTIME_NOTE" },
       ],
     };
@@ -83,14 +70,11 @@ export function registerSelectionContextCases({
     const received = runAttempt.mock.calls.at(-1)?.[0];
     expect(received?.prompt).toBe(RUNTIME_EVENT_USER_PROMPT);
     const text = received?.currentInboundContext?.text ?? "";
-    expect(text.match(/CHILD_RESULT_A_DONE/g)).toHaveLength(1);
-    expect(text).toContain("Summarize the child result for the user.");
-    expect(text.indexOf("CHILD_RESULT_A_DONE")).toBeLessThan(
-      text.indexOf("SUPPLEMENTAL_RUNTIME_NOTE"),
-    );
+    expect(text.match(/RESULT_A_DONE/g)).toHaveLength(1);
+    expect(text.indexOf("RESULT_A_DONE")).toBeLessThan(text.indexOf("SUPPLEMENTAL_RUNTIME_NOTE"));
     expect(received?.currentInboundContext?.fragments).toContainEqual({
       kind: "conversation-data",
-      text: expect.stringContaining("CHILD_RESULT_A_DONE"),
+      text: "RESULT_A_DONE",
     });
   });
   it("binds the same host OpenClaw scope to the built-in OpenClaw harness", async () => {

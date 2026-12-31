@@ -267,6 +267,7 @@ describe("waitForAgentRun", () => {
     const result = await waitForAgentRun({ runId: "run-pending-error", timeoutMs: 500 });
 
     expect(result).toEqual({
+      runId: "run-pending-error",
       status: "timeout",
       error: "429 RESOURCE_EXHAUSTED",
       pendingError: true,
@@ -391,6 +392,7 @@ describe("waitForAgentRun", () => {
     const result = await waitForAgentRun({ runId: "run-blocked", timeoutMs: 500 });
 
     expect(result).toEqual({
+      runId: "run-blocked",
       status: "error",
       error: "Context overflow: prompt too large for the model.",
       startedAt: 100,
@@ -410,6 +412,7 @@ describe("waitForAgentRun", () => {
     const result = await waitForAgentRun({ runId: "run-aborted", timeoutMs: 500 });
 
     expect(result).toEqual({
+      runId: "run-aborted",
       status: "error",
       error: "agent run aborted",
       startedAt: 100,
@@ -446,6 +449,7 @@ describe("waitForAgentRunReply", () => {
     });
 
     expect(result).toEqual({
+      runId: "run-visible-terminal-reply",
       status: "ok",
       startedAt: 100,
       endedAt: 200,
@@ -471,7 +475,7 @@ describe("waitForAgentRunReply", () => {
 
     const result = await waitForAgentRunReply({ runId: "run-no-reply", timeoutMs: 1_000 });
 
-    expect(result).toEqual({ status: "ok", terminalReply });
+    expect(result).toEqual({ runId: "run-no-reply", status: "ok", terminalReply });
     expect(result.replyText).toBeUndefined();
     expect(callGatewayMock.mock.calls.map(([request]) => request.method)).toEqual(["agent.wait"]);
   });

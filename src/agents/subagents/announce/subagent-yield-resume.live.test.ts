@@ -436,7 +436,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
               (run) =>
                 run.taskName === "resume_worker" &&
                 run.pauseReason === "sessions_yield" &&
-                run.requesterSettleWake?.requesterYieldBatch === true,
+                run.requesterTurnYielded === true,
             ),
           );
           const waitingReport = await interrogate(parentKey, `STATUS_${resumeId}`);
@@ -498,14 +498,11 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           });
           expect(resumed.runId).not.toBe(paused.runId);
           expect(resumed.generation).toBeGreaterThan(originalGeneration);
-          expect(
-            resumed.requesterSettleWake?.batchRunIds?.includes(accepted.runId),
-            "parent batch follows the successor",
-          ).toBe(true);
-          expect(
-            resumed.requesterSettleWake?.batchRunIds?.includes(paused.runId),
-            "parent batch retires predecessor",
-          ).toBe(false);
+          expect(resumed, "the paused parent turn waits for the successor").toMatchObject({
+            requesterTurnRunId: paused.requesterTurnRunId,
+            requesterTurnYielded: true,
+          });
+          expect(paused.requesterTurnRunId).toEqual(expect.any(String));
           const replayed = await gateway.request<{ runId: string }>("sessions.send", followup);
           expect(replayed.runId === accepted.runId, "operator retry reuses its accepted run").toBe(
             true,

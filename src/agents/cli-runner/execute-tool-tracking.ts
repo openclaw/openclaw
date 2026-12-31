@@ -28,14 +28,13 @@ import {
 } from "../embedded-agent-tool-media.js";
 import { isCronAddAction } from "../harness/tool-result-facts.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
-import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
+import { isOptionalSubagentResultTurn } from "../reply-completion.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolEffectReceipt } from "../tool-effect-receipt.js";
 import { observeCronExecRecovery } from "../tool-error-summary.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
-import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
   projectCliMessagingDeliveryEvidence,
@@ -72,11 +71,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       : context.params.userTurnTranscriptRecorder,
   ];
   let gatewayCaptureKey: string | undefined;
-  let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
   const turnInterrupt = createCliTurnInterruptRequest();
   const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt, {
-    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(context.params),
+    isOptionalResultTurn: () => isOptionalSubagentResultTurn(context.params),
   });
   const shouldSuppressAssistantOutput = yieldTurnEnd.suppressesAssistantOutput;
   let didSendViaMessagingTool = false;
@@ -447,7 +445,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           acceptedSessionSpawns.length < CLI_LOOPBACK_CORRELATION_MAX_CALLS
         ) {
           acceptedSessionSpawns.push(acceptedSessionSpawn);
-          bindStartup?.(acceptedSessionSpawn);
         }
         if (
           call.outcome === "completed" &&
@@ -669,9 +666,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   });
   return {
     beginGatewayCapture,
-    onNativeTools(this: void, tools: unknown, sessionId?: string) {
+    onNativeTools(this: void, tools: unknown) {
       mcpClientGrantCapture?.captureNativeTools?.(tools);
-      bindStartup = captureCliMcpStartup(context, tools, sessionId);
     },
     registerTurnInterrupt(this: void, interrupt: CliBackendTurnInterrupt | undefined) {
       turnInterrupt.register(interrupt);

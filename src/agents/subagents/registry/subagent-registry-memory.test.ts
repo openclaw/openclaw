@@ -169,15 +169,12 @@ describe("completed subagent payload residency", () => {
     ["running", { execution: { status: "running" } }],
     ["unfinished cleanup", { cleanupCompletedAt: undefined }],
     ["spawning parent turn", { requesterTurnRunId: "parent-turn" }],
-    ["requester wake", { requesterSettleWake: { status: "pending", attemptCount: 0 } }],
     ["late command correction", { lateExecCompletion: { runId: "command-continuation" } }],
     ["yielded child", { pauseReason: "sessions_yield" }],
     ["kill intent", { killIntent: { requestedAt: 2, reason: "cancel" } }],
     ["kill reconciliation", { killReconciliation: { killedAt: 2 } }],
     ["collector cleanup", { collectorLaunchCleanupPending: true }],
     ["pending delivery", { delivery: { status: "pending" } }],
-    ["in-flight delivery", { delivery: { status: "in_progress" } }],
-    ["suspended delivery", { delivery: { status: "suspended", suspendedAt: 2 } }],
   ])("keeps payloads while %s owns unfinished work", (_name, unfinished) => {
     const entry = completedRun(unfinished);
     expect(compactSubagentRunForMemory(entry)).toBe(entry);
@@ -270,22 +267,28 @@ describe("subagent run memory indexes", () => {
     });
     const running = createRun("running");
     const cleanup = { ...finished, runId: "cleanup", cleanupCompletedAt: undefined };
-    const wake: SubagentRunRecord = {
+    const awaited: SubagentRunRecord = {
       ...finished,
-      runId: "wake",
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
+      runId: "awaited",
+      expectsCompletionMessage: true,
+      requesterTurnRunId: "parent-turn",
+      requesterTurnYielded: true,
     };
-    for (const entry of [finished, running, cleanup, wake]) {
+    for (const entry of [finished, running, cleanup, awaited]) {
       subagentRuns.set(entry.runId, entry);
     }
     const candidates = () => [...getSubagentActivationRuns(subagentRuns)].map((run) => run.runId);
-    expect(candidates()).toEqual(["running", "cleanup", "wake"]);
+    expect(candidates()).toEqual(["running", "cleanup", "awaited"]);
     subagentRuns.set(running.runId, {
       ...running,
       execution: finished.execution,
       cleanupCompletedAt: 3,
     });
-    subagentRuns.set(wake.runId, { ...wake, requesterSettleWake: undefined });
+    subagentRuns.set(awaited.runId, {
+      ...awaited,
+      requesterTurnRunId: undefined,
+      requesterTurnYielded: undefined,
+    });
     subagentRuns.delete(cleanup.runId);
     subagentRuns.set(finished.runId, { ...finished, execution: { status: "running" } });
     expect(candidates()).toEqual(["history"]);

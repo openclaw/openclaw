@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { expectCollected, expectLiveObjects } from "../../../test-utils/retention.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
-import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import {
   createEmbeddedAttemptExternalAbortController,
   createEmbeddedAttemptRunAbort,
@@ -11,13 +10,7 @@ import { createEmbeddedAttemptSessionSettleTracker } from "./attempt-session-set
 import { prepareEmbeddedAttemptTimeout } from "./attempt-timeout-prepare.js";
 import type { EmbeddedAttemptExecutionState } from "./types.js";
 
-const mocks = vi.hoisted(() => ({ markActiveEmbeddedRunAbandoned: vi.fn() }));
-
 vi.mock("../../embedded-agent-subscribe.handlers.tools.start.js");
-
-vi.mock("../runs.js", () => ({
-  markActiveEmbeddedRunAbandoned: mocks.markActiveEmbeddedRunAbandoned,
-}));
 
 function createAbortFixture(source = new AbortController()) {
   const state: Pick<EmbeddedAttemptExecutionState, "terminal"> = { terminal: { kind: "ok" } };
@@ -36,7 +29,6 @@ function createAbortFixture(source = new AbortController()) {
       sessionKey: "agent:main",
       timeoutMs: 60_000,
     },
-    getQueueHandle: (): EmbeddedAgentQueueHandle | undefined => undefined,
     isProbeSession: false,
     log: { warn: vi.fn() },
     runAbortController: new AbortController(),
@@ -54,7 +46,6 @@ function createAbortFixture(source = new AbortController()) {
 
 beforeEach(() => {
   vi.mocked(countActiveToolExecutions).mockReset().mockReturnValue(0);
-  mocks.markActiveEmbeddedRunAbandoned.mockReset();
 });
 
 describe("embedded attempt abort", () => {
@@ -141,7 +132,6 @@ describe("embedded attempt abort", () => {
     const { controller } = fixture;
     const abortRun = createEmbeddedAttemptRunAbort({
       ...fixture,
-      getQueueHandle: () => ({}) as EmbeddedAgentQueueHandle,
       isProbeSession: true,
     });
     controller.setRunAbort(abortRun);
@@ -174,7 +164,6 @@ describe("embedded attempt abort", () => {
     });
     expect(fixture.attempt.onAttemptTimeout).toHaveBeenCalledOnce();
     expect(fixture.abort).toHaveBeenCalledExactlyOnceWith(reason);
-    expect(mocks.markActiveEmbeddedRunAbandoned).toHaveBeenCalledOnce();
   });
 
   it("classifies abort after preparation cleanup", async () => {
@@ -198,19 +187,17 @@ describe("embedded attempt abort", () => {
     expect(state.terminal).toBe(firstTerminal);
   });
 
-  it("settles timeout state, session work, and queue ownership", async () => {
+  it("settles timeout state and session work", async () => {
     const fixture = createAbortFixture();
     const { state, attempt, runAbortController } = fixture;
     const timeoutReason = Object.assign(new Error("attempt deadline"), { name: "TimeoutError" });
     const abortCompaction = vi.fn();
     const abortActiveSession = vi.fn(async () => {});
-    const queueHandle = {} as EmbeddedAgentQueueHandle;
     vi.mocked(countActiveToolExecutions).mockReturnValue(1);
     const abortRun = createEmbeddedAttemptRunAbort({
       ...fixture,
       abortActiveSession,
       activeSession: { abortCompaction, isCompacting: true },
-      getQueueHandle: () => queueHandle,
     });
 
     abortRun(true, timeoutReason);
@@ -226,13 +213,6 @@ describe("embedded attempt abort", () => {
     expect(runAbortController.signal.reason).toBe(timeoutReason);
     expect(abortCompaction).toHaveBeenCalledTimes(1);
     expect(abortActiveSession).toHaveBeenCalledTimes(1);
-    expect(mocks.markActiveEmbeddedRunAbandoned).toHaveBeenCalledWith({
-      sessionId: "session-test",
-      handle: queueHandle,
-      sessionKey: "agent:main",
-      sessionFile: "/tmp/session.jsonl",
-      reason: "timeout",
-    });
   });
 
   it("preserves a manual abort reason", () => {

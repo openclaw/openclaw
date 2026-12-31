@@ -41,7 +41,6 @@ type PersistedSessionCapabilityEntry = Pick<
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
-  | "inheritedToolPolicyScope"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
@@ -184,7 +183,6 @@ const capabilityFields = [
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
-  "inheritedToolPolicyScope",
   "inheritedToolAllow",
   "inheritedToolDeny",
   "delegatedToolPolicy",
@@ -252,9 +250,9 @@ export function withLegacySessionCapabilityReader<T>(
 
 export async function withPreparedSessionCapabilityRead<T>(
   read: () => T,
-  options?: { retain?: boolean; onRead?: (snapshot: SessionCapabilitySnapshot) => void },
+  options?: { onRead?: (snapshot: SessionCapabilitySnapshot) => void },
 ): Promise<T> {
-  const prepared = await prepareCapabilityReads(read, options?.retain === true, options?.onRead);
+  const prepared = await prepareCapabilityReads(read, false, options?.onRead);
   try {
     return await prepared.value;
   } finally {

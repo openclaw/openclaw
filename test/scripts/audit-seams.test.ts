@@ -25,7 +25,7 @@ it.each([
     "src/agents/subagents/registry/subagent-registry.ts",
     `
       import { resolveContextEngine } from "../context-engine/registry.js";
-      import { captureSubagentCompletionReply, runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
+      import { deliverSubagentResult } from "../result.js";
       import { emitSubagentEndedHookOnce } from "./subagent-registry-completion.js";
       import { persistSubagentRunsToDisk } from "./subagent-registry-state.js";
     `,

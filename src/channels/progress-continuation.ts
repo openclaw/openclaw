@@ -11,10 +11,6 @@ export type ProgressContinuationReceipt = {
   snapshot: ChannelProgressDraftCompositorSnapshot;
 };
 
-export type ProgressContinuationState = {
-  operationId: string;
-};
-
 export type ProgressContinuationDraft = {
   push: (item: ItemProgressPayload) => void;
   retire: () => void;

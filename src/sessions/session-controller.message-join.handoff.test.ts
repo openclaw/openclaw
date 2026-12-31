@@ -7,11 +7,6 @@ import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { prepareReplyRunToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import { prepareSteeringDelivery } from "../auto-reply/reply/steering-delivery-preparation.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import {
-  registerSubagentCompletionToolHandoff,
-  consumeSubagentCompletionToolHandoff,
-} from "../gateway/subagent-completion-tool-handoff.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
@@ -21,7 +16,6 @@ import {
   injectPreparedCorrection,
   messageJoinCaller,
   prepareJoinSession,
-  route,
 } from "./session-controller.message-join.fixture.test-support.js";
 import { prepareReplyMessageContinuation } from "./session-controller.message-join.js";
 import { testing } from "./session-controller.test-support.js";
@@ -31,8 +25,6 @@ const sessionId = "synthetic-handoff-parent";
 const sessionKey = "agent:main:synthetic-handoff-parent";
 const outcomes: Record<string, { status: string; reason?: string }> = {
   "optional-completion": { status: "rejected", reason: "reply_expectation_mismatch" },
-  "late-cohort-revocation": { status: "failed" },
-  "accepted-cohort-revocation": { status: "indeterminate" },
 };
 afterEach(() => {
   clearFollowupQueue(sessionKey, "reset");
@@ -41,56 +33,14 @@ afterEach(() => {
 });
 it.each([
   "plain-owner",
-  "trusted-completion",
   "lower-scopes",
-  "revoked-cohort",
   "other-profile",
   "peer-owner",
-  "late-cohort-revocation",
-  "accepted-cohort-revocation",
   "optional-completion",
 ] as const)(
   "joins a canonical completion execution without transferring its grant: %s",
   async (scenario) => {
     const { config, storePath } = await prepareJoinSession(dirs.make(), sessionKey, sessionId);
-    const sourceSessionKeys = [
-      "agent:main:subagent:synthetic-first",
-      "agent:main:subagent:synthetic-second",
-    ] as const;
-    for (const key of sourceSessionKeys) {
-      await replaceSessionEntry(
-        { storePath, sessionKey: key },
-        {
-          sessionId: key + "-session",
-          updatedAt: 1,
-          spawnedBy: sessionKey,
-          spawnDepth: 1,
-          inheritedToolPolicyVersion: 1,
-          inheritedToolAllow: ["read", "exec"],
-          inheritedToolDeny: [],
-        },
-      );
-    }
-    let current = true;
-    const registration = {
-      sourceSessionKey: sourceSessionKeys[0],
-      targetSessionKey: sessionKey,
-      targetSessionId: sessionId,
-      idempotencyKey: "synthetic-settle-batch",
-      settleBatch: { sourceSessionKeys, isCurrent: () => current },
-    };
-    const trustedInternalHandoff = consumeSubagentCompletionToolHandoff({
-      ...registration,
-      handoffId: registerSubagentCompletionToolHandoff(registration),
-      sourceTool: "subagent_settle",
-      ...route,
-    });
-    expect(trustedInternalHandoff).toBeDefined();
-    const inputProvenance = {
-      kind: "inter_session" as const,
-      sourceTool: "subagent_settle",
-      sourceSessionKey: sourceSessionKeys[0],
-    };
     const { incumbent, entry, authority } = createMessageJoinIncumbent({
       config,
       sessionId,
@@ -99,7 +49,7 @@ it.each([
       prompt: "Synthetic completion work",
     });
     if (scenario !== "plain-owner") {
-      Object.assign(incumbent.run, { inputProvenance, trustedInternalHandoff });
+      incumbent.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
     }
     const frozenSelection = captureReplyExecutionSelection({
       run: incumbent.run,
@@ -128,18 +78,11 @@ it.each([
               throw new Error("Expected prepared owner admission");
             },
             async queueMessageAsync(text, options, preparation) {
-              if (scenario === "late-cohort-revocation") {
-                current = false;
-              }
               await withMessageInjectionAdmission(preparation.prepareCurrent, () => {
                 preparation.assertCurrent();
                 sink(text);
                 options?.onQueueAccepted?.(true);
               });
-              if (scenario === "accepted-cohort-revocation") {
-                current = false;
-                await preparation.prepareCurrent();
-              }
             },
           },
         });
@@ -155,13 +98,14 @@ it.each([
             scenario === "lower-scopes" ? ["operator.read"] : undefined,
           ),
           prompt: "Synthetic human correction",
-          run: { ...incumbent.run, inputProvenance: undefined, trustedInternalHandoff: undefined },
+          run: { ...incumbent.run, inputProvenance: undefined },
         };
         if (scenario === "peer-owner") {
+          incoming.toolsAllow = ["read"];
           incoming.run.inputProvenance = {
             kind: "inter_session",
             sourceTool: "sessions_send",
-            sourceSessionKey: sourceSessionKeys[0],
+            sourceSessionKey: "agent:main:subagent:synthetic-first",
           };
           const runFollowup = vi.fn(async () => {});
           await runActiveReplySteer(
@@ -170,6 +114,7 @@ it.each([
               steeringIntent: { kind: "continue-existing" },
               sessionEntry: entry,
               storePath,
+              sourceTurnId: "synthetic-peer-message",
               replyOperationRunState: {},
               sessionCtx: { InputProvenance: incoming.run.inputProvenance },
             }),
@@ -177,15 +122,11 @@ it.each([
           expect(sink).not.toHaveBeenCalled();
           expect(getFollowupQueueDepth(sessionKey)).toBe(1);
           expect(runFollowup).not.toHaveBeenCalled();
-          expect(incoming.run.trustedInternalHandoff).toBeUndefined();
           expect(incoming.run.inputProvenance).toMatchObject({
             kind: "inter_session",
             sourceTool: "sessions_send",
           });
           return;
-        }
-        if (scenario === "revoked-cohort") {
-          current = false;
         }
         const caller = messageJoinCaller(incoming);
         const delivery = prepareSteeringDelivery({
@@ -209,7 +150,7 @@ it.each([
           });
         try {
           const prepared = await prepare();
-          if (["other-profile", "revoked-cohort"].includes(scenario)) {
+          if (scenario === "other-profile") {
             expect(prepared.kind).not.toBe("prepared");
             expect(sink).not.toHaveBeenCalled();
             return;
@@ -222,15 +163,11 @@ it.each([
             const injection = await injectPreparedCorrection(target, incoming.prompt, prepared);
             const result = await injection.outcome;
             const expected = outcomes[scenario] ?? { status: "accepted" };
-            const accepted = ["accepted", "indeterminate"].includes(expected.status);
+            const accepted = expected.status === "accepted";
             expect(result).toMatchObject(expected);
-            if (scenario === "late-cohort-revocation") {
-              expect(result).toHaveProperty("error");
-            }
             expect(await injection.acceptance).toBe(accepted);
             expect(sink).toHaveBeenCalledTimes(accepted ? 1 : 0);
             expect(incoming.run.inputProvenance).toBeUndefined();
-            expect(incoming.run.trustedInternalHandoff).toBeUndefined();
             expect(operation.toolAuthorityFingerprint).toBe(fingerprint);
           } finally {
             prepared.release();

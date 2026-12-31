@@ -160,33 +160,10 @@ describe("REQUESTER-OWNER requester agent id survives completion dispatch", () =
         }, 60_000);
         yieldGate.resolve();
         expect(await parent, instance.logs()).toMatchObject({ status: "ok" });
-        const settledRun = await poll(() => {
-          const run = expectRun(instance, { delivery: { status: "delivered" } });
-          expect(run.requesterSettleWake).toBeUndefined();
-          return run;
-        }, 30_000);
-        const receipts = readSessionRows((db) =>
-          db
-            .selectFrom("session_input_completions")
-            .selectAll()
-            .where("session_id", "=", sessionId),
+        const settledRun = await poll(
+          () => expectRun(instance, { delivery: { status: "delivered" } }),
+          30_000,
         );
-        expect(receipts.found).toBe(true);
-        if (!receipts.found) {
-          throw new Error("Expected requester database for completion verification");
-        }
-        const settleRunId = `announce:requester-settle:${REQUESTER_AGENT_ID}:${sessionKey}:${settledRun.runId}:yield-1`;
-        expect(receipts.value).toHaveLength(1);
-        const receipt = expectDefined(receipts.value[0], "requester completion receipt");
-        expect(receipt).toMatchObject({
-          run_id: settleRunId,
-          idempotency_key: `${settleRunId}:user`,
-          succeeded: 1,
-        });
-        expect(JSON.parse(receipt.outcome_json)).toMatchObject({
-          reason: "completed",
-          status: "ok",
-        });
         expect(modelServer.completionResponseCount()).toBe(1);
         expect(chatErrors).toEqual([]);
         const history = await readHistory(client, sessionKey);
@@ -200,9 +177,14 @@ describe("REQUESTER-OWNER requester agent id survives completion dispatch", () =
         const inputs = readSessionRows((db) =>
           db.selectFrom("session_pending_inputs").selectAll().where("session_id", "=", sessionId),
         );
-        expect(inputs.found && inputs.value.filter((input) => input.state !== "cancelled")).toEqual(
-          [],
-        );
+        expect(
+          inputs.found &&
+            inputs.value.filter(
+              (input) =>
+                input.idempotency_key === `subagent:${settledRun.runId}` &&
+                input.consumed_event_id === null,
+            ),
+        ).toEqual([]);
       } finally {
         yieldGate.resolve();
         await disconnectGatewayClient(client);
@@ -247,13 +229,12 @@ describe("REQUESTER-OWNER requester agent id survives completion dispatch", () =
       }
       instance.state.applyEnv();
       try {
-        const run = expectRun(instance, {
+        expectRun(instance, {
           delivery: { status: "delivered" },
           requesterAgentId: REQUESTER_AGENT_ID,
           requesterSessionKey: `agent:${REQUESTER_AGENT_ID}:${REQUESTER_KEY}`,
           execution: successfulExecution,
         });
-        expect(run.requesterSettleWake).toBeUndefined();
       } finally {
         closeOpenClawStateDatabaseForTest();
       }

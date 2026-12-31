@@ -11,6 +11,7 @@ import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/d
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import { PARTICIPATION_RUNTIME_ERROR } from "../../agents/participation-ceiling.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
@@ -19,6 +20,7 @@ import {
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
 import { resolveSenderPermissionCeiling } from "../../agents/session-permission-mode.js";
+import { joinSubagentProgressDraft } from "../../agents/subagents/registry/subagent-live-progress.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -42,7 +44,10 @@ import {
   OperatorAccessProgramDeniedError,
 } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
-import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
+import {
+  continueCollecting,
+  recordResumedAgentRunReply,
+} from "../../infra/resumed-agent-run-replies.js";
 import {
   scheduledNoticePreparations,
   scheduledNoticeStarts,
@@ -293,6 +298,7 @@ export function enqueueSessionEventForHost(
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
   let answerOwed = false;
   let reportFinished = false;
+  let unansweredText = options.unansweredText;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -414,6 +420,7 @@ export function enqueueSessionEventForHost(
   };
   let stopRestartTyping: (() => void) | undefined;
   let waitProgress: ExecWakeProgress | undefined;
+  let leaveHelperProgress: (() => void) | undefined;
   const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
@@ -493,6 +500,11 @@ export function enqueueSessionEventForHost(
     answerOwed ||= hasUnansweredUserReplyExecRequestOwner(input.execRequestOwners);
     if (options.source === "exec" && options.resumesRunId) {
       waitProgress ??= joinExecWakeProgress(options.resumesRunId, runId);
+      continueCollecting(options.resumesRunId, runId);
+    }
+    if (options.subagentCompletions?.length) {
+      const helpers = options.subagentCompletions.map((completion) => completion.runId);
+      leaveHelperProgress ??= joinSubagentProgressDraft(helpers, runId);
     }
     if (!beforeNoticeExposure) {
       start(runId);
@@ -584,6 +596,7 @@ export function enqueueSessionEventForHost(
           },
         );
       }
+      leaveHelperProgress?.();
       if (readmittedReceipt) {
         waitProgress?.leave();
         resolve(readmittedReceipt.settled);
@@ -594,7 +607,8 @@ export function enqueueSessionEventForHost(
         options.execResultStored &&
         startedAtMs === undefined &&
         status === "failed" &&
-        failure instanceof OperatorAccessProgramDeniedError;
+        (failure instanceof OperatorAccessProgramDeniedError ||
+          (failure instanceof Error && failure.message === PARTICIPATION_RUNTIME_ERROR));
       if (answerOwed && delivery.answerConfirmed === false) {
         setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
       }
@@ -719,11 +733,22 @@ export function enqueueSessionEventForHost(
       log.warn("Could not attach reply media", { occurrenceId, error: formatErrorMessage(error) });
     }
   };
+  const tellUnanswered = async () => {
+    const owedText = unansweredText;
+    unansweredText = undefined;
+    if (owedText) {
+      await delivery.deliver({ text: owedText }, "final");
+    }
+  };
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
     await deliver(payload, kind);
     deliveredReplies.push(payload);
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (payload.isError && options.unansweredText) {
+      await tellUnanswered();
+      return;
+    }
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
@@ -906,7 +931,8 @@ export function enqueueSessionEventForHost(
     const requesterOrigin =
       !options.scheduledAutomation &&
       !isCronSessionKey(sessionKey) &&
-      hasSessionEventOriginatingCaller(target) &&
+      (hasSessionEventOriginatingCaller(target) ||
+        readSessionEventTargetRequesterSteerEligible(target)) &&
       isRequesterWakeEventSource(options.source) &&
       delivery.channelRoute &&
       wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
@@ -996,6 +1022,8 @@ export function enqueueSessionEventForHost(
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          subagentCompletions: options.subagentCompletions,
+          privateCompletion: options.privateCompletion,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
@@ -1185,6 +1213,15 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (
+              outcome !== "aborted" &&
+              !delivery.delivered &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "empty" &&
+              !deliveryEvidence.meta.yielded &&
+              !deliveryEvidence.meta.continuationPending
+            ) {
+              await tellUnanswered();
+            }
             if (
               outcome === "completed" &&
               deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&

@@ -15,10 +15,6 @@ import { withContextHandoff } from "../../harness/context-handoff.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../stream-message-shared.js";
-import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
-import { settleSubagentCompletionInHistory } from "../../subagents/completion/subagent-completion-admission.store.js";
-import { seedSubagentCompletionOwner } from "../../subagents/completion/subagent-completion-admission.test-helpers.js";
-import { subagentRuns } from "../../subagents/registry/subagent-registry-memory.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 
@@ -30,7 +26,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
     cleanup();
     clearRuntimeConfigSnapshot();
     vi.unstubAllEnvs();
-    subagentRuns.clear();
   });
 });
 
@@ -145,20 +140,11 @@ async function sendAfterReport(params: { provider: string; replyChars: number; w
   await manager.appendMessageAsync(reply("Started audit-7.", startedAt + 1));
   await manager.appendMessageAsync(makeUserMessage("Explain the plan", startedAt + 2));
   await manager.appendMessageAsync(reply("p".repeat(params.replyChars), startedAt + 3));
-  const child = createSubagentRunRecord({
-    runId: "audit-7",
-    label: "Audit the backup",
-    childSessionKey: "agent:main:subagent:audit",
-    requesterSessionKey: target.sessionKey,
-    requesterAgentId: target.agentId,
-    requesterStorePath: target.storePath,
-    expectsCompletionMessage: true,
-    startedAt,
-    endedAt: startedAt + 4,
-    outcome: { status: "error", error: "provider timeout" },
-  });
-  seedSubagentCompletionOwner({ subagent: child });
-  await settleSubagentCompletionInHistory({ subagent: child });
+  await manager.appendMessageAsync(
+    Object.assign(makeUserMessage(`Audit the backup\n${REPORT}`, startedAt + 4), {
+      provenance: { kind: "internal_system", sourceTool: "exec" },
+    }),
+  );
   const stored = (await SessionManager.openAsync(target, dir)).buildSessionContext().messages;
   expect(JSON.stringify(stored)).toContain(REPORT);
   const sent = await prepareRequest(target, dir, params, "What did the audit find?");

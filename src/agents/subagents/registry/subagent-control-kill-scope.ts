@@ -51,7 +51,7 @@ import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
+import { hasSameRequester } from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 type KillBinding = {
@@ -181,7 +181,6 @@ export async function withSubagentKillScope<T>(
         isDashboardSessionKey(snapshot.childSessionKey);
       if (
         detachRequester &&
-        !snapshot.requesterSettleWake &&
         (snapshot.expectsCompletionMessage !== true || snapshot.cleanupCompletedAt !== undefined)
       ) {
         continue;
@@ -225,7 +224,7 @@ export async function withSubagentKillScope<T>(
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-        (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
+        (!detachRequester || hasSameRequester(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
         ownsRoot?.(candidate) !== false &&
         (!controller ||
@@ -642,7 +641,6 @@ export async function withSubagentKillScope<T>(
       entry.execution.status !== "terminal" ||
       entry.execution.startedAt !== undefined ||
       entry.endedReason !== SUBAGENT_ENDED_REASON_KILLED ||
-      !entry.killReconciliation ||
       !(await dispatchHold.settleCancellation())
     ) {
       return;
@@ -650,13 +648,13 @@ export async function withSubagentKillScope<T>(
     for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
       await pending;
     }
-    const { execution, killReconciliation } = tree.entry;
+    const { execution } = tree.entry;
     const isCurrent = () => {
       const current = tree.entry;
       return (
         tree.isCurrent(entry) &&
-        isDeepStrictEqual(current.execution, execution) &&
-        isDeepStrictEqual(current.killReconciliation, killReconciliation)
+        current.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
+        isDeepStrictEqual(current.execution, execution)
       );
     };
     if (outcome.ok && isCurrent()) {

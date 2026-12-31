@@ -1,14 +1,13 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { labelRuntimeContextText } from "../llm/types.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { formatGeneratedAttachmentLines } from "./generated-attachments.js";
 import {
-  buildAgentInternalEventContext,
+  formatAgentInternalEventsForPrompt,
   formatGeneratedMediaDeliveredForPrompt,
-  resolveAcpPromptBody,
   type AgentInternalEvent,
 } from "./internal-events.js";
-import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 
+const imagePath = "/tmp/qa-lighthouse.png";
 const event: AgentInternalEvent = {
   type: "task_completion",
   source: "image_generation",
@@ -18,8 +17,10 @@ const event: AgentInternalEvent = {
   taskLabel: "A QA lighthouse on a dark sea with a tiny protocol droid silhouette.",
   status: "ok",
   statusLabel: "completed successfully",
-  result: "Generated 1 image.",
-  mediaUrls: ["/tmp/qa-lighthouse.png"],
+  result: [
+    "Generated 1 image with mock-openai/gpt-image-1.",
+    ...formatGeneratedAttachmentLines([{ type: "image", path: imagePath, mimeType: "image/png" }]),
+  ].join("\n"),
   replyInstruction: "Review the generated image and reply briefly.",
 };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
@@ -37,42 +38,19 @@ describe("image completion producer context through the QA provider", () => {
   });
 
   it.each([
-    "v4 developer",
-    "v4 host delivery",
-    "v4 quoted delivery",
-    "queued host delivery",
-  ] as const)("recognizes %s without replaying an unavailable image tool", async (projection) => {
+    { name: "a generated image", sent: false },
+    { name: "a generated image the host already sent", sent: true },
+  ])("recognizes $name without replaying an unavailable image tool", async ({ sent }) => {
     const server = await startQaMockOpenAiServer();
     try {
-      const deliveredMediaContext = formatGeneratedMediaDeliveredForPrompt(event.mediaUrls ?? []);
-      const completionEvent =
-        projection === "v4 host delivery"
-          ? { ...event, replyInstruction: `${event.replyInstruction}\n\n${deliveredMediaContext}` }
-          : event;
-      const completion =
-        projection !== "queued host delivery"
+      const completion = formatAgentInternalEventsForPrompt([
+        sent
           ? {
-              role: "developer",
-              content: labelRuntimeContextText(
-                projectRuntimeContextFragments(
-                  buildAgentInternalEventContext(
-                    [completionEvent],
-                    projection === "v4 quoted delivery"
-                      ? [{ kind: "conversation-data", text: deliveredMediaContext }]
-                      : [],
-                  ),
-                ),
-              ),
+              ...event,
+              replyInstruction: `${event.replyInstruction} \n\n${formatGeneratedMediaDeliveredForPrompt([imagePath])}`,
             }
-          : user(`${deliveredMediaContext}\n\n${resolveAcpPromptBody("", [event])}`);
-      const provenance = labelRuntimeContextText(
-        projectRuntimeContextFragments([
-          {
-            kind: "conversation-data",
-            text: "[Inter-session message] sourceSession=image_generate:qa-image sourceChannel=internal sourceTool=image_generate isUser=false",
-          },
-        ]),
-      );
+          : event,
+      ]);
       const response = await fetch(`${server.baseUrl}/v1/responses`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -93,17 +71,14 @@ describe("image completion producer context through the QA provider", () => {
               call_id: "qa-image",
               output: "Background image generation started.",
             },
-            completion,
-            ...(projection === "queued host delivery" ? [user(provenance)] : []),
+            user(completion),
           ],
         }),
       });
       expect(response.ok).toBe(true);
       const text =
         "Protocol note: generated the QA lighthouse image successfully." +
-        (projection === "queued host delivery" || projection === "v4 host delivery"
-          ? ""
-          : "\nMEDIA:/tmp/qa-lighthouse.png");
+        (sent ? "" : `\nMEDIA:${imagePath}`);
       expect(await response.json()).toMatchObject({
         output: [{ type: "message", content: [{ type: "output_text", text }] }],
       });

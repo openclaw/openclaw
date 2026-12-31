@@ -7,6 +7,7 @@ import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-re
 import { MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
 import { readSubagentRunAnnounceResult } from "../../agents/subagents/announce/subagent-announce-output.js";
+import { resumeSubagentRun } from "../../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import {
   addSubagentRunForTests,
@@ -31,6 +32,8 @@ import { cleanupSessionStateForTest } from "../../test-utils/session-state-clean
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { createAgentTurnIo } from "../agent-turn/io.js";
+import { bindInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import { bindParentSubagentResume } from "../session-subagent-resume.js";
 import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   observeAgentSubagentCleanup,
@@ -213,7 +216,7 @@ export function registerCompactionSessionSettlementCase() {
 export function registerYieldedRequesterSettlementCase(
   mockSpawnedChildSessionEntry: (sessionKey: string, root: string) => void,
 ) {
-  it("keeps one native run when a completed child wakes its requester before the yielded lifecycle ends", async ({
+  it("keeps one native run when a yielded requester is resumed before its yielded lifecycle ends", async ({
     signal,
   }) => {
     await withPluginSubagentTestState(
@@ -239,7 +242,6 @@ export function registerYieldedRequesterSettlementCase(
         const { terminalReply } = prepareAgentRunTerminalReply({ rawText: result });
         const completion = createDeferred<AgentWaitResult>();
         const previousWait = createDeferred<AgentWaitResult>();
-        const announce = mocks.registryAnnounce.mockResolvedValue("delivered");
         let continuedAtDispatch:
           | Awaited<ReturnType<typeof getSubagentRunByChildSessionKey>>
           | undefined;
@@ -262,10 +264,20 @@ export function registerYieldedRequesterSettlementCase(
             wakeCompleted.resolve();
           }
         });
-        const wake = mocks.registryWake.mockImplementation(async (params) => {
-          if (params.requesterSessionKey !== childSessionKey) {
-            return false;
+        const deliverResult = mocks.deliverSubagentResult.mockImplementation(async (run) => {
+          if (run.runId !== workerRunId) {
+            return;
           }
+          const client = expectDefined(backendGatewayClient(), "backend client");
+          client.internal = bindInProcessSubagentResume(
+            { syntheticClient: true as const },
+            bindParentSubagentResume({
+              cfg: {},
+              caller: { agentId: "main", sessionKey: requesterSessionKey, assertCurrent: vi.fn() },
+              childSessionKey,
+              childSessionId: "spawned-child-session",
+            }),
+          );
           await invokeAgent(
             {
               message: "The worker finished; verify and return its result.",
@@ -273,19 +285,12 @@ export function registerYieldedRequesterSettlementCase(
               idempotencyKey: nextRunId,
               inputProvenance: {
                 kind: "inter_session",
-                sourceSessionKey: workerSessionKey,
-                sourceTool: "subagent_settle",
+                sourceSessionKey: requesterSessionKey,
+                sourceTool: "sessions_send",
               },
             },
-            {
-              context,
-              reqId: nextRunId,
-              client: backendGatewayClient(),
-              respond: wakeRespond,
-              flushDispatch: false,
-            },
+            { context, reqId: nextRunId, client, respond: wakeRespond, flushDispatch: false },
           );
-          return true;
         });
         mocks.registryCallGateway.mockImplementation(
           async ({ params }) =>
@@ -330,8 +335,7 @@ export function registerYieldedRequesterSettlementCase(
             resultText: "Worker result is ready.",
             capturedAt: Date.now(),
           },
-          delivery: { status: "delivered" },
-          cleanupCompletedAt: Date.now(),
+          delivery: { status: "pending" },
         });
         mockSpawnedChildSessionEntry(childSessionKey, root);
         await replaceSessionEntry(
@@ -396,8 +400,12 @@ export function registerYieldedRequesterSettlementCase(
             ],
           }),
         ).toBe(true);
+        expect(await getSubagentRunByChildSessionKey(childSessionKey)).toMatchObject({
+          runId: previousRunId,
+          pauseReason: "sessions_yield",
+        });
+        resumeSubagentRun(workerRunId);
         await racePromiseWithAbortSignal(wakeCompleted.promise, signal);
-        expect(wake).toHaveBeenCalled();
         await execution.work.runWhenIdle(() => {
           expect(wakeRespond.mock.calls.find(([ok]) => !ok)).toBeUndefined();
           expectRecordFields(context.dedupe.get(`agent:${nextRunId}`)?.payload, { status: "ok" });
@@ -430,14 +438,14 @@ export function registerYieldedRequesterSettlementCase(
         expect(
           listSubagentRunsForRequester(requesterSessionKey).map((entry) => entry.runId),
         ).not.toContain(previousRunId);
-        expect(announce).toHaveBeenCalledTimes(1);
-        expect(announce).toHaveBeenCalledWith(
-          expect.objectContaining({
-            childRunId: nextRunId,
-            requesterSessionKey,
-            terminalReply,
-          }),
-        );
+        expect(deliverResult.mock.calls.map(([run]) => run.runId)).toEqual([
+          workerRunId,
+          nextRunId,
+        ]);
+        expect(deliverResult.mock.calls[1]?.[0]).toMatchObject({
+          requesterSessionKey,
+          completion: { terminalReply },
+        });
         const completed = expectDefined(
           await getSubagentRunByChildSessionKey(childSessionKey),
           "completed orchestrator",

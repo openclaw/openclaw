@@ -673,13 +673,8 @@ it("records one refusal and ends a yielded run whose requester was not saved", (
       requesterAgentId: target.agentId,
       endedAt: 110,
       endedReason: "subagent-killed",
-      requesterSettleWake: {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        requesterRunId: runId,
-        batchRunIds: ["stopped-child"],
-      },
+      requesterTurnRunId: runId,
+      requesterTurnYielded: true,
     });
     subagentRuns.set(child.runId, child);
     using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");

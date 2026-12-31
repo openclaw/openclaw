@@ -122,7 +122,6 @@ export function fingerprintRestrictedThreadConfig(
     sessionKey?: string;
     toolsAllow?: readonly string[];
     disableTools?: boolean;
-    delegationCapability?: string;
     pluginHarnessToolPolicyRestricted?: boolean;
     pluginHarnessToolPolicyScope?: "conversation" | "turn";
     pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
@@ -152,7 +151,7 @@ export function fingerprintRestrictedThreadConfig(
             ? [...attempt.toolsAllow]
             : null,
       disableTools: attempt.disableTools === true,
-      delegationCapability: attempt.delegationCapability ?? null,
+      delegationCapability: "full",
       pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted === true,
       pluginHarnessToolPolicySafeDeniedTools: [
         ...(attempt.pluginHarnessToolPolicySafeDeniedTools ?? []),

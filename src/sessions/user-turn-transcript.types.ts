@@ -114,7 +114,6 @@ export type CreateUserTurnTranscriptRecorderParams = {
   pendingInputRequestFingerprint?: string;
   reclaimCancelledSourceTurn?: boolean;
   trackInputCompletion?: boolean;
-  pendingInputReplaySourceSessionKeys?: readonly string[];
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;

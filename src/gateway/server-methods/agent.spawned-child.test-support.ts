@@ -16,7 +16,6 @@ import {
   writeSubagentSessionEntry,
   settleSubagentRegistryPersistenceWork,
 } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
-import { writeSubagentRunValuesInDatabase } from "../../agents/subagents/registry/subagent-registry.store.kernel.js";
 import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
@@ -35,14 +34,12 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
-import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { resolveAgentTestConfig } from "./agent.mocks.test-utils.js";
-import { settleAgentSubagentWakeRoots } from "./agent.subagent-registry.mocks.test-support.js";
 import {
   type AgentHandlerArgs,
   getAgentTestMocks,
@@ -133,7 +130,7 @@ export function createPluginSubagentTestLifetime(params: {
       cleanup[Symbol.dispose]();
       await work.drain();
       await resetSubagentRegistryForTests({ persist: false });
-      await settleSubagentRegistryPersistenceWork(settleAgentSubagentWakeRoots);
+      await settleSubagentRegistryPersistenceWork();
       await cleanupSessionStateForTest({ stateDir: params.root });
     },
   };
@@ -191,68 +188,11 @@ export async function withPluginSubagentTestState(
     await run(state);
   } finally {
     await resetSubagentRegistryForTests({ persist: false });
-    await settleSubagentRegistryPersistenceWork(settleAgentSubagentWakeRoots);
+    await settleSubagentRegistryPersistenceWork();
     await resetSubagentRegistryForTests({ persist: false });
     await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
     await state.cleanup();
   }
-}
-
-export function seedReleasedYieldedSubagentRun(params: {
-  previousRunId: string;
-  childSessionKey: string;
-  requesterSessionKey: string;
-  storePath: string;
-  budget: number;
-}): void {
-  const { previousRunId, childSessionKey, requesterSessionKey, storePath, budget } = params;
-  runOpenClawStateWriteTransaction((database) =>
-    writeSubagentRunValuesInDatabase(
-      database,
-      [
-        {
-          run_id: previousRunId,
-          child_session_key: childSessionKey,
-          controller_session_key: requesterSessionKey,
-          requester_session_key: requesterSessionKey,
-          requester_store_path: storePath,
-          controller_store_path: storePath,
-          created_at: 1,
-          payload_json: JSON.stringify({
-            runId: previousRunId,
-            taskRunId: previousRunId,
-            childSessionKey,
-            controllerSessionKey: requesterSessionKey,
-            requesterSessionKey,
-            requesterStorePath: storePath,
-            controllerStorePath: storePath,
-            requesterDisplayKey: requesterSessionKey,
-            requesterAgentId: "main",
-            task: "Review the candidate",
-            cleanup: "keep",
-            expectsCompletionMessage: true,
-            spawnMode: "run",
-            runTimeoutSeconds: budget,
-            generation: 1,
-            createdAt: 1,
-            execution: {
-              status: "terminal",
-              startedAt: 1,
-              endedAt: 2,
-              lifecycleGeneration: "released-generation",
-            },
-            completion: { required: true },
-            delivery: { status: "pending" },
-            sessionStartedAt: 1,
-            accumulatedRuntimeMs: 0,
-            cleanupHandled: false,
-            pauseReason: "sessions_yield",
-          }),
-        },
-      ],
-      [],
-    ),
-  );
 }
 
 export function registerPluginSubagentToolForwardingTests() {
@@ -474,8 +414,7 @@ export function registerPluginSubagentAdmissionTests() {
           const completion = createDeferred<AgentWaitResult>();
           const cleanupCompleted = createDeferred();
           mocks.registryCallGateway.mockReturnValue(completion.promise);
-          mocks.registryAnnounce.mockResolvedValue("delivered");
-          mocks.registryWake.mockResolvedValue(false);
+          mocks.deliverSubagentResult.mockResolvedValue();
           if (kind !== "fresh") {
             await addSubagentRunForTests({
               runId: previousRunId,
@@ -486,13 +425,6 @@ export function registerPluginSubagentAdmissionTests() {
               endedAt: Date.now(),
               pauseReason: "sessions_yield",
               expectsCompletionMessage: true,
-              requesterSettleWake: {
-                status: "pending",
-                attemptCount: 0,
-                requesterYieldBatch: true,
-                rearmGeneration: 7,
-                batchRunIds: [previousRunId],
-              },
             });
           }
           await preparePluginChild(root, childSessionKey);
@@ -600,11 +532,6 @@ export function registerPluginSubagentAdmissionTests() {
                 requesterSessionKey,
                 requesterDisplayKey: requesterSessionKey,
                 completion: { required: true },
-                requesterSettleWake: {
-                  requesterYieldBatch: true,
-                  rearmGeneration: 7,
-                  batchRunIds: [runId],
-                },
               });
             }
           } finally {

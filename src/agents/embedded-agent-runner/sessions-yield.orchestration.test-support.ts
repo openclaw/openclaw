@@ -2,7 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
-import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
@@ -42,28 +41,20 @@ describe("sessions_yield orchestration", () => {
   ])(
     "preserves child ownership through transient retries ($agentHarnessId, new child: $spawnOnRetry, candidate: $outerCandidate)",
     async ({ spawnOnRetry, agentHarnessId, outerCandidate }) => {
-      const registry = await import("../subagents/registry/subagent-registry.js");
-      const { settleRequesterTurnAfterSessionSpawns } =
-        await import("../subagents/registry/subagent-registry-requester-yield.js");
+      const registry = await import("../subagents/registry/subagent-registry.test-helpers.js");
+      const { markRequesterTurnYielded } =
+        await import("../subagents/registry/subagent-registry.js");
       const { createReplyOperation } = await import("../../sessions/session-controller.js");
       const params = { ...createOverflowRunParams(state), runId: "yield-retry-parent" };
-      const runs = new Map<string, SubagentRunRecord>();
-      const persistOrThrow = vi.fn();
-      const schedule = vi.fn();
-      const { createRequesterInitialTransferFixture, markRequesterTurnYieldedWithAuthority } =
-        await import("../subagents/registry/subagent-registry-requester-yield.test-support.js");
-      const transfer = createRequesterInitialTransferFixture(runs, persistOrThrow);
-      const markYield = vi
-        .spyOn(registry, "markRequesterTurnYielded")
-        .mockImplementation((claim) =>
-          markRequesterTurnYieldedWithAuthority({ ...claim, runs, transfer }),
-        );
-      const settle = vi
-        .spyOn(registry, "settleRequesterAfterSessionSpawns")
-        .mockImplementation((claim) =>
-          settleRequesterTurnAfterSessionSpawns({ ...claim, runs, transfer, schedule }),
-        );
-      const acceptChild = (runId: string) => {
+      await registry.resetSubagentRegistryForTests({ persist: false });
+      const childRunIds: string[] = [];
+      const acceptChild = async (
+        runId: string,
+        execution: Parameters<typeof createSubagentRunRecord>[0]["execution"] = {
+          status: "running",
+          startedAt: Date.now(),
+        },
+      ) => {
         const child = createSubagentRunRecord({
           runId,
           childSessionKey: `agent:main:subagent:${runId}`,
@@ -71,11 +62,12 @@ describe("sessions_yield orchestration", () => {
           requesterAgentId: params.agentId,
           requesterTurnRunId: params.runId,
           expectsCompletionMessage: true,
-          execution: { status: "running", startedAt: Date.now() },
+          execution,
           completion: { required: true },
           delivery: { status: "pending" },
         });
-        runs.set(runId, child);
+        await registry.addSubagentRunForTests(child);
+        childRunIds.push(runId);
         return { runId, childSessionKey: child.childSessionKey, expectsCompletionMessage: true };
       };
       const replyOperation = createReplyOperation({
@@ -87,12 +79,11 @@ describe("sessions_yield orchestration", () => {
       useOpenAIPlatformAuthFixture();
       mockedRunEmbeddedAttempt
         .mockImplementationOnce(async () => {
-          const accepted = acceptChild("child-before-retry");
-          expectDefined(runs.get(accepted.runId), "accepted child").execution = {
+          const accepted = await acceptChild("child-before-retry", {
             status: "terminal",
             endedAt: Date.now(),
             outcome: { status: "ok" },
-          };
+          });
           const assistant = makeAssistantMessageFixture({
             provider: "openai",
             api: "openai-responses",
@@ -111,8 +102,8 @@ describe("sessions_yield orchestration", () => {
           });
         })
         .mockImplementationOnce(async () => {
-          const accepted = spawnOnRetry ? [acceptChild("child-after-retry")] : [];
-          await markYield({
+          const accepted = spawnOnRetry ? [await acceptChild("child-after-retry")] : [];
+          await markRequesterTurnYielded({
             requesterSessionKey: params.sessionKey,
             requesterAgentId: params.agentId,
             requesterTurnRunId: params.runId,
@@ -137,31 +128,17 @@ describe("sessions_yield orchestration", () => {
         expect(result.meta.yielded).toBe(true);
         expect(result.requesterContinuationSettled).toBe(outerCandidate ? undefined : true);
         expect(result.acceptedSessionSpawns?.map((spawn) => spawn.runId).toSorted()).toEqual(
-          [...runs.keys()].toSorted(),
+          childRunIds.toSorted(),
         );
-        for (const child of runs.values()) {
-          if (outerCandidate) {
-            expect(child).toMatchObject({
-              requesterTurnRunId: params.runId,
-              requesterTurnYielded: true,
-            });
-            expect(child.requesterSettleWake).toBeUndefined();
-            expect(settle).not.toHaveBeenCalled();
-            continue;
-          }
-          expect(child).toMatchObject({
-            requesterTurnRunId: undefined,
-            requesterTurnYielded: undefined,
-            requesterSettleWake: {
-              requesterYieldBatch: true,
-              batchRunIds: [...runs.keys()].toSorted(),
-            },
+        for (const runId of childRunIds) {
+          expect(registry.getSubagentRunByRunId(runId)).toMatchObject({
+            requesterTurnRunId: params.runId,
+            requesterTurnYielded: true,
           });
         }
       } finally {
         replyOperation.complete();
-        markYield.mockRestore();
-        settle.mockRestore();
+        await registry.resetSubagentRegistryForTests({ persist: false });
       }
     },
   );
@@ -277,12 +254,8 @@ describe("sessions_yield orchestration", () => {
             expect(onYield).not.toHaveBeenCalled();
             expect(yieldMessageWaitRegistered).toBeUndefined();
           }
-          expect(
-            registry.getSubagentRunByRunId(params.runId)?.requesterSettleWake?.pauseNotice,
-          ).toEqual(
-            registration === "accepted"
-              ? { acknowledgment: "Paused awaiting continuation." }
-              : undefined,
+          expect(registry.getSubagentRunByRunId(params.runId)?.waitForMessage).toBe(
+            accepted ? true : undefined,
           );
           return makeAttemptResult({
             yieldDetected: onYield.mock.calls.length > 0,

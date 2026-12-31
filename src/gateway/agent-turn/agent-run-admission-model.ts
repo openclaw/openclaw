@@ -8,7 +8,6 @@ import {
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
 import { resolvePersistedSessionRuntimeId } from "../../agents/session-runtime-compat.js";
-import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveAcpSenderSpawnError,
   resolveAcpSpawnRuntimePolicyError,
@@ -29,11 +28,10 @@ export async function resolveAgentRunAdmissionModel(
     | "modelOverride"
     | "allowModelOverride"
     | "lifecycleStorePath"
-    | "inputProvenance"
   > & {
     request: Pick<
       PrepareAgentRunDispatchParams["request"],
-      "thinking" | "internalEvents" | "modelRun" | "promptMode" | "acpTurnSource" | "lane"
+      "thinking" | "modelRun" | "promptMode" | "acpTurnSource" | "lane"
     >;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
@@ -46,16 +44,12 @@ export async function resolveAgentRunAdmissionModel(
   const sessionModel =
     effectiveProviderOverride?.trim() && effectiveModelOverride?.trim()
       ? undefined
-      : ((await resolveGatewaySessionTurnModelRef({
+      : await resolveGatewaySessionTurnModelRef({
           cfg: runtimeConfig,
           agentId: params.activeSessionAgentId,
           sessionKey: params.resolvedSessionKey,
           entry: params.sessionEntry,
-        })) ??
-        subagentRuns.getCompletionProducingRunModel(params.resolvedSessionKey, {
-          internalEvents: params.request.internalEvents,
-          inputProvenance: params.inputProvenance,
-        }));
+        });
   const activeModel = effectiveModelOverride
     ? (resolvePersistedOverrideModelRef({
         defaultProvider: effectiveProviderOverride ?? sessionModel?.provider,

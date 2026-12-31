@@ -1454,7 +1454,7 @@ output paths are refused, never deleted. The script runs only an isolated agent,
 a loopback provider, and an optional synthetic direct-channel adapter.
 
 Each turn captures the received HTTP body bytes, then observes the actual Code
-Mode catalog. The six-stage flows cover normal/source-only/normal, internal wake,
+Mode catalog. The four-stage flows cover normal turns, internal wake,
 and process-reentry recovery, not a live Gateway restart. The configured route
 requires a synthetic adapter receipt. Provider usage fields are protocol fixtures,
 not token or billing measurements. No timing claim is made. The existing

@@ -1,7 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
-import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
 import type { PromptMode, SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import type {
@@ -31,7 +30,6 @@ import type { RuntimeContextFragment } from "../internal-runtime-context.js";
 import type { ReplyExpectation } from "../reply-completion.js";
 import type { RequesterOrigin } from "../requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
-import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/subagent-announce-handoff.js";
 import type { AgentRunTranscriptContext } from "./execution-context.types.js";
 import type { AgentStreamParams, ClientToolDefinition } from "./shared-types.js";
 
@@ -107,7 +105,6 @@ export type AgentCommandOpts = {
   senderPermissionMode?: SessionPermissionMode;
   deferWorkspaceBootstrap?: true;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-  trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   toolsAllowIsDefault?: boolean;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   pinnedWidgetAuthoring?: boolean;
@@ -136,12 +133,10 @@ export type AgentCommandOpts = {
   silentReplyPromptMode?: SilentReplyPromptMode;
   bootstrapContextMode?: "full" | "lightweight";
   bootstrapContextRunKind?: BootstrapContextRunKind;
-  internalEvents?: AgentInternalEvent[];
   runtimeContextFragments?: RuntimeContextFragment[];
   inputProvenance?: InputProvenance;
   sessionEffects?: "visible" | "internal";
   preserveUserFacingSessionModelState?: boolean;
-  privateCompletion?: true;
   replyExpectation?: ReplyExpectation;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   disableMessageTool?: boolean;
@@ -212,7 +207,6 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   requesterOrigin: undefined,
   toolPolicyCeilingOrigin: undefined,
   runtimePolicySessionKey: undefined,
-  privateCompletion: undefined,
   extraSystemPromptTurnContext: undefined,
   replyExpectation: undefined,
   skillLibraryAuthoring: undefined,

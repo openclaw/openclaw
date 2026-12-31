@@ -14,7 +14,6 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveVisibleActiveSessionRunState } from "../../gateway/server-methods/session-active-runs.js";
 import { registerAgentRunCapacityWait } from "../../infra/agent-run-capacity-wait.js";
 import {
-  claimAgentRunContext,
   clearAgentRunContext,
   getAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -223,7 +222,6 @@ it.each([
   { internal: false, intake: "public" },
   { internal: true, intake: "public" },
   { internal: false, intake: "coordination" },
-  { internal: false, intake: "private" },
 ] as const)(
   "projects command startup and capacity waits (internal=$internal, intake=$intake)",
   async ({ internal, intake }) => {
@@ -241,17 +239,6 @@ it.each([
 
     let releaseWait: (() => void) | undefined;
     try {
-      if (intake === "private") {
-        claimAgentRunContext(preparedRunId, {
-          sessionKey,
-          agentId: "main",
-          isControlUiVisible: false,
-          sessionEventDelivery: false,
-          projectSessionMessages: false,
-          projectSessionActive: false,
-          lifecycleGeneration,
-        });
-      }
       await prepare({
         opts: {
           message: "hello",
@@ -261,16 +248,6 @@ it.each([
                   kind: "inter_session" as const,
                   sourceTool: "sessions_send",
                   sourceRole: "subagent" as const,
-                },
-              }
-            : {}),
-          ...(intake === "private"
-            ? {
-                privateCompletion: true as const,
-                inputProvenance: {
-                  kind: "inter_session" as const,
-                  sourceTool: "subagent_announce",
-                  sourceSessionKey: "agent:main:subagent:child",
                 },
               }
             : {}),
@@ -300,19 +277,16 @@ it.each([
 it.each([
   ["subagent_settle", "persistent"],
   ["sessions_send", "persistent"],
-  ["subagent_announce", "turn"],
   ["sessions_send", "span"],
 ])("keeps %s instructions in their %s scope", async (sourceTool, placement) => {
   const prompt = "Turn instructions.\n\nPersistent policy.";
   for (const sessionKey of ["agent:main:cron:nightly:run:123", "agent:main:subagent:123"]) {
-    const completion = placement !== "persistent";
     const { opts } = await prepare({
       opts: {
         message: "Child finished.",
         extraSystemPrompt: prompt,
         inputProvenance: { kind: "inter_session", sourceTool },
         runContext: { messageChannel: "webchat" },
-        privateCompletion: completion && sourceTool === "subagent_announce" ? true : undefined,
         extraSystemPromptTurnContext:
           placement === "span" ? { start: 0, text: "Turn instructions." } : undefined,
       },
@@ -328,77 +302,66 @@ it.each([
     expect(opts.extraSystemPrompt).toBe(prompt);
     expect(opts.silentReplyPromptMode).toBeUndefined();
     expect(splitExtraSystemPrompt(opts)).toEqual({
-      persistent: placement === "turn" ? "" : placement === "span" ? "Persistent policy." : prompt,
-      turn: placement === "turn" ? prompt : placement === "span" ? "Turn instructions." : undefined,
+      persistent: placement === "span" ? "Persistent policy." : prompt,
+      turn: placement === "span" ? "Turn instructions." : undefined,
     });
   }
 });
 
 it.each([
-  ["webchat", "direct", undefined, false],
-  ["webchat", "direct", true, false],
-  ["slack", "direct", undefined, false],
-  ["slack", "channel", undefined, false],
-  ["webchat", "direct", undefined, true],
-] as const)(
-  "preserves %s %s completion context (private=%s, returned=%s)",
-  async (channel, chatType, privateCompletion, returned) => {
-    const sessionKey = "agent:main:conversation";
-    const shared = chatType === "channel";
-    const sourceTool = returned ? "subagent_announce" : "subagent_settle";
-    const guidance = returned ? "Consume this returned result once." : undefined;
-    const ctx: TemplateContext = {
-      Provider: channel,
-      Surface: channel,
-      OriginatingChannel: channel,
-      ChatType: chatType,
-      ...(channel === "slack"
-        ? { AccountId: "work", OriginatingTo: "C123", MessageThreadId: "42" }
-        : {}),
-    };
-    const entry: SessionEntry = {
-      sessionId: "conversation-id",
-      updatedAt: 1,
-      chatType,
-      groupActivation: shared ? "always" : undefined,
-      delivery:
-        channel === "webchat"
-          ? { kind: "internal" }
-          : normalizeSessionDeliveryState({
-              context: { channel, to: "C123", accountId: "work", threadId: "42" },
-              origin: { provider: channel, surface: channel, chatType },
-            }),
-    };
-    const normalContext = [
-      buildInboundMetaSystemPrompt(ctx, {}),
-      buildSourceConversationContext({ sessionCtx: ctx }),
-      shared && buildGroupIntro({ activation: "always", defaultActivation: "mention" }),
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const prepared = await prepare({
-      opts: {
-        message: "Child finished.",
-        channel,
-        to: ctx.OriginatingTo,
-        accountId: ctx.AccountId,
-        threadId: ctx.MessageThreadId,
-        privateCompletion,
-        replyExpectation: returned ? "optional" : undefined,
-        extraSystemPrompt: guidance,
-        inputProvenance: { kind: "inter_session", sourceTool },
-      },
-      sessionEntry: entry,
-      sessionKey,
-    });
-    const turn = returned ? `${normalContext}\n\n${guidance}` : normalContext;
-    expect(prepared.opts.extraSystemPrompt).toBe(turn);
-    expect(splitExtraSystemPrompt(prepared.opts)).toEqual({ persistent: "", turn });
-    expect(prepared.opts.privateCompletion).toBe(privateCompletion);
-    expect(prepared.opts.silentReplyPromptMode).toBe("none");
-    expect(prepared.opts.inputProvenance).toEqual({ kind: "inter_session", sourceTool });
-  },
-);
+  ["webchat", "direct"],
+  ["slack", "direct"],
+  ["slack", "channel"],
+] as const)("preserves %s %s completion context", async (channel, chatType) => {
+  const sessionKey = "agent:main:conversation";
+  const shared = chatType === "channel";
+  const sourceTool = "subagent_settle";
+  const ctx: TemplateContext = {
+    Provider: channel,
+    Surface: channel,
+    OriginatingChannel: channel,
+    ChatType: chatType,
+    ...(channel === "slack"
+      ? { AccountId: "work", OriginatingTo: "C123", MessageThreadId: "42" }
+      : {}),
+  };
+  const entry: SessionEntry = {
+    sessionId: "conversation-id",
+    updatedAt: 1,
+    chatType,
+    groupActivation: shared ? "always" : undefined,
+    delivery:
+      channel === "webchat"
+        ? { kind: "internal" }
+        : normalizeSessionDeliveryState({
+            context: { channel, to: "C123", accountId: "work", threadId: "42" },
+            origin: { provider: channel, surface: channel, chatType },
+          }),
+  };
+  const normalContext = [
+    buildInboundMetaSystemPrompt(ctx, {}),
+    buildSourceConversationContext({ sessionCtx: ctx }),
+    shared && buildGroupIntro({ activation: "always", defaultActivation: "mention" }),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const prepared = await prepare({
+    opts: {
+      message: "Child finished.",
+      channel,
+      to: ctx.OriginatingTo,
+      accountId: ctx.AccountId,
+      threadId: ctx.MessageThreadId,
+      inputProvenance: { kind: "inter_session", sourceTool },
+    },
+    sessionEntry: entry,
+    sessionKey,
+  });
+  expect(prepared.opts.extraSystemPrompt).toBe(normalContext);
+  expect(splitExtraSystemPrompt(prepared.opts)).toEqual({ persistent: "", turn: normalContext });
+  expect(prepared.opts.silentReplyPromptMode).toBe("none");
+  expect(prepared.opts.inputProvenance).toEqual({ kind: "inter_session", sourceTool });
+});
 
 function registerTelegramFormatPlugin() {
   setActivePluginRegistry(

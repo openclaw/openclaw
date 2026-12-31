@@ -10,6 +10,7 @@ import {
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
 import { createRequesterYieldCallback } from "../../agents/openclaw-tools.requester-yield.js";
+import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import * as registryPersistence from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import {
@@ -18,7 +19,6 @@ import {
 } from "../../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import { createSessionsYieldTool } from "../../agents/tools/sessions-yield-tool.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
@@ -26,13 +26,12 @@ import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
-import * as sessionSharing from "../session-sharing-preparation.js";
 import { withRequesterTestAuthority } from "./sessions-initial-transfer.test-support.js";
 
 const fixture = useSubagentControlFixture();
 const requesterSessionKey = "agent:main:main";
 afterEach(() => {
-  revokeRequesterCronAuthority(requesterSessionKey);
+  dropCronRight(requesterSessionKey);
   vi.useRealTimers();
 });
 
@@ -144,7 +143,7 @@ async function createYieldedChild() {
     entry: expectDefined(subagentRuns.get(runId), "original cohort child"),
     nativePersistence,
     onYield,
-    settle: (requesterYielded = true) =>
+    settle: (requesterYielded = false) =>
       settleRequesterAfterSessionSpawns({
         requesterSessionKey,
         requesterAgentId: "main",
@@ -183,7 +182,6 @@ it.each(["unchanged", "empty"] as const)(
         await releaseRestore.promise;
         return result;
       });
-    const preparations = vi.spyOn(sessionSharing, "prepareSessionMutationFacts");
     const { onYield, tool } = yieldTool(requesterTurnRunId);
     const hostSql = observeParentSqlite();
     try {
@@ -198,12 +196,6 @@ it.each(["unchanged", "empty"] as const)(
             restoreEntered.promise,
             "Yield bypassed the held canonical restore",
           );
-          const facts = await Promise.all(
-            preparations.mock.results.flatMap((result) =>
-              result.type === "return" ? [result.value] : [],
-            ),
-          );
-          const releases = facts.map((read) => vi.spyOn(read, "release"));
           releaseRestore.resolve();
           const outcome = await yielding;
           if (mode === "empty") {
@@ -217,11 +209,7 @@ it.each(["unchanged", "empty"] as const)(
                 .requesterTurnYielded,
             ).toBe(true);
           }
-          revokeRequesterCronAuthority(requesterSessionKey);
-          expect(facts).toHaveLength(1);
-          for (const release of releases) {
-            expect(release).toHaveBeenCalled();
-          }
+          expect(dropCronRight(requesterSessionKey)).toBe(mode !== "empty");
         } finally {
           releaseRestore.resolve();
           await yielding;
@@ -229,7 +217,6 @@ it.each(["unchanged", "empty"] as const)(
       });
     } finally {
       hostSql.restore();
-      preparations.mockRestore();
       restoreSpy.mockRestore();
     }
     expect(hostSql.counts).toEqual(emptySqliteCounts());
@@ -263,10 +250,10 @@ it.each(["source retirement", "transport failure after commit"] as const)(
         expect(subagentRuns.get(entry.runId)?.requesterTurnRunId).toBeUndefined();
       }
       expect(worker.writes).toBe(1);
-      expect(fixture.wake).not.toHaveBeenCalled();
+      expect(fixture.announce).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(worker.writes).toBe(1);
-      expect(fixture.wake).not.toHaveBeenCalled();
+      expect(fixture.announce).not.toHaveBeenCalled();
       await closing;
       await closeOpenClawStateDatabaseAsync();
       await nativePersistence.restoreSubagentRunsFromDisk({ runs: subagentRuns });
@@ -274,7 +261,6 @@ it.each(["source retirement", "transport failure after commit"] as const)(
       expect(restored).not.toBe(entry);
       expect(restored.requesterTurnRunId).toBeUndefined();
       expect(restored.requesterTurnYielded).toBeUndefined();
-      expect(restored.requesterSettleWake?.rearmGeneration).toBe(1);
       expect(worker.writes).toBe(1);
     } finally {
       await closing;
@@ -283,40 +269,37 @@ it.each(["source retirement", "transport failure after commit"] as const)(
   },
 );
 
-it.each([false, true])(
-  "does not acknowledge the opposite settlement while a cohort write is pending (yielded: %s)",
-  async (requesterYielded) => {
-    const { entry, settle } = await createYieldedChild();
-    const { worker, entered: acknowledged, release: releaseAcknowledgement } = holdCommit();
-    const first = settle(requesterYielded);
-    void first.catch(() => {});
-    let opposite: Promise<boolean> | undefined;
-    try {
-      await waitForHold(first, acknowledged.promise, "Cohort skipped its held acknowledgement");
-      opposite = settle(!requesterYielded);
-      void opposite.catch(() => {});
-      await vi.dynamicImportSettled();
-      releaseAcknowledgement.resolve();
-      await expect(first).resolves.toBe(true);
-      await expect(opposite).rejects.toThrow("Another requester transfer is already pending");
-      expect(worker.writes).toBe(1);
-      const { loadSubagentRegistryFromSqlite } = await vi.importActual<
-        typeof import("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js")
-      >("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js");
-      const stored = expectDefined(
-        loadSubagentRegistryFromSqlite().get(entry.runId),
-        "settled child",
-      );
-      expect(stored.requesterTurnRunId).toBeUndefined();
-      expect(stored.requesterSettleWake?.requesterYieldBatch === true).toBe(requesterYielded);
-      expect(fixture.wake).not.toHaveBeenCalled();
-    } finally {
-      releaseAcknowledgement.resolve();
-      await Promise.allSettled([first, ...(opposite ? [opposite] : [])]);
-      worker.spy.mockRestore();
-    }
-  },
-);
+it("does not acknowledge the opposite settlement while a cohort write is pending", async () => {
+  const { entry, settle } = await createYieldedChild();
+  const { worker, entered: acknowledged, release: releaseAcknowledgement } = holdCommit();
+  const first = settle();
+  void first.catch(() => {});
+  let opposite: Promise<boolean> | undefined;
+  try {
+    await waitForHold(first, acknowledged.promise, "Cohort skipped its held acknowledgement");
+    opposite = settle(true);
+    void opposite.catch(() => {});
+    await vi.dynamicImportSettled();
+    releaseAcknowledgement.resolve();
+    await expect(first).resolves.toBe(true);
+    await expect(opposite).rejects.toThrow("Another requester transfer is already pending");
+    expect(worker.writes).toBe(1);
+    const { loadSubagentRegistryFromSqlite } = await vi.importActual<
+      typeof import("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js")
+    >("../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js");
+    const stored = expectDefined(
+      loadSubagentRegistryFromSqlite().get(entry.runId),
+      "settled child",
+    );
+    expect(stored.requesterTurnRunId).toBeUndefined();
+    expect(stored.requesterTurnYielded).toBeUndefined();
+    expect(fixture.announce).not.toHaveBeenCalled();
+  } finally {
+    releaseAcknowledgement.resolve();
+    await Promise.allSettled([first, ...(opposite ? [opposite] : [])]);
+    worker.spy.mockRestore();
+  }
+});
 
 it("releases cohort custody after a failed transfer so its caller can retry", async () => {
   const { entry, settle } = await createYieldedChild();
@@ -335,73 +318,35 @@ it("releases cohort custody after a failed transfer so its caller can retry", as
 
 it("rejects an overlapping claim without releasing the first authority preparation", async () => {
   const requesterTurnRunId = "joined-authority-parent";
-  const runId = "joined-authority-child";
   await writeRequester();
-  await registerChild(runId, requesterTurnRunId);
-  type Facts = Awaited<ReturnType<typeof sessionSharing.prepareSessionMutationFacts>>;
-  const acceptedFacts: Facts[] = [];
-  const secondRead = createDeferred();
-  const releaseSecondRead = createDeferred();
-  const prepare = sessionSharing.prepareSessionMutationFacts;
-  let reads = 0;
-  const preparation = vi
-    .spyOn(sessionSharing, "prepareSessionMutationFacts")
-    .mockImplementation((...args) => {
-      const index = reads++;
-      return prepare(...args).then(async (facts) => {
-        acceptedFacts[index] = facts;
-        if (index === 1) {
-          secondRead.resolve();
-          await releaseSecondRead.promise;
-        }
-        return facts;
-      });
-    });
+  await registerChild("joined-authority-child", requesterTurnRunId);
   const { worker, entered: acknowledged, release: releaseAcknowledgement } = holdCommit();
   try {
     await withRequesterTestAuthority(requesterTurnRunId, requesterSessionKey, async () => {
       const { onYield, tool } = yieldTool(requesterTurnRunId);
       const first = tool.execute("first-authority-yield", {});
       void first.catch(() => {});
-      let second: ReturnType<typeof tool.execute> | undefined;
-      let secondSettled = false;
       try {
         await waitForHold(
           first,
           acknowledged.promise,
           "Initial intent skipped its held acknowledgement",
         );
-        second = tool.execute("joined-authority-yield", {}).finally(() => {
-          secondSettled = true;
-        });
-        void second.catch(() => {});
-        await secondRead.promise;
-        const releases = acceptedFacts.map((facts) => vi.spyOn(facts, "release"));
+        await expect(tool.execute("joined-authority-yield", {})).rejects.toThrow(
+          "Another requester transfer is already pending",
+        );
+        expect(onYield).not.toHaveBeenCalled();
         releaseAcknowledgement.resolve();
         await expect(first).resolves.toMatchObject({ details: { status: "yielded" } });
-        await vi.dynamicImportSettled();
-        expect(secondSettled).toBe(false);
-        expect(onYield).toHaveBeenCalledOnce();
-        releaseSecondRead.resolve();
-        await expect(second).rejects.toThrow("Another requester transfer is already pending");
         expect(worker.writes).toBe(1);
-        expect(reads).toBe(2);
         expect(onYield).toHaveBeenCalledOnce();
-        expect(releases[0]).not.toHaveBeenCalled();
-        expect(releases[1]).toHaveBeenCalledOnce();
-        revokeRequesterCronAuthority(requesterSessionKey);
-        for (const release of releases) {
-          expect(release).toHaveBeenCalledOnce();
-        }
+        expect(dropCronRight(requesterSessionKey)).toBe(true);
       } finally {
         releaseAcknowledgement.resolve();
-        releaseSecondRead.resolve();
-        await Promise.allSettled([first, ...(second ? [second] : [])]);
-        revokeRequesterCronAuthority(requesterSessionKey);
+        await Promise.allSettled([first]);
       }
     });
   } finally {
-    preparation.mockRestore();
     worker.spy.mockRestore();
   }
 });

@@ -134,6 +134,7 @@ function owed(
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
+    helper?: SessionEventOptions["replyExpectation"];
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -152,7 +153,12 @@ function owed(
     },
     requester: options.requester ?? "owner",
     diagnosticTrace: options.diagnosticTrace,
-    options: options.request && withExecRequestOwners({}, [options.request]),
+    options: options.helper
+      ? {
+          replyExpectation: options.helper,
+          subagentCompletions: [{ runId: id, sessionKey: id, label: id }],
+        }
+      : options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
     sessionId: "long-task",
@@ -194,6 +200,25 @@ test("each wake retries under its launch trace without passing it to the next ru
   expect(parents).toEqual([attempt, attempt, undefined]);
   expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
   await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
+});
+
+test("helpers' results share a turn, but not with a command's result", async () => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  owed("command 1", { request });
+  owed("command 2", { request });
+  owed("helper 1", { helper: "optional" });
+  owed("helper 2", { helper: "optional" });
+  await vi.advanceTimersByTimeAsync(2_000);
+
+  expect(
+    mocks.enqueue.mock.calls.map(([text, options]) => [
+      text,
+      options.subagentCompletions?.map(({ runId }: { runId: string }) => runId),
+    ]),
+  ).toEqual([
+    ["command 1\ncommand 2", undefined],
+    ["helper 1\nhelper 2", ["helper 1", "helper 2"]],
+  ]);
 });
 
 test("a result stays owed through any number of failed wakes", async () => {

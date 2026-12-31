@@ -21,10 +21,7 @@ import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-regist
 import { saveSubagentRegistryChangesToSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import {
-  getSubagentRunRuntimeKey,
-  copySubagentRunRuntimeOwner,
-} from "./subagent-run-generation.js";
+import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
 
 export type RunEntryOverrides = Omit<Partial<SubagentRunRecord>, "execution"> & {
   execution?: SubagentRunRecord["execution"];
@@ -239,9 +236,7 @@ export function createLifecycleControllerFixture(
   dependencies: Pick<
     SubagentLifecycleOptions,
     "callGateway" | "cleanupBrowserSessionsForLifecycleEnd"
-  > & {
-    ownersByEntry: Map<object, Pick<SubagentLifecycleOptions, "runs">>;
-  },
+  >,
 ) {
   const initialRows = [...runs.values()];
   if (!realWorker) {
@@ -288,19 +283,12 @@ export function createLifecycleControllerFixture(
     emitSubagentProgressEndedForRun: vi.fn(async () => {}),
     notifyContextEngineSubagentEnded: vi.fn(async () => {}),
     retireSupersededRun: vi.fn(async () => {}),
-    adoptDescendantReview: vi.fn(async () => {}),
     resumeSubagentRun: vi.fn(),
     confirmProvisionalKill: vi.fn(),
     callGateway: dependencies.callGateway,
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
     cleanupBrowserSessionsForLifecycleEnd: dependencies.cleanupBrowserSessionsForLifecycleEnd,
-    runSubagentAnnounceFlow: vi.fn(async () => "delivered" as const),
-    maybeWakeRequesterAfterAllChildrenSettled: vi.fn<
-      SubagentLifecycleOptions["maybeWakeRequesterAfterAllChildrenSettled"]
-    >(async ({ completeBatch, settledEntry }) => {
-      await completeBatch([settledEntry]);
-      return false;
-    }),
+    deliverSubagentResult: vi.fn(async () => {}),
     warn: vi.fn(),
     ...overrides,
   };
@@ -311,7 +299,6 @@ export function createLifecycleControllerFixture(
   }
   const recordOwners = () => {
     for (const run of params.runs.values()) {
-      dependencies.ownersByEntry.set(getSubagentRunRuntimeKey(run), params);
       fixtureOwners.set(run, owner);
     }
   };
@@ -323,32 +310,18 @@ export function createLifecycleControllerFixture(
         recordOwners();
         return operation(...args);
       });
-  const wake = params.maybeWakeRequesterAfterAllChildrenSettled;
-  params.maybeWakeRequesterAfterAllChildrenSettled = (request) => {
-    recordOwners();
-    return fixtureScope.run(owner, () =>
-      wake({
-        ...request,
-        completeBatch: runOwned(request.completeBatch),
-        transitionBatch: runOwned(request.transitionBatch),
-      }),
-    );
-  };
   const controller = new SubagentLifecycleController(params);
   controller.completeSubagentRun = runOwned(controller.completeSubagentRun);
   controller.startSubagentAnnounceCleanupFlow = runOwned(
     controller.startSubagentAnnounceCleanupFlow,
   );
   controller.completeCleanupBookkeeping = runOwned(controller.completeCleanupBookkeeping);
-  controller.finalizeResumedAnnounceGiveUp = runOwned(controller.finalizeResumedAnnounceGiveUp);
   controller.markRequesterTurnYielded = runOwned(controller.markRequesterTurnYielded);
   controller.settleRequesterTurnAfterSessionSpawns = runOwned(
     controller.settleRequesterTurnAfterSessionSpawns,
   );
   controller.retireSubagentObligations = runOwned(controller.retireSubagentObligations);
   controller.resumeAncestorCleanup = runOwned(controller.resumeAncestorCleanup);
-  controller.resumeRequesterSettleWake = runOwned(controller.resumeRequesterSettleWake);
-  controller.runRequesterSettleWake = runOwned(controller.runRequesterSettleWake);
   controller.revokeTerminalSessionEffects = runOwned(
     controller.revokeTerminalSessionEffects.bind(controller),
   );

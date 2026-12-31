@@ -129,11 +129,8 @@ describe("prepareEmbeddedAttemptTimeout", () => {
       activeSession: { abortCompaction: vi.fn(), isCompacting: false },
       attempt: {
         runId: "run-deadline",
-        sessionFile: "agent:main:main",
         sessionId: "session-deadline",
-        sessionKey: "agent:main:main",
       },
-      getQueueHandle: () => undefined,
       isProbeSession: true,
       log: { warn: vi.fn() },
       runAbortController,

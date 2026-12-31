@@ -18,10 +18,8 @@ import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
-import {
-  captureSubagentCompletionReply,
-  runSubagentAnnounceFlow,
-} from "../announce/subagent-announce.js";
+import { captureSubagentCompletionReply } from "../announce/subagent-announce-output.js";
+import { deliverSubagentResult } from "../result.js";
 import { releaseKeptSubagentResults } from "./subagent-kept-results.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
@@ -88,22 +86,15 @@ vi.mock("../../runtime-plugins.js", async () => {
   };
 });
 
-vi.mock("../announce/subagent-announce.js", () => ({
+vi.mock("../announce/subagent-announce-output.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../announce/subagent-announce-output.js")>()),
   captureSubagentCompletionReply: vi.fn<
-    typeof import("../announce/subagent-announce.js").captureSubagentCompletionReply
+    typeof import("../announce/subagent-announce-output.js").captureSubagentCompletionReply
   >(async () => undefined),
-  runSubagentAnnounceFlow: vi.fn<
-    typeof import("../announce/subagent-announce.js").runSubagentAnnounceFlow
-  >(async () => "delivered"),
 }));
-
-vi.mock("../announce/subagent-announce.requester-settle-wake.js", () => ({
-  maybeWakeRequesterAfterAllChildrenSettled: vi.fn<
-    typeof import("../announce/subagent-announce.requester-settle-wake.js").maybeWakeRequesterAfterAllChildrenSettled
-  >(async (params) => {
-    await params.completeBatch([params.settledEntry]);
-    return false;
-  }),
+vi.mock("../result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../result.js")>()),
+  deliverSubagentResult: vi.fn<typeof import("../result.js").deliverSubagentResult>(async () => {}),
 }));
 
 vi.mock("../../../plugins/hook-runner-global.js", () => ({
@@ -156,7 +147,7 @@ describe("subagent registry archive behavior", () => {
     vi.mocked(resolveContextEngine).mockReset();
     vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReset();
     vi.mocked(captureSubagentCompletionReply).mockReset();
-    vi.mocked(runSubagentAnnounceFlow).mockReset();
+    vi.mocked(deliverSubagentResult).mockReset();
     vi.mocked(getAgentRunContext).mockReset().mockReturnValue(undefined);
     vi.mocked(hasLiveAgentRunContext).mockReset().mockReturnValue(false);
     await mod.resetSubagentRegistryForTests({ persist: false });
@@ -181,7 +172,7 @@ describe("subagent registry archive behavior", () => {
     vi.mocked(getAgentRunContext).mockReturnValue({} as never);
     vi.mocked(hasLiveAgentRunContext).mockReturnValue(true);
     vi.mocked(captureSubagentCompletionReply).mockResolvedValue("completed result");
-    vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("undelivered");
+    vi.mocked(deliverSubagentResult).mockRejectedValue(new Error("undelivered"));
 
     await mod.registerSubagentRun({
       runId: "run-delete-completed",

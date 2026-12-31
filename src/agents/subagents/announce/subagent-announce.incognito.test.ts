@@ -8,20 +8,14 @@ import {
 import { memorySessionActorOwners } from "../../../config/sessions/session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
-import type { callGateway as runtimeCallGateway } from "../../../gateway/call.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { deliverAgentHarnessCompletion } from "../../../plugin-sdk/agent-harness-completion.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
-import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
-import {
-  clearSessionControllerMailbox,
-  reserveSessionControllerSource,
-  retireSessionControllerInput,
-} from "../../../sessions/session-controller.mailbox.js";
-import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
+import { readPendingOwed } from "../../../sessions/owed.js";
+import type { OwedWake } from "../../../sessions/wake.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
@@ -31,22 +25,29 @@ import {
   type AgentHarnessCompletionCustody,
 } from "../../agent-harness-completion-custody.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
-import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { seedSubagentRunForReadTest } from "../registry/subagent-registry.test-helpers.js";
+import { deliverSubagentResult } from "../result.js";
 import { loadRequesterSessionEntry } from "./subagent-announce-delivery.runtime.js";
-import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
 import {
   buildCompactAnnounceStatsLine,
   readSubagentRunAnnounceResult,
 } from "./subagent-announce-output.js";
-import { setSubagentAnnounceDeliveryDepsForTest } from "./subagent-announce-overrides.test-support.js";
 
 const memoryIO = await vi.hoisted(
   () => import("../../../test-utils/memory-session-io-guard.test-support.js"),
 );
 vi.mock("node:sqlite", memoryIO.sqlite("Memory announcement opened SQLite"));
 vi.mock("node:worker_threads", memoryIO.worker("Memory announcement allocated a database worker"));
+const wakes = vi.hoisted(() => [] as OwedWake[]);
+vi.mock("../../../sessions/wake.js", () => ({
+  wakeForOwed: (wake: OwedWake) => {
+    wakes.push(wake);
+    return { withdraw: () => true, settled: Promise.resolve(true) };
+  },
+}));
 
 type MemoryOwner = ReturnType<typeof memorySessionActorOwners.get>;
 let actor: MemoryOwner;
@@ -114,123 +115,15 @@ beforeEach(async () => {
   }
 });
 afterEach(() => {
-  setSubagentAnnounceDeliveryDepsForTest();
+  wakes.length = 0;
+  subagentRuns.clear();
   clearRuntimeConfigSnapshot();
   resetGatewayWorkAdmission();
   memorySessionActorOwners.reset();
   vi.unstubAllEnvs();
 });
 
-describe("selected incognito announcement requester", () => {
-  it.each(["closed requester", "foreign requester"] as const)(
-    "does not inject into a %s",
-    async (scenario) => {
-      const closed = scenario === "closed requester";
-      const sessionKey = `agent:main:dashboard:incognito-wake-${closed ? "reset" : "collision"}`;
-      const sessionId = closed ? "wake-reset" : "local-requester";
-      setSessionStore(actor.path);
-      await create(actor, sessionKey, {
-        sessionId,
-        ...(closed ? { lifecycleRevision: "original" } : {}),
-      });
-      const gate = createEnteredGate();
-      const injected: string[] = [];
-      const target = captureSessionTarget({
-        storeScope: actor.path,
-        sessionKey,
-        agentId: "main",
-        incarnation: sessionId,
-      });
-      const operation = createReplyOperation({
-        sessionKey,
-        sessionId: closed ? sessionId : "foreign-requester",
-        resetTriggered: false,
-        target: closed
-          ? target
-          : captureSessionTarget({
-              storeScope: actorPath("main", {
-                OPENCLAW_STATE_DIR: "/synthetic/foreign-announcement",
-              }),
-              sessionKey,
-              agentId: "main",
-              incarnation: "foreign-requester",
-            }),
-      });
-      operation.setPhase("running");
-      operation.attachBackend({
-        kind: "embedded",
-        cancel() {},
-        supportsTranscriptCommitWait: true,
-        messageInjectionV2: {
-          version: 2,
-          isAvailable: () => true,
-          queueMessage: async (text, _options, assertCurrent) => {
-            if (closed) {
-              await gate.hold();
-            }
-            assertCurrent();
-            injected.push(text);
-          },
-        },
-      });
-      const input = reserveSessionControllerSource(sessionKey, {
-        target,
-        policy: { mode: "steer" },
-      });
-      const callGateway = vi.fn<typeof runtimeCallGateway>().mockResolvedValue({
-        status: "ok",
-        result: { payloads: [{ text: "Completion accepted by local requester" }] },
-      });
-      if (!closed) {
-        setSubagentAnnounceDeliveryDepsForTest({ callGateway });
-      }
-      const pending = withMemorySource(actor, () =>
-        sendSubagentAnnounceDirectly({
-          requesterSessionKey: sessionKey,
-          targetRequesterSessionKey: sessionKey,
-          requesterAgentId: "main",
-          requesterIsSubagent: false,
-          triggerMessage: closed ? "Child completed" : "Private completion",
-          expectsCompletionMessage: true,
-          directIdempotencyKey: closed
-            ? "incognito-closed-requester-completion"
-            : "incognito-physical-requester-completion",
-          controllerInput: input,
-        }),
-      );
-      try {
-        if (closed) {
-          await gate.waitForEntry(pending, "Wake settled before injection preparation");
-          actor.closeSession(sessionKey);
-          gate.release();
-        }
-        await expect(pending).resolves.toMatchObject(
-          closed
-            ? { delivered: false, reason: "source_owner_changed" }
-            : { delivered: true, path: "direct" },
-        );
-        expect(injected).toEqual([]);
-        if (!closed) {
-          expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-              method: "agent",
-              params: expect.objectContaining({ sessionKey, agentId: "main" }),
-            }),
-          );
-        }
-      } finally {
-        gate.release();
-        try {
-          await pending;
-        } finally {
-          operation.complete();
-          retireSessionControllerInput(input);
-          clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
-        }
-      }
-    },
-  );
-
+describe("incognito subagent results", () => {
   it.each(["requester-closed", "source-revoked"] as const)(
     "retains cross-agent custody until %s",
     async (ending) => {
@@ -339,6 +232,33 @@ describe("selected incognito announcement requester", () => {
     );
     expect(result.text).toBe("Complete private result");
     expect(result.isCurrent()).toBe(true);
+  });
+
+  it("saves a child's result only in the memory of its incognito parent", async () => {
+    const requesterSessionKey = "agent:main:dashboard:incognito-parent";
+    const childSessionKey = "agent:child:dashboard:incognito-finished";
+    setSessionStore();
+    await create(actor, requesterSessionKey, { sessionId: "parent" });
+    await create(childActor, childSessionKey, { sessionId: "finished" });
+
+    seedSubagentRunForReadTest(
+      createSubagentRunRecord({
+        runId: "finished-run",
+        childSessionKey,
+        childAgentId: "child",
+        requesterSessionKey,
+        requesterAgentId: "main",
+        requesterStorePath: actor.path,
+        execution: { status: "terminal", outcome: { status: "ok" } },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "Private finding" },
+      }),
+    );
+
+    await deliverSubagentResult(subagentRuns.get("finished-run")!);
+
+    expect(wakes).toHaveLength(1);
+    expect((await readPendingOwed(wakes[0]!.owed))?.text).toContain("Private finding");
   });
 
   it("reads child usage from the selected actor and keeps fresh absence noncreating", async () => {

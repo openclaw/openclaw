@@ -26,9 +26,9 @@ import type { AnyAgentTool } from "../../agent-tools.types.js";
 import type { NativeSubagentRequestSource } from "../../plugin-native-subagent.types.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
-import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { activateSubagentRegistry } from "../registry/subagent-registry.js";
+import { deliverSubagentResult } from "../result.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
@@ -387,7 +387,7 @@ export function registerNativePluginRewriteCases(options: NativePluginSpawnTestO
       expect(await keys()).toEqual(before);
       expect(subagentRuns.size).toBe(0);
       expect(runEmbeddedAgent).not.toHaveBeenCalled();
-      expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(deliverSubagentResult).not.toHaveBeenCalled();
     });
   });
 
@@ -493,7 +493,7 @@ export function registerNativePluginRewriteCases(options: NativePluginSpawnTestO
       });
       await bound.execution.runWhenIdle(() => {});
       await settleRootWork(true);
-      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+      expect(deliverSubagentResult).toHaveBeenCalledTimes(1);
     });
   });
 }

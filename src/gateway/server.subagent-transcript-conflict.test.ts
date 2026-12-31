@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   closeHttpServer,
   listenLoopback,
@@ -11,22 +12,11 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../agents/subagents/announce/subagent-announce.requester-settle-wake.js";
-import {
-  mutateRequesterCompletionBatch,
-  SubagentCompletionSourceChangedError,
-} from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
-import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
-import { isSameSubagentRun } from "../agents/subagents/registry/subagent-run-generation.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
@@ -36,13 +26,10 @@ import {
   persistSessionTranscriptTurn,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  bindGatewayContextResolver,
-  getGatewayContextLifetime,
-} from "../plugins/runtime/gateway-request-scope.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
   activateTestChannelRegistry,
   createChannelTestPluginBase,
@@ -50,8 +37,8 @@ import {
 } from "../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
+import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
-import { captureOperatorToolGatewayContinuationContext } from "./server-plugin-in-process-authority.js";
 import { subagentToolCallEvents } from "./server.subagent-stop-settlement.product.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createGatewayBackgroundTestEnv } from "./test-helpers.env.js";
@@ -63,6 +50,10 @@ for (const scenario of [
   "conflict",
   "replaced",
   "revoked",
+  "revoked-send",
+  "revoked-write",
+  "access-lost",
+  "access-lost-send",
   "effect",
   "send",
 ] as const) {
@@ -70,6 +61,10 @@ for (const scenario of [
     `settles a completed child safely after ${scenario} during requester synthesis`,
     { timeout: 90_000 },
     async ({ signal }) => {
+      const gatewayClosed = scenario.startsWith("revoked");
+      const accessLost = scenario.startsWith("access-lost");
+      const sends = scenario.endsWith("send");
+      const usesTool = sends || scenario === "effect" || scenario === "revoked-write";
       const token = "conflict-fixture-token";
       const state = await createOpenClawTestState({
         label: "completion-conflict",
@@ -87,12 +82,11 @@ for (const scenario of [
       let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
       let resolveGatewayContext: GatewayContextResolver | undefined;
       let execution: Awaited<ReturnType<typeof observeGatewayRunExecution>> | undefined;
-      let wake: Promise<boolean> | undefined;
-      let originalSource: Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>;
       let expectSynthesis = false,
         requestCount = 0,
         synthesisCount = 0,
-        effectCalls = 0;
+        effectCalls = 0,
+        synthesisClosed = false;
       const sentTexts: string[] = [];
       const providerServer = createServer((req, res) => {
         void (async () => {
@@ -103,13 +97,13 @@ for (const scenario of [
           }
           const synthesis = expectSynthesis && body.includes(childText);
           let synthesisIndex = 0;
-          if (synthesis && (scenario === "effect" || scenario === "send") && effectCalls === 0) {
+          const callTool = () => {
             effectCalls++;
             writeOpenAiResponsesSse(
               res,
               subagentToolCallEvents(
-                scenario === "send" ? "message" : "write",
-                scenario === "send"
+                sends ? "message" : "write",
+                sends
                   ? {
                       action: "send",
                       channel: "conflict-chat",
@@ -123,13 +117,24 @@ for (const scenario of [
                 1,
               ),
             );
+          };
+          const revokes = gatewayClosed || accessLost;
+          if (synthesis && usesTool && !revokes && effectCalls === 0) {
+            callTool();
             return;
           }
           if (synthesis) {
             expectSynthesis = false;
             synthesisIndex = ++synthesisCount;
+            res.once("close", () => {
+              synthesisClosed = true;
+            });
             started.resolve();
             await release.promise;
+            if (usesTool && revokes) {
+              callTool();
+              return;
+            }
           }
           requestCount++;
           writeOpenAiResponsesText(res, {
@@ -160,6 +165,7 @@ for (const scenario of [
             },
             entries: { main: {} },
           },
+          commands: { ownerAllowFrom: ["discord:111"] },
           messages: { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } },
           models: { mode: "replace", providers: { [provider.providerId]: provider.config } },
           gateway: { auth: { mode: "token", token } },
@@ -185,7 +191,7 @@ for (const scenario of [
           capture.mockRestore();
         }
         await gateway.server.startupSettled;
-        if (scenario === "send") {
+        if (sends || gatewayClosed || accessLost) {
           const plugin: ChannelPlugin = {
             ...createChannelTestPluginBase({
               id: "conflict-chat",
@@ -217,37 +223,17 @@ for (const scenario of [
         }
         execution = await observeGatewayRunExecution();
         const client = gateway.client;
-        const tools = await import("../agents/embedded-agent-runner/run/attempt-gateway-tools.js");
-        const prepare = tools.withPreparedEmbeddedGatewayTools;
-        const captureSource = vi
-          .spyOn(tools, "withPreparedEmbeddedGatewayTools")
-          .mockImplementation((attempt, run) =>
-            prepare(attempt, async () => {
-              if (attempt.sessionKey === sessionKey && !originalSource) {
-                originalSource = await captureOperatorToolGatewayContinuationContext({
-                  sessionKey,
-                  agentId: "main",
-                });
-              }
-              return run();
-            }),
-          );
-        try {
-          await client.request("chat.send", {
-            sessionKey,
-            sessionId,
-            message: "Summarize the child finding.",
-            deliver: false,
-            idempotencyKey: warmupRunId,
-          });
-          await expect(
-            client.request("agent.wait", { runId: warmupRunId, timeoutMs: 30_000 }),
-          ).resolves.toMatchObject({ status: "ok" });
-          await execution.waitForDispatch(warmupRunId);
-        } finally {
-          captureSource.mockRestore();
-        }
-        expect(originalSource?.operatorAuthority).toBeDefined();
+        await client.request("chat.send", {
+          sessionKey,
+          sessionId,
+          message: "Summarize the child finding.",
+          deliver: false,
+          idempotencyKey: warmupRunId,
+        });
+        await expect(
+          client.request("agent.wait", { runId: warmupRunId, timeoutMs: 30_000 }),
+        ).resolves.toMatchObject({ status: "ok" });
+        await execution.waitForDispatch(warmupRunId);
         const registry = Reflect.get(
           globalThis,
           Symbol.for("openclaw.subagentRegistryTestApi"),
@@ -270,8 +256,18 @@ for (const scenario of [
           completionRequesterSessionId: parent.sessionId,
           completionRequesterLifecycleRevision: parent.lifecycleRevision,
           expectsCompletionMessage: true,
-          cleanupHandled: true,
-          cleanupCompletedAt: Date.now(),
+          requesterSourcePolicy: { sender: {} },
+          ...(gatewayClosed || accessLost
+            ? { requesterOrigin: { channel: "conflict-chat", to: "recipient" } }
+            : {}),
+          ...(accessLost
+            ? {
+                requesterOperatorSource: {
+                  kind: "channel-owner" as const,
+                  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+                },
+              }
+            : {}),
           completion: {
             required: true,
             resultText: childText,
@@ -279,14 +275,6 @@ for (const scenario of [
           },
           delivery: { status: "pending" },
           execution: { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } },
-          requesterSettleWake: {
-            status: "pending",
-            attemptCount: 0,
-            batchRunIds: [childId],
-            requesterYieldBatch: true,
-            afterRequesterYield: true,
-            rearmGeneration: 1,
-          },
         });
         const childScope = {
           agentId: "main",
@@ -324,118 +312,29 @@ for (const scenario of [
           throw new Error("Missing durable child");
         }
         bindGatewayContextResolver(saved, resolveGatewayContext);
-        if (!originalSource) {
-          throw new Error("Original requester authority was not captured");
-        }
-        subagentRuns.bindCompletionAuthority(saved, originalSource);
-        const currentBatch = (batch: readonly SubagentRunRecord[]) =>
-          batch.map((member) => {
-            const current = subagentRuns.get(member.runId);
-            if (
-              !current ||
-              !isSameSubagentRun(current, member) ||
-              current.requesterSettleWake?.rearmGeneration !==
-                member.requesterSettleWake?.rearmGeneration
-            ) {
-              throw new Error("Saved batch owner changed");
-            }
-            return current;
-          });
-        // Production keeps a busy requester's child owed; the registry sweeper retries only
-        // this settlement once the requester run ends. Model that retry here.
-        let deferredSettlement: (() => Promise<void>) | undefined;
-        const settleDeferred = async () => {
-          await vi.waitFor(
-            async () => {
-              await deferredSettlement?.();
-              expect(deferredSettlement).toBeUndefined();
-            },
-            { timeout: 30_000, interval: 50 },
-          );
-        };
-        const wakeSavedBatch = (entry: SubagentRunRecord) =>
-          maybeWakeRequesterAfterAllChildrenSettled({
-            signal,
-            isSourceCurrent: () => isSameSubagentRun(subagentRuns.get(childId), entry),
-            requesterSessionKey: sessionKey,
-            settledEntry: entry,
-            transitionBatch: async (batch, next, onPublished) => {
-              const result = await mutateRequesterCompletionBatch({
-                entries: batch,
-                operation: { kind: "transition", state: next },
-                context: captureOpenClawStateWorkerContext(),
-                assertCurrent: () => {
-                  currentBatch(batch);
-                },
-                onCommitted: () => {},
-                onPublished: () => {
-                  const current = currentBatch(batch);
-                  onPublished?.(current);
-                },
-              });
-              expect(result.publication).toBe("published");
-            },
-            completeBatch: async (batch, rearmGeneration, outcome, onCommitted) => {
-              const settle = async (): Promise<void> => {
-                const result = await mutateRequesterCompletionBatch({
-                  entries: batch,
-                  operation: outcome ? { kind: "settle", outcome } : { kind: "complete" },
-                  assertCurrent: () => {
-                    if (
-                      !batch.every((member) => {
-                        const current = subagentRuns.get(member.runId);
-                        return (
-                          isSameSubagentRun(current, member) &&
-                          current?.requesterSettleWake?.rearmGeneration === rearmGeneration
-                        );
-                      })
-                    ) {
-                      throw new SubagentCompletionSourceChangedError(
-                        "Subagent completion owner changed before settlement",
-                      );
-                    }
-                  },
-                });
-                if (result.publication === "requesterBusy") {
-                  deferredSettlement = settle;
-                  return;
-                }
-                deferredSettlement = undefined;
-                expect(result.publication).toBe("published");
-                await onCommitted?.();
-              };
-              await settle();
-            },
-          });
-
         const transcriptText = () => JSON.stringify(loadTranscriptEventsSync(scope));
         const childTranscript = () => JSON.stringify(loadTranscriptEventsSync(childScope));
         const completedChildTranscript = childTranscript();
         expect(completedChildTranscript.split(childText)).toHaveLength(2);
         const readChild = () => loadSubagentRegistryFromSqlite().get(childId);
-        const expectDelivery = () => {
-          const persisted = readChild();
-          expect(persisted?.requesterSettleWake).toBeUndefined();
-          expect(persisted?.delivery?.status).toBe("delivered");
-        };
+        const expectDelivery = () =>
+          vi.waitFor(() => expect(readChild()?.delivery?.status).toBe("delivered"), {
+            timeout: 30_000,
+          });
+        const { resumeSubagentRun, testing } =
+          await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
         const expectNoRetry = async (count: number) => {
           expect(synthesisCount).toBe(count);
-          expect(await wakeSavedBatch(subagentRuns.get(childId)!)).toBe(false);
+          resumeSubagentRun(childId);
+          await testing.sweepOnceForTests();
           expect(synthesisCount).toBe(count);
         };
-        const startSynthesis = async (entry: SubagentRunRecord) => {
+        const startSynthesis = async () => {
           started = createDeferred();
           release = createDeferred();
           expectSynthesis = true;
-          wake = wakeSavedBatch(entry);
-          await withinTest(
-            awaitGateBeforeSettlement(
-              started.promise,
-              wake,
-              "Requester completion settled before model execution",
-            ),
-            signal,
-          );
+          resumeSubagentRun(childId);
+          await withinTest(started.promise, signal);
         };
         const sendHuman = async (index: number, queueMode: "followup" | "steer") => {
           const runId = "fixture-human-" + scenario + "-" + index;
@@ -460,7 +359,7 @@ for (const scenario of [
             { timeout: 30_000 },
           );
         };
-        await startSynthesis(saved);
+        await startSynthesis();
         if (scenario === "replaced") {
           await replaceSessionEntry(scope, {
             ...loadSessionEntryReadOnly(scope),
@@ -469,21 +368,52 @@ for (const scenario of [
             updatedAt: Date.now(),
           });
           release.resolve();
-          expect(await wake).toBe(false);
+          await expectDelivery();
           expect(transcriptText()).not.toContain("Requester synthesis 1.");
           expect(childTranscript()).toBe(completedChildTranscript);
-          expect(readChild()?.requesterSettleWake).toBeUndefined();
           await expectNoRetry(1);
           return;
         }
-        if (scenario === "revoked") {
-          getGatewayContextLifetime(resolveGatewayContext).abort(new Error("Gateway closed"));
+        if (gatewayClosed || accessLost) {
+          let closing: Promise<unknown> | undefined;
+          if (gatewayClosed) {
+            closing = gateway.server.close({ reason: "restart" });
+            await vi.waitFor(() => expect(synthesisClosed).toBe(true), { timeout: 30_000 });
+          } else {
+            const context = resolveGatewayContext();
+            if (!context) {
+              throw new Error("Missing Gateway context");
+            }
+            await stopWorkStartedBy(context, {
+              profileId: GATEWAY_OWNER_PROFILE_ID,
+              stopReason: "access-removed",
+            });
+          }
           release.resolve();
-          expect(await wake).toBe(false);
-          expect(transcriptText()).not.toContain("Requester synthesis ");
+          await closing;
+          if (!gatewayClosed) {
+            await expectDelivery();
+          }
+          expect.soft(transcriptText()).not.toContain("Requester synthesis ");
+          expect.soft(sentTexts).toEqual([]);
+          await expect
+            .soft(readFile(path.join(state.workspaceDir, "effect.txt"), "utf8"))
+            .rejects.toMatchObject({ code: "ENOENT" });
           expect(childTranscript()).toBe(completedChildTranscript);
-          await settleDeferred();
-          expectDelivery();
+          if (gatewayClosed) {
+            expect(synthesisCount).toBe(1);
+            const { items } = await listSessionPendingInputs(scope);
+            const parentAfterClose = loadSessionEntryReadOnly(scope);
+            expect(
+              transcriptText().includes(childText) || JSON.stringify(items).includes(childText),
+              JSON.stringify({ items, parentAfterClose, child: readChild()?.delivery }),
+            ).toBe(true);
+            expect(
+              parentAfterClose?.resumeAfterRestart,
+              JSON.stringify(parentAfterClose),
+            ).toBeDefined();
+            return;
+          }
           await expectNoRetry(1);
           return;
         }
@@ -506,21 +436,16 @@ for (const scenario of [
           expect(transcriptText()).toContain(concurrentText + 1);
         }
         release.resolve();
-        const delivered = await wake;
+        await expectDelivery();
         await waitForHuman(humanRun);
         expect(childTranscript()).toBe(completedChildTranscript);
         expect(transcriptText()).toContain(humanText + 1);
         if (!conflict) {
-          expect(delivered).toBe(true);
           expect(transcriptText().split("Requester synthesis 1.")).toHaveLength(2);
-          expectDelivery();
           return;
         }
-        expect(delivered).toBe(false);
         expect(transcriptText()).toContain(concurrentText + 1);
         expect(transcriptText()).not.toContain("Requester synthesis ");
-        await settleDeferred();
-        expectDelivery();
         if (scenario === "effect" || scenario === "send") {
           expect(effectCalls).toBe(1);
           expect(sentTexts).toEqual(scenario === "send" ? ["One committed message."] : []);
@@ -529,11 +454,7 @@ for (const scenario of [
         await expectNoRetry(1);
       } finally {
         release.resolve();
-        if (wake) {
-          await Promise.allSettled([wake]);
-        }
         clearFollowupQueue(sessionKey, "reset");
-        originalSource?.release();
         if (gateway) {
           await disconnectGatewayClient(gateway.client).catch(() => undefined);
           await gateway.server.close().catch(() => undefined);

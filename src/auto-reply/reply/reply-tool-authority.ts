@@ -19,7 +19,6 @@ import {
   type PreparedQuestionCallerRead,
   type ReplyToolAuthorityCaller,
 } from "../../agents/harness/host-private-capabilities.js";
-import { imageCompletionSteeringOrigin } from "../../agents/image-completion-steering.js";
 import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
 import {
   captureRequesterOrigin,
@@ -125,7 +124,6 @@ export function resolveReplyToolAuthorityContext(
     cwd: execution.cwd,
     sandboxToolPolicy: preparedSandbox.sandboxed ? preparedSandbox.toolPolicy : undefined,
     inputProvenance: execution.inputProvenance,
-    trustedInternalHandoff: execution.trustedInternalHandoff,
     scheduledToolPolicy: execution.scheduledToolPolicy,
     runtimePluginToolGrant: execution.runtimePluginToolGrant,
   });
@@ -350,17 +348,13 @@ export function prepareReplyToolAuthority(
   const decodedWakeOrigin = isRecord(rawInternalEventExecution)
     ? decodeRequesterOrigin(rawInternalEventExecution.requesterOrigin)
     : undefined;
-  const imageOrigin =
-    snapshot.disableTools || snapshot.toolsAllow || snapshot.run.scheduledToolPolicy
-      ? undefined
-      : imageCompletionSteeringOrigin(snapshot.run);
-  const wakeRequesterOrigin =
-    imageOrigin ?? (decodedWakeOrigin?.conversationId?.trim() ? decodedWakeOrigin : undefined);
+  const wakeRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
+    ? decodedWakeOrigin
+    : undefined;
   const wakeSteerEligible =
-    imageOrigin ||
-    (wakeRequesterOrigin &&
-      isRecord(rawInternalEventExecution) &&
-      rawInternalEventExecution.requesterSteerEligible === true)
+    wakeRequesterOrigin &&
+    isRecord(rawInternalEventExecution) &&
+    rawInternalEventExecution.requesterSteerEligible === true
       ? (true as const)
       : undefined;
   const requesterPrincipalKey = resolveRequesterPrincipalKey({

@@ -158,7 +158,6 @@ import {
   extractMockSubagentContext,
   resolveMockSubagentTurn,
   splitMockConversationContext,
-  isMockSubagentSettledWake,
   hasToolOutput,
   extractToolOutput,
   extractToolOutputStructuredError,
@@ -715,9 +714,6 @@ async function buildResponsesPayload(
   }
   const terminalCompletionCase = terminalTurn?.caseName;
   const current = terminalTurn?.text ?? "";
-  if (terminalCompletionCase && terminalTurn?.kind === "settled") {
-    return buildAssistantEvents(mockSubagent.resolveMockSettledReply(terminalCompletionCase));
-  }
   if (terminalCompletionCase === "private") {
     const nonce = QA_SUBAGENT_PRIVATE_RESULT_RE.exec(current)?.[0];
     const requestedSecondChild = input.some(
@@ -758,30 +754,12 @@ async function buildResponsesPayload(
     }
   }
   if (terminalCompletionCase && terminalTurn?.kind === "completion") {
-    const visibleRepresentation =
-      terminalCompletionCase === "silent" ? QA_SUBAGENT_TERMINAL_MARKERS.silent : undefined;
-    if (visibleRepresentation) {
-      if (completedToolName === "message") {
-        return buildAssistantEvents("");
-      }
-      if (canCallMessage) {
-        const deliveryInstructions = extractAllRequestTexts(
-          input.filter((item) => item.role === "system" || item.role === "developer"),
-          body,
-        );
-        const requiresFinal =
-          /visible source replies are not automatically delivered for this run\.[\s\S]*set `?final=true`?/i.test(
-            deliveryInstructions,
-          );
-        return buildToolCallEventsWithArgs("message", {
-          action: "send",
-          message: visibleRepresentation,
-          ...(requiresFinal ? { final: true } : {}),
-        });
-      }
-      return buildAssistantEvents(visibleRepresentation);
-    }
-    return buildAssistantEvents("The child run ended. Report its outcome to the requester.");
+    return buildAssistantEvents(
+      terminalTurn.results.map(({ result }) => result).join("\n") ||
+        (terminalCompletionCase === "silent"
+          ? QA_SUBAGENT_TERMINAL_MARKERS.silent
+          : "The child run ended. Report its outcome to the requester."),
+    );
   }
   const terminalWorkerCase = terminalTurn?.kind === "worker" ? terminalTurn.caseName : undefined;
   if (terminalWorkerCase) {
@@ -851,11 +829,11 @@ async function buildResponsesPayload(
       return buildAssistantEvents("Worker started.");
     }
   }
-  if (
-    allInputText.includes(QA_SUBAGENT_DIRECT_FALLBACK_MARKER) &&
-    /Internal task completion event/i.test(allInputText)
-  ) {
-    return buildAssistantEvents("");
+  const directResult = terminalTurn?.results.find(
+    ({ title }) => title === "qa-direct-fallback-worker",
+  );
+  if (directResult) {
+    return buildAssistantEvents(directResult.result);
   }
   if (QA_SUBAGENT_DIRECT_FALLBACK_PROMPT_RE.test(allInputText)) {
     if (!hasCompletedToolOutput && canCallSessionsSpawn) {
@@ -1309,10 +1287,26 @@ async function buildResponsesPayload(
     providerVariant,
     scenarioState,
   };
-  if (isMockSubagentSettledWake(currentPrompt)) {
-    const settledFanout = planSubagentFanoutTurn(subagentFanoutRequest);
-    if (settledFanout) {
-      return settledFanout;
+  if (terminalTurn?.kind === "completion") {
+    const fanoutResult = planSubagentFanoutTurn(subagentFanoutRequest);
+    if (fanoutResult) {
+      return fanoutResult;
+    }
+    const forkResult = readForkedContextCompletion(input);
+    if (forkResult) {
+      if (completedToolName === "message") {
+        return buildAssistantEvents("NO_REPLY");
+      }
+      const repliesAreSent =
+        allInputText.includes("Your replies are automatically sent to this conversation") &&
+        !allInputText.includes("Visible source replies are not automatically delivered");
+      return canCallMessage && !repliesAreSent
+        ? buildToolCallEventsWithArgs("message", {
+            action: "send",
+            message: forkResult,
+            final: true,
+          })
+        : buildAssistantEvents(forkResult);
     }
   }
   const handoff = mockSubagent.resolveMockSubagentHandoff({
@@ -1655,27 +1649,7 @@ async function buildResponsesPayload(
   if (forkTask && /^Report the visible code from the requester transcript\./i.test(forkTask.task)) {
     return buildAssistantEvents(buildAssistantText(input, body));
   }
-  const forkCompletion = readForkedContextCompletion(input);
-  if (
-    /forked subagent context qa check/i.test(splitMockConversationContext(prompt).current) ||
-    forkCompletion
-  ) {
-    if (forkCompletion) {
-      if (completedToolName === "message") {
-        return buildAssistantEvents("NO_REPLY");
-      }
-      // Internal child-settlement turns return final text through the requester route.
-      const internalDelivery = splitMockConversationContext(prompt).current.includes(
-        "[Subagent Context] Child completion delivery is internal;",
-      );
-      return canCallMessage && !internalDelivery
-        ? buildToolCallEventsWithArgs("message", {
-            action: "send",
-            message: forkCompletion,
-            final: true,
-          })
-        : buildAssistantEvents(forkCompletion);
-    }
+  if (/forked subagent context qa check/i.test(splitMockConversationContext(prompt).current)) {
     if (!hasCompletedToolOutput && canCallSessionsSpawn) {
       return buildToolCallEventsWithArgs("sessions_spawn", {
         task: "Report the visible code from the requester transcript.",

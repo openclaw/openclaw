@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
-  getAutomaticDeliveryEvidence,
-  getGatewayAgentResult,
-  hasUnaccountedMessagingToolAggregateEvidence,
   hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
 } from "./delivery-evidence.js";
@@ -81,53 +78,6 @@ describe("visible messaging-tool delivery evidence", () => {
   });
 });
 
-describe("route-checkable messaging-tool aggregate evidence", () => {
-  it("accepts aggregate evidence fully represented by target records", () => {
-    expect(
-      hasUnaccountedMessagingToolAggregateEvidence({
-        didSendViaMessagingTool: true,
-        messagingToolSentTexts: ["ready"],
-        messagingToolSentMediaUrls: ["/tmp/one.png"],
-        messagingToolSentTargets: [
-          {
-            provider: "discord",
-            to: "channel:123",
-            text: "ready",
-            mediaUrls: ["/tmp/one.png"],
-          },
-        ],
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects aggregate sends missing from mixed target records", () => {
-    expect(
-      hasUnaccountedMessagingToolAggregateEvidence({
-        didSendViaMessagingTool: true,
-        messagingToolSentMediaUrls: ["/tmp/one.png", "/tmp/two.png"],
-        messagingToolSentTargets: [
-          {
-            provider: "discord",
-            to: "channel:123",
-            mediaUrls: ["/tmp/one.png"],
-          },
-        ],
-      }),
-    ).toBe(true);
-  });
-
-  it("accounts for duplicate aggregate sends by multiplicity", () => {
-    expect(
-      hasUnaccountedMessagingToolAggregateEvidence({
-        messagingToolSentMediaUrls: ["/tmp/proof.png", "/tmp/proof.png"],
-        messagingToolSentTargets: [
-          { provider: "discord", to: "channel:123", mediaUrls: ["/tmp/proof.png"] },
-        ],
-      }),
-    ).toBe(true);
-  });
-});
-
 describe("hasVisibleAgentPayload attachment recursion", () => {
   it("finds nested media while rejecting blank and malformed attachments", () => {
     const invalidAttachments = [
@@ -160,34 +110,5 @@ describe("hasVisibleAgentPayload attachment recursion", () => {
     expect(hasVisibleAgentPayload(result)).toBe(false);
     b.mediaUrl = "https://example.com/b.png";
     expect(hasVisibleAgentPayload(result)).toBe(true);
-  });
-});
-
-describe("queued delivery evidence", () => {
-  it("retains array-backed result/status metadata", () => {
-    const payloads = [{ mediaUrl: "/tmp/proof.png" }];
-    const payloadOutcomes: unknown[] = [Object.assign([], { index: 0, status: "sent" })];
-    const result = Object.assign([], {
-      payloads,
-      deliveryStatus: Object.assign([], { status: "sent", payloadOutcomes }),
-    });
-    expect(getGatewayAgentResult(result)).toBe(result);
-    expect(getGatewayAgentResult({ result })).toBe(result);
-  });
-
-  it("treats a payload that failed after sending as a possible send", () => {
-    const partial = {
-      deliveryStatus: {
-        status: "partial_failed",
-        payloadOutcomes: [
-          { index: 0, status: "sent" },
-          { index: 1, status: "failed", sentBeforeError: true },
-        ],
-      },
-    };
-    expect(getAutomaticDeliveryEvidence(partial).mayHaveSent).toBe(true);
-    partial.deliveryStatus.status = "failed";
-    partial.deliveryStatus.payloadOutcomes.shift();
-    expect(getAutomaticDeliveryEvidence(partial).mayHaveSent).toBe(true);
   });
 });

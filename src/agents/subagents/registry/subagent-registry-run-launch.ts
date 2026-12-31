@@ -54,6 +54,7 @@ import type {
   SubagentRegistrationScope,
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
+import { captureRequesterLimits } from "./subagent-requester-limits.js";
 import {
   bindSubagentRunRuntimeKey,
   compareSubagentRunGeneration,
@@ -225,6 +226,11 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       authority = await captureOperatorToolGatewayContinuationContext(undefined, {
         retainRequester: true,
       });
+      const requesterSourcePolicy = await captureRequesterLimits(
+        requesterAgentId,
+        requesterSessionKey,
+        authority?.operatorAuthority,
+      );
       const assertCurrent = () => {
         options.assertCurrent?.();
         authority?.assertCurrent();
@@ -348,6 +354,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           if (requesterOperatorSource) {
             entry.requesterOperatorSource = requesterOperatorSource;
           }
+          entry.requesterSourcePolicy = previous?.requesterSourcePolicy ?? requesterSourcePolicy;
           const postimages = this.planSupersededKillReconciliations(rows, entry);
           postimages.set(runId, entry);
           plannedEntry = entry;

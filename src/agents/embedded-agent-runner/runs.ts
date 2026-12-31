@@ -16,10 +16,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag, logSessionStateChange } from "../../logging/diagnostic.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import type {
-  SessionControllerEntry,
-  ReplyBackendHandle,
-} from "../../sessions/session-controller.contracts.js";
+import type { ReplyBackendHandle } from "../../sessions/session-controller.contracts.js";
 import {
   abortActiveReplyRuns,
   resolveActiveReplyOperationForSessionId,
@@ -65,10 +62,8 @@ import {
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
   ACTIVE_EMBEDDED_RUN_PROMPTS,
-  ABANDONED_EMBEDDED_RUNS,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS,
-  type AbandonedEmbeddedRun,
   type EmbeddedAgentQueueHandle,
   type EmbeddedRunCompletionClaim,
   type EmbeddedRunCompletionRegistration,
@@ -81,101 +76,6 @@ import { createEmbeddedRunsTestApi } from "./runs.test-cleanup.js";
 
 export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from "./run-state.js";
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
-
-type AbandonmentOwner = SessionControllerEntry | string;
-type AbandonmentQuery = {
-  sessionId?: string;
-  sessionKey?: string;
-  sessionFile?: string;
-  target?: SessionTarget;
-};
-
-function matchesAbandonment(
-  owner: AbandonmentOwner,
-  abandoned: AbandonedEmbeddedRun,
-  query: AbandonmentQuery,
-): boolean {
-  if (
-    query.target &&
-    (typeof owner === "string" ||
-      !owner.target ||
-      !sessionTargetOwnersMatch(owner.target, query.target))
-  ) {
-    return false;
-  }
-  const key = query.sessionKey?.trim() ?? query.target?.sessionKey;
-  const file = query.sessionFile;
-  return Boolean(
-    (query.sessionId?.trim() && abandoned.sessionId === query.sessionId.trim()) ||
-    (key &&
-      (abandoned.sessionKey === key ||
-        (typeof owner !== "string" && owner.logicalAliases.has(key)))) ||
-    (file && abandoned.sessionFile === file),
-  );
-}
-
-function clearEmbeddedRunAbandonment(owner: AbandonmentOwner, params: AbandonmentQuery): void {
-  const query = { ...params, sessionFile: normalizeSessionFileRegistryKey(params.sessionFile) };
-  for (const [previousOwner, abandoned] of ABANDONED_EMBEDDED_RUNS) {
-    const sameScope =
-      typeof owner === "string"
-        ? typeof previousOwner === "string"
-        : typeof previousOwner !== "string" &&
-          (owner.target && previousOwner.target
-            ? sessionTargetOwnersMatch(owner.target, previousOwner.target)
-            : owner.target === previousOwner.target);
-    if (
-      previousOwner === owner ||
-      (sameScope && matchesAbandonment(previousOwner, abandoned, query))
-    ) {
-      ABANDONED_EMBEDDED_RUNS.delete(previousOwner);
-    }
-  }
-}
-
-export function markActiveEmbeddedRunAbandoned(params: {
-  sessionId: string;
-  handle: EmbeddedAgentQueueHandle;
-  sessionKey?: string;
-  sessionFile?: string;
-  reason: AbandonedEmbeddedRun["reason"];
-}): boolean {
-  const sessionId = params.sessionId.trim();
-  const attachment = getEmbeddedRunAttachment(params.handle);
-  if (
-    !sessionId ||
-    !attachment ||
-    attachment.sessionId !== sessionId ||
-    !isCurrentEmbeddedRunAttachment(attachment)
-  ) {
-    return false;
-  }
-  const owner = attachment.operation
-    ? getSessionControllerEntryForOperation(attachment.operation)
-    : sessionId;
-  clearEmbeddedRunAbandonment(owner, params);
-  const sessionKey = (params.sessionKey ?? attachment.sessionKey)?.trim();
-  const sessionFile = normalizeSessionFileRegistryKey(params.sessionFile);
-  const runId = params.handle.runId?.trim();
-  ABANDONED_EMBEDDED_RUNS.set(owner, {
-    sessionId,
-    ...(runId ? { runId } : {}),
-    abandonedAtMs: Date.now(),
-    reason: params.reason,
-    ...(sessionKey ? { sessionKey } : {}),
-    ...(sessionFile ? { sessionFile } : {}),
-  });
-  return true;
-}
-
-export function resolveEmbeddedRunAbandonment(
-  params: Omit<AbandonmentQuery, "sessionFile">,
-): AbandonedEmbeddedRun["reason"] | undefined {
-  const matches = [...ABANDONED_EMBEDDED_RUNS].filter(([owner, abandoned]) =>
-    matchesAbandonment(owner, abandoned, params),
-  );
-  return matches.length === 1 ? matches[0]![1].reason : undefined;
-}
 
 function clearEmbeddedRunAbortability(handle: EmbeddedAgentQueueHandle): void {
   getEmbeddedRunAttachment(handle)?.humanInputWaits?.clear();
@@ -818,10 +718,6 @@ export function attachActiveEmbeddedRun(
     revokeCompletionClaim(sessionId, handle.runId, completionTarget);
     throw error;
   }
-  clearEmbeddedRunAbandonment(
-    operation ? getSessionControllerEntryForOperation(operation) : sessionId,
-    { sessionId, sessionKey, sessionFile },
-  );
   if (operation && getAttachedBackend(operation) !== handle) {
     if (hasNativeBackendControl(handle)) {
       operation.attachBackend(handle);

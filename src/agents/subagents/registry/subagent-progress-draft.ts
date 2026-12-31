@@ -4,8 +4,12 @@ import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { formatSubagentProgressReference } from "../../agent-activity-presentation.js";
 import { followRunToolActivity } from "../../run-tool-activity.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
-import { isSubagentDeliveryClosed } from "./subagent-delivery-state.js";
-import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
+import { isSubagentDeliveryClosed, resultsBeingRead } from "./subagent-delivery-state.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
+import { type LiveDraft, liveByTask, liveByWake } from "./subagent-live-progress.js";
 import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -14,26 +18,16 @@ import { latestSubagentRun } from "./subagent-run-generation.js";
 
 type ProgressItem = Parameters<ProgressContinuationDraft["push"]>[0];
 
-type Member = {
-  childSessionKey: string;
-  childAgentId?: string;
-  row: SubagentRunRecord;
-  stopEvents: () => void;
-};
-
-type LiveDraft = {
-  draft: ProgressContinuationDraft;
-  members: Map<string, Member>;
-  stopChanges: () => void;
-};
-
-const liveByTask = new Map<string, LiveDraft>();
-const liveByWake = new Map<string, LiveDraft>();
-
 const taskId = (entry: SubagentRunRecord) => entry.taskRunId ?? entry.runId;
 
 function owesCompletion(entry: SubagentRunRecord | undefined): entry is SubagentRunRecord {
-  return entry?.requesterSettleWake !== undefined && !isSubagentDeliveryClosed(entry);
+  return (
+    entry !== undefined &&
+    entry.expectsCompletionMessage === true &&
+    entry.endedReason !== SUBAGENT_ENDED_REASON_KILLED &&
+    !isSubagentDeliveryClosed(entry) &&
+    (entry.delivery?.status ?? "pending") === "pending"
+  );
 }
 
 function currentRow(
@@ -116,6 +110,9 @@ function reconcile(live: LiveDraft): void {
     if (row === member.row) {
       continue;
     }
+    if (row) {
+      live.draft.push(projectChild(row));
+    }
     if (!owesCompletion(row)) {
       drop(live, id);
       continue;
@@ -125,7 +122,6 @@ function reconcile(live: LiveDraft): void {
       member.stopEvents = followRunToolActivity(live.draft, row.runId, `${id}:tool`);
     }
     member.row = row;
-    live.draft.push(projectChild(row));
   }
   if (live.members.size === 0) {
     retire(live);
@@ -146,7 +142,7 @@ export function adoptSubagentProgressDraft(
       (entry) =>
         liveByTask.has(taskId(entry)) ||
         hasSubagentKill(entry) ||
-        entry.requesterSettleWake?.status === "dispatching",
+        resultsBeingRead.has(entry.runId),
     )
   ) {
     return false;
@@ -155,25 +151,6 @@ export function adoptSubagentProgressDraft(
   live.stopChanges = subscribeSubagentRunChanges("projection", () => reconcile(live));
   track(live, entries);
   return true;
-}
-
-export async function withSubagentProgressDraft<T>(
-  batch: readonly SubagentRunRecord[],
-  wakeRunId: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  const live = batch.map((entry) => liveByTask.get(taskId(entry))).find(Boolean);
-  if (!live) {
-    return await run();
-  }
-  liveByWake.set(wakeRunId, live);
-  const stopEvents = followRunToolActivity(live.draft, wakeRunId, "requester:tool");
-  try {
-    return await run();
-  } finally {
-    stopEvents();
-    liveByWake.delete(wakeRunId);
-  }
 }
 
 export function trackSubagentProgressYield(

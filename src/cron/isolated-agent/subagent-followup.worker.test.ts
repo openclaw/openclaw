@@ -158,9 +158,7 @@ it.each(["running", "yielded", "queued delivery"] as const)(
     child.completion = { required: phase === "queued delivery" };
     child.pauseReason = phase === "yielded" ? "sessions_yield" : undefined;
     child.delivery =
-      phase === "queued delivery"
-        ? { status: "in_progress", disposition: "session_queued" }
-        : { status: "not_required" };
+      phase === "queued delivery" ? { status: "pending" } : { status: "not_required" };
     persistChild(child);
     expect(await hasUnsettledCronDescendants(sessionKey)).toBe(true);
   }),

@@ -15,10 +15,8 @@ import {
   createEmbeddedRunHandle,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
-import {
-  finalizeRequesterFinalAttachment,
-  promoteRequesterFinalAttachment,
-} from "../agents/subagents/requester-final-attachment.js";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { resolveReplyOperationRunState } from "../auto-reply/reply/reply-operation-run-state.js";
@@ -26,6 +24,8 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { recordResumedAgentRunReply } from "../infra/resumed-agent-run-replies.js";
 import {
   captureSessionControllerSettlement,
   getCurrentSessionControllerOwner,
@@ -38,6 +38,7 @@ import { createOrResumeClientVoiceSession } from "../talk/client-voice-session.j
 import { clientVoiceSessionTesting } from "../talk/client-voice-session.test-support.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../talk/provider-contexts.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
+import { createInternalAgentTurnFacade } from "./agent-turn/internal-facade.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
@@ -150,7 +151,12 @@ async function prepare(entry: Partial<SessionEntry>, runtime = "claude-cli") {
       },
     },
   });
-  context = createDirectChatContext({ getRuntimeConfig });
+  context = createDirectChatContext({
+    getRuntimeConfig,
+    resolveGatewayContext: () => context,
+  });
+  context.createAgentTurnFacade = (principal) =>
+    createInternalAgentTurnFacade({ ...principal, getContext: () => context });
   client = {
     connId: connectionId,
     connect: gatewayConnect(["operator.read", "operator.write", "operator.admin"]),
@@ -185,6 +191,7 @@ afterEach(async () => {
   } finally {
     await requestExecution.restore();
     voiceSessionId = undefined;
+    subagentRuns.delete(awaitedHelperRunId);
     clientVoiceSessionTesting.reset();
     testState.sessionStorePath = undefined;
     gatewayReplyMock.mockReset();
@@ -347,19 +354,41 @@ it.each([false, true])(
   },
 );
 
+const awaitedHelperRunId = "yield-child";
+
+function awaitHelper(requesterTurnRunId: string) {
+  subagentRuns.set(
+    awaitedHelperRunId,
+    createSubagentRunRecord({
+      runId: awaitedHelperRunId,
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      requesterTurnRunId,
+      requesterTurnYielded: true,
+      expectsCompletionMessage: true,
+    }),
+  );
+}
+
+function finishResumedTurn(resumesRunId: string, text: string) {
+  const runId = `resumes-${resumesRunId}`;
+  registerAgentRunContext(runId, { sessionKey, sessionId, agentId: "main", resumesRunId });
+  emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "start", startedAt: Date.now() } });
+  const terminalReply = { disposition: "visible", text };
+  emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end", terminalReply } });
+  recordResumedAgentRunReply(runId, [{ text }]);
+  subagentRuns.delete(awaitedHelperRunId);
+}
+
 it.each([undefined, "abort", "voice"] as const)(
   "retains yielded CLI acknowledgement and late-result ownership unless invalidated (%s)",
   async (invalidate) => {
     await prepare({});
     const append = vi.fn(() => true);
-    const batch = {
-      requesterAgentId: "main",
-      requesterSessionKey: sessionKey,
-      batchRunIds: ["yield-child"],
-      rearmGeneration: 1,
-    };
+    let yieldedRunId = "";
     runCliAgent.mockImplementation(async ({ runId }) => {
-      expect(promoteRequesterFinalAttachment({ ...batch, requesterTurnRunId: runId })).toBe(true);
+      yieldedRunId = runId;
+      awaitHelper(runId);
       const result = answer("CLI_YIELD_ACK", "claude-cli");
       return {
         ...result,
@@ -372,13 +401,12 @@ it.each([undefined, "abort", "voice"] as const)(
       text: "CLI_YIELD_ACK",
       yielded: true,
     });
-    finalizeRequesterFinalAttachment({
-      ...batch,
-      requesterSessionId: sessionId,
-      requesterYieldBatch: true,
-      pause: false,
-      delivered: true,
-      finalAssistantVisibleText: "CLI_LATE_RESULT",
+    finishResumedTurn(yieldedRunId, "CLI_LATE_RESULT");
+    if (!invalidate) {
+      await vi.waitFor(() => expect(append).toHaveBeenCalled());
+    }
+    await new Promise((resolve) => {
+      setImmediate(resolve);
     });
     expect(append.mock.calls).toEqual(invalidate ? [] : [["CLI_LATE_RESULT"]]);
     expect(runCliAgent).toHaveBeenCalledOnce();
@@ -389,12 +417,7 @@ it.each([undefined, "abort", "voice"] as const)(
 it("retains exactly one embedded yielded acknowledgement and late result through real command dispatch", async () => {
   await prepare({}, "openclaw");
   const append = vi.fn(() => true);
-  const batch = {
-    requesterAgentId: "main",
-    requesterSessionKey: sessionKey,
-    batchRunIds: ["embedded-yield-child"],
-    rearmGeneration: 1,
-  };
+  let yieldedRunId = "";
   runEmbeddedAgent.mockImplementation(async (params) => {
     const instance = expectDefined(
       params.preparedRunAdmission?.operationalRunInstance,
@@ -427,9 +450,8 @@ it("retains exactly one embedded yielded acknowledgement and late result through
       },
     );
     try {
-      expect(promoteRequesterFinalAttachment({ ...batch, requesterTurnRunId: params.runId })).toBe(
-        true,
-      );
+      yieldedRunId = params.runId;
+      awaitHelper(params.runId);
       const result = answer("EMBEDDED_YIELD_ACK", "anthropic");
       return {
         ...result,
@@ -442,14 +464,8 @@ it("retains exactly one embedded yielded acknowledgement and late result through
   await expect(
     consult("EMBEDDED_YIELD_QUESTION", true, undefined, true, { append }),
   ).resolves.toEqual({ text: "EMBEDDED_YIELD_ACK", yielded: true });
-  finalizeRequesterFinalAttachment({
-    ...batch,
-    requesterSessionId: sessionId,
-    requesterYieldBatch: true,
-    pause: false,
-    delivered: true,
-    finalAssistantVisibleText: "EMBEDDED_LATE_RESULT",
-  });
+  finishResumedTurn(yieldedRunId, "EMBEDDED_LATE_RESULT");
+  await vi.waitFor(() => expect(append).toHaveBeenCalled());
   expect(append.mock.calls).toEqual([["EMBEDDED_LATE_RESULT"]]);
   expect(runEmbeddedAgent).toHaveBeenCalledOnce();
   expect(runCliAgent).not.toHaveBeenCalled();

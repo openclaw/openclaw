@@ -20,6 +20,7 @@ import {
 import { createEmbeddedRunHandle } from "./embedded-agent-runner/runs.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "./harness/tool-authority.runtime.js";
 import { captureRequesterOrigin } from "./requester-origin.js";
+import * as subagentRegistry from "./subagents/registry/subagent-registry.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import * as sessionsSendFollowup from "./tools/sessions-send-followup-custody.js";
@@ -223,12 +224,10 @@ export type SessionsSendSteeringFixtures = {
 };
 
 type SessionsSendActiveSteeringFixtures = SessionsSendSteeringFixtures & {
-  mockAcceptedChildFollowup: () => void;
   runChildFollowup: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
 export function registerSessionsSendActiveSteeringTests({
-  mockAcceptedChildFollowup,
   runChildFollowup,
   getSessionTool: createSessionTool,
   seedSession,
@@ -257,9 +256,10 @@ export function registerSessionsSendActiveSteeringTests({
     });
     const queue = vi.spyOn(controllerSteer, "steerSessionControllerOperation");
     const prepare = vi.spyOn(sessionsSendFollowup, "prepareSessionsSendFollowup");
+    const register = vi.spyOn(subagentRegistry, "registerSubagentRun").mockResolvedValue(undefined);
     try {
       queue.mockResolvedValueOnce({ status: "rejected", reason: "injection_unavailable" });
-      mockAcceptedChildFollowup();
+      mockGatewayResponses({ agent: { runId: "child-followup", status: "accepted" } });
       const result = await runChildFollowup(() =>
         getSessionTool("sessions_send", {
           agentSessionKey: requesterKey,
@@ -286,6 +286,15 @@ export function registerSessionsSendActiveSteeringTests({
       const agentCalls = gatewayCalls("agent");
       expect(agentCalls).toHaveLength(1);
       expect(agentCalls[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+      expect(register.mock.calls.map(([run]) => run)).toEqual([
+        expect.objectContaining({
+          runId: "child-followup",
+          childSessionKey: targetKey,
+          requesterSessionKey: requesterKey,
+          completionTarget: "parent",
+          expectsCompletionMessage: true,
+        }),
+      ]);
       expect(queue.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0]!);
       expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(
         callGatewayMock.mock.invocationCallOrder[
@@ -296,6 +305,7 @@ export function registerSessionsSendActiveSteeringTests({
       await settleContinuations();
       queue.mockRestore();
       prepare.mockRestore();
+      register.mockRestore();
     }
   });
 

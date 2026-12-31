@@ -49,14 +49,25 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentDisplayStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
-beforeEach(async () => captureRuntimeConfigAsyncReader()());
+const lastPublished = new Map<string, SubagentRunRecord>();
+beforeEach(async () => {
+  await captureRuntimeConfigAsyncReader()();
+  lastPublished.clear();
+  const set = subagentRuns.set.bind(subagentRuns);
+  vi.spyOn(subagentRuns, "set").mockImplementation((runId, row) => {
+    lastPublished.set(runId, row);
+    return set(runId, row);
+  });
+});
 const parentKey = "agent:main:main";
 const controllerKey = "agent:main:telegram:default:direct:123";
 const childKey = (id: string) => "agent:main:subagent:" + id;
 
 const writeSession = (sessionKey: string, defaultSessionId: string, lifecycleRevision?: string) =>
   writeChildSession(fixture.stateDir, sessionKey, defaultSessionId, lifecycleRevision);
-const displayStatus = (id: string) => resolveSubagentDisplayStatus(subagentRuns.get(id)!);
+/** Cleanup removes a stopped run, so its last published row shows how it ended. */
+const displayStatus = (id: string) =>
+  resolveSubagentDisplayStatus((subagentRuns.get(id) ?? lastPublished.get(id))!);
 
 function sessions(storePath: string) {
   return {
@@ -134,13 +145,12 @@ function registerChild(
 }
 
 it.each([
-  { suppressed: false, pendingWake: true, nested: false },
-  { suppressed: true, pendingWake: true, nested: false },
-  { suppressed: false, pendingWake: false, nested: false },
-  { suppressed: false, pendingWake: false, nested: true },
+  { suppressed: true, nested: false },
+  { suppressed: false, nested: false },
+  { suppressed: false, nested: true },
 ])(
-  "reset preserves a replacement child (suppressed=$suppressed, pendingWake=$pendingWake, nested=$nested)",
-  async ({ suppressed, pendingWake, nested }) => {
+  "reset preserves a replacement child (suppressed=$suppressed, nested=$nested)",
+  async ({ suppressed, nested }) => {
     const storePath = await writeSession(parentKey, "reset-parent", "reset-parent-revision");
     const { read, patch } = sessions(storePath);
     if (nested) {
@@ -167,11 +177,6 @@ it.each([
         suppressSessionEffects: suppressed ? true : undefined,
       };
       entry.completion = { required: false, capturedAt: 1_000, resultText: "stopped" };
-      if (pendingWake) {
-        entry.requesterSettleWake = { status: "pending", attemptCount: 0 };
-      } else {
-        delete entry.requesterSettleWake;
-      }
     });
     await patch(key, { sessionId: "replacement-child", lifecycleRevision: "replacement-revision" });
     const replacement = read(key);
@@ -185,21 +190,15 @@ it.each([
     const respond = vi.fn();
     try {
       await resetRpc(respond);
-      expectResetResponse(respond, suppressed || !pendingWake);
-      const parent = read(parentKey);
-      if (suppressed || !pendingWake) {
-        expect(parent?.lifecycleRevision).not.toBe("reset-parent-revision");
-        expect(subagentRuns.get("original-run")).toMatchObject({
-          execution: {
-            outcome: { status: "error", error: "original session incarnation changed" },
-          },
-          ...(suppressed ? { suppressCompletionDelivery: true } : {}),
-        });
-        expect(subagentRuns.get("original-run")?.requesterSettleWake).toBeUndefined();
-      } else {
-        expect(parent?.lifecycleRevision).toBe("reset-parent-revision");
-        expect(subagentRuns.get("original-run")?.requesterSettleWake).toBeDefined();
-      }
+      expectResetResponse(respond, true);
+      expect(read(parentKey)?.lifecycleRevision).not.toBe("reset-parent-revision");
+      expect(subagentRuns.get("original-run")).toMatchObject({
+        execution: {
+          outcome: { status: "error", error: "original session incarnation changed" },
+        },
+        delivery: { status: "not_required" },
+      });
+      expect(fixture.announce).not.toHaveBeenCalled();
       expect(read(key)).toEqual(replacement);
       expect(interruptReplacement).not.toHaveBeenCalled();
     } finally {
@@ -340,7 +339,6 @@ it("RPC reset cancels live descendants beneath a completed child", async () => {
   }
   await updateRun("completed-parent", (entry) => {
     entry.execution = { status: "terminal", endedAt: 1_000, outcome: { status: "ok" } };
-    delete entry.requesterSettleWake;
   });
   await pauseRun("live-descendant");
   const respond = vi.fn();
@@ -358,7 +356,7 @@ it.each(
 )(
   "$boundary reset accounts for requester/controller-owned children (failed=$failed)",
   async ({ boundary, failed }) => {
-    fixture.announce.mockResolvedValue("delivered");
+    fixture.announce.mockResolvedValue(undefined);
     const storePath = await writeSession(parentKey, "reset-parent-session");
     const { read, transcript } = sessions(storePath);
     await appendTranscriptMessage(

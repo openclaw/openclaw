@@ -45,7 +45,6 @@ export type SessionStateWorkerOperations = {
       targetAgentId: string;
       provenance: SessionWatchCursorProvenance;
       now: number;
-      sessionEntryCurrentSources?: readonly SessionEntryCurrentSource[];
     };
     output: boolean;
   };
@@ -54,7 +53,6 @@ export type SessionStateWorkerOperations = {
       watcherSessionKey: string;
       cursors: readonly SessionStateWatchAddress[];
       now: number;
-      sessionEntryCurrentSources?: readonly SessionEntryCurrentSource[];
     };
     output: SessionStateNotice[];
   };

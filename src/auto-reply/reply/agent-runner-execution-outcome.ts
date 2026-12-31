@@ -367,7 +367,7 @@ export async function runAgentTurnWithOutcome(
         };
       }
     }
-    await sourceContinuation?.settle(result);
+    sourceContinuation?.settle(result);
     await recordAgentTurnExecutionOutcome(params, result);
     terminalRecorded = true;
     await recordSessionEventTerminalOutcome(eventExecution, runId, result, params.replyOperation);
@@ -385,10 +385,6 @@ export async function runAgentTurnWithOutcome(
     }
     throw error;
   } finally {
-    try {
-      source.close();
-    } finally {
-      sourceContinuation?.close();
-    }
+    source.close();
   }
 }

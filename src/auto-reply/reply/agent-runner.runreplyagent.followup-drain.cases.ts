@@ -183,7 +183,7 @@ export function registerFollowupDrainCases({
     const children = listSubagentRunsForRequester(requesterSessionKey);
     expect(children).toMatchObject([{ completionTarget: "parent" }]);
     expect(children[0]?.requesterTurnRunId).toBeUndefined();
-    expect(children[0]?.requesterSettleWake).toBeUndefined();
+    expect(children[0]?.requesterTurnYielded).toBeUndefined();
   });
 
   it.each(["the active owner clears", "the queued input is cleared"])(

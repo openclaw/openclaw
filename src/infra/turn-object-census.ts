@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export type CensusHarness = "embedded" | "codex" | "cli" | "acp";
-export type CensusTrigger = "chat" | "subagent" | "announce" | "cron" | "heartbeat" | "other";
+export type CensusTrigger = "chat" | "subagent" | "cron" | "heartbeat" | "other";
 export type CensusOutcome = "ok" | "error" | "aborted";
 type CensusKind =
   | "attempt_context"

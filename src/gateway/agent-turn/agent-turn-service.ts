@@ -51,10 +51,7 @@ export function createAgentTurnService(
   const startTurn = async ({
     admissionSignal,
     controllerInput,
-    privateCompletion,
     replyExpectation,
-    settleWakeReplay,
-    subagentCompletions,
     assertAdmissionCurrent,
     assertCancellationCurrent,
     executionSource,
@@ -67,8 +64,7 @@ export function createAgentTurnService(
   }: AgentTurnStartRequest): Promise<void> => {
     const promptedAt = Date.now();
     assertAdmissionCurrent?.();
-    const reconcileDurableInput =
-      privateCompletion === true || readInProcessSubagentResume(principal?.internal) !== undefined;
+    const reconcileDurableInput = readInProcessSubagentResume(principal?.internal) !== undefined;
     if (replayAgentTurnIfCached({ preflight, context, io, acceptedOnly: reconcileDurableInput })) {
       return;
     }
@@ -575,10 +571,7 @@ export function createAgentTurnService(
           onUserTurnMediaPersisted: () => {
             preparedOffloadedRefs = [];
           },
-          privateCompletion,
           replyExpectation,
-          settleWakeReplay,
-          subagentCompletions,
           acquireGatewayWorkAdmission: admissionController.acquire,
           assertGatewayWorkAdmissionAllowed: admissionController.assertAllowed,
           hasGatewayAdmissionOutcome: admissionController.hasOutcome,

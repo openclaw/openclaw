@@ -4,10 +4,7 @@ import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import * as sessionEntryWorker from "../../../config/sessions/session-entry-read-runtime.js";
 import * as sessionHistory from "../../../config/sessions/session-history.js";
 import * as outboundMessage from "../../../infra/outbound/message.js";
-import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
-import { adoptSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import * as sessionQueries from "../../../sessions/session-controller.queries.js";
-import * as embeddedRuns from "../../embedded-agent-runner/runs.js";
 import * as deliveryRuntime from "./subagent-announce-delivery.runtime.js";
 import * as announceRuntime from "./subagent-announce.runtime.js";
 
@@ -15,9 +12,6 @@ type Implementation<T extends (...args: never[]) => unknown> = Parameters<
   MockInstance<T>["mockImplementation"]
 >[0];
 type AnnounceTestDeps = Pick<typeof announceRuntime, "getRuntimeConfig"> & {
-  dispatchGatewayMethodInProcess: Implementation<
-    typeof announceRuntime.dispatchGatewayMethodInProcess
-  >;
   callGateway: Implementation<typeof announceRuntime.callSubagentLifecycleGateway>;
 };
 
@@ -36,9 +30,7 @@ type OutputTestDeps = Pick<
 };
 
 export type SubagentAnnounceDeliveryTestDeps = AnnounceTestDeps & {
-  getRequesterSessionActivity: typeof deliveryRuntime.getSubagentRequesterSessionActivity;
   isSessionRunActive: typeof sessionQueries.isSessionRunActive;
-  resolveRequesterSessionAbandonment: typeof embeddedRuns.resolveEmbeddedRunAbandonment;
   loadSessionEntry: typeof sessionAccessor.loadSessionEntryReadOnly;
   loadSessionEntryByKey: typeof deliveryRuntime.loadSessionEntryByKey;
   loadRequesterSessionEntry: (
@@ -53,50 +45,6 @@ type Overrides = Partial<AnnounceTestDeps & OutputTestDeps & SubagentAnnounceDel
 type Scope = "announce" | "output" | "delivery";
 const scopes = new Map<Scope, Overrides>();
 const restoreOverrides: Array<() => void> = [];
-
-async function dispatchThroughTestGateway(
-  callGateway: AnnounceTestDeps["callGateway"],
-  method: string,
-  params: Record<string, unknown>,
-  options: Parameters<typeof announceRuntime.dispatchGatewayMethodInProcess>[2],
-) {
-  const dispatch = () =>
-    callGateway({
-      method,
-      params,
-      expectFinal: options?.expectFinal,
-      onAccepted: options?.onAccepted,
-      timeoutMs: options?.timeoutMs,
-    });
-  const controllerInput = method === "agent" ? options?.controllerInput : undefined;
-  if (!controllerInput) {
-    return await dispatch();
-  }
-  const runId = typeof params.idempotencyKey === "string" ? params.idempotencyKey : undefined;
-  const target = controllerInput.target ?? controllerInput.mailbox.owner.target;
-  if (!runId || !target) {
-    throw new Error("Reserved announce source requires its run and physical target");
-  }
-  adoptSessionControllerSource(controllerInput, {
-    target,
-    policy: controllerInput.policy,
-    protocolRunId: runId,
-    adapter: {},
-  });
-  if (options?.expectFinal === true) {
-    options.onAccepted?.({ status: "accepted", runId });
-  }
-  return await withSessionTurn(
-    {
-      sessionKey: controllerInput.mailbox.key,
-      sessionId: controllerInput.sourceSessionId ?? target.incarnation,
-      agentId: target.agentId,
-      target,
-      controllerInput,
-    },
-    dispatch,
-  );
-}
 
 type Callable = Extract<NonNullable<Parameters<typeof vi.fn>[0]>, (...args: never[]) => unknown>;
 type MethodKeys<T> = keyof { [K in keyof T as T[K] extends Callable ? K : never]: T[K] };
@@ -129,23 +77,13 @@ function replaceOverrides(scope: Scope, overrides?: Overrides) {
   }
   scopes.delete(scope);
   if (overrides) {
-    const entry = { ...overrides };
-    const callGateway = entry.callGateway;
-    if (scope !== "output" && callGateway && !entry.dispatchGatewayMethodInProcess) {
-      entry.dispatchGatewayMethodInProcess = async (method, params, options) =>
-        await dispatchThroughTestGateway(callGateway, method, params, options);
-    }
-    scopes.set(scope, entry);
+    scopes.set(scope, { ...overrides });
   }
   const current: Overrides = {};
   for (const entry of scopes.values()) {
     Object.assign(current, entry);
   }
   install(announceRuntime, "callSubagentLifecycleGateway")(current.callGateway);
-  install(
-    announceRuntime,
-    "dispatchGatewayMethodInProcess",
-  )(current.dispatchGatewayMethodInProcess);
   install(announceRuntime, "getRuntimeConfig")(current.getRuntimeConfig);
   install(configRuntime, "getRuntimeConfig")(current.getRuntimeConfig);
   if (current.readSubagentSessionEntry) {
@@ -197,15 +135,7 @@ function replaceOverrides(scope: Scope, overrides?: Overrides) {
     }));
   }
   install(deliveryRuntime, "loadSessionEntryByKey")(current.loadSessionEntryByKey);
-  install(
-    deliveryRuntime,
-    "getSubagentRequesterSessionActivity",
-  )(current.getRequesterSessionActivity);
   install(sessionQueries, "isSessionRunActive")(current.isSessionRunActive);
-  install(
-    embeddedRuns,
-    "resolveEmbeddedRunAbandonment",
-  )(current.resolveRequesterSessionAbandonment);
   install(outboundMessage, "sendMessage")(current.sendMessage);
 }
 

@@ -83,15 +83,6 @@ function resolvePendingSettlementOutcome(
 }
 
 function resolveSessionRetryEligibility(entry: QueuedSessionDelivery, now: number) {
-  if (entry.kind === "agentTurn" && entry.owner?.kind === "subagent_completion") {
-    if (now >= entry.owner.deadlineAt) {
-      return { eligible: true } as const;
-    }
-    const remainingBackoffMs = Math.max(0, (entry.availableAt ?? 0) - now);
-    return remainingBackoffMs > 0
-      ? ({ eligible: false, remainingBackoffMs } as const)
-      : ({ eligible: true } as const);
-  }
   return isDeliveryRecoveryRetryEligible(entry, now);
 }
 

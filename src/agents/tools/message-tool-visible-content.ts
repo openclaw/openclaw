@@ -17,7 +17,7 @@ import { readStringArrayParam, readToolStringParam } from "./common.js";
 
 const ESCAPED_LINE_BREAKS = /\\r\\n|\\n|\\r/g;
 
-export function normalizeEscapedLineBreaksForVisibleText(text: string): string {
+function normalizeEscapedLineBreaksForVisibleText(text: string): string {
   if (!text.includes("\\")) {
     return text;
   }

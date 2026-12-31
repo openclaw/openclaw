@@ -167,22 +167,20 @@ export function splitMockConversationContext(text: string) {
   };
 }
 
-function extractCurrentTaskEvent(text: string): string | undefined {
-  const startsTaskEvent = (value: string) =>
-    /^\[Internal task completion event\](?:\r?\n|$)/u.test(value);
-  if (startsTaskEvent(text)) {
-    return text;
-  }
-  if (!isInternalRuntimeContextCarrierText(text)) {
-    return undefined;
-  }
-  for (const fragment of extractRuntimeConversationData(text).toReversed()) {
-    if (startsTaskEvent(fragment)) {
-      return fragment;
-    }
-  }
-  const literal = /^\[Internal task completion event\](?:\r?\n|$)/mu.exec(text);
-  return literal ? text.slice(literal.index) : undefined;
+const SUBAGENT_RESULT_RE =
+  /^\[Internal task completion event\]\nsource: subagent\nsession_key: ([^\n]+)\nsession_id: [^\n]+\ntype: [^\n]+\ntask:\n<prompt-data>\n([^\n]+)\n<\/prompt-data>\nstatus: ([^\n]+)\n\nChild result:\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>$/gmu;
+
+/** Every subagent result in one saved message. Results that finish close together share one. */
+export function readSubagentResults(text: string) {
+  return Array.from(
+    text.matchAll(SUBAGENT_RESULT_RE),
+    ([, sessionKey = "", title = "", status = "", result = ""]) => ({
+      sessionKey,
+      title,
+      status,
+      result: result === "(no output)" ? "" : result,
+    }),
+  );
 }
 
 function extractRuntimeConversationData(text: string): string[] {
@@ -245,69 +243,58 @@ function isSubagentRecoveryText(text: string): boolean {
   );
 }
 
-export function isMockSubagentSettledWake(text: string): boolean {
-  return /^(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} [^\]\r\n]+\] )?\[Subagent Context\] Every subagent (?:in this batch|spawned from this session) has now settled\b/mu.test(
-    text,
-  );
-}
+type MockSubagentTurn = {
+  kind: "kickoff" | "worker" | "completion" | "other";
+  text: string;
+  results: ReturnType<typeof readSubagentResults>;
+  caseName?: string;
+  privateWorker?: string;
+};
 
-export function resolveMockSubagentTurn(input: ResponsesInputItem[]):
-  | {
-      kind: "kickoff" | "worker" | "completion" | "settled" | "other";
-      text: string;
-      caseName?: string;
-      privateWorker?: string;
-    }
-  | undefined {
-  let settled = false;
+export function resolveMockSubagentTurn(input: ResponsesInputItem[]): MockSubagentTurn | undefined {
   for (const item of input.toReversed()) {
-    if (item.role !== "user" && item.role !== "developer" && item.role !== "system") {
-      continue;
-    }
-    const current = splitMockConversationContext(extractInputText(item.content)).current.trim();
-    const event = extractCurrentTaskEvent(current);
-    if (event) {
-      return {
-        kind: settled ? "settled" : "completion",
-        text: event,
-        caseName:
-          /^task:\s*qa-terminal-(visible|silent|empty|restart|fallback|race|private)(?:-(?:first|second))?\s*$/imu
-            .exec(event)?.[1]
-            ?.toLowerCase(),
-      };
-    }
-    if (isNonAuthoredTurnText(current)) {
-      continue;
-    }
     if (item.role !== "user") {
       continue;
     }
-    if (isMockSubagentSettledWake(current)) {
-      settled = true;
+    const text = splitMockConversationContext(extractInputText(item.content)).current.trim();
+    const results = readSubagentResults(text);
+    if (results.length > 0) {
+      return {
+        kind: "completion",
+        text,
+        results,
+        caseName: results
+          .map(
+            ({ title }) =>
+              /^qa-terminal-(visible|silent|empty|restart|fallback|race|private)(?:-(?:first|second))?$/u.exec(
+                title,
+              )?.[1],
+          )
+          .findLast(Boolean),
+      };
+    }
+    if (isNonAuthoredTurnText(text)) {
       continue;
     }
-    const privateWorker = QA_SUBAGENT_PRIVATE_WORKER_RE.exec(current)?.[1]?.toLowerCase();
-    const worker = QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE.exec(current)?.[1]?.toLowerCase();
-    const kickoff = QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE.exec(current)?.[1]?.toLowerCase();
+    const privateWorker = QA_SUBAGENT_PRIVATE_WORKER_RE.exec(text)?.[1]?.toLowerCase();
+    const worker = QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE.exec(text)?.[1]?.toLowerCase();
+    const kickoff = QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE.exec(text)?.[1]?.toLowerCase();
     if (
       !privateWorker &&
       !worker &&
       !kickoff &&
-      classifyScenarioContinuation(current) === "continue"
+      classifyScenarioContinuation(
+        text.replace(/^\[[A-Z][a-z]{2} \d{4}-\d{2}-\d{2} [^\]\n]+\] /u, ""),
+      ) === "continue"
     ) {
       continue;
     }
     return {
-      kind: settled
-        ? "settled"
-        : privateWorker || worker
-          ? "worker"
-          : kickoff
-            ? "kickoff"
-            : "other",
-      text: current,
+      kind: privateWorker || worker ? "worker" : kickoff ? "kickoff" : "other",
+      text,
+      results,
       caseName: privateWorker ? "private" : (worker ?? kickoff),
-      privateWorker: settled ? undefined : privateWorker,
+      privateWorker,
     };
   }
   return undefined;

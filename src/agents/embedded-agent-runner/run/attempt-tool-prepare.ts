@@ -325,7 +325,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     inheritRuntimeToolAllowlist: true,
     runtimePluginToolGrant: attempt.runtimePluginToolGrant,
     inputProvenance: attempt.inputProvenance,
-    trustedInternalHandoff: attempt.trustedInternalHandoff,
     pluginMetadataSnapshot: attempt.preparedModelRuntime?.metadataSnapshot,
   });
   const computerTransport = resolveSessionPlacementComputer(
@@ -507,7 +506,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         deferToolAbortWrapping: true,
         skillLibraryAuthoring: attempt.skillLibraryAuthoring,
         modelCompat: extractModelCompat(attempt.model),
-        delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
         includeToolSearchControls: attempt.trigger !== "memory" && toolSearchControlsEnabledForRun,
         toolSearchConfig,

@@ -130,11 +130,7 @@ export function writeSubagentRunValuesInDatabase(
       db,
       removed.map((row) => {
         const entry = removal?.terminalRows?.get(row.run_id) ?? rowToSubagentRunRecord(row);
-        const delivery = entry?.delivery;
-        const outcome =
-          delivery?.status === "delivered" || delivery?.status === "suspended"
-            ? delivery.status
-            : "discarded";
+        const outcome = entry?.delivery?.status === "delivered" ? "delivered" : "discarded";
         return {
           now,
           event: {
@@ -150,16 +146,10 @@ export function writeSubagentRunValuesInDatabase(
             summary: `Subagent delivery ${outcome}; registry row removed`,
             payload: {
               outcome,
-              reason:
-                delivery?.discardReason ??
-                delivery?.suspendedReason ??
-                removal?.reason ??
-                "owner_released",
-              previousStatus: delivery?.status,
+              reason: removal?.reason ?? "owner_released",
+              previousStatus: entry?.delivery?.status,
               childSessionKey: row.child_session_key,
-              deliveredAt: delivery?.deliveredAt,
-              suspendedAt: delivery?.suspendedAt,
-              lastError: delivery?.lastError ?? delivery?.discardedPayloadSummary?.lastError,
+              deliveredAt: entry?.delivery?.deliveredAt,
             },
           },
         };

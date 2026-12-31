@@ -8,17 +8,12 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../../agents/cli-execution-auth.js";
-import { buildCliMcpDelegationCapabilityBinding } from "../../agents/cli-runner/mcp-grant-context.js";
 import {
   buildCliSessionForkRunParams,
   clearCliSessionInStore,
   settleCliSessionResult,
 } from "../../agents/cli-session-store.js";
 import { shouldClearFailedCliSessionBinding } from "../../agents/cli-session.js";
-import {
-  isFallbackAttempt,
-  resolveDelegationCapability,
-} from "../../agents/delegation-capability.js";
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
@@ -488,14 +483,6 @@ export async function runCliFallbackCandidate(
               turn.followupRun.currentInboundEventKind === "room_event" ||
               turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence !== true,
             storePath: turn.storePath,
-            ...buildCliMcpDelegationCapabilityBinding(
-              resolveDelegationCapability({
-                fallbackActive: isFallbackAttempt(params),
-                inputProvenance: turn.followupRun.run.inputProvenance,
-                disableTools: turn.opts?.disableTools,
-                toolsAllow: current.toolsAllow,
-              }),
-            ),
             modelProvider: params.provider,
             cyberAccessProgram: params.candidateRun.cyberAccessProgram,
             requesterModel: { provider: params.provider, model: params.model },

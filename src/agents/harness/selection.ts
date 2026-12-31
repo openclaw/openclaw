@@ -919,7 +919,6 @@ async function withoutInternalHarnessAuthority(
   setToolPolicyScope: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
-    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {

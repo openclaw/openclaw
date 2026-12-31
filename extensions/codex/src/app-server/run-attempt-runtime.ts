@@ -264,7 +264,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       hasFreshCreatorAuthority,
       senderId: params.senderId,
       inputProvenance: params.inputProvenance,
-      trustedInternalHandoff: params.trustedInternalHandoff,
       spawnedBy: params.spawnedBy,
       scheduledToolPolicy: params.scheduledToolPolicy,
       hasStaticConfiguredMcp: bundleMcpThreadConfig.staticServerNames.length > 0,

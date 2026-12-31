@@ -22,7 +22,6 @@ import {
   createThinkingTagStreamState,
   type createAssistantVisibleStreamText,
 } from "./embedded-agent-utils.js";
-import { collectAgentInternalEventMedia } from "./internal-events.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
 import type { McpAppChannelView } from "./mcp-ui-resource.js";
 import type { ReplyDeliveryState } from "./reply-completion.js";
@@ -271,7 +270,6 @@ export class EmbeddedAgentSubscribeState {
       SubscribeEmbeddedAgentSessionParams,
       | "reasoningMode"
       | "thinkingLevel"
-      | "internalEvents"
       | "blockReplyBreak"
       | "onBlockReply"
       | "streamReasoningInNonStreamModes"
@@ -283,7 +281,6 @@ export class EmbeddedAgentSubscribeState {
   ) {
     const reasoningMode = params.reasoningMode ?? "off";
     const canShowReasoning = params.thinkingLevel !== "off";
-    const initialPendingToolMedia = collectAgentInternalEventMedia(params.internalEvents);
     this.blockReplyBreak = params.blockReplyBreak ?? "text_end";
     this.reasoningMode = reasoningMode;
     this.includeReasoning = reasoningMode === "on" && canShowReasoning;
@@ -298,8 +295,8 @@ export class EmbeddedAgentSubscribeState {
       typeof params.onBeforeTerminalDelivery === "function" &&
       params.deferTerminalDelivery !== false;
     this.replayState = createEmbeddedRunReplayState(params.initialReplayState);
-    this.pendingToolMediaUrls = initialPendingToolMedia.mediaUrls;
-    this.pendingToolMediaAttachments = initialPendingToolMedia.attachments;
-    this.pendingToolMediaTrustByUrl = initialPendingToolMedia.trustByUrl;
+    this.pendingToolMediaUrls = [];
+    this.pendingToolMediaAttachments = [];
+    this.pendingToolMediaTrustByUrl = new Map();
   }
 }

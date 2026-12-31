@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../agents/embedded-agent-runner/run/attempt-transcript-lifecycle.js";
-import * as directWake from "../agents/subagents/announce/subagent-announce-direct-delivery.js";
+import * as subagentResult from "../agents/subagents/result.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -146,7 +146,7 @@ it.each([false, true])(
       await fs.mkdir(state.statePath("media"), { recursive: true });
       await fs.writeFile(originalPath, createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }));
       const wake = vi
-        .spyOn(directWake, "sendSubagentAnnounceDirectly")
+        .spyOn(subagentResult, "deliverOwedResult")
         .mockRejectedValue(new Error("synthetic reviewer wake"));
       const lifecycle = createMediaGenerationTaskLifecycle("image");
       const handle = await lifecycle.createTaskRun({

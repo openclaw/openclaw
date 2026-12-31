@@ -472,7 +472,7 @@ export class OpenAIQuicksilverDelegationController {
         prompt: delegation.prompt,
         signal,
         requesterFinal: {
-          append: (...args) => this.appendRequesterFinal(generation, ...args),
+          append: (answer) => this.appendRequesterFinal(generation, answer),
         },
       });
       if (signal.aborted) {
@@ -533,18 +533,12 @@ export class OpenAIQuicksilverDelegationController {
     }
   }
 
-  private appendRequesterFinal(
-    generation: number,
-    text: string,
-    hasPendingSiblings = false,
-  ): boolean {
+  private appendRequesterFinal(generation: number, text: string): boolean {
     const owner = this.requesterFinalOwner;
     if (this.stopped || !owner || owner.generation !== generation) {
       return false;
     }
-    if (!hasPendingSiblings) {
-      this.requesterFinalOwner = undefined;
-    }
+    this.requesterFinalOwner = undefined;
     return this.sendAppend(
       boundOpenAIQuicksilverDelegationResult(text),
       "speakable",

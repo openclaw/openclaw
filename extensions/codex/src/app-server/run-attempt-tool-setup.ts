@@ -418,7 +418,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       operatorProfileId: params.operatorProfileId,
       conversationId: params.conversationId,
       inputProvenance: params.inputProvenance,
-      trustedInternalHandoff: params.trustedInternalHandoff,
       scheduledToolPolicy: params.scheduledToolPolicy,
     };
     const reservedToolNames = [

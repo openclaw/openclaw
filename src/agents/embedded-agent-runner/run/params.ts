@@ -28,7 +28,6 @@ import type {
 } from "../../embedded-agent-subscribe.shared-types.js";
 import type { ExecSessionDefaults } from "../../exec-defaults.js";
 import type { ExpectedAgentHarnessRuntimeArtifact } from "../../harness/runtime-artifact.types.js";
-import type { AgentInternalEvent } from "../../internal-events.js";
 import type { CurrentInboundPromptContext } from "../../internal-runtime-context.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
 import type { ModelFallbackAvailability } from "../../model-fallback.types.js";
@@ -57,7 +56,6 @@ export type RunEmbeddedAgentParams = Pick<
   | "authProfileIdSource"
   | "verboseLevel"
   | "reasoningLevel"
-  | "trustedInternalHandoff"
   | "runtimePluginToolGrant"
   | "silentReplyPromptMode"
   | "enforceFinalTag"
@@ -173,7 +171,6 @@ export type RunEmbeddedAgentParams = Pick<
   deferTerminalLifecycleEnd?: boolean;
   enqueue?: CommandQueueEnqueueFn;
   gitCoauthorPrompt?: string;
-  internalEvents?: AgentInternalEvent[];
   streamParams?: AgentStreamParams;
   suppressLiveStreamOutput?: boolean;
   allowEmptyAssistantReplyAsSilent?: boolean;

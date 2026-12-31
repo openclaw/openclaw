@@ -67,7 +67,6 @@ export type { SessionStateActorType } from "./session-state-event-kinds.js";
 const log = createSubsystemLogger("sessions/state-events");
 export function classifySessionStateActor(opts: {
   inputProvenance?: InputProvenance;
-  internalEvents?: readonly unknown[];
   sessionEffects?: "visible" | "internal";
   humanActorId?: string;
 }): { actorType: SessionStateActorType; actorId?: string } {
@@ -79,11 +78,7 @@ export function classifySessionStateActor(opts: {
         : {}),
     };
   }
-  if (
-    opts.inputProvenance?.kind === "internal_system" ||
-    (opts.internalEvents?.length ?? 0) > 0 ||
-    opts.sessionEffects === "internal"
-  ) {
+  if (opts.inputProvenance?.kind === "internal_system" || opts.sessionEffects === "internal") {
     return { actorType: "system" };
   }
   return { actorType: "human", ...(opts.humanActorId ? { actorId: opts.humanActorId } : {}) };
@@ -422,17 +417,12 @@ async function registerWatch(
       async (scope) => {
         const registered = await scope.execute({
           type: "sessionState.registerWatch",
-          input: {
-            ...input,
-            watcherStorePath,
-            sessionEntryCurrentSources: options.sessionEntriesCurrent?.sources,
-          },
+          input: { ...input, watcherStorePath },
         });
         assertCurrent();
         return registered;
       },
       assertCurrent,
-      options.sessionEntriesCurrent,
     );
   } catch (error) {
     log.warn(`failed to register session state watch: ${String(error)}`);

@@ -349,22 +349,13 @@ it("requires a committed host-owned prompt and rejects model-selected targets or
   expectNoReaction();
 });
 
-it.each([
-  { sourceReplyOnly: true, error: 'permit only action "send"' },
-  { sourceReplyOnly: false, error: 'Message action "react" is disabled' },
-])("enforces send-only execution policy ($sourceReplyOnly)", async (policy) => {
+it("enforces send-only execution policy", async () => {
   await persist();
-  const selected = tool(
-    policy.sourceReplyOnly
-      ? { sourceReplyOnly: true }
-      : { config: { ...config, tools: { message: { actions: { allow: ["send"] } } } } },
-  );
-  if (!policy.sourceReplyOnly) {
-    expect(Check(selected.parameters, { action: "react", emoji: "👍" })).toBe(false);
-  }
-  await expect(execute(policy.sourceReplyOnly ? { final: true } : {}, selected)).rejects.toThrow(
-    policy.error,
-  );
+  const selected = tool({
+    config: { ...config, tools: { message: { actions: { allow: ["send"] } } } },
+  });
+  expect(Check(selected.parameters, { action: "react", emoji: "👍" })).toBe(false);
+  await expect(execute({}, selected)).rejects.toThrow('Message action "react" is disabled');
   expectNoReaction();
 });
 

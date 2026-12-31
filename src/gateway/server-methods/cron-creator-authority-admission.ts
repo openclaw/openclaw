@@ -6,10 +6,7 @@ import {
   createCronCreatorAuthorityCapability,
   readPersonalCronGrant,
 } from "../../agents/cron-creator-authority-context.js";
-import {
-  consumeRequesterCronAuthorityAdmission,
-  revokeRequesterCronAuthority,
-} from "../../agents/subagents/requester-cron-authority.js";
+import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
 import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
@@ -57,8 +54,7 @@ export function isDirectGatewayUserClient(client: GatewayClient | null | undefin
     internal?.pluginRuntimeOwnerId === undefined &&
     internal?.agentRunTracking === undefined &&
     internal?.pluginSubagentRequester === undefined &&
-    internal?.runtimePluginToolGrant === undefined &&
-    internal?.delegatedToolPolicyHandoffId === undefined
+    internal?.runtimePluginToolGrant === undefined
   );
 }
 
@@ -100,7 +96,7 @@ function resolveDirectOperatorAuthority(
       isDirectGatewayUserTurn({ ...params, spawnedBy: undefined }),
     );
   if ((isDirectTurn || personalFollowup) && params.resolvedSessionKey) {
-    revokeRequesterCronAuthority(params.resolvedSessionKey);
+    dropCronRight(params.resolvedSessionKey);
   }
   const automations =
     ((isDirectTurn || personalFollowup || params.child) && params.grant?.automations) || "none";
@@ -139,17 +135,6 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
   isOneShotModelRun: boolean;
 }): GatewayCronCreatorAuthorityAdmission | undefined {
   const request = params.request;
-  if (params.client?.internal?.syntheticClient === true && !params.isOneShotModelRun) {
-    const continuation = consumeRequesterCronAuthorityAdmission({
-      runId: params.runId,
-      sessionKey: params.resolvedSessionKey,
-      sessionId: params.sessionId,
-      inputProvenance: params.inputProvenance,
-    });
-    if (continuation) {
-      return continuation;
-    }
-  }
   if (request.lane === "subagent" && !params.isOneShotModelRun) {
     return resolveDirectOperatorAuthority({ ...params, disallowed: true, child: true });
   }
@@ -161,7 +146,6 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
       request.acpTurnSource !== undefined ||
       request.internalRuntimeHandoffId !== undefined ||
       request.execApprovalFollowupExpectedSessionId !== undefined ||
-      request.internalEvents !== undefined ||
       request.sessionEffects === "internal" ||
       request.suppressPromptPersistence === true ||
       request.swarmCollector === true,

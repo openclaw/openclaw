@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildCliMcpDelegationCapabilityBinding,
-  buildCliMcpGrantContext,
-} from "./mcp-grant-context.js";
+import { buildCliMcpGrantContext } from "./mcp-grant-context.js";
 import type { RunCliAgentParams } from "./types.js";
 
 const session = { sessionId: "cli-session", updatedAt: 1 };
-function buildGrant(
-  overrides: Partial<RunCliAgentParams> = {},
-  delegationCapability?: "full" | "host_only" | "report_only",
-) {
+function buildGrant(overrides: Partial<RunCliAgentParams> = {}) {
   const run = {
     sessionKey: "agent:main:telegram:group:chat123",
     workspaceDir: "/workspace",
@@ -19,7 +13,6 @@ function buildGrant(
     currentChannelId: "telegram:chat123",
     cliToolAvailability: { native: [], openClaw: ["message"] },
     ...overrides,
-    ...(delegationCapability ? buildCliMcpDelegationCapabilityBinding(delegationCapability) : {}),
   } as RunCliAgentParams;
 
   return buildCliMcpGrantContext({
@@ -102,28 +95,6 @@ describe("buildCliMcpGrantContext", () => {
     },
   );
 
-  it.each([
-    { label: "the provider", overrides: { messageProvider: undefined } },
-    { label: "the destination", overrides: { currentChannelId: undefined } },
-  ])("keeps completion authority restricted when $label is missing", ({ overrides }) => {
-    expect(buildGrant(overrides).sourceReplyOnly).toBe(true);
-  });
-
-  it.each<Partial<RunCliAgentParams>>([
-    { inputProvenance: { kind: "external_user" } },
-    { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } },
-    { sourceReplyDeliveryMode: "automatic" },
-    { cliToolAvailability: undefined },
-    { cliToolAvailability: { native: [], openClaw: ["message", "read"] } },
-  ])("does not stamp source-only authority for %j", (overrides) => {
-    const grant = buildGrant(overrides);
-    expect(grant.sourceReplyOnly).toBeUndefined();
-    expect(grant).not.toHaveProperty("inputProvenance");
-  });
-  it.each(["report_only", "host_only"] as const)("retains %s in the minted grant", (capability) => {
-    expect(buildGrant({}, capability)).toMatchObject({ delegationCapability: capability });
-  });
-
   it("carries policy-neutral internal provenance for plugin tools", () => {
     const inputProvenance = {
       kind: "internal_system",
@@ -136,7 +107,7 @@ describe("buildCliMcpGrantContext", () => {
   it("leaves the grant shape untouched for ordinary runs", () => {
     const grant = buildGrant();
     for (const field of [
-      "delegationCapability",
+      "inputProvenance",
       "bashElevated",
       "requesterModel",
       "nativeChannelId",
@@ -148,7 +119,6 @@ describe("buildCliMcpGrantContext", () => {
     expect(
       buildGrant({ currentMessagingTarget: " channel:thread-1 " }).currentMessagingTarget,
     ).toBe("channel:thread-1");
-    expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
     expect(buildGrant()).not.toHaveProperty("progressCardVisibleInChat");
     expect(
       buildGrant({ messageProvider: "whatsapp", progressCardVisibleInChat: false })

@@ -12,7 +12,7 @@ import {
   discoverRestartSessionStores,
   prepareRestartStores,
 } from "./session-restart-resume-discovery.js";
-import { pendingYieldWake } from "./session-restart-resume.lifecycle.test-support.js";
+import { pausedRequesterTurn } from "./session-restart-resume.lifecycle.test-support.js";
 
 const cfg = { agents: { entries: { main: {} } } };
 const base = (sessionId: string) =>
@@ -101,7 +101,7 @@ function withFixture(run: () => Promise<void>) {
         childSessionKey: "agent:main:subagent:pending-child",
         requesterAgentId: "main",
         requesterSessionKey: key("requester"),
-        requesterSettleWake: pendingYieldWake("requester-run", "pending-child"),
+        ...pausedRequesterTurn("requester-run"),
       }),
       createSubagentRunRecord({
         runId: "settled-child",

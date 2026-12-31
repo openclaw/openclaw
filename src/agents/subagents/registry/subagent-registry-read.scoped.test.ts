@@ -5,7 +5,7 @@ import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/age
 import { countUntrackedActiveAcpRunsForOwner } from "../spawn/acp-spawn-admission.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import {
-  buildScopedSubagentRunReadIndexFromRuns,
+  buildSubagentRunReadIndexFromRuns,
   listRunsForControllerFromRuns,
 } from "./subagent-registry-queries.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
@@ -197,13 +197,10 @@ it.each(["canonical", "retained", "bare"] as const)(
     const lookup = new SubagentSessionReadLookup(rows);
     const selected = lookup.selectSessions([root.toUpperCase()], lookup).cacheKeys;
     expect.soft(selected).toEqual([parent.runId, child.runId, leaf.runId]);
-    const index = buildScopedSubagentRunReadIndexFromRuns(rows, root.toUpperCase(), "main");
-    expect(index.countPendingDescendantRuns(root)).toBe(2);
-    expect(index.countPendingDescendantRuns(root, { childSessionKeys: [childKey] })).toBe(2);
-    expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
-      child.runId,
-      leaf.runId,
-    ]);
+    const index = buildSubagentRunReadIndexFromRuns({ runs: rows });
+    expect(index.countPendingDescendantRuns(root.toUpperCase(), { requesterAgentId: "main" })).toBe(
+      2,
+    );
     lookup.set(leaf.runId, { ...leaf, requesterSessionKey: "agent:main:another-parent" });
     expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
     lookup.set(child.runId, { ...child, requesterSessionKey: "agent:main:another-parent" });
@@ -252,23 +249,11 @@ it.each(
       entries.reverse();
     }
     const rows = runMap(...entries.filter((entry) => layout === "snapshot" || entry !== cleaned));
-    const index = buildScopedSubagentRunReadIndexFromRuns(
-      rows,
-      root,
-      "main",
-      undefined,
-      undefined,
-      {
-        inMemoryRuns: layout === "live" ? [cleaned] : [],
-      },
-    );
-    expect(index.countPendingDescendantRuns(root)).toBe(2);
-    expect(
-      index
-        .listDescendantRunsForRequester(root)
-        .map((entry) => entry.runId)
-        .toSorted(),
-    ).toEqual([cleaned.runId, leaf.runId, pending.runId].toSorted());
+    const index = buildSubagentRunReadIndexFromRuns({
+      runs: rows,
+      inMemoryRuns: layout === "live" ? [cleaned] : [],
+    });
+    expect(index.countPendingDescendantRuns(root, { requesterAgentId: "main" })).toBe(2);
   },
 );
 
@@ -337,10 +322,8 @@ it.each([
   const rows = new Map([first, second].map((entry) => [entry.runId, entry]));
   const lookup = new SubagentSessionReadLookup(rows);
   expect.soft(lookup.selectSessions([spelling], lookup).cacheKeys).toEqual([first.runId]);
-  const index = buildScopedSubagentRunReadIndexFromRuns(rows, spelling, "main");
-  expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
-    first.runId,
-  ]);
+  const index = buildSubagentRunReadIndexFromRuns({ runs: rows });
+  expect(index.countPendingDescendantRuns(spelling, { requesterAgentId: "main" })).toBe(1);
 });
 
 describe("subagent registry scoped reads", () => {
@@ -383,62 +366,43 @@ describe("subagent registry scoped reads", () => {
   );
 
   it.each([
-    { storePath: null, ids: ["unknown"], excluded: "unknown" },
-    { storePath: "store-a", ids: ["a"], excluded: "grandchild" },
-  ])(
-    "scopes requester root edges to $storePath while retaining child-agent descendants",
-    ({ storePath, ids, excluded }) => {
-      const root = "agent:main:root";
-      const child = (runId: string, overrides: Partial<SubagentRunRecord> = {}) =>
-        createRun(runId, {
-          requesterSessionKey: root,
-          requesterAgentId: "main",
-          requesterStorePath: "store-a",
-          ...overrides,
-        });
-      const parent = child("a", {
-        childSessionKey: "agent:research:subagent:a",
-        execution: { status: "terminal", endedAt: 100 },
-        cleanupCompletedAt: 200,
+    { storePath: null, ids: ["unknown"] },
+    { storePath: "store-a", ids: ["a"] },
+  ])("lists only direct children recorded under $storePath", ({ storePath, ids }) => {
+    const root = "agent:main:root";
+    const child = (runId: string, overrides: Partial<SubagentRunRecord> = {}) =>
+      createRun(runId, {
+        requesterSessionKey: root,
+        requesterAgentId: "main",
+        requesterStorePath: "store-a",
+        ...overrides,
       });
-      const runs = [
-        parent,
-        child("b", { requesterStorePath: "store-b" }),
-        child("unknown", { requesterStorePath: undefined }),
-        child("grandchild", {
-          requesterSessionKey: parent.childSessionKey,
-          requesterAgentId: "research",
-          requesterStorePath: "research-store",
-        }),
-        child("other-agent", { requesterAgentId: "other" }),
-      ];
-      publishLive(...runs);
-      expect(
-        mod
-          .listSubagentRunsForRequester(root, {
-            requesterAgentId: "main",
-            requesterStorePath: storePath,
-          })
-          .map((run) => run.runId),
-      ).toEqual(ids);
-      expect(
-        buildScopedSubagentRunReadIndexFromRuns(
-          mocks.liveRuns,
-          root,
-          "main",
-          storePath,
-        ).countActiveDescendantRuns(root),
-      ).toBe(1);
-      expect(
-        buildScopedSubagentRunReadIndexFromRuns(
-          mocks.liveRuns,
-          root,
-          "main",
-          storePath,
-        ).hasDescendantRunAwaitingSettle(root, excluded),
-      ).toBe(false);
-    },
-  );
+    const parent = child("a", {
+      childSessionKey: "agent:research:subagent:a",
+      execution: { status: "terminal", endedAt: 100 },
+      cleanupCompletedAt: 200,
+    });
+    const runs = [
+      parent,
+      child("b", { requesterStorePath: "store-b" }),
+      child("unknown", { requesterStorePath: undefined }),
+      child("grandchild", {
+        requesterSessionKey: parent.childSessionKey,
+        requesterAgentId: "research",
+        requesterStorePath: "research-store",
+      }),
+      child("other-agent", { requesterAgentId: "other" }),
+    ];
+    publishLive(...runs);
+    expect(
+      mod
+        .listSubagentRunsForRequester(root, {
+          requesterAgentId: "main",
+          requesterStorePath: storePath,
+        })
+        .map((run) => run.runId),
+    ).toEqual(ids);
+  });
 
   it("keeps an older live ACP child tracked despite newer terminal history", () => {
     const childSessionKey = "agent:main:acp:capacity-child";
@@ -583,9 +547,9 @@ describe("subagent registry scoped reads", () => {
       cleanupCompletedAt: now - 1_200,
       execution: { status: "terminal", startedAt: now - 1_700, endedAt: now - 1_300 },
     });
-    const suspendedRun = row("suspended", {
+    const waitingRun = row("waiting", {
       requesterSessionKey: parent,
-      delivery: { status: "suspended" },
+      delivery: { status: "pending" },
       execution: { status: "terminal", startedAt: now - 1_500, endedAt: now - 1_100 },
     });
     const snapshot = runMap(
@@ -595,7 +559,7 @@ describe("subagent registry scoped reads", () => {
       foreignActive,
       pendingRun,
       settledRun,
-      suspendedRun,
+      waitingRun,
     );
     const childSnapshot = runMap(oldActive, freshTerminal);
     publishLive(freshTerminal, parentRun);
@@ -606,21 +570,11 @@ describe("subagent registry scoped reads", () => {
     mocks.getSubagentRunsSnapshotForChildSession.mockResolvedValue(childSnapshot);
     mocks.getSubagentSessionListRunsSnapshotForRead.mockReturnValue(snapshot);
 
-    expect(
-      [undefined, "main"].map((owner) =>
-        buildScopedSubagentRunReadIndexFromRuns(snapshot, root, owner).countActiveDescendantRuns(
-          root,
-        ),
-      ),
-    ).toEqual([2, 1]);
+    const index = buildSubagentRunReadIndexFromRuns({ runs: snapshot });
+    expect(index.countActiveDescendantRuns(root)).toBe(2);
     mocks.readSnapshot = snapshot;
     expect(await mod.countPendingDescendantRuns(root, () => {})).toBe(4);
-    expect(
-      buildScopedSubagentRunReadIndexFromRuns(snapshot, root).hasDescendantRunAwaitingSettle(
-        root,
-        pendingRun.runId,
-      ),
-    ).toBe(true);
+    expect(index.hasDescendantRunAwaitingSettle(root)).toBe(true);
     expect(await mod.getLatestSubagentRunByChildSessionKey(reusedChild)).toBe(freshTerminal);
     expect(
       mod.buildSubagentSessionListReadIndex(now).getSessionDisplayFacts(reusedChild)?.identity,

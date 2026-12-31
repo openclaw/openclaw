@@ -13,6 +13,7 @@ import {
   settleRestartInterruptedSubagentRun,
   settleUnreachableYieldedSubagentRun,
 } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
+import { deliverSubagentPauseNotice } from "../agents/subagents/result.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -38,10 +39,16 @@ import {
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
 import {
-  pendingYieldWake,
+  pausedRequesterTurn,
   persistYieldedRun,
   spyOnResumeSources,
 } from "./session-restart-resume.lifecycle.test-support.js";
+
+vi.mock("../agents/subagents/result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/result.js")>()),
+  deliverSubagentPauseNotice: vi.fn(async () => {}),
+  deliverSubagentResult: vi.fn(async () => {}),
+}));
 
 it.for([
   "message",
@@ -112,13 +119,8 @@ it.for([
     const childSessionKey = "agent:main:dashboard:parked-child";
     const childSessionId = "parked-child";
     const childRevision = "parked-child-revision";
-    const recovery = [
-      "retired-completed",
-      "retired-message",
-      "nested-retired-message",
-      "stopped",
-      "lost",
-    ].includes(source);
+    const recovery = ["nested-retired-message", "stopped", "lost"].includes(source);
+    const pauseNotices = vi.mocked(deliverSubagentPauseNotice).mockClear();
     const completed = source === "current-completed" || source === "retired-completed";
     const child = createSubagentRunRecord({
       runId: childRunId,
@@ -142,10 +144,7 @@ it.for([
       waitForMessage: ["message", "retired-message", "stale-requester"].includes(source)
         ? true
         : undefined,
-      requesterSettleWake: pendingYieldWake(
-        source === "stale-requester" ? "older-root-run" : runId,
-        childRunId,
-      ),
+      ...pausedRequesterTurn(source === "stale-requester" ? "older-root-run" : runId),
     });
     subagentRuns.set(childRunId, child);
     if (source === "retired-completed" || source === "retired-message") {
@@ -168,7 +167,7 @@ it.for([
           endedAt: 105,
           pauseReason: "sessions_yield",
           waitForMessage: true,
-          requesterSettleWake: pendingYieldWake(childRunId, grandchildRunId),
+          ...pausedRequesterTurn(childRunId),
         }),
       );
       if (source === "nested-retired-message") {
@@ -200,6 +199,8 @@ it.for([
             "nested-lost",
             "stale-requester",
             "current-completed",
+            "retired-message",
+            "retired-completed",
             "interrupted",
           ].includes(source)
             ? [[expect.stringContaining(target.sessionKey)]]
@@ -229,6 +230,12 @@ it.for([
           }),
         ).resolves.toBe(true);
         expect(complete).toHaveBeenCalledOnce();
+      }
+      if (source === "retired-message" || source === "retired-completed") {
+        expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(false);
+      }
+      if (source === "retired-message") {
+        await vi.waitFor(() => expect(pauseNotices.mock.calls[0]?.[0].runId).toBe(childRunId));
       }
       expect(resume).toHaveBeenCalledTimes(recovery ? 1 : 0);
       expect(resumedSources).toEqual(recovery ? [requesterSource] : []);
@@ -463,7 +470,7 @@ it("preserves requester custody and resumes a subagent yielded on a background e
       startedAt: Math.floor(performance.timeOrigin) - 60_000,
       endedAt: 120,
       pauseReason: "sessions_yield",
-      requesterSettleWake: pendingYieldWake(parentRunId, childRunId),
+      ...pausedRequesterTurn(parentRunId),
     });
     subagentRuns.set(childRunId, child);
     const proc = createProcessSession({

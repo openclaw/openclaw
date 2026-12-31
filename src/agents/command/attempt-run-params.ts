@@ -61,7 +61,6 @@ export function buildCommonCommandRunParams(
     extraSystemPrompt: params.opts.extraSystemPrompt,
     extraSystemPromptTurnContext: params.opts.extraSystemPromptTurnContext,
     inputProvenance: params.opts.inputProvenance,
-    privateCompletion: params.opts.privateCompletion,
     skillLibraryAuthoring: params.opts.skillLibraryAuthoring,
     sourceReplyDeliveryMode: params.opts.sourceReplyDeliveryMode,
     taskSuggestionDeliveryMode: params.opts.taskSuggestionDeliveryMode,

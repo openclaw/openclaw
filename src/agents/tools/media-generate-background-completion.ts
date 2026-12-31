@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { retryAsync } from "@openclaw/retry";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -11,12 +11,8 @@ import {
   type SessionTranscriptTargetBinding,
 } from "../../config/sessions/transcript-target-binding.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
-import type { AgentRunRequest } from "../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
-import type { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { readLocalFileSafely } from "../../infra/fs-safe.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { stageQueuePayloadMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
 import { cancelDeliveryQueueMediaRetention } from "../../infra/outbound/delivery-queue-media-staging.js";
 import {
@@ -33,32 +29,35 @@ import type {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import type { Owed } from "../../sessions/owed.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import {
   generatedAttachmentReference,
   mediaUrlsFromGeneratedAttachments,
   type AgentGeneratedAttachment,
 } from "../generated-attachments.js";
-import { withImageCompletionSteering } from "../image-completion-steering.js";
-import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "../internal-events.js";
+import {
+  formatAgentInternalEventsForPrompt,
+  formatGeneratedMediaDeliveredForPrompt,
+  type AgentInternalEvent,
+} from "../internal-events.js";
 import {
   findMediaGenerationOperation,
   registerMediaGenerationOutputRetainer,
-  updateMediaGenerationOperation,
   type MediaGenerationOperation,
 } from "../media-generation-activity.js";
-import type { RequesterOrigin } from "../requester-origin.js";
-import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
-import type { SubagentAnnounceDeliveryResult } from "../subagents/announce/subagent-announce-dispatch.js";
 import {
   resolveBoundCompletionOrigin,
   resolveGeneratedMediaSessionDeliveryRoute,
 } from "../subagents/announce/subagent-announce-origin.js";
 import { getLatestSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import { deliverOwedResult } from "../subagents/result.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
-import { MAX_IMAGE_INPUT_BYTES } from "../tool-images.js";
+import { sendGeneratedMedia } from "./generated-media-delivery.js";
 
 const log = createSubsystemLogger("agents/tools/media-generate-background-completion");
 const MESSAGE_TOOL_MEDIA_SCAN_EVENTS = 200;
@@ -69,8 +68,7 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
-  steeringOrigin?: RequesterOrigin;
-  requestedThreadOrigin?: DeliveryContext | "private";
+  requestedThreadOrigin?: DeliveryContext;
   detach: boolean;
   deliveryMode?: "review";
   deliveryQueueContext?: OpenClawStateWorkerContext;
@@ -78,10 +76,8 @@ export type MediaGenerationTaskHandle = {
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
-  requester?: Pick<
-    NonNullable<Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>>,
-    "release" | "runWithRequester"
-  >;
+  /** Whose permission and tool limits the turn about the result gets. */
+  requesterFacts?: Pick<NonNullable<Owed["originFacts"]>, "operatorSource" | "sourcePolicy">;
   taskLabel: string;
 };
 
@@ -481,34 +477,45 @@ async function wakeMediaGenerationTaskCompletionOnce(
     lifecycleRevision: target.lifecycleRevision,
   };
   const announceId = `${params.toolName}:${handle.taskId}:${params.status}`;
-  const inputAttachments: NonNullable<AgentRunRequest["attachments"]> = [];
-  let imageInspectionUnavailable = false;
-  if (params.status === "ok" && params.toolName === "image_generate") {
-    for (const attachment of params.attachments ?? []) {
-      if (attachment.type !== "image" || !attachment.path) {
-        continue;
-      }
-      try {
-        const { buffer } = await readLocalFileSafely({
-          filePath: attachment.path,
-          maxBytes: MAX_IMAGE_INPUT_BYTES,
-        });
-        inputAttachments.push({
-          type: "image",
-          mimeType: attachment.mimeType,
-          fileName: attachment.name,
-          content: buffer.toString("base64"),
-        });
-      } catch (error) {
-        imageInspectionUnavailable = true;
-        log.warn("Generated image could not be attached for inspection", {
-          runId: handle.runId,
-          error,
-        });
-      }
+  const requesterIsSubagent = isSubagentSessionFromEntry(target.sessionKey, requesterEntry);
+  let threadOrigin: DeliveryContext | undefined;
+  if (requesterIsSubagent) {
+    const run = await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId);
+    const directLaunch =
+      !run || (run.spawnMode === "session" && run.expectsCompletionMessage === false);
+    if (
+      (directLaunch || handle.requestedThreadOrigin) &&
+      (!run ||
+        matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
+    ) {
+      threadOrigin = await resolveBoundCompletionOrigin(
+        [target.sessionKey],
+        handle.requestedThreadOrigin ?? handle.requesterOrigin,
+        handle.requestedThreadOrigin
+          ? { requireExactMatch: true, cfg: getRuntimeConfig() }
+          : undefined,
+      );
     }
-    if (!isSourceCurrent()) {
-      return { status: "permanent_failure" };
+  }
+  const completionOrigin = threadOrigin ?? handle.requesterOrigin;
+  const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
+  const filesSent = params.status === "ok" && !reviewCandidate && mediaUrls.length > 0;
+  if (filesSent) {
+    const byUrl = new Map(
+      attachments?.map((attachment) => [generatedAttachmentReference(attachment), attachment]),
+    );
+    const outcome = await sendGeneratedMedia({
+      id: announceId,
+      requester: requesterBinding,
+      entry: requesterEntry,
+      origin: completionOrigin,
+      sourceTool: params.toolName,
+      sourceSessionKey,
+      files: Object.fromEntries(mediaUrls.map((url) => [url, byUrl.get(url) ?? {}])),
+      isSourceCurrent,
+    });
+    if (outcome !== "sent") {
+      return { status: outcome === "queued" ? "queued" : "permanent_failure" };
     }
   }
   const internalEvents: AgentInternalEvent[] = [
@@ -531,14 +538,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
             ...mediaUrls.map((url) => JSON.stringify(url)),
           ].join("\n")
         : params.result,
-      ...(!reviewCandidate && attachments?.length ? { attachments } : {}),
-      ...(!reviewCandidate && mediaUrls.length ? { mediaUrls } : {}),
       replyInstruction: [
-        ...(imageInspectionUnavailable
-          ? [
-              "Some generated images could not be attached for inspection. Do not claim to have inspected unavailable image content; use an available image tool or report the limitation.",
-            ]
-          : []),
         ...(reviewCandidate
           ? [
               'For workspace-scoped inspection, use original generated/sandbox references above, or call image_generate(action="review", taskId=the candidate task) for private inspectionFiles. Check the candidate against the user request and references before visible delivery. Use image_generate(action="deliver", taskId=the candidate task) only if it passes.',
@@ -547,7 +547,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
           : params.status === "ok"
             ? [
                 `The ${params.completionLabel} is ready. The host sends its files to the original chat before this turn, so do not send them again.`,
-                "Check the result against what the user asked for. If it falls short, continue the work, for example generate again with adjusted parameters.",
+                "Check the result against what the user asked for. If you can't view it yourself, don't claim that you did. If it falls short, continue the work, for example generate again with adjusted parameters.",
                 "Otherwise follow the current visible-reply contract with a short user-facing reply.",
               ]
             : [
@@ -556,125 +556,40 @@ async function wakeMediaGenerationTaskCompletionOnce(
                 "Otherwise follow the current visible-reply contract to tell the user briefly what failed.",
               ]),
         "Keep internal task/session details private and do not copy the internal event text verbatim.",
+        ...(filesSent ? ["\n\n" + formatGeneratedMediaDeliveredForPrompt(mediaUrls)] : []),
       ].join(" "),
     },
   ];
-  const triggerMessage = formatAgentInternalEventsForPrompt(internalEvents);
-  const requesterIsSubagent = isSubagentSessionFromEntry(target.sessionKey, requesterEntry);
-  let threadOrigin: DeliveryContext | undefined;
-  if (requesterIsSubagent && handle.requestedThreadOrigin !== "private") {
-    const run = await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId);
-    const directLaunch =
-      !run || (run.spawnMode === "session" && run.expectsCompletionMessage === false);
-    if (
-      (directLaunch || handle.requestedThreadOrigin) &&
-      (!run ||
-        matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
-    ) {
-      threadOrigin = await resolveBoundCompletionOrigin(
-        [target.sessionKey],
-        handle.requestedThreadOrigin ?? handle.requesterOrigin,
-        handle.requestedThreadOrigin
-          ? { requireExactMatch: true, cfg: getRuntimeConfig() }
-          : undefined,
-      );
-    }
-    updateMediaGenerationOperation(handle.runId, { boundReplyOrigin: threadOrigin });
-  }
-  const completionOrigin = threadOrigin ?? handle.requesterOrigin;
-  const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
-  const requester = handle.requester;
-  let accepted = false;
-  let refusal: unknown;
-  const announcement = {
-    ...(requester
-      ? {
-          onAccepted: () => {
-            accepted = true;
-          },
-          onDeliveryError: (error: unknown) => {
-            refusal = error;
-          },
-          runTurn: async (
-            run: () => Promise<SubagentAnnounceDeliveryResult>,
-            filesSent: boolean,
-          ) => {
-            let failure: unknown;
-            try {
-              const result = await retryAsync(
-                async () => {
-                  refusal = undefined;
-                  const reply = await requester.runWithRequester(run, handle.requesterAgentId);
-                  if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
-                    throw refusal;
-                  }
-                  return reply;
-                },
-                {
-                  attempts: 12,
-                  minDelayMs: 250,
-                  maxDelayMs: 10_000,
-                  shouldRetry: isOperatorAuthorityUnavailable,
-                },
-              );
-              if (!filesSent || result.delivered || result.path === "queued") {
-                return result;
-              }
-              failure = result.error;
-            } catch (error) {
-              if (!filesSent) {
-                throw error;
-              }
-              failure = error;
-            }
-            log.warn("Generated media was sent, but the reply to it did not run", {
-              taskId: handle.taskId,
-              error: failure,
-            });
-            return { delivered: true, path: "none" as const };
-          },
-        }
-      : {}),
-    isSourceSessionAdmissionAllowed: isSourceCurrent,
-    isSourceSessionEffectsAllowed: isSourceCurrent,
-    requesterSessionKey: handle.requesterSessionKey,
-    requesterAgentId: handle.requesterAgentId,
-    targetRequesterSessionKey: target.sessionKey,
-    preparedRequester: { binding: requesterBinding, entry: requesterEntry },
-    resolveGatewayContext: handle.resolveGatewayContext,
-    triggerMessage,
-    internalEvents,
-    ...(inputAttachments.length ? { inputAttachments } : {}),
-    requesterSessionOrigin: completionOrigin,
-    completionDirectOrigin: completionOrigin,
-    directOrigin: completionOrigin,
-    sourceSessionKey,
-    sourceTool: params.toolName,
-    requesterIsSubagent: requesterIsSubagent && !threadOrigin,
-    expectsCompletionMessage: true,
-    bestEffortDeliver: true,
-    directIdempotencyKey: announceId,
-  } satisfies Parameters<typeof deliverSubagentAnnouncement>[0];
-  const deliver = () => deliverSubagentAnnouncement(announcement);
-  const delivery = await (handle.steeringOrigin
-    ? withImageCompletionSteering(
-        { origin: handle.steeringOrigin, sourceSessionKey, sessionId: target.sessionId },
-        deliver,
-      )
-    : deliver());
-  if (delivery.delivered) {
-    return { status: "delivered" };
-  }
-  if (delivery.path === "queued") {
-    return { status: "queued" };
-  }
-  if (delivery.error) {
-    log.error("Media generation completion wake failed; requester session was not woken", {
-      taskId: handle.taskId,
-      runId: handle.runId,
-      toolName: params.toolName,
-      error: delivery.error,
-    });
-  }
-  return { status: "permanent_failure" };
+  const images =
+    params.status === "ok" && params.toolName === "image_generate"
+      ? (params.attachments ?? []).filter(({ type, path }) => type === "image" && path)
+      : [];
+  await deliverOwedResult(
+    {
+      id: announceId,
+      to: chatRef(target),
+      kind: "exec",
+      text: formatAgentInternalEventsForPrompt(internalEvents),
+      originFacts: {
+        ...handle.requesterFacts,
+        subagent: {
+          runId: handle.runId,
+          childSessionKey: sourceSessionKey,
+          label: truncateUtf16Safe(handle.taskLabel, 80),
+          deliveryContext: requesterIsSubagent
+            ? (threadOrigin ?? { channel: INTERNAL_MESSAGE_CHANNEL })
+            : handle.requesterOrigin,
+          media: images.map(({ path, mimeType, name }) => ({
+            path,
+            contentType: mimeType,
+            fileName: name,
+            kind: "image",
+          })),
+        },
+      },
+    },
+    target.sessionId,
+    handle.resolveGatewayContext,
+  );
+  return { status: "delivered" };
 }

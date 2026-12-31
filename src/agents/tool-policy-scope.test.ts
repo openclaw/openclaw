@@ -12,7 +12,6 @@ const ordinary: EligibilityInput = {
     requesterPolicySource: "current-request",
     groupPolicy: undefined,
     senderPolicy: undefined,
-    inheritedToolPolicy: undefined,
     delegatedToolPolicy: undefined,
     runtimeToolPolicyForInheritance: undefined,
   },
@@ -47,7 +46,6 @@ it.for<[string, Partial<EligibilityInput["policy"]>, boolean]>([
     },
     false,
   ],
-  ["unrestricted completion handoff", { requesterPolicySource: "completion-handoff" }, false],
   ["persisted child policy", { requesterPolicySource: "persisted-child" }, false],
 ])("%s", ([_name, policy, expected]) => {
   expect(

@@ -348,6 +348,30 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it("tells the parent that it reads a subagent's result, not a command's", async () => {
+    const followupRun = createFollowupRun({
+      inputProvenance: {
+        kind: "internal_system",
+        sourceTool: "exec",
+        sourceRole: "subagent",
+      },
+    });
+    const prompts: string[] = [];
+    state.runEmbeddedAgentMock.mockImplementation(
+      async (params: RunEmbeddedAgentInternalParams) => {
+        prompts.push(params.prompt);
+        return { payloads: [{ text: "done" }], meta: {} };
+      },
+    );
+
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      commandBody: "It rains.",
+    });
+
+    expect(prompts).toEqual([expect.stringContaining("[OpenClaw subagent result]\nIt rains.")]);
+  });
+
   it.each([
     { steered: false, offersSilence: true },
     { steered: true, offersSilence: false },

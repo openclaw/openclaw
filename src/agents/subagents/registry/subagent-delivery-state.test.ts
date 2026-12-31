@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  completeRequesterSettleWakeState,
+  isSubagentRetirementSettled,
   normalizeSubagentRunState,
 } from "./subagent-delivery-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -57,10 +57,7 @@ describe("normalizeSubagentRunState", () => {
     const entry = normalizeSubagentRunState(
       baseRun({
         cleanupHandled: true,
-        delivery: {
-          status: "delivered",
-          announcedAt: 400,
-        },
+        delivery: { status: "delivered" },
       }),
     );
 
@@ -80,34 +77,16 @@ describe("subagent retirement rule", () => {
     );
 
     expect(fromWake.retireAfterSettle).toBe(true);
-    expect(fromWake.requesterSettleWake).toEqual({ status: "pending", attemptCount: 0 });
+    expect(fromWake).not.toHaveProperty("requesterSettleWake");
     expect(fromRow.retireAfterSettle).toBe(true);
     expect(fromRow).not.toHaveProperty("retireAfterRequesterTurn");
   });
 
   it("keeps retire intent while the requester turn still awaits the result", () => {
-    const entry = baseRun({
-      retireAfterSettle: true,
-      requesterTurnRunId: "requester-turn",
-      requesterSettleWake: { status: "dispatching", attemptCount: 1 },
-    });
+    const entry = baseRun({ retireAfterSettle: true, requesterTurnRunId: "requester-turn" });
 
-    expect(completeRequesterSettleWakeState(entry)).toBe(false);
-    expect(entry.retireAfterSettle).toBe(true);
+    expect(isSubagentRetirementSettled(entry)).toBe(false);
     entry.requesterTurnRunId = undefined;
-    expect(completeRequesterSettleWakeState(entry)).toBe(true);
-  });
-
-  it("keeps a paused child's retire intent until its next settle", () => {
-    const entry = baseRun({
-      retireAfterSettle: true,
-      pauseReason: "sessions_yield",
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
-    });
-
-    expect(completeRequesterSettleWakeState(entry)).toBe(false);
-    expect(entry.retireAfterSettle).toBe(true);
-    entry.pauseReason = undefined;
-    expect(completeRequesterSettleWakeState(entry)).toBe(true);
+    expect(isSubagentRetirementSettled(entry)).toBe(true);
   });
 });

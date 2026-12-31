@@ -18,7 +18,6 @@ import { agentSessionSetContextReplacementHook } from "../../sessions/agent-sess
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
-import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
@@ -117,12 +116,10 @@ export async function runEmbeddedAttemptExecutionPhase(
   }
 
   const isProbeSession = attempt.sessionId?.startsWith("probe-") ?? false;
-  const queueHandleRef: { current?: EmbeddedAgentQueueHandle } = {};
   const abortRun = createEmbeddedAttemptRunAbort({
     abortActiveSession,
     activeSession,
     attempt,
-    getQueueHandle: () => queueHandleRef.current,
     isProbeSession,
     log,
     runAbortController: input.runAbortController,
@@ -218,7 +215,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     isPendingOrRetrying: preparedStream.subscription.isCompacting,
     isInFlight: () => activeSession.isCompacting,
   });
-  queueHandleRef.current = preparedStream.queueHandle;
 
   const attemptTimeout = prepareEmbeddedAttemptTimeout({
     attempt,

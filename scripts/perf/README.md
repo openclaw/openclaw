@@ -850,7 +850,7 @@ The report includes each parent's retained/active/selected context counts,
 output size, and digest. Compare `outputsSha256` as well as protected-key digests
 between baseline and candidate. Prompt output size counts characters; control
 size counts selected runs. Control digests omit only the deliberately mutated
-delivery attempt counter and normalize the fixture-directory prefix.
+browser cleanup time and normalize the fixture-directory prefix.
 
 Add `--concentrated-root` for a separately labeled topology stress case. It
 reparents all retained registry generations to one generated root, preserving
@@ -4451,10 +4451,10 @@ proof. Run concurrent, swapped-core pairs with the campaign guard and shared
 For this maintenance workload, generate each fixture with the same recent fixed
 `--now` value. Before starting its Gateway, normalize the synthetic retained runs
 with the following owner-API transform (`FIXTURE` is that new fixture directory).
-It retains 6,000 terminal runs: 60 pending deliveries scheduled one day after the
-fixture timestamp, and 5,940 delivered runs. This avoids measuring startup
-recovery of the generator's interrupted runs or a due-delivery backlog. The
-transform asserts the persisted counts and records them in the fixture summary.
+It retains 6,000 terminal runs: 60 pending deliveries and 5,940 delivered runs.
+This avoids measuring startup recovery of the generator's interrupted runs. The
+Gateway starts delivering pending results when it starts, so compare only runs
+with the same number of results still pending. The transform asserts the persisted counts and records them in the fixture summary.
 Do not use it against live state.
 
 ```sh
@@ -4485,8 +4485,6 @@ try {
   assert.equal(runs.length, 6000);
   const pendingIds = new Set(runs.filter((run) => run.delivery.status === "pending").slice(0, 60).map((run) => run.runId));
   assert.equal(pendingIds.size, 60);
-  const nextAttemptAt = summary.now + 86_400_000;
-  assert.ok(nextAttemptAt > Date.now(), "Generate the fixture with a current fixed --now");
   for (const run of runs) {
     const { startedAt, endedAt } = run.execution;
     assert.equal(typeof endedAt, "number");
@@ -4494,7 +4492,6 @@ try {
     run.expectsCompletionMessage = true;
     run.completion = { ...run.completion, required: true };
     if (pendingIds.has(run.runId)) {
-      run.delivery = { ...run.delivery, nextAttemptAt };
       delete run.cleanupHandled;
       delete run.cleanupCompletedAt;
     } else {
@@ -4507,7 +4504,7 @@ try {
   const verified = [...loadSubagentRunsByIdsInDatabase(database, ids).values()];
   const counts = { terminal: verified.filter((run) => run.execution.status === "terminal").length, pending: verified.filter((run) => run.delivery.status === "pending").length, delivered: verified.filter((run) => run.delivery.status === "delivered").length };
   assert.deepEqual(counts, { terminal: 6000, pending: 60, delivered: 5940 });
-  summary.maintenanceFixture = { ...counts, nextAttemptAt };
+  summary.maintenanceFixture = counts;
   fs.writeFileSync(summaryPath, `${JSON.stringify(summary, null, 2)}\n`);
   console.log(JSON.stringify(summary.maintenanceFixture));
 } finally {

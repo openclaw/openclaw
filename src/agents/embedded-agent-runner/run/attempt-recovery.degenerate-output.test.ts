@@ -1,6 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { sleepWithAbort } from "../../../infra/backoff.js";
-import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import {
   collectedHelpers,
@@ -149,15 +148,10 @@ it.each([
     result: resolved.result,
     fallbackExhausted: false,
   });
-  expect(outcome).toMatchObject({ status: "error" });
-  const findings = prepareChildCompletionFindings([
-    {
-      childSessionKey: "agent:main:subagent:runaway",
-      task: "Fix the failing test",
-      createdAt: 1,
-      execution: { endedAt: 2, outcome: { status: "error", error: outcome.error } },
-    },
-  ])?.text;
-  expect(findings).toContain("status: error: ⚠️ The model returned only blank output");
-  expect(findings).toContain("ask it to continue, or choose another model.");
+  expect(outcome).toMatchObject({
+    status: "error",
+    error: expect.stringMatching(
+      /^⚠️ The model returned only blank output.*ask it to continue, or choose another model\.$/s,
+    ),
+  });
 });

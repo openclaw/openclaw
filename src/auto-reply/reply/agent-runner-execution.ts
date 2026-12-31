@@ -184,6 +184,11 @@ async function executeAgentTurnInternalLoop(
         params.followupRun.run.inputProvenance,
         shouldSurfaceToControlUi,
       ),
+      ...(params.followupRun.run.internalEventExecution?.privateCompletion && {
+        isControlUiVisible: false,
+        projectSessionMessages: false,
+        projectSessionActive: false,
+      }),
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
         preserveSessionActivity: true,
       }),

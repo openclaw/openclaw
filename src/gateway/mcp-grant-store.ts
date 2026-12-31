@@ -7,7 +7,6 @@ import {
 } from "../agents/admitted-run-context.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
-import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
@@ -15,7 +14,6 @@ import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { SandboxContext } from "../agents/sandbox/types.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
-import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { PreparedSessionPermissionPolicy } from "../agents/tool-fs-policy.types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type {
@@ -64,7 +62,6 @@ export type McpLoopbackRequestContext = {
   chatType?: ChatType;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   conversationToolPolicy?: GroupToolPolicyConfig;
-  trustedInternalHandoff?: Omit<TrustedSubagentCompletionHandoff, "settleBatch">;
   inputProvenance?: InputProvenance;
   recordedInputProvenance?: InputProvenance;
   sessionKey: string;
@@ -96,7 +93,6 @@ export type McpLoopbackRequestContext = {
   accountId?: string;
   inboundEventKind?: InboundEventKind;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  sourceReplyOnly?: boolean;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
@@ -110,7 +106,6 @@ export type McpLoopbackRequestContext = {
   nativeSpawnToolAllowlist?: string[];
   nativeCronCreatorToolAllowlist?: string[] | null;
   toolExecutionAllow?: string[];
-  delegationCapability?: DelegationCapability;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   cronCreatorCallerOrigin?: CronScheduledToolCallerOrigin;
   senderIsOwner: boolean;

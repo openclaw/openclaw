@@ -615,7 +615,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         isCliNativeToolCallable(
           { ...cliParams, cliToolAvailability: { native: ["WebSearch"], openClaw: [] } },
           "WebSearch",
-          {},
         ),
       ).toBe(false);
     },

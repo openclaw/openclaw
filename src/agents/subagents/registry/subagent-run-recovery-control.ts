@@ -11,7 +11,9 @@ import {
 } from "../../../config/sessions/session-entry-view.js";
 import { matchTranscriptRun } from "../../../config/sessions/transcript-message-identity.js";
 import { readToolStringParam } from "../../tools/common.js";
+import { withdrawSubagentResult } from "../result.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { resultsBeingRead } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
 import {
@@ -216,12 +218,11 @@ export function undispatchedFailureState(run: SubagentRunRecord) {
     !run.execution.suppressSessionEffects &&
     !run.lateExecCompletion &&
     !run.completion?.terminalReply &&
-    !run.delivery.requesterDelivery &&
     resolveSubagentChildAuthority(run).status === "verified";
   if (!eligible) {
     return undefined;
   }
-  if (Number.isFinite(run.cleanupCompletedAt) && !run.requesterSettleWake) {
+  if (Number.isFinite(run.cleanupCompletedAt)) {
     return "ready";
   }
   return run.recovery === "undispatched" ? "settling" : undefined;
@@ -273,6 +274,9 @@ export async function handBackSubagentCheckpoint(
         prepare: async () => current(),
         onPublished: (published) => {
           committed = published.recovery === "takeover";
+          if (committed) {
+            withdrawSubagentResult(run.runId);
+          }
         },
       },
     },
@@ -388,7 +392,6 @@ function pendingRecoveryAttempt(run: SubagentRunRecord, attempt: Attempt, displa
 }
 
 export function isRecoverablePause(run: SubagentRunRecord) {
-  const wake = run.requesterSettleWake;
   const delivery = run.delivery;
   return Boolean(
     run.waitForMessage &&
@@ -417,17 +420,8 @@ export function isRecoverablePause(run: SubagentRunRecord) {
     !isSubagentResumeStopped(run) &&
     resolveSubagentChildAuthority(run).status === "verified" &&
     (!delivery ||
-      (delivery.status === "pending" &&
-        !delivery.requesterDelivery &&
-        !delivery.announcedAt &&
-        !delivery.deliveredAt &&
-        !delivery.enqueuedAt &&
-        !delivery.attemptCount)) &&
-    (!wake ||
-      (wake.status === "pending" &&
-        !wake.attemptCount &&
-        !wake.privateInput &&
-        isDeepStrictEqual(wake.batchRunIds, [run.runId]))),
+      (delivery.status === "pending" && !delivery.deliveredAt && !delivery.readByRunId)) &&
+    !resultsBeingRead.has(run.runId),
   );
 }
 
@@ -463,8 +457,7 @@ export function checkpointActions(
   if (
     acknowledgment &&
     hasLiveCompletionCustody(run) &&
-    (!run.requesterSettleWake ||
-      run.requesterSettleWake.pauseNotice?.acknowledgment === acknowledgment)
+    (!run.pauseMessage || run.pauseMessage === acknowledgment)
   ) {
     actions.push("takeover");
   }

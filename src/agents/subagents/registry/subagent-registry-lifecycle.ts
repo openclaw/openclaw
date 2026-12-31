@@ -1,24 +1,13 @@
-import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
-import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import {
   getCanonicalGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
-import {
-  runWithGatewayDetachedWorkContinuation,
-  runWithGatewayIndependentRootWorkContinuation,
-} from "../../../process/gateway-work-admission.js";
+import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
-import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import {
-  prepareRequesterCronAuthority,
-  type PreparedRequesterCronAuthority,
-} from "../requester-cron-authority.js";
-import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import {
   resumeAncestorCleanup,
   startSubagentAnnounceCleanupFlow,
@@ -28,40 +17,22 @@ import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup
 import { completeSubagentRunAttempt } from "./subagent-registry-lifecycle-completion.js";
 import type {
   CleanupBookkeepingParams,
-  RequesterSettleWakeEvaluation,
-  RequesterSettleWakeWait,
-  SubagentCleanupResume,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import {
-  finalizeResumedAnnounceGiveUp,
-  resumeSubagentAfterDrain,
-} from "./subagent-registry-lifecycle-finalize-cleanup.js";
-import {
-  retireSubagentObligationsInContext,
-  scheduleRequesterSettleWake,
-} from "./subagent-registry-lifecycle-wake.js";
-import {
-  getCurrentSubagentRunOwner,
-  immutableSubagentRun,
-  subagentRuns,
-} from "./subagent-registry-memory.js";
+import { getCurrentSubagentRunOwner, immutableSubagentRun } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
-import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wake-mutation.js";
 import {
-  adoptSubagentRunForRequesterTurnInRuns,
   commitRequesterTransfer,
-  hasSingleRunWakeBatch,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
 } from "./subagent-registry-requester-yield.js";
-import { startRequesterWaitTypingSafely } from "./subagent-registry-typing.js";
+import { retireSubagentObligationsInContext } from "./subagent-registry-retire-obligations.js";
 import type {
   SubagentCompletionRequest,
   SubagentRunRecord,
@@ -104,11 +75,8 @@ type TrackedRuntimeRun = {
 
 export class SubagentLifecycleController {
   readonly childSessionCleanupSources = new Map<object, SubagentChildSessionCleanupSource>();
-  readonly scheduledResumeTimers = new Map<object, SubagentCleanupResume>();
+  readonly scheduledResumeTimers = new Map<object, { timer: ReturnType<typeof setTimeout> }>();
   readonly cleanupFailureCounts = new WeakMap<object, number>();
-  readonly activeRequesterSettleWakes = new Map<string, RequesterSettleWakeEvaluation>();
-  readonly waitingRequesterSettleWakes = new Map<string, RequesterSettleWakeWait>();
-  private readonly restoredRequesterSettleWakeRuns = new Set<object>();
   private readonly backgroundWorkLimits = new WeakMap<object, ReturnType<typeof pLimit>>();
   private readonly terminalCompletionLocks = new Map<object, Promise<void>>();
   private readonly pendingRequesterTransfers = new WeakSet<object>();
@@ -219,8 +187,7 @@ export class SubagentLifecycleController {
         (current && getSubagentRunRuntimeKey(current) === identity) ||
         this.terminalEffectUsers.has(identity) ||
         this.cleanupReservations.has(identity) ||
-        this.activeCleanupAttempts.has(identity) ||
-        hasPendingRequesterSettlement(this, observed)
+        this.activeCleanupAttempts.has(identity)
       ) {
         continue;
       }
@@ -228,15 +195,6 @@ export class SubagentLifecycleController {
       this.updateRuntimeRun(tracked, undefined);
       this.childSessionCleanupSources.delete(identity);
       this.options.resumedRuns.delete(identity);
-      this.restoredRequesterSettleWakeRuns.delete(identity);
-      for (const [scope, waiting] of this.waitingRequesterSettleWakes) {
-        if (getSubagentRunRuntimeKey(waiting.entry) === identity) {
-          if (waiting.timer) {
-            clearTimeout(waiting.timer);
-          }
-          this.waitingRequesterSettleWakes.delete(scope);
-        }
-      }
     }
   };
 
@@ -384,14 +342,6 @@ export class SubagentLifecycleController {
       clearTimeout(timer);
     }
     this.scheduledResumeTimers.clear();
-    this.activeRequesterSettleWakes.clear();
-    for (const waiting of this.waitingRequesterSettleWakes.values()) {
-      if (waiting.timer) {
-        clearTimeout(waiting.timer);
-      }
-    }
-    this.waitingRequesterSettleWakes.clear();
-    this.restoredRequesterSettleWakeRuns.clear();
     this.cleanupReservations.clear();
     this.runtimeRuns.clear();
     this.runtimeRunsById.clear();
@@ -438,29 +388,16 @@ export class SubagentLifecycleController {
     if (generation === undefined) {
       return () => {};
     }
-    const readbackOwner = () => {
-      if (!this.activeCleanupAttempts.has(identity)) {
-        const retry = this.scheduledResumeTimers.get(identity);
-        if (
-          retry?.historyGeneration === undefined ||
-          !this.isCleanupGeneration(entry, retry.historyGeneration)
-        ) {
-          return undefined;
-        }
-      }
-      return this.currentCleanupOwner(entry, generation);
-    };
+    const readbackOwner = () =>
+      this.activeCleanupAttempts.has(identity)
+        ? this.currentCleanupOwner(entry, generation)
+        : undefined;
     if (readbackOwner()?.cleanupHandled !== true) {
       return () => {};
     }
     return () => {
       const current = readbackOwner();
-      if (
-        !current ||
-        current.cleanupHandled ||
-        current.cleanupCompletedAt ||
-        isDeliverySuspended(current)
-      ) {
+      if (!current || current.cleanupHandled || current.cleanupCompletedAt) {
         return;
       }
       // Disk normalization resets this flag for startup; a live attempt still owns it.
@@ -503,47 +440,6 @@ export class SubagentLifecycleController {
       current.execution.outcome?.error === entry.execution.outcome?.error
     );
   };
-  runRequesterSettleWake = (
-    entry: SubagentRunRecord,
-    run: (releasePreparation: () => void) => Promise<unknown>,
-    isCurrent: () => boolean,
-  ): Promise<unknown> => {
-    this.trackRun(entry);
-    // A frozen single-run dispatch has its own wake scope. An unbatched wake can
-    // share a scope with a live completion. A pending receipt can finish even
-    // after the committed write has removed the child.
-    const wake = entry.requesterSettleWake;
-    const replay =
-      wake?.status === "dispatching" &&
-      wake.pauseNotice === undefined &&
-      hasSingleRunWakeBatch(entry) &&
-      !hasPendingRequesterSettlement(this, entry);
-    const runCurrent = async (releasePreparation: () => void) => {
-      try {
-        if (!isCurrent()) {
-          return undefined;
-        }
-        if (replay) {
-          const current = getCurrentSubagentRunOwner(this.options.runs, entry);
-          if (!isDeepStrictEqual(current?.requesterSettleWake, wake)) {
-            return undefined;
-          }
-        }
-        return await run(releasePreparation);
-      } finally {
-        this.pruneRetiredRuns([entry.runId]);
-      }
-    };
-    return withoutGatewayToolCallerIdentity(() =>
-      runWithGatewayDetachedWorkContinuation(() => {
-        if (!replay && !this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
-          return runCurrent(() => {});
-        }
-        return this.runBackgroundWork(entry, runCurrent);
-      }, "subagents:lifecycle-wake"),
-    );
-  };
-
   runBackgroundWork = <T>(
     entry: SubagentRunRecord,
     run: (releasePreparation: () => void) => Promise<T>,
@@ -596,71 +492,11 @@ export class SubagentLifecycleController {
   resumeAncestorCleanup = (settledEntry: SubagentRunRecord): void =>
     resumeAncestorCleanup(this, settledEntry);
 
-  finalizeResumedAnnounceGiveUp = (params: Parameters<typeof finalizeResumedAnnounceGiveUp>[1]) =>
-    finalizeResumedAnnounceGiveUp(this, params);
-
-  resumeAfterDrain = (
-    runId: string,
-    entry: SubagentRunRecord,
-    stateContext: OpenClawStateWorkerContext,
-  ) => resumeSubagentAfterDrain(this, runId, entry, stateContext);
-
-  markRequesterSettleWakeRestored = (entry: SubagentRunRecord): void => {
-    const current = getCurrentSubagentRunOwner(this.options.runs, entry);
-    if (current) {
-      this.restoredRequesterSettleWakeRuns.add(this.trackRun(current));
-    }
-  };
-
-  resumeRequesterSettleWake = (runId: string, entry: SubagentRunRecord) => {
-    this.trackRun(entry);
-    scheduleRequesterSettleWake(this, runId, entry, undefined, true);
-  };
-
-  resumePendingRequesterSettlements = (): boolean => {
-    this.pruneRetiredRuns();
-    let pending = false;
-    for (const { entry } of this.runtimeRuns.values()) {
-      if (hasPendingRequesterSettlement(this, entry)) {
-        pending = true;
-        this.resumeRequesterSettleWake(entry.runId, entry);
-      }
-    }
-    return pending;
-  };
-
   retireSubagentObligations = (
     entry: SubagentRunRecord,
     assertCurrent: () => void,
     options?: Parameters<typeof retireSubagentObligationsInContext>[3],
   ) => retireSubagentObligationsInContext(this, entry, assertCurrent, options);
-
-  adoptSubagentRunForRequesterTurn = (
-    params: Omit<Parameters<typeof adoptSubagentRunForRequesterTurnInRuns>[0], "runs">,
-  ) => {
-    if (this.newerGenerationOwnsSession(params.expected)) {
-      return Promise.resolve(undefined);
-    }
-    return adoptSubagentRunForRequesterTurnInRuns({
-      ...params,
-      runs: this.options.runs,
-      assertCurrent: () =>
-        subagentRuns.runWithCompletionAuthority(params.expected, () => {
-          params.assertCurrent();
-          if (this.newerGenerationOwnsSession(params.expected)) {
-            throw new Error("Steered completion no longer owns its execution");
-          }
-        }),
-    }).then((accepted) => {
-      if (accepted) {
-        startRequesterWaitTypingSafely({
-          requesterSessionKey: params.requesterSessionKey,
-          requesterAgentId: params.requesterAgentId,
-        });
-      }
-      return accepted;
-    });
-  };
 
   private prepareRequesterInitialTransfer(
     assertCurrent?: () => void,
@@ -691,68 +527,32 @@ export class SubagentLifecycleController {
     };
   }
 
-  markRequesterTurnYielded = async (args: {
+  markRequesterTurnYielded = (args: {
     requesterSessionKey: string;
     requesterAgentId?: string;
     requesterTurnRunId: string;
     assertCurrent?: () => void;
     stateContext?: OpenClawStateWorkerContext;
-    preparedAuthority?: PreparedRequesterCronAuthority | null;
-  }) => {
-    const ownsPreparation = args.preparedAuthority === undefined;
-    const preparedAuthority =
-      args.preparedAuthority === undefined
-        ? prepareRequesterCronAuthority(args)
-        : args.preparedAuthority;
-    try {
-      return await markRequesterTurnYieldedInRuns({
-        ...args,
-        preparedAuthority: preparedAuthority ?? null,
-        runs: this.options.runs,
-        transfer: this.prepareRequesterInitialTransfer(() => {
-          args.assertCurrent?.();
-          preparedAuthority?.assertCurrent();
-        }, args.stateContext),
-      });
-    } finally {
-      const release = ownsPreparation ? preparedAuthority?.release() : undefined;
-      if (release) {
-        await release;
-      }
-    }
-  };
+  }) =>
+    markRequesterTurnYieldedInRuns({
+      ...args,
+      runs: this.options.runs,
+      transfer: this.prepareRequesterInitialTransfer(args.assertCurrent, args.stateContext),
+    });
 
-  settleRequesterTurnAfterSessionSpawns = (
-    args: {
-      requesterSessionKey: string;
-      requesterAgentId?: string;
-      requesterTurnRunId: string;
-      requesterYielded: boolean;
-      acceptedSessionSpawns: readonly AcceptedSessionSpawn[];
-      progressPresentation?: ProgressContinuationState;
-      assertCurrent?: () => void;
-      stateContext?: OpenClawStateWorkerContext;
-    },
-    source: "live" | "restore" = "live",
-  ) =>
+  settleRequesterTurnAfterSessionSpawns = (args: {
+    requesterSessionKey: string;
+    requesterAgentId?: string;
+    requesterTurnRunId: string;
+    requesterYielded: boolean;
+    acceptedSessionSpawns: readonly AcceptedSessionSpawn[];
+    assertCurrent?: () => void;
+    stateContext?: OpenClawStateWorkerContext;
+  }) =>
     settleRequesterTurnAfterSessionSpawns({
       ...args,
       runs: this.options.runs,
       transfer: this.prepareRequesterInitialTransfer(args.assertCurrent, args.stateContext),
-      schedule: (runId, entry, kind) => {
-        this.trackRun(entry);
-        if (kind === "completion") {
-          if (!this.cleanupFailureCounts.has(getSubagentRunRuntimeKey(entry))) {
-            this.options.resumedRuns.delete(getSubagentRunRuntimeKey(entry));
-            this.options.resumeSubagentRun(runId);
-          }
-          return;
-        }
-        if (source === "restore") {
-          this.markRequesterSettleWakeRestored(entry);
-        }
-        scheduleRequesterSettleWake(this, runId, entry, undefined, source === "restore");
-      },
     });
 
   startSubagentAnnounceCleanupFlow = (entry: SubagentRunRecord): boolean =>

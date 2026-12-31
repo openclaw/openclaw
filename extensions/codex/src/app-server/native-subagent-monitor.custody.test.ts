@@ -183,7 +183,7 @@ describe("native assignment completion custody", () => {
     },
   );
 
-  it.each(["closed", "exhausted", "blocked"] as const)(
+  it.each(["closed", "a late save", "blocked"] as const)(
     "retains the exact overlapping owner through parent yield and releases on %s",
     async (ending) => {
       vi.useFakeTimers();
@@ -239,6 +239,13 @@ describe("native assignment completion custody", () => {
             await vi.advanceTimersByTimeAsync(1);
             expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(++attempts);
           }
+          expect(first.live()).toHaveLength(1);
+          runtime.deliverAgentHarnessCompletion.mockResolvedValue({
+            delivered: true,
+            path: "direct",
+          });
+          await vi.advanceTimersByTimeAsync(300_000);
+          expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(++attempts);
         }
         expect(first.live()).toHaveLength(0);
       } finally {

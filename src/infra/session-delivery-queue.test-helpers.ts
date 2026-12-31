@@ -6,7 +6,6 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { bindDeliveryQueueEntry } from "./delivery-queue-sqlite-bound.js";
 import { generateSecureUuid } from "./secure-random.js";
-import { withSessionDeliveryEnqueueAdmission } from "./session-delivery-queue-storage.js";
 import {
   SESSION_DELIVERY_QUEUE_NAME,
   type QueuedSessionDelivery,
@@ -37,17 +36,15 @@ export async function enqueueUnclaimedSessionDeliveryFixture(
     entry,
     insertOnly: true,
   });
-  await withSessionDeliveryEnqueueAdmission(entry, context, (assertCurrent) =>
-    runOpenClawStateWorkerOperation(
-      context,
-      (scope) => scope.execute({ type: "sessionDelivery.enqueue", input }),
-      {
-        assertCurrent,
-        createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [
-          context.admission.databasePath,
-        ]),
-      },
-    ),
+  await runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "sessionDelivery.enqueue", input }),
+    {
+      createAdmission: createSqliteWorkerWriteAdmission(
+        () => context.admission.assertCurrent(),
+        [context.admission.databasePath],
+      ),
+    },
   );
   return entry.id;
 }
@@ -59,8 +56,7 @@ export async function observeSessionDeliveryPublications(): Promise<string[]> {
   sqliteWorkerOwnerProbe.command(stateWorker, (command, args, scope) => {
     if (
       command.type === "sessionDelivery.enqueue" ||
-      command.type === "sessionDelivery.enqueueClaimed" ||
-      command.type === "sessionDelivery.admitSubagentCompletion"
+      command.type === "sessionDelivery.enqueueClaimed"
     ) {
       publications.push(command.type);
     }

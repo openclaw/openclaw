@@ -3,21 +3,20 @@ import { findSessionControllerOperationByRunId } from "../../../sessions/session
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 
-export function isClaimedByLiveRequesterTurn(
-  entry: SubagentRunRecord,
-  runId = entry.requesterTurnRunId,
-): boolean {
+/** The turn that started this helper, while it still runs. */
+function findRequesterTurn(entry: SubagentRunRecord) {
+  const runId = entry.requesterTurnRunId;
   if (entry.expectsCompletionMessage !== true || !runId) {
-    return false;
+    return undefined;
   }
   const operation = findSessionControllerOperationByRunId(runId);
   if (!operation) {
-    return false;
+    return undefined;
   }
   const target = getSessionControllerEntryForOperation(operation).target;
-  return (
-    target !== undefined &&
+  return target !== undefined &&
     (!entry.requesterStorePath ||
       entry.requesterStorePath ===
         (getReplyOperationSessionReader(operation)?.database.path ??
@@ -28,5 +27,18 @@ export function isClaimedByLiveRequesterTurn(
       operation.key,
       operation.agentId ?? target.agentId,
     )
-  );
+    ? operation
+    : undefined;
 }
+
+export const isRequesterTurnLive = (entry: SubagentRunRecord): boolean =>
+  findRequesterTurn(entry) !== undefined;
+
+/** Until the turn that started this helper has ended, it may still pause to wait for it. */
+export async function requesterTurnEnd(entry: SubagentRunRecord): Promise<void> {
+  await findRequesterTurn(entry)?.ownerSettlement;
+}
+
+/** The turn may still yield, so the result can't be offered yet. */
+export const isClaimedByLiveRequesterTurn = (entry: SubagentRunRecord): boolean =>
+  !hasRequesterTurnYielded(entry) && isRequesterTurnLive(entry);

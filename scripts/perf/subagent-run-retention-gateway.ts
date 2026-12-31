@@ -79,19 +79,12 @@ async function durablePayloads(env: NodeJS.ProcessEnv) {
       const digest = createHash("sha256");
       let undelivered = 0;
       for (const entry of [...rows.values()].toSorted((a, b) => a.runId.localeCompare(b.runId))) {
-        if (entry.delivery?.status === "suspended") {
+        if (entry.delivery?.discardedAt !== undefined) {
           undelivered++;
           assert.equal(entry.completion?.resultText?.length, 32_768);
           assert.equal(entry.completion?.terminalReply?.disposition, "visible");
         }
-        digest.update(
-          stableStringify([
-            entry.runId,
-            entry.completion,
-            entry.delivery?.status,
-            entry.delivery?.payload?.terminalReply,
-          ]),
-        );
+        digest.update(stableStringify([entry.runId, entry.completion, entry.delivery?.status]));
       }
       return { runs: rows.size, undelivered, sha256: digest.digest("hex") };
     } finally {
@@ -176,11 +169,8 @@ for (const runs of [count, count * 2]) {
               ...entry,
               ...(values.restart && entry.runId === "team-shape-run-0"
                 ? {
-                    delivery: {
-                      status: "suspended" as const,
-                      suspendedAt: now,
-                      suspendedReason: "expiry" as const,
-                    },
+                    delivery: { status: "not_required" as const, discardedAt: now },
+                    suppressCompletionDelivery: true,
                   }
                 : {}),
               completion: {

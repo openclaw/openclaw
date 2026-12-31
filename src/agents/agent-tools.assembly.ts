@@ -46,7 +46,6 @@ import {
   resolveConversationCapabilityProfile,
 } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
-import { applyDelegationCapability } from "./delegation-capability.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
@@ -151,9 +150,6 @@ export function* assembleOpenClawCodingTools(
     const normalized = normalizeToolPolicyName(toolName);
     return normalized === "*" || normalized === "message";
   });
-  const sourceReplyOnly =
-    capabilityProfile.policy.requesterPolicySource === "completion-handoff" &&
-    options?.sourceReplyDeliveryMode === "message_tool_only";
   const localModelLeanPreserveToolNames = resolveLocalModelLeanPreserveToolNames({
     toolNames: capabilityProfile.policy.explicitToolOverrideAllowlist,
     forceMessageTool: options?.forceMessageTool,
@@ -546,7 +542,6 @@ export function* assembleOpenClawCodingTools(
                 ? null
                 : (options?.computerTransport ??
                   resolveSessionPlacementComputer(options?.operationalRunInstance)),
-            sourceReplyOnly,
             disablePluginTools: !includePluginTools,
             wrapBeforeToolCallHook: false,
             ...(cronSelfRemoveOnlyJobId ? { cronSelfRemoveOnlyJobId } : {}),
@@ -558,7 +553,6 @@ export function* assembleOpenClawCodingTools(
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
             inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
-            readInheritedToolPolicyScope: options?.childToolPolicyScope,
             processScopeKey: scopeKey,
           },
         )
@@ -613,19 +607,12 @@ export function* assembleOpenClawCodingTools(
   });
   const completeTurnTools = (filtered: AnyAgentTool[]) =>
     applyGatewayToolPolicy(
-      applySwarmCollectorToolContract(
-        applyDelegationCapability(
-          mergeAgentRingZeroTools(ringZeroTools, filtered),
-          options?.delegationCapability,
-        ),
-        {
-          swarmCollector: options?.swarmCollector,
-          structuredOutputTool: swarmStructuredOutputTool,
-        },
-      ),
+      applySwarmCollectorToolContract(mergeAgentRingZeroTools(ringZeroTools, filtered), {
+        swarmCollector: options?.swarmCollector,
+        structuredOutputTool: swarmStructuredOutputTool,
+      }),
       options?.config,
     );
-  const handoff = capabilityProfile.policy.requesterPolicySource === "completion-handoff";
   const turnTools = completeTurnTools(
     messageInvocationPolicy.filter(capabilityProfile, onPolicyFilter),
   );
@@ -656,12 +643,11 @@ export function* assembleOpenClawCodingTools(
           fixedListing !== undefined),
     ),
     sessionTools:
-      participationCeiling || handoff || fixedListing
+      participationCeiling || fixedListing
         ? completeTurnTools(
             messageInvocationPolicy.filter(
               capabilityProfile,
               undefined,
-              handoff ? "session" : "turn",
               fixedListing,
               participationCeiling === undefined,
             ),
@@ -670,17 +656,15 @@ export function* assembleOpenClawCodingTools(
     participation: participationCeiling
       ? {
           toolsBeforeParticipation: completeTurnTools(
-            messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
+            messageInvocationPolicy.filter(capabilityProfile, undefined, undefined, false),
           ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
           gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
         }
       : undefined,
-    outsideTurnReason: handoff
-      ? undefined
-      : (name) =>
-          name === "message"
-            ? "message cannot send on this turn: its reply delivery or tool policy does not allow the message tool. Do not retry message."
-            : `${name} is outside the tools this run allows. Do not retry ${name}.`,
+    outsideTurnReason: (name) =>
+      name === "message"
+        ? "message cannot send on this turn: its reply delivery or tool policy does not allow the message tool. Do not retry message."
+        : `${name} is outside the tools this run allows. Do not retry ${name}.`,
     ownerOnlyDenied: new Set(ownerOnlyCoreToolDenylist),
     ownerToolCurrentAssertion: sessionToolAccess.ownerToolCurrentAssertion,
     hostSystemTurn: isHostSystemTurn(options ?? {}),

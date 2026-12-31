@@ -167,7 +167,6 @@ ws.on("message", (data) => {
 - Most objects use `additionalProperties: false`, so unknown fields are rejected.
 - IDs and method or event names use `NonEmptyString`.
 - Methods with side effects usually require an `idempotencyKey` (for example `send`, `poll`, `agent`, and `chat.send`).
-- The `internalEvents` field on `agent` is internal. Do not use it from clients.
 
 ## JSON Schema
 

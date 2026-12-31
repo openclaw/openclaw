@@ -4,48 +4,7 @@ import { closedObject } from "./closed-object.js";
 import { InputProvenanceSchema, NonEmptyString, SessionLabelString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-const AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION = "task_completion";
-const AGENT_INTERNAL_EVENT_SOURCES = [
-  "subagent",
-  "cron",
-  "image_generation",
-  "video_generation",
-  "music_generation",
-] as const;
-const AGENT_INTERNAL_EVENT_STATUSES = ["ok", "timeout", "error", "unknown"] as const;
 const CONVERSATION_REF_PATTERN = "^conv_[a-f0-9]{32}$";
-
-const AgentGeneratedAttachmentSchema = closedObject({
-  type: Type.Optional(Type.String({ enum: ["image", "audio", "video", "file"] })),
-  path: Type.Optional(Type.String()),
-  url: Type.Optional(Type.String()),
-  mediaUrl: Type.Optional(Type.String()),
-  filePath: Type.Optional(Type.String()),
-  mimeType: Type.Optional(Type.String()),
-  name: Type.Optional(Type.String()),
-  sizeBytes: Type.Optional(Type.Number()),
-  durationMs: Type.Optional(Type.Number()),
-  width: Type.Optional(Type.Number()),
-  height: Type.Optional(Type.Number()),
-});
-
-const AgentInternalEventSchema = closedObject({
-  type: Type.Literal(AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION),
-  source: Type.String({ enum: [...AGENT_INTERNAL_EVENT_SOURCES] }),
-  childSessionKey: Type.String(),
-  childSessionId: Type.Optional(Type.String()),
-  announceType: Type.String(),
-  taskLabel: Type.String(),
-  status: Type.String({ enum: [...AGENT_INTERNAL_EVENT_STATUSES] }),
-  statusLabel: Type.String(),
-  result: Type.String(),
-  noVisibleResult: Type.Optional(Type.Boolean()),
-  modelRouteChange: Type.Optional(Type.String()),
-  attachments: Type.Optional(Type.Array(AgentGeneratedAttachmentSchema)),
-  mediaUrls: Type.Optional(Type.Array(Type.String())),
-  statsLine: Type.Optional(Type.String()),
-  replyInstruction: Type.String(),
-});
 
 export const AgentEventSchema = closedObject({
   runId: NonEmptyString,
@@ -278,7 +237,6 @@ export const AgentParamsSchema = closedObject({
   acpTurnSource: Type.Optional(Type.Literal("manual_spawn")),
   internalRuntimeHandoffId: Type.Optional(NonEmptyString),
   execApprovalFollowupExpectedSessionId: Type.Optional(NonEmptyString),
-  internalEvents: Type.Optional(Type.Array(AgentInternalEventSchema)),
   inputProvenance: Type.Optional(InputProvenanceSchema),
   suppressPromptPersistence: Type.Optional(Type.Boolean()),
   sessionEffects: Type.Optional(stringLiteralUnion(["visible", "internal"])),

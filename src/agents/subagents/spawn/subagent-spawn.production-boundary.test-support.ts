@@ -82,7 +82,7 @@ export function createSpawnOperatorSource(
   scopes = ["operator.read", "operator.write"],
   policy?: Pick<
     AdmittedRunOperatorAuthority,
-    "modelPolicy" | "rolePolicy" | "readCurrentRoleFacts"
+    "modelPolicy" | "recoverySnapshot" | "rolePolicy" | "readCurrentRoleFacts"
   >,
 ) {
   const revocation = new AbortController();

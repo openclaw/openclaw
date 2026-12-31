@@ -35,7 +35,6 @@ const SCENARIOS = new Set<WorkerScenario>([
   "spawnPipelineDurable",
   "admission",
   "recoverySweep",
-  "duplicateSuppression",
 ]);
 
 function parseInteger(raw: string | undefined, flag: string, min: number, max: number): number {
@@ -514,8 +513,6 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     completeSubagentRunWithRecovery: async () => {
       lostContextCompletions += 1;
     },
-    resumeRequesterSettleWake: () => {},
-    resumePendingRequesterSettlements: () => false,
     startSubagentAnnounceCleanupFlow: () => true,
     callGateway: async () => unexpectedSessionEffect(),
     cleanupCollectorLaunchResources: async () => true,
@@ -569,49 +566,6 @@ async function runSweepSample(childCount: number): Promise<Sample> {
   }
 }
 
-async function runDedupeSample(childCount: number): Promise<Sample> {
-  const { dedupeLatestChildCompletionRows } =
-    await import("../src/agents/subagents/announce/subagent-announce-output.js");
-  const rowsForOrder = (generations: number[]) =>
-    Array.from({ length: childCount }, (_, child) =>
-      generations.map((generation) => ({
-        runId: `bench-dedupe-${child}-${generation}`,
-        childSessionKey: `agent:bench:subagent:dedupe-${child}`,
-        task: `dedupe child ${child}`,
-        generation,
-        createdAt: generation,
-        execution: { status: "terminal" as const, endedAt: generation },
-      })),
-    ).flat();
-  const newestFirstRows = rowsForOrder([3, 2, 1]);
-  const oldestFirstRows = rowsForOrder([1, 2, 3]);
-  const startedAt = performance.now();
-  const newestFirst = dedupeLatestChildCompletionRows(newestFirstRows);
-  const oldestFirst = dedupeLatestChildCompletionRows(oldestFirstRows);
-  const durationMs = performance.now() - startedAt;
-  const newestFirstSelectedNewest = newestFirst.every((row) => row.generation === 3);
-  const oldestFirstSelectedNewest = oldestFirst.every((row) => row.generation === 3);
-  const ok =
-    newestFirst.length === childCount &&
-    oldestFirst.length === childCount &&
-    newestFirstSelectedNewest &&
-    oldestFirstSelectedNewest;
-  if (!ok) {
-    throw new Error(`completion dedupe invariant failed for ${childCount} children`);
-  }
-  return {
-    durationMs,
-    invariant: {
-      ok,
-      inputRowsPerOrdering: newestFirstRows.length,
-      newestFirstSelectedRows: newestFirst.length,
-      oldestFirstSelectedRows: oldestFirst.length,
-      newestFirstSelectedNewest,
-      oldestFirstSelectedNewest,
-    },
-  };
-}
-
 async function runScenario(
   options: WorkerOptions,
   stateDir: string,
@@ -638,10 +592,8 @@ async function runScenario(
       );
     } else if (options.scenario === "admission") {
       sample = await runAdmissionSample(options.size, index);
-    } else if (options.scenario === "recoverySweep") {
-      sample = await runSweepSample(options.size);
     } else {
-      sample = await runDedupeSample(options.size);
+      sample = await runSweepSample(options.size);
     }
     invariant = sample.invariant;
     if (index >= options.warmup) {

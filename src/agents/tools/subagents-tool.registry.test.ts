@@ -9,6 +9,7 @@ import {
   resultText,
 } from "../code-mode.test-support.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import { resultsBeingRead } from "../subagents/registry/subagent-delivery-state.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { listUnsettledRequesterChildrenInRuns } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { persistRegistryFixture } from "../subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -49,6 +50,7 @@ const withRegistry = (run: () => Promise<void>, persisted = false) =>
         vi.restoreAllMocks();
         vi.useRealTimers();
         subagentRuns.clear();
+        resultsBeingRead.clear();
         clearSubagentRunsReadCacheForTest();
       }
     },
@@ -59,61 +61,38 @@ it("alerts a polling parent to results awaiting delivery outside the recent wind
     const tool = createTool();
     const list = () => tool.execute("list", { action: "list", recentMinutes: 1 });
     const endedAt = Date.now() - 120_000;
-    const wake = createRun({
-      runId: "wake",
-      generation: 1,
-      expectsCompletionMessage: true,
-      endedAt,
-      delivery: { status: "delivered" },
-      requesterSettleWake: { status: "dispatching", attemptCount: 1, rearmGeneration: 1 },
-    });
-    const consumed = createRun({
-      runId: "consumed",
-      endedAt,
-      requesterSettleWake: wake.requesterSettleWake,
-      delivery: { status: "delivered", requesterDelivery: { state: "consumed", runId: "parent" } },
-    });
-    subagentRuns.set(consumed.runId, consumed);
+    const beingRead = createRun({ runId: "being-read", endedAt, expectsCompletionMessage: true });
+    subagentRuns.set(beingRead.runId, beingRead);
+    resultsBeingRead.add(beingRead.runId);
     expect((await list()).details).not.toHaveProperty("pendingResultCount");
 
-    for (const status of ["failed", "suspended"] as const) {
-      subagentRuns.set(
-        status,
-        createRun({ runId: status, endedAt, expectsCompletionMessage: true, delivery: { status } }),
-      );
-    }
-    const stalled = await list();
-    expect(stalled.details).toMatchObject({
-      pendingResultCount: 2,
-      queuedResultCount: 0,
-      text: expect.stringContaining("2 failed or suspended"),
+    const earlier = createRun({
+      runId: "earlier",
+      generation: 1,
+      endedAt,
+      expectsCompletionMessage: true,
     });
-    expect(resultText(stalled)).not.toContain("sessions_yield");
-
     const pending = createRun({
       runId: "pending",
       generation: 2,
-      childSessionKey: wake.childSessionKey,
+      childSessionKey: earlier.childSessionKey,
       endedAt,
       expectsCompletionMessage: true,
     });
     subagentRuns.set(pending.runId, pending);
-    subagentRuns.set(wake.runId, wake);
+    subagentRuns.set(earlier.runId, earlier);
     const result = await list();
     expect(result.details).toMatchObject({
       active: [],
       recent: [],
-      pendingResultCount: 4,
+      pendingResultCount: 2,
       queuedResultCount: 1,
-      stalledResultCount: 2,
       earlierResultCount: 1,
-      text: expect.stringMatching(
-        /1 queued.*2 failed or suspended.*1 from earlier runs.*sessions_yield/,
-      ),
+      text: expect.stringMatching(/1 queued.*1 from earlier runs.*sessions_yield/),
     });
     subagentRuns.set(pending.runId, { ...pending, delivery: { status: "delivered" } });
     const historical = await list();
-    expect(historical.details).toMatchObject({ pendingResultCount: 3, queuedResultCount: 0 });
+    expect(historical.details).toMatchObject({ pendingResultCount: 1, queuedResultCount: 0 });
     expect(resultText(historical)).not.toContain("sessions_yield");
   });
 });

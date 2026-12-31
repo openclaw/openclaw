@@ -1,7 +1,6 @@
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import { type InputProvenance, readSessionForkSource } from "../sessions/input-provenance.js";
 import type { BootstrapContextRunKind } from "./bootstrap-mode.js";
-import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 
 export type EmbeddedRunTrigger = "cron" | "event" | "manual" | "memory" | "overflow" | "user";
 
@@ -13,7 +12,6 @@ export function resolveModelCallUrgency(provenance: {
   currentInboundEventKind?: InboundEventKind;
   inputProvenance?: InputProvenance;
   spawnedBy?: string | null;
-  trustedInternalHandoff?: boolean | TrustedSubagentCompletionHandoff;
 }): ModelCallUrgency {
   const backgroundRunKind = provenance.bootstrapContextRunKind === "cron";
   const backgroundTrigger = provenance.trigger === "cron" || provenance.trigger === "memory";
@@ -23,7 +21,6 @@ export function resolveModelCallUrgency(provenance: {
   }
   if (
     provenance.spawnedBy ||
-    Boolean(provenance.trustedInternalHandoff) ||
     provenance.inputProvenance?.kind === "inter_session" ||
     provenance.inputProvenance?.kind === "internal_system"
   ) {

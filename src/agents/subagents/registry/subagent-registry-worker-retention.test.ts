@@ -116,28 +116,18 @@ it("hydrates settled payloads for metadata mutation", async () => {
     cleanupCompletedAt: 3,
     expectsCompletionMessage: true,
     completion: { required: true, resultText: terminalReply.text, terminalReply },
-    delivery: {
-      status: "delivered",
-      payload: {
-        requesterSessionKey: "agent:main:requester",
-        requesterDisplayKey: "original requester",
-        childSessionKey: "agent:main:subagent:settled-metadata",
-        childRunId: "settled-metadata",
-        task: "Original delivery task",
-        terminalReply,
-      },
-    },
+    delivery: { status: "delivered" },
   });
   await register(child);
   expect([...getSubagentActivationRuns(subagentRuns)]).toEqual([]);
 
   await change(child.runId, (row) => {
     expect(row.completion?.terminalReply).toEqual(terminalReply);
-    expect(row.delivery?.payload).toEqual(child.delivery?.payload);
+    expect(row.delivery?.status).toBe("delivered");
     row.label = "Updated after completion";
   });
   const durable = stored(child.runId);
   expect(durable?.completion?.terminalReply).toEqual(terminalReply);
-  expect(durable?.delivery?.payload).toEqual(child.delivery?.payload);
+  expect(durable?.delivery?.status).toBe("delivered");
   expect(durable?.label).toBe("Updated after completion");
 });

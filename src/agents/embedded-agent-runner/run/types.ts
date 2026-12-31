@@ -19,7 +19,6 @@ import type { PreparedAgentRunTerminalReply } from "../../agent-run-terminal-rep
 import type { AgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileStore } from "../../auth-profiles/types.js";
 import type { ContextWindowInfo } from "../../context-window-guard.js";
-import type { DelegationCapability } from "../../delegation-capability.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -161,7 +160,6 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   requestedModelId?: string | null;
   fallbackActive?: boolean;
   fallbackReason?: string | null;
-  delegationCapability?: DelegationCapability;
   degradedReason?: string | null;
   supportsTurnScopedToolRestrictions?: boolean;
   expectedSessionRuntimeOwnership?: {

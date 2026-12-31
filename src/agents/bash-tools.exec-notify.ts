@@ -10,6 +10,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetRuntimePolicySessionKey,
   readSessionEventTargetTurnSender,
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
@@ -59,7 +60,13 @@ import {
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
-import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import {
+  owe,
+  retireOwedOutput,
+  withhold,
+  type Owed,
+  type SubagentOrigin,
+} from "../sessions/owed.js";
 import {
   isCronRunSessionKey,
   isOneShotRunSessionKey,
@@ -426,7 +433,10 @@ export function captureExecSource(target: SessionEventTarget | undefined) {
         ? readSessionEventTargetOperatorAuthority(target)
         : getGatewayToolCallerIdentity()?.operatorAuthority,
     ),
-    sourcePolicy: target && captureSourcePolicy(target, readSessionEventTargetTurnSender(target)),
+    sourcePolicy: target && {
+      ...captureSourcePolicy(target, readSessionEventTargetTurnSender(target)),
+      runtimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
+    },
   };
 }
 
@@ -443,7 +453,9 @@ function holdRequester(requester: Requester) {
 
 export async function captureOwedRequesterTarget(
   to: ChatRef,
-  saved: { operatorSource?: unknown; sourcePolicy?: unknown } | undefined,
+  saved:
+    | { operatorSource?: unknown; sourcePolicy?: unknown; subagent?: SubagentOrigin }
+    | undefined,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
   requester?: Requester,
@@ -493,7 +505,7 @@ export async function captureOwedRequesterTarget(
     const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: authorized.authority,
       assertCurrent: authorized.assertCurrent,
-      restored: { policy: saved?.sourcePolicy },
+      restored: { policy: saved?.sourcePolicy, subagent: saved?.subagent },
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext);
     return { target, release: authorized.release };
@@ -665,15 +677,12 @@ async function notifyOnExit(
       };
       await runOutsideAsyncWorkScope(() =>
         runWithoutSessionActorStorage(async () => {
-          const stored = await owe(owed).then(
-            () => true,
-            (error: unknown) => {
-              logWarn(
-                `exec: completion ${session.id} was not stored (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}); delivering it without restart recovery.`,
-              );
-              return false;
-            },
-          );
+          const stored = await owe(owed).catch((error: unknown) => {
+            logWarn(
+              `exec: completion ${session.id} was not stored (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}); delivering it without restart recovery.`,
+            );
+            return false;
+          });
           if (
             stored &&
             session.operatorSource &&

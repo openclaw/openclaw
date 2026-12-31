@@ -248,31 +248,7 @@ function stripNonDeliverableChannel(context?: DeliveryContext): DeliveryContext 
   return normalizeDeliveryContext(rest);
 }
 
-export function resolveCompletionDeliveryOrigins(params: {
-  expectsCompletionMessage: boolean;
-  completionDirectOrigin?: DeliveryContext;
-  directOrigin?: DeliveryContext;
-  requesterSessionOrigin?: DeliveryContext;
-}) {
-  const directOrigin = normalizeDeliveryContext(params.directOrigin);
-  const requesterSessionOrigin = normalizeDeliveryContext(params.requesterSessionOrigin);
-  const completionFallbackOrigin = mergeAnnounceDeliveryContext(
-    directOrigin,
-    requesterSessionOrigin,
-  );
-  return {
-    directOrigin,
-    requesterSessionOrigin,
-    effectiveDirectOrigin: params.expectsCompletionMessage
-      ? mergeAnnounceDeliveryContext(
-          stripNonDeliverableChannel(params.completionDirectOrigin),
-          completionFallbackOrigin,
-        )
-      : directOrigin,
-  };
-}
-
-export function inferDeliveryTargetChatType(target: {
+function inferDeliveryTargetChatType(target: {
   channel?: string;
   to?: string;
 }): "direct" | "group" | "channel" | undefined {
@@ -309,10 +285,10 @@ export function resolveGeneratedMediaSessionDeliveryRoute(params: {
   directOrigin?: DeliveryContext;
   requesterSessionOrigin?: DeliveryContext;
 }): { route: SessionDeliveryRoute; deliveryContext?: DeliveryContext } {
-  const { effectiveDirectOrigin: deliveryContext } = resolveCompletionDeliveryOrigins({
-    ...params,
-    expectsCompletionMessage: true,
-  });
+  const deliveryContext = mergeAnnounceDeliveryContext(
+    stripNonDeliverableChannel(params.completionDirectOrigin),
+    mergeAnnounceDeliveryContext(params.directOrigin, params.requesterSessionOrigin),
+  );
   const channel = deliveryContext?.channel;
   const to = deliveryContext?.to;
   const inferredRouteChatType = inferDeliveryTargetChatType({ channel, to });

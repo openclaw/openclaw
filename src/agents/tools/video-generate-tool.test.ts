@@ -32,6 +32,7 @@ import type { VideoGenerationProvider } from "../../video-generation/provider-ty
 import * as videoGenerationRuntime from "../../video-generation/runtime.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
+import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import { formatAgentInternalEventsForPrompt } from "../internal-events.js";
 import { findMediaGenerationOperation } from "../media-generation-activity.js";
 import { observeMediaGenerationSettlement } from "../media-generation-activity.observer.test-support.js";
@@ -448,9 +449,7 @@ describe("createVideoGenerateTool", () => {
       { prompt: "friendly lobster" },
       "call-signed-video",
     );
-    const attachments = details.attachments as NonNullable<
-      NonNullable<Parameters<typeof formatAgentInternalEventsForPrompt>[0]>[number]["attachments"]
-    >;
+    const attachments = details.attachments as AgentGeneratedAttachment[];
     const immediate = parseReplyDirectives(text.replace(/\\r\\n|\\n|\\r/g, "\n"), {
       currentMessageId: "operator-message",
       extractMarkdownImages: true,
@@ -473,8 +472,6 @@ describe("createVideoGenerateTool", () => {
         status: "ok",
         statusLabel: "completed successfully",
         result: text,
-        attachments,
-        mediaUrls: [signedUrl],
         replyInstruction: "Deliver the generated video.",
       },
     ]);
@@ -483,7 +480,7 @@ describe("createVideoGenerateTool", () => {
       extractMarkdownImages: true,
     });
 
-    expect(delivered.mediaUrls).toEqual([signedUrl]);
+    expect(delivered.mediaUrls ?? []).toEqual([]);
     expect(delivered.replyToId).toBeUndefined();
     expect(delivered.audioAsVoice).toBeUndefined();
   });

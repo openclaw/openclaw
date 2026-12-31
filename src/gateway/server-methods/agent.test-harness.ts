@@ -9,7 +9,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { registerExecApprovalFollowupRuntimeHandoff } from "../../agents/bash-tools.exec-approval-followup-state.js";
-import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -294,21 +293,6 @@ export function backendGatewayClient(): NonNullable<AgentHandlerArgs["client"]> 
       scopes: ["operator.write"],
     },
     internal: { localBackendClient: true },
-  };
-}
-
-export function cronMediaCompletionEvent(): AgentInternalEvent {
-  return {
-    type: "task_completion",
-    source: "image_generation",
-    childSessionKey: "image_generate:task-1",
-    childSessionId: "task-1",
-    announceType: "image generation task",
-    taskLabel: "header image",
-    status: "ok",
-    statusLabel: "completed successfully",
-    result: "MEDIA:/tmp/header.png",
-    replyInstruction: "Continue the original cron task.",
   };
 }
 

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { matchesRecoveryExecution } from "../../../config/sessions/session-entry-view.js";
 import { useTempSessionsFixture } from "../../../config/sessions/test-helpers.js";
 import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
+import { resultsBeingRead } from "./subagent-delivery-state.js";
 import {
   createSubagentStoreRunFixture,
   loadSubagentRegistryFromSqlite,
@@ -145,9 +146,6 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     failed("stopped-before-cleanup", { cleanupCompletedAt: undefined, watchdogStopped: true }),
     failed("unconsumed"),
     failed("before-cleanup", { cleanupCompletedAt: undefined }),
-    failed("settling", {
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
-    }),
     failed("claimed", { recovery: "retrying", recoveryAttempt: attempt }),
     failed("next", {
       taskRunId: "claimed",
@@ -208,7 +206,7 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     ).toBeUndefined();
     for (const row of restored.values()) {
       expect(undispatchedFailureState(row) === "settling", row.runId).toBe(
-        row.runId === "settling" || row.runId === "before-cleanup",
+        row.runId === "before-cleanup",
       );
       expect(checkpointActions(row), row.runId).toEqual(
         row.runId === "unconsumed" ? ["retry"] : [],
@@ -217,7 +215,7 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
   }
 });
 
-it("withdraws a pause while Stop owns the task, including after the pause notice was consumed", () => {
+it("withdraws a pause while Stop owns the task or the parent reads its notice", () => {
   const paused = failed("pause", {
     cleanupCompletedAt: undefined,
     execution: { status: "terminal", endedAt: 200 },
@@ -227,9 +225,15 @@ it("withdraws a pause while Stop owns the task, including after the pause notice
     waitForMessage: true,
     recovery: "checkpoint",
     delivery: { status: "pending" },
-    requesterSettleWake: { status: "pending", attemptCount: 0, batchRunIds: ["pause"] },
+    pauseMessage: "Earlier progress",
   });
   expect(checkpointActions(paused, "Progress")).toEqual(["resume"]);
+  resultsBeingRead.add(paused.runId);
+  try {
+    expect(checkpointActions(paused, "Progress")).toEqual([]);
+  } finally {
+    resultsBeingRead.delete(paused.runId);
+  }
   const stop = markSubagentsStopping([paused], { exactRunSelection: true });
   try {
     stop.accept();

@@ -1,5 +1,6 @@
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { bindReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
+import { prepareAcpSubagentResult } from "./acp-subagent-result.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   admittedSessionSettingsRestrictRuntime,
@@ -17,10 +18,14 @@ export function runReplyDispatchHook(
   },
 ) {
   const { hookRunner, params } = state;
+  const event = params.replyOptions?.internalEventExecution;
+  const isResult =
+    state.dispatchKind === "acp" && !options.isTailDispatch && Boolean(event?.subagentCompletions);
   if (
-    !state.allowInboundHandlers ||
+    (!state.allowInboundHandlers && !isResult) ||
     params.replyOptions?.exactToolGrant !== undefined ||
-    admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
+    (!isResult &&
+      admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings)) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {
     return undefined;
@@ -32,17 +37,19 @@ export function runReplyDispatchHook(
         async () => {
           const shouldSendFullToolDetails = await state.shouldEmitFullVerboseProgressAsync();
           state.assertProgressCurrent();
-          return hookRunner.runReplyDispatch(
+          const result = isResult ? await prepareAcpSubagentResult(state) : undefined;
+          const handled = await hookRunner.runReplyDispatch(
             createReplyDispatchEvent({
               ctx: state.ctx,
               runId: params.replyOptions?.runId,
               sessionKey: state.acpDispatchSessionKey,
-              toolsAllow: params.replyOptions?.toolsAllow,
+              toolsAllow: result ? result.toolsAllow : params.replyOptions?.toolsAllow,
               images: params.replyOptions?.images,
               inboundAudio: state.inboundAudio,
               sessionTtsAuto: state.sessionTtsAuto,
               ttsChannel: state.deliveryChannel,
-              suppressUserDelivery: state.suppressHookUserDelivery,
+              suppressUserDelivery:
+                state.suppressHookUserDelivery || event?.privateCompletion === true,
               suppressReplyLifecycle: state.suppressHookReplyLifecycle,
               sourceReplyDeliveryMode: state.sourceReplyDeliveryMode,
               shouldRouteToOriginating: state.shouldRouteToOriginating,
@@ -68,12 +75,14 @@ export function runReplyDispatchHook(
                     state.getPreDispatchAbortSignal() ?? params.replyOptions?.abortSignal,
                   onReplyStart: params.replyOptions?.onReplyStart,
                   onAgentRunStart: params.replyOptions?.onAgentRunStart,
-                  onPreparedAgentRunStart: params.replyOptions?.onPreparedAgentRunStart,
+                  onPreparedAgentRunStart:
+                    result?.onPreparedAgentRunStart ?? params.replyOptions?.onPreparedAgentRunStart,
                   turnAdoption: state.turnAdoption,
                   userTurnTranscriptRecorder: params.replyOptions?.userTurnTranscriptRecorder,
                   prepareAssistantTranscriptMessage:
+                    result?.prepareAssistantTranscriptMessage ??
                     params.replyOptions?.prepareAssistantTranscriptMessage,
-                  recordProcessed: state.recordProcessed,
+                  recordProcessed: result?.recordProcessed ?? state.recordProcessed,
                   markIdle: state.markIdle,
                 },
                 {
@@ -86,6 +95,8 @@ export function runReplyDispatchHook(
             ),
             (invoke) => runWithReplyNativeSubagents(state, invoke),
           );
+          await result?.settle();
+          return handled;
         },
         state.trackDispatchLifecycleWork,
       );

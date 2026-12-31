@@ -6,7 +6,6 @@ import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
 export function captureReplyToolAuthorityInput(
   run: ReplyToolAuthorityInput,
 ): ReplyToolAuthorityInput {
-  const handoff = run.run.trustedInternalHandoff;
   return {
     originatingChannel: run.originatingChannel,
     operatorAuthority: run.operatorAuthority,
@@ -53,15 +52,6 @@ export function captureReplyToolAuthorityInput(
       inputProvenance: structuredClone(run.run.inputProvenance),
       scheduledToolPolicy: structuredClone(run.run.scheduledToolPolicy),
       runtimePluginToolGrant: structuredClone(run.run.runtimePluginToolGrant),
-      trustedInternalHandoff: handoff
-        ? {
-            ...handoff,
-            settleBatch: handoff.settleBatch && {
-              ...handoff.settleBatch,
-              sourceSessionKeys: [...handoff.settleBatch.sourceSessionKeys],
-            },
-          }
-        : undefined,
       toolOverrides: structuredClone(run.run.toolOverrides),
       execOverrides: structuredClone(run.run.execOverrides),
       bashElevated: structuredClone(run.run.bashElevated),

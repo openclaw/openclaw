@@ -15,13 +15,11 @@ import {
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as entryReader from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { callGateway as runtimeCallGateway } from "../../gateway/call.js";
 import * as managedMedia from "../../gateway/managed-image-attachments.js";
 import { deliverQueuedSessionDelivery } from "../../gateway/server-restart-sentinel.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { computeBackoffMs } from "../../infra/delivery-recovery.shared.js";
 import { pruneOrphanedDeliveryQueueMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
-import type { sendMessage as runtimeSendMessage } from "../../infra/outbound/message.js";
 import * as bindings from "../../infra/outbound/session-binding-service.js";
 import {
   drainPendingSessionDelivery,
@@ -35,7 +33,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
@@ -50,9 +47,8 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
 import { findDuplicateGuardImageGenerationTaskForSession } from "../media-generation-task-status.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
-import * as direct from "../subagents/announce/subagent-announce-direct-delivery.js";
-import { setSubagentAnnounceDeliveryDepsForTest } from "../subagents/announce/subagent-announce-overrides.test-support.js";
 import * as registryRead from "../subagents/registry/subagent-registry-read.js";
+import * as subagentResult from "../subagents/result.js";
 import { createImageGenerateReviewActionResult } from "./image-generate-review-actions.js";
 import { createImageGenerateTool } from "./image-generate-tool.js";
 import { createImageTool } from "./image-tool.js";
@@ -68,7 +64,6 @@ const lifecycle = createMediaGenerationTaskLifecycle("image");
 const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 afterEach(() => {
-  setSubagentAnnounceDeliveryDepsForTest();
   vi.restoreAllMocks();
   resetGeneratedMediaTaskActivityForTests();
 });
@@ -214,17 +209,7 @@ it.each([
             ]
           : [],
       );
-      const callGateway = vi.fn<typeof runtimeCallGateway>().mockResolvedValue({
-        status: "ok",
-        result: {
-          payloads: [{ text: "private review result" }],
-          ...(visible ? { deliveryStatus: { status: "sent", resultCount: 1 } } : {}),
-        },
-      });
-      const sendMessage = vi.fn<typeof runtimeSendMessage>(async () => {
-        throw new Error("Unexpected external send");
-      });
-      setSubagentAnnounceDeliveryDepsForTest({ callGateway, sendMessage });
+      const reply = vi.spyOn(subagentResult, "deliverOwedResult").mockResolvedValue();
       const taskParams = {
         sessionKey: reviewerKey,
         requesterAgentId: "main",
@@ -252,18 +237,17 @@ it.each([
             : { attachments: [{ type: "image" as const, path: file, mimeType: "image/png" }] }),
         }),
       ).resolves.toEqual({ status: "delivered" });
-      expect(callGateway).toHaveBeenCalledOnce();
-      const request = asRecord(callGateway.mock.calls[0]?.[0]?.params);
-      expect(request).toMatchObject({
-        sessionKey: reviewerKey,
-        deliver: visible,
-        inputProvenance: { sourceTool: "image_generate" },
-      });
-      expect(request.channel).toBe(visible ? origin.channel : undefined);
-      expect(request.to).toBe(
+      expect(reply).toHaveBeenCalledOnce();
+      const owed = reply.mock.calls[0]?.[0];
+      expect(owed?.to.sessionKey).toBe(reviewerKey);
+      const route = owed?.originFacts.subagent.deliveryContext;
+      expect(route?.channel).toBe(visible ? origin.channel : "webchat");
+      expect(route?.to).toBe(
         bound && !topic ? "channel:review-thread" : visible ? origin.to : undefined,
       );
-      expect(request.threadId).toBe(bound ? (topic ? "42" : "review-thread") : undefined);
+      expect(route?.threadId?.toString()).toBe(
+        bound ? (topic ? "42" : "review-thread") : undefined,
+      );
       if (!failure) {
         const candidate = { taskId: handle.taskId, sessionKey: reviewerKey, agentId: "main" };
         const reviewed = await createImageGenerateReviewActionResult({
@@ -278,7 +262,8 @@ it.each([
           ).resolves.toMatchObject({ details: { status: "superseded" } });
           const retry = await lifecycle.createTaskRun({
             ...taskParams,
-            inputProvenance: normalizeInputProvenance(request.inputProvenance),
+            requesterOrigin: route,
+            inputProvenance: { kind: "internal_system", sourceTool: "exec" },
             prompt: "corrected image",
           });
           assert(retry?.detach);
@@ -288,14 +273,12 @@ it.each([
             statusLabel: "failed",
             result: "correction failed",
           });
-          expect(callGateway).toHaveBeenCalledTimes(2);
-          const notice = asRecord(callGateway.mock.calls[1]?.[0]?.params);
-          expect(notice).toMatchObject({ sessionKey: reviewerKey, deliver: visible });
-          expect(notice.to).toBe(request.to);
-          expect(notice.threadId).toBe(request.threadId);
+          expect(reply).toHaveBeenCalledTimes(2);
+          const notice = reply.mock.calls[1]?.[0];
+          expect(notice?.to.sessionKey).toBe(reviewerKey);
+          expect(notice?.originFacts.subagent.deliveryContext).toEqual(route);
         }
       }
-      expect(sendMessage).not.toHaveBeenCalled();
     });
   },
 );
@@ -435,7 +418,7 @@ it.each(["review", "automatic-retired"] as const)(
       }
       const visibleSend = vi.spyOn(channelMessage, "sendDurableMessageBatchCore");
       const reviewWake = vi
-        .spyOn(direct, "sendSubagentAnnounceDirectly")
+        .spyOn(subagentResult, "deliverOwedResult")
         .mockRejectedValue(new Error("synthetic reviewer wake failure"));
       const older = await task(mode === "review" ? "review" : undefined);
       const providerEntered = createDeferred();
@@ -491,18 +474,16 @@ it.each(["review", "automatic-retired"] as const)(
       lifecycle.completeTaskRun({ handle: sibling, count: 1 });
       expect(reviewWake).toHaveBeenCalledOnce();
       const reviewerInput = reviewWake.mock.calls[0]?.[0];
-      expect(reviewerInput?.inputAttachments).toEqual([
+      expect(reviewerInput?.originFacts.subagent.media).toEqual([
         {
-          type: "image",
-          mimeType: "image/png",
+          path: file("review.png"),
+          contentType: "image/png",
           fileName: "review.png",
-          content: createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }).toString("base64"),
+          kind: "image",
         },
       ]);
-      expect(reviewerInput?.internalEvents?.[0]?.result).toContain("held privately for review");
-      expect(reviewerInput?.internalEvents?.[0]).not.toHaveProperty("attachments");
-      expect(reviewerInput?.internalEvents?.[0]).not.toHaveProperty("mediaUrls");
-      expect(reviewerInput?.triggerMessage).not.toContain("MEDIA:");
+      expect(reviewerInput?.text).toContain("held privately for review");
+      expect(reviewerInput?.text).not.toContain("MEDIA:");
 
       let context = captureOpenClawStateWorkerContext();
       const heldCandidates = await queue.loadPendingSessionDeliveries(context);
@@ -518,7 +499,7 @@ it.each(["review", "automatic-retired"] as const)(
       );
       const olderFiles = olderCandidate.expectedMediaUrls ?? [];
       const siblingFiles = siblingCandidate.expectedMediaUrls ?? [];
-      expect(reviewerInput?.internalEvents?.[0]?.result).toContain(siblingFiles[0]);
+      expect(reviewerInput?.text).toContain(siblingFiles[0]);
       const old = new Date(Date.now() - 3 * 24 * 60 * 60_000);
       const originalFiles = (await fs.readdir(path.dirname(file("older.png")))).map(file);
       await Promise.all(
@@ -663,7 +644,7 @@ it.each([
       const source = state.statePath("media", "candidate.png");
       await fs.mkdir(path.dirname(source), { recursive: true });
       await fs.writeFile(source, createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }));
-      vi.spyOn(direct, "sendSubagentAnnounceDirectly").mockRejectedValue(
+      vi.spyOn(subagentResult, "deliverOwedResult").mockRejectedValue(
         new Error("synthetic reviewer unavailable"),
       );
       const send = vi
@@ -905,7 +886,7 @@ it("manages review in the durable requester when the tool policy key is differen
       prompt: "alias review",
     });
     assert(handle);
-    vi.spyOn(direct, "sendSubagentAnnounceDirectly").mockRejectedValue(
+    vi.spyOn(subagentResult, "deliverOwedResult").mockRejectedValue(
       new Error("reviewer unavailable"),
     );
     await expect(

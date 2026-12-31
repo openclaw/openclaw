@@ -108,18 +108,6 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(createExec).not.toHaveBeenCalled();
   }
 
-  it("passes immutable source-reply authority into message-tool construction", async () => {
-    await resolveTools({
-      sessionKey: "agent:main:telegram:group:chat123",
-      messageProvider: "telegram",
-      currentChannelId: "telegram:chat123",
-      sourceReplyDeliveryMode: "message_tool_only",
-      sourceReplyOnly: true,
-    });
-
-    expect(readCreateToolsArgs().sourceReplyOnly).toBe(true);
-  });
-
   it("rejects loopback tool construction after the scheduled owner account is removed", async () => {
     const resolveToolPolicy = vi.fn(() => ({ allow: ["read"] }));
     getChannelPlugin.mockReturnValue({
@@ -699,47 +687,5 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       { name: "sessions_spawn" },
       { name: "automations" },
     ]);
-  });
-
-  it("captures report-only authority after removing delegation launchers", async () => {
-    const names = ["read", "sessions_spawn", "sessions_send", "cron", "gateway", "nodes"];
-    createTools.mockReturnValueOnce(names.map(makeTool));
-    const result = await resolveTools({
-      cfg: { tools: { allow: names } },
-      senderIsOwner: true,
-      delegationCapability: "report_only",
-    });
-    expect(toolNames(result)).toEqual(["read", "cron", "gateway", "nodes"]);
-    expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual([
-      "read",
-      "automations",
-      "gateway",
-      "nodes",
-    ]);
-    expect(readCreateToolsArgs().cronCreatorToolAllowlist).toEqual([
-      { name: "read" },
-      { name: "automations" },
-      { name: "gateway" },
-      { name: "nodes" },
-    ]);
-  });
-
-  it("narrows report-only loopback tools to their status actions", async () => {
-    const execute = vi.fn(async () => ({ content: [], details: {} }));
-    createTools.mockReturnValueOnce([{ ...makeTool("cron"), execute }]);
-    const cron = (
-      await resolveTools({
-        senderIsOwner: true,
-        delegationCapability: "report_only",
-      })
-    ).tools.find((tool) => tool.name === "cron");
-    await expect(cron?.execute("cron-status", { action: "status" })).resolves.toEqual({
-      content: [],
-      details: {},
-    });
-    await expect(cron?.execute("cron-add", { action: "add" })).rejects.toThrow(
-      "New delegation is unavailable",
-    );
-    expect(execute).toHaveBeenCalledTimes(1);
   });
 });

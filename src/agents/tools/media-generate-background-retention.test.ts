@@ -30,7 +30,7 @@ import {
 } from "../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
 import { findDuplicateGuardImageGenerationTaskForSession as findDuplicate } from "../media-generation-task-status.js";
-import * as announceDelivery from "../subagents/announce/subagent-announce-delivery.js";
+import * as subagentResult from "../subagents/result.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
@@ -101,13 +101,6 @@ function deleteRequester(scope: Awaited<ReturnType<typeof requester>>["scope"]) 
     ...scope,
     archiveTranscript: false,
     target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
-  });
-}
-
-function successfulDelivery() {
-  return vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockResolvedValue({
-    delivered: true,
-    path: "direct",
   });
 }
 
@@ -293,7 +286,7 @@ it("preserves peer ownership through the durable transcript", async () => {
         requesterSessionKey: key,
       });
     }
-    const deliver = successfulDelivery();
+    const reply = vi.spyOn(subagentResult, "deliverOwedResult").mockResolvedValue();
     await expect(
       lifecycle.wakeTaskCompletion({
         handle: first,
@@ -302,14 +295,12 @@ it("preserves peer ownership through the durable transcript", async () => {
         result: "generated",
       }),
     ).resolves.toEqual({ status: "delivered" });
-    expect(deliver.mock.lastCall?.[0]).toMatchObject({
-      requesterSessionKey: firstKey,
-      targetRequesterSessionKey: runKey,
-      preparedRequester: { binding: { sessionKey: runKey, sessionId } },
-      requesterSessionOrigin: firstOrigin,
-      completionDirectOrigin: firstOrigin,
-      directOrigin: firstOrigin,
+    const [owed, parentSessionId] = reply.mock.lastCall ?? [];
+    expect(owed).toMatchObject({
+      to: { sessionKey: runKey },
+      originFacts: { subagent: { deliveryContext: firstOrigin } },
     });
+    expect(parentSessionId).toBe(sessionId);
   });
 });
 

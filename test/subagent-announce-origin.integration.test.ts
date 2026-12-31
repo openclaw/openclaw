@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   resolveAnnounceOrigin,
-  resolveCompletionDeliveryOrigins,
   resolveGeneratedMediaSessionDeliveryRoute,
   resolveSubagentCompletionOrigin,
 } from "../src/agents/subagents/announce/subagent-announce-origin.js";
@@ -53,13 +52,15 @@ const discordRequester = {
   accountId: "acct-1",
 };
 const telegramRequester = { ...destination("telegram", "telegram:direct:123"), accountId: "bot-1" };
-type CompletionOrigins = Parameters<typeof resolveCompletionDeliveryOrigins>[0];
+type CompletionOrigins = Omit<
+  Parameters<typeof resolveGeneratedMediaSessionDeliveryRoute>[0],
+  "sessionKey"
+>;
 function expectDelivery(
   origins: CompletionOrigins,
   expected: DeliveryContext,
   route = { ...expected, chatType: "channel" },
 ) {
-  expect(resolveCompletionDeliveryOrigins(origins).effectiveDirectOrigin).toEqual(expected);
   expect(
     resolveGeneratedMediaSessionDeliveryRoute({ sessionKey: requesterSessionKey, ...origins }),
   ).toEqual({ deliveryContext: expected, route });
@@ -227,7 +228,7 @@ describe("resolveSubagentCompletionOrigin", () => {
   );
 });
 
-describe("completion delivery route fallback", () => {
+describe("generated-media route fallback", () => {
   type MediaRoute = ReturnType<typeof resolveGeneratedMediaSessionDeliveryRoute>["route"];
   const routeCase = (
     name: string,
@@ -350,7 +351,7 @@ describe("completion delivery route fallback", () => {
         { ...requesterSessionOrigin, chatType: "channel" },
       ),
     ),
-  ])("uses $name for completion and generated-media delivery", ({ origins, expected, route }) => {
-    expectDelivery({ ...origins, expectsCompletionMessage: true }, expected, route);
+  ])("uses $name for generated-media delivery", ({ origins, expected, route }) => {
+    expectDelivery(origins, expected, route);
   });
 });

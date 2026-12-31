@@ -151,62 +151,36 @@ describe("subagent registry cleanup scheduling", () => {
 
   registerSubagentSweepRetainedAuthorityTests(killSessionEntry);
 
-  it("keeps a yielded parent's turn only while the agent can resume it", async () => {
+  it("keeps a result that a paused parent still waits for", async () => {
     const endedAt = Date.now() - 6 * 60_000;
     const { entry, runs, sweeper } = createHarness(
       createSubagentRunRecord({
-        runId: "delivered",
+        runId: "awaited",
         createdAt: endedAt - 1000,
         endedAt,
         spawnMode: "session",
         expectsCompletionMessage: true,
-        cleanupCompletedAt: endedAt,
-        delivery: { status: "delivered" },
-        requesterSettleWake: { status: "dispatching", attemptCount: 1, requesterYieldBatch: true },
+        requesterTurnRunId: "paused-parent",
+        requesterTurnYielded: true,
+        delivery: { status: "pending" },
       }),
     );
-    const orphan = {
-      ...entry,
-      runId: "orphan",
-      childSessionKey: "agent:main:subagent:orphan",
-      requesterAgentId: "removed",
-      requesterSessionKey: "agent:removed:main",
-    };
-    runs.set(orphan.runId, orphan);
     subagentRuns.retireCompletionAuthority(entry);
-    subagentRuns.retireCompletionAuthority(orphan);
 
     await sweeper.sweepOnce();
     expect(runs.has(entry.runId)).toBe(true);
-    expect(runs.has(orphan.runId)).toBe(false);
 
-    const settled = { ...entry, requesterSettleWake: undefined };
+    const settled: SubagentRunRecord = {
+      ...entry,
+      cleanupCompletedAt: endedAt,
+      delivery: { status: "delivered" },
+      requesterTurnRunId: undefined,
+      requesterTurnYielded: undefined,
+    };
     runs.set(entry.runId, copySubagentRunRuntimeOwner(entry, settled));
     await sweeper.sweepOnce();
     expect(runs.has(entry.runId)).toBe(false);
   });
-
-  it.each(["terminal", "running"] as const)(
-    "only gives ended %s children requester-wake priority over pending cleanup",
-    async (executionStatus) => {
-      const { entry, resumeRequesterSettleWake, sweeper } = createHarness();
-      entry.execution = {
-        status: executionStatus,
-        endedAt: Date.now() - 60_000,
-        outcome: { status: "ok" },
-      };
-      entry.requesterSettleWake = { status: "pending", attemptCount: 0 };
-      entry.delivery = { status: "pending" };
-
-      await sweeper.sweepOnce();
-
-      if (executionStatus === "terminal") {
-        expect(resumeRequesterSettleWake).toHaveBeenCalledWith(entry.runId, entry);
-      } else {
-        expect(resumeRequesterSettleWake).not.toHaveBeenCalled();
-      }
-    },
-  );
 
   it.each(["replacement", "publication", "lifecycle", "Gateway owner"] as const)(
     "refuses cleanup when its %s changes before deletion dispatch",

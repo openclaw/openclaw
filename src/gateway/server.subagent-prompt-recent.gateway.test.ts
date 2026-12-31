@@ -162,7 +162,7 @@ test.each(["lifecycle", "outstanding"] as const)(
                 capturedAt: endedAt,
                 terminalReply: { disposition: "visible", text: result },
               },
-              delivery: { status: "failed" },
+              delivery: { status: "pending" },
             };
             persistRegistryFixture(new Map([[retained.runId, retained]]), [retained.runId]);
             const before = loadSubagentRegistryFromSqlite().get(retained.runId);

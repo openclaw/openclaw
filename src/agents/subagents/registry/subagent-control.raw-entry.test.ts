@@ -48,7 +48,6 @@ import {
 import type { AgentToolGatewayRequestCaller } from "../../tools/in-process-gateway.js";
 import { createSessionsSendTool } from "../../tools/sessions-send-tool.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
-import { captureSubagentCompletionReply } from "../announce/subagent-announce-output.js";
 import {
   detachActiveEmbeddedRun,
   attachActiveEmbeddedRun,
@@ -132,13 +131,7 @@ function queueFollowup(
   return { followup, target };
 }
 function expectNoSessionEffects() {
-  for (const effect of [
-    fixture.cleanup,
-    fixture.gateway,
-    fixture.capture,
-    fixture.announce,
-    fixture.wake,
-  ]) {
+  for (const effect of [fixture.cleanup, fixture.gateway, fixture.capture, fixture.announce]) {
     expect(effect).not.toHaveBeenCalled();
   }
 }
@@ -316,7 +309,7 @@ it.each([
         ? terminal.promise
         : new Promise<never>(() => {}))) as never;
     });
-    fixture.capture.mockImplementation(captureSubagentCompletionReply);
+    fixture.announce.mockResolvedValue(undefined);
     const { children } = await prepareRawChildren();
     for (const [agentId, { storePath }] of children) {
       await appendTranscriptMessage(transcriptScope(storePath, agentId), {

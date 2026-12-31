@@ -1,7 +1,3 @@
-import {
-  resolveCorrelatedSubagentDelivery,
-  settleCorrelatedSubagentDelivery,
-} from "../agents/subagents/completion/subagent-completion-delivery.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveSystemMainSessionTarget } from "../config/sessions.js";
@@ -63,10 +59,9 @@ const CONTROL_PLANE_UPDATE_PENDING_MAX_ATTEMPTS = 900;
 
 export const settleQueuedSessionDelivery: SettleSessionDeliveryFn = async (
   entry,
-  outcome,
+  _outcome,
   queueContext,
 ) => {
-  await settleCorrelatedSubagentDelivery(entry, outcome, queueContext);
   await removeCronRunContinuationSessionIfIdle(entry.sessionKey, entry.id, queueContext);
 };
 
@@ -80,10 +75,7 @@ export async function deliverQueuedSessionDelivery(params: {
   if (params.entry.kind !== "agentTurn" || !params.entry.expectedMediaUrls?.length) {
     return;
   }
-  const queuedEntry = resolveCorrelatedSubagentDelivery(params.entry);
-  if (queuedEntry.kind !== "agentTurn") {
-    return;
-  }
+  const queuedEntry = params.entry;
   if (queuedEntry.requesterBinding) {
     await deliverQueuedGeneratedMediaCompletion({
       ...params,

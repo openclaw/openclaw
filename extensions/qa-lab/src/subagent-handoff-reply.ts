@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/qa-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
+import { readSubagentResults } from "./providers/mock-openai/mock-openai-input.js";
 
 export async function findSubagentHandoffReply(
   visibleMessages: readonly unknown[],
@@ -85,23 +86,16 @@ export async function findSubagentHandoffReply(
     }
     const { id, message } = event;
     if (message.role === "user") {
-      delivered = false;
       const p = message.provenance;
-      if (
+      delivered =
         typeof id === "string" &&
         isRecord(p) &&
-        p.kind === "inter_session" &&
-        p.sourceChannel === "internal" &&
-        p.sourceSessionKey === childSessionKey &&
-        p.sourceTool === "subagent_settle"
-      ) {
-        const [result, another] = extractGatewayMessageText(message).matchAll(
-          /^status: ([^\n]+)\n(Child result:\n<prompt-data>\n[\s\S]*?\n<\/prompt-data>)$/gm,
+        p.kind === "internal_system" &&
+        p.sourceTool === "exec" &&
+        readSubagentResults(extractGatewayMessageText(message)).some(
+          ({ sessionKey, status, result }) =>
+            sessionKey === childSessionKey && status === "completed" && result === expected,
         );
-        if (!another && result?.[1] === "ok" && result[2] === resultBlock) {
-          delivered = true;
-        }
-      }
     } else if (delivered && typeof id === "string") {
       const meta = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
       const reply =

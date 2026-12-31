@@ -95,9 +95,9 @@ export async function prepareEmbeddedSessionState(params: {
     params.verboseOverride ??
     params.persistedVerbose ??
     params.verboseDefault;
-  const privateConversationWork =
-    params.opts.privateCompletion === true ||
-    isSubagentCoordinationInputProvenance(params.opts.inputProvenance);
+  const privateConversationWork = isSubagentCoordinationInputProvenance(
+    params.opts.inputProvenance,
+  );
 
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
   if (params.sessionKey || params.suppressVisibleSessionEffects) {
@@ -319,14 +319,8 @@ export async function prepareEmbeddedSessionState(params: {
         .join("\n\n");
     }
   }
-  const returnedResultPrompt =
-    !opts.extraSystemPromptTurnContext &&
-    opts.extraSystemPrompt &&
-    (opts.replyExpectation === "optional" || opts.privateCompletion === true) &&
-    opts.inputProvenance?.kind === "inter_session" &&
-    opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
-  if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
+  if (conversationPrompt || deliveryFormat) {
     const extraSystemPrompt = [
       conversationPrompt,
       opts.extraSystemPrompt,
@@ -340,10 +334,8 @@ export async function prepareEmbeddedSessionState(params: {
       ...(conversationPrompt ? { silentReplyPromptMode: "none" as const } : {}),
       extraSystemPromptTurnContext: {
         start:
-          returnedResultPrompt || conversationPrompt || !opts.extraSystemPrompt
-            ? 0
-            : opts.extraSystemPrompt.length + 2,
-        text: returnedResultPrompt ? extraSystemPrompt : conversationPrompt || deliveryFormat || "",
+          conversationPrompt || !opts.extraSystemPrompt ? 0 : opts.extraSystemPrompt.length + 2,
+        text: conversationPrompt || deliveryFormat || "",
       },
     };
   }

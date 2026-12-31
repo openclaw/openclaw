@@ -3,21 +3,26 @@ import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../../../auto-reply/reply/session-event-target.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { loadExactSessionEntryReadOnly } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { callGateway } from "../../../gateway/call.js";
+import { prepareGatewayOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
+import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "../../../gateway/operator-run-recovery.test-support.js";
 import * as gatewayLifecycle from "../../../gateway/server-lifecycle-runtime-context.js";
 import { registerPluginSubagentRunFromGateway } from "../../../gateway/server-methods/agent-subagent-registration.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { reactivateCompletedSubagentSession } from "../../../gateway/session-subagent-reactivation.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
-import {
-  getPluginRuntimeGatewayRequestScope,
-  withPluginRuntimeGatewayRequestScope,
-} from "../../../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import type { AgentWaitResult } from "../../run-wait.js";
 import { abortControlledSubagents } from "../cancel-descendants.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
@@ -43,7 +48,6 @@ import {
   persistRegistryFixture,
   loadSubagentRegistryFromSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
-import { retainedOperatorFixture } from "./subagent-registry.completed-followup-authority.test-support.js";
 import {
   adoptPausedSubagentRunForFollowUp,
   registerSubagentRun,
@@ -53,7 +57,7 @@ import {
   removeSubagentSessionEntry,
   writeSubagentSessionEntry,
 } from "./subagent-registry.persistence.test-support.js";
-import type { SubagentAdmissionRejection } from "./subagent-registry.types.js";
+import type { SubagentAdmissionRejection, SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
@@ -91,39 +95,44 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
       runId,
       "unstarted-plugin-revision",
     );
-    await runs.writeSession("unstarted-plugin-requester", undefined, {
-      sessionKey: "agent:main:main",
-    });
     const context = createContext();
     let currentGateway = context;
-    context.getRuntimeConfig = getRuntimeConfig;
-    const { client, source } = await retainedOperatorFixture(
-      "unstarted-plugin-requester",
+    context.resolveGatewayContext = () => currentGateway;
+    const requester = ensureProfileForEmail("unstarted-plugin-requester@example.test");
+    const { client } = await createOperatorRecoveryFixture({
+      stateDir: fixture.stateDir,
       context,
-      () => currentGateway,
-    );
-    vi.spyOn(gatewayLifecycle, "bindGatewayLifecycleRequest").mockReturnValue(callGateway);
-    const announcementEntered = createDeferred();
-    const continueAnnouncement = createDeferred();
-    fixture.announce.mockImplementation(async (params) => {
-      const retained =
-        getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority;
-      expect(retained).toMatchObject({
-        source: source.authority.source,
-        scopes: ["operator.write"],
-      });
-      if (ownerState === "replaced Gateway") {
-        announcementEntered.resolve();
-        await continueAnnouncement.promise;
-      }
-      if (ownerState === "replaced child" || ownerState === "replaced Gateway") {
-        expect([
-          await params.prepareChildSessionEffects?.(),
-          params.isChildSessionEffectsAllowed?.(),
-        ]).toEqual([false, false]);
-      }
-      return ownerState === "replaced Gateway" ? "undelivered" : "delivered";
+      profileId: requester.id,
+      config: getRuntimeConfig(),
+      sessionKey: "agent:main:main",
+      sessionId: "unstarted-plugin-requester",
+      parentSessionKey: null,
+      scopes: ["operator.write"],
+      device: pairedOperator(),
     });
+    const source = expectDefined(
+      await prepareGatewayOperatorRunAuthority({ client, context, sourceAuthority: null }),
+      "plugin requester sign-in",
+    );
+    client.internal = { operatorRunAuthority: source.authority };
+    vi.spyOn(gatewayLifecycle, "bindGatewayLifecycleRequest").mockReturnValue(callGateway);
+    const parentTurnStarted = createDeferred();
+    const continueParentTurn = createDeferred();
+    const parentTurns = vi
+      .spyOn(sessionEvents, "enqueueSessionEventForHost")
+      .mockImplementation(() => {
+        parentTurnStarted.resolve();
+        return {
+          id: "parent-turn",
+          cancel: () => false,
+          accepted: Promise.resolve({ ok: true }),
+          settled: continueParentTurn.promise.then(() => ({
+            status: "completed",
+            executionStarted: true,
+            delivered: true,
+          })),
+        };
+      });
     let rejectAdmission: SubagentAdmissionRejection | undefined;
     try {
       await withPluginRuntimeGatewayRequestScope(
@@ -170,19 +179,25 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
       const beforeCleanup = readSession(storePath, childSessionKey);
       await expectDefined(rejectAdmission, "committed rejection cleanup")("admission rejected");
       if (ownerState === "replaced Gateway") {
-        await announcementEntered.promise;
+        await parentTurnStarted.promise;
         currentGateway = createContext();
-        continueAnnouncement.resolve();
       }
+      continueParentTurn.resolve();
       await fixture.settle();
       expect(loadSubagentRegistryFromSqlite().get(runId)).toMatchObject({
         ...rejectedRun,
         requesterSessionKey: "agent:main:main",
       });
       expect(fixture.announce).toHaveBeenCalledOnce();
-      if (ownerState !== "replaced Gateway") {
-        expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered");
-      }
+      expect(parentTurns).toHaveBeenCalledOnce();
+      const [text, options] = parentTurns.mock.calls[0]!;
+      expect(text).toContain("admission rejected");
+      expect(
+        readSessionEventTargetOperatorAuthority(
+          expectDefined(options.expectedTarget, "parent turn target"),
+        ),
+      ).toMatchObject({ profileId: requester.id, scopes: ["operator.write"] });
+      expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered");
       if (ownerState === "replaced child") {
         expect(loadSubagentRegistryFromSqlite().get(runId)?.execution.suppressSessionEffects).toBe(
           true,
@@ -196,7 +211,7 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
         });
       }
     } finally {
-      continueAnnouncement.resolve();
+      continueParentTurn.resolve();
       source.release();
     }
   },
@@ -360,7 +375,7 @@ it.each([
 ])(
   "fences replacement cancellation publication (completeDuringDrain=%s, handoff=%s, provisional=%s)",
   async (completeDuringDrain, handoff, provisional) => {
-    fixture.announce.mockResolvedValue("delivered");
+    fixture.announce.mockResolvedValue(undefined);
     const previousWait = createDeferred<AgentWaitResult>();
     const nextWait = createDeferred<AgentWaitResult>();
     fixture.gateway.mockImplementation(async (request) => {
@@ -790,6 +805,14 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
   });
   const stop = (sessionKey: string, agentId = "main") =>
     abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId });
+  const lastPublished = new Map<string, SubagentRunRecord>();
+  onTestFinished(
+    subscribeSubagentRunChanges("projection", () => {
+      for (const run of subagentRuns.values()) {
+        lastPublished.set(run.runId, run);
+      }
+    }),
+  );
 
   await stop(main);
   await fixture.settle();
@@ -797,7 +820,7 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
 
   await stop(woken);
   await fixture.settle();
-  expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("killed");
+  expect(resolveSubagentSessionStatus(lastPublished.get("woken-child"))).toBe("killed");
 
   const globalKey = "global";
   const globalStore = await writeSubagentSessionEntry({
@@ -824,5 +847,5 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
 
   await stop(globalKey, "work");
   await fixture.settle();
-  expect(resolveSubagentSessionStatus(subagentRuns.get("plugin-global-wake"))).toBe("killed");
+  expect(resolveSubagentSessionStatus(lastPublished.get("plugin-global-wake"))).toBe("killed");
 });

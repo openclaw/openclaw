@@ -21,7 +21,6 @@ import { buildRuntimeContextCustomMessage } from "../../src/agents/embedded-agen
 import { clearEmbeddedSessionPromptStates } from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
 import { convertToLlm } from "../../src/agents/sessions/messages.js";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
-import { runSessionsSendA2AFlow } from "../../src/agents/tools/sessions-send-tool.a2a.js";
 import { setRuntimeConfigSnapshot } from "../../src/config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../src/config/sessions/session-accessor.js";
 import {
@@ -113,37 +112,11 @@ try {
         }
         const phase = turn % 5;
         const sourceTool = phase === 4 ? "subagent_settle" : "subagent_announce";
-        let extraSystemPrompt: string | undefined;
-        if (phase === 1 || phase === 3) {
-          await runSessionsSendA2AFlow({
-            targetSessionKey: "agent:main:subagent:returned",
-            targetAgentId: "main",
-            requesterSessionKey: sessionKey,
-            displayKey: "synthetic child",
-            runId: `child-${turn}`,
-            replyTimeoutMs: 1000,
-            replyMode: "one-way",
-            notifyRequesterOnWaitFailure: true,
-            reply:
-              phase === 1
-                ? {
-                    status: "ok",
-                    replyText: "Synthetic child result.",
-                    terminalReply: { disposition: "visible", text: "Synthetic child result." },
-                  }
-                : { status: "error", error: "Synthetic failed operation." },
-            deliverRequesterReply: async (reply) => {
-              extraSystemPrompt = reply.extraSystemPrompt;
-            },
-          });
-          assert.ok(extraSystemPrompt, "returned-result producer reached requester");
-        }
         const runId = `${sessionId}-${turn}`;
         const opts: AgentCommandOpts = {
           message: `Synthetic turn ${turn}`,
           silentReplyPromptMode: "none",
           channel: "webchat",
-          extraSystemPrompt,
           ...(phase === 1 || phase === 3 ? { replyExpectation: "optional" as const } : {}),
           ...(phase !== 0 && phase !== 2
             ? { inputProvenance: { kind: "inter_session" as const, sourceTool } }
@@ -264,12 +237,6 @@ try {
           });
           await response.result();
           assert.ok(payload, "real serializer produced request");
-          if (extraSystemPrompt) {
-            assert.ok(
-              JSON.stringify(payload).includes(JSON.stringify(extraSystemPrompt).slice(1, -1)),
-              "request preserves exact returned-result guidance",
-            );
-          }
           if (turn < 5) {
             capturedRequests.push(payload);
           }

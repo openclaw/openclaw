@@ -15,7 +15,6 @@ type SubagentSessionStatusRecord = Pick<
   "endedReason" | "pauseReason" | "taskRunId" | "swarmRunId"
 > & {
   collectorCompletion?: Pick<NonNullable<SubagentRunRecord["collectorCompletion"]>, "status">;
-  delivery?: Pick<NonNullable<SubagentRunRecord["delivery"]>, "status" | "disposition">;
   execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
 };
 

@@ -204,8 +204,7 @@ suite.define(() => {
                   (run) =>
                     run.recovery === "undispatched" &&
                     run.execution.status === "terminal" &&
-                    run.cleanupCompletedAt !== undefined &&
-                    !run.requesterSettleWake,
+                    run.cleanupCompletedAt !== undefined,
                 ),
               { timeout: 30000 },
             )

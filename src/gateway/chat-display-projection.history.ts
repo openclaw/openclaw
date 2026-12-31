@@ -366,7 +366,8 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
   const provenance = normalizeInputProvenance(record.provenance);
   const wake = readHiddenWakeSource(provenance);
   if (wake) {
-    return wake;
+    const completions = readRecord(record["__openclaw"])?.subagentCompletions;
+    return Array.isArray(completions) && completions.length > 0 ? "subagent" : wake;
   }
   return provenance?.kind === "inter_session" && provenance.sourceTool === "subagent_settle"
     ? "subagent"

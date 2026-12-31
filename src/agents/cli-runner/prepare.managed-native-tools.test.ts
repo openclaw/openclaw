@@ -3,7 +3,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveMcpLoopbackPolicyTools,
@@ -17,7 +16,6 @@ import {
   testing as cliBackendsTesting,
 } from "../cli-backends.test-support.js";
 import {
-  createPersistedCompletionHandoff,
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
 } from "../cli-runner.test-helpers.js";
@@ -101,18 +99,6 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
   "keeps managed native WebSearch only when %s, on both turn kinds",
   async (_name, tools, kept, braveWebSearch) => {
     const { sessionTarget } = fixture.session;
-    const child = "agent:main:subagent:search";
-    replaceSessionEntrySync(
-      { storePath: sessionTarget.storePath, sessionKey: child },
-      {
-        sessionId: "search-child",
-        updatedAt: 1,
-        spawnedBy: sessionTarget.sessionKey,
-        spawnDepth: 1,
-        inheritedToolPolicyVersion: 1,
-        inheritedToolAllow: ["read"],
-      },
-    );
     const natives = [];
     for (const completion of [false, true]) {
       const context = await fixture.prepare({
@@ -120,9 +106,7 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
         sessionId: sessionTarget.sessionId,
         provider: "claude-cli",
         model: "opus",
-        ...(completion
-          ? createPersistedCompletionHandoff(child, "search-child", sessionTarget)
-          : {}),
+        ...(completion ? { inputProvenance: { kind: "internal_system", sourceTool: "exec" } } : {}),
         config: {
           session: { store: sessionTarget.storePath },
           tools,

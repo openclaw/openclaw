@@ -4,6 +4,7 @@ import { abortControlledSubagents } from "../agents/subagents/cancel-descendants
 import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -384,7 +385,10 @@ async function stopRun(
     stoppedIn?.entry &&
     sessionId !== undefined &&
     captureSessionEntryView({ sessionId }, ["sessionId"]).matches(stoppedIn?.entry) &&
-    sameSessionTranscriptStorePath(storePath, stoppedStorePath)
+    sameSessionTranscriptStorePath(
+      storePath && resolvePhysicalSessionStorePath({ sessionKey, agentId, storePath }),
+      stoppedStorePath,
+    )
       ? {
           chat: chatRef({
             agentId: stoppedIn.agentId,

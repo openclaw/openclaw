@@ -9,10 +9,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  captureGatewayDeviceRevocation,
-  readGatewayDeviceSourceAuthority,
-} from "../../gateway/device-revocation.js";
+import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import * as operatorCapture from "../../gateway/operator-run-authority.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
@@ -57,10 +54,6 @@ import {
 } from "../openclaw-tools.sessions-steering.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
-import {
-  readFollowupRequest,
-  SessionFollowupCompletion,
-} from "../subagents/completion/session-followup-completion.js";
 import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
@@ -714,7 +707,6 @@ describe("sessions_send dispatch admission", () => {
       const admitted = createDeferredCore();
       const liveness = createDiagnosticToolExecutionLiveness();
       let result: unknown;
-      let completion: SessionFollowupCompletion | undefined;
       const capturing = createDeferredCore();
       const allowCapture = createDeferredCore();
       let invocationStarted = false;
@@ -729,17 +721,27 @@ describe("sessions_send dispatch admission", () => {
           }
           return captured;
         });
-      vi.mocked(runSessionsSendA2AFlow).mockImplementationOnce(() => finish.promise);
-      const callGateway = mockAgentGateway(async () => {
-        const followup = readFollowupRequest(runId, targetSessionKey);
-        if (!followup) {
-          throw new Error("Expected retained child result custody");
+      const register = vi
+        .spyOn(subagentRegistry, "registerSubagentRun")
+        .mockResolvedValue(undefined);
+      const callGateway = mockGateway(async (request) => {
+        if (request.method === "agent") {
+          admitted.resolve();
+          return { runId, status: "accepted" };
         }
-        completion = SessionFollowupCompletion.bind(followup);
-        followup.completion = completion;
-        completion.markAccepted(runId);
-        admitted.resolve();
-        return { runId, status: "accepted" };
+        if (request.method !== "agent.wait" || !isRecord(request.params)) {
+          return unexpectedRequest(request);
+        }
+        const waitMs = Number(request.params.timeoutMs);
+        return await Promise.race([
+          finish.promise.then(() => ({
+            status: "ok",
+            terminalReply: { disposition: "visible", text: "Task complete" },
+          })),
+          new Promise((resolve) => {
+            setTimeout(() => resolve({ status: "timeout" }), waitMs);
+          }),
+        ]);
       }, true);
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const deadline = Date.now() + 30_000 + timeoutSeconds * 1000;
@@ -790,33 +792,31 @@ describe("sessions_send dispatch admission", () => {
           await vi.advanceTimersByTimeAsync(299_999);
           expect.soft(result).toMatchObject({ status: "accepted", runId });
         }
-        await completion!.settle(runId, {
-          status: "ok",
-          replyText: "Task complete",
-          terminalReply: { disposition: "visible", text: "Task complete" },
-        });
-        completion!.finishExecution(runId);
+        finish.resolve();
         await vi.advanceTimersByTimeAsync(0);
         if (timeoutSeconds === 1) {
           expect((await pending).details).toMatchObject({ status: "ok", reply: "Task complete" });
-          expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+          expect(register).not.toHaveBeenCalled();
         } else {
-          expect(runSessionsSendA2AFlow).toHaveBeenCalledWith(
+          expect(register.mock.calls.map(([run]) => run)).toEqual([
             expect.objectContaining({
-              reply: expect.objectContaining({ replyText: "Task complete" }),
+              runId,
+              childSessionKey: targetSessionKey,
+              requesterSessionKey,
+              completionTarget: "parent",
+              expectsCompletionMessage: true,
             }),
-          );
-          source.release();
-          expect(readGatewayDeviceSourceAuthority(source.isCurrent)?.()).toBe(true);
+          ]);
         }
+        expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
         allowCapture.resolve();
         finish.resolve();
-        completion?.close();
         await pending;
         liveness.close();
         heldCapture.mockRestore();
+        register.mockRestore();
         source.release();
       }
     },

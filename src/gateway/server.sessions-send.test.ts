@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
+import * as subagentResult from "../agents/subagents/result.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
@@ -37,6 +37,11 @@ import { releaseGatewaySessionStoreFixture } from "./test/server-sessions-resour
 import * as toolInvocation from "./tools-invoke-shared.js";
 
 const { createOpenClawTools } = await import("../agents/openclaw-tools.js");
+
+vi.mock("../agents/subagents/result.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/subagents/result.js")>();
+  return { ...actual, deliverSubagentResult: vi.fn(actual.deliverSubagentResult) };
+});
 
 installGatewayTestHooks({ scope: "suite" });
 
@@ -489,13 +494,14 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
     mockLifecycleReply(target.sessionId, "finished", true);
     const notices: string[] = [];
     const nativeNotice = vi
-      .spyOn(replyDelivery, "runSessionsSendA2AFlow")
-      .mockImplementation(async (reply) => {
-        expect(reply.reply).toMatchObject({
-          status: "ok",
-          terminalReply: { disposition: "visible" },
+      .spyOn(subagentResult, "deliverSubagentResult")
+      .mockImplementation(async (run) => {
+        expect(run).toMatchObject({
+          childSessionKey: child,
+          requesterSessionKey: requester,
+          execution: { outcome: { status: "ok" } },
+          completion: { terminalReply: { disposition: "visible" } },
         });
-        expect(reply.requesterSessionKey).toBe(requester);
         notices.push("native:finished");
       });
     const dispatch = inProcessDispatch.dispatchGatewayRequestInProcessRaw;

@@ -44,9 +44,11 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { settleRequesterRun } from "./requester-run-settlement.js";
+import { resultsBeingRead } from "./subagents/registry/subagent-delivery-state.js";
 import * as persistence from "./subagents/registry/subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagents/registry/subagent-registry-persistence.js";
 import { readLiveSessionSubagentYieldWait } from "./subagents/registry/subagent-registry-read.js";
+import { readPauseMessage } from "./subagents/registry/subagent-registry-run-pause.js";
 import { markSubagentRunTerminated } from "./subagents/registry/subagent-registry.js";
 import {
   addSubagentRunForTests,
@@ -55,7 +57,6 @@ import {
   settleRequesterAfterSessionSpawns,
 } from "./subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagents/registry/subagent-registry.types.js";
-import { buildRequesterSettleWakeIdentity } from "./subagents/registry/subagent-requester-settle-identity.js";
 import { resolveLiveToolResultMaxChars } from "./tool-result-limits.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 
@@ -133,10 +134,11 @@ it.each([
       requesterTurnRunId: child.runId,
     });
     await expectYield(tool, "yielded", { waitFor: "message", acknowledgment });
-    expect(getSubagentRunByRunId(child.runId)?.requesterSettleWake?.pauseNotice).toEqual({
-      acknowledgment: expected,
-    });
-    expect(getSubagentRunByRunId(child.runId)?.execution.status).toBe("running");
+    const waiting = getSubagentRunByRunId(child.runId);
+    assert(waiting);
+    expect(waiting.waitForMessage).toBe(true);
+    expect(readPauseMessage(waiting)).toBe(expected);
+    expect(waiting.execution.status).toBe("running");
   },
 );
 
@@ -173,7 +175,7 @@ it.each(["registry child", "runtime claim"] as const)(
     );
     expect(onYield).toHaveBeenCalledWith("Turn yielded.", "Handoff: leaf pending", undefined);
     const after = getSubagentRunByRunId(runner.runId);
-    expect(after?.requesterSettleWake?.pauseNotice).toBeUndefined();
+    expect(after?.waitForMessage).toBeUndefined();
     expect(after?.execution.status).toBe("running");
   },
 );
@@ -394,7 +396,7 @@ describe("requester yield ownership", () => {
     if (child) {
       expect(yieldTool.parameters).toHaveProperty("properties.waitFor");
       expect(onYield).toHaveBeenCalledWith("Turn yielded.", undefined, true);
-      expect(getSubagentRunByRunId(runId)?.requesterSettleWake?.pauseNotice).toBeDefined();
+      expect(getSubagentRunByRunId(runId)?.waitForMessage).toBe(true);
     } else {
       expect(yieldTool.parameters).not.toHaveProperty("properties.waitFor");
       expect(onYield).not.toHaveBeenCalled();
@@ -456,9 +458,7 @@ describe("requester yield ownership", () => {
       } else {
         expect(onYield).not.toHaveBeenCalled();
       }
-      expect(Boolean(getSubagentRunByRunId(child.runId)?.requesterSettleWake?.pauseNotice)).toBe(
-        accepted,
-      );
+      expect(Boolean(getSubagentRunByRunId(child.runId)?.waitForMessage)).toBe(accepted);
     },
   );
 
@@ -552,8 +552,8 @@ describe("requester yield ownership", () => {
         expect((await yielding).details).toMatchObject({ status: "yielded" });
         expect(onYield).toHaveBeenCalledWith("Turn yielded.", undefined, !quiet);
       }
-      expect(Boolean(getSubagentRunByRunId(child.runId)?.requesterSettleWake?.pauseNotice)).toBe(
-        !quiet && (!sameTask || phase === "after commit"),
+      expect(Boolean(getSubagentRunByRunId(child.runId)?.waitForMessage)).toBe(
+        !sameTask || phase === "after commit" || phase === "quiet after plan",
       );
     } finally {
       release.resolve();
@@ -619,7 +619,6 @@ describe("requester yield ownership", () => {
       const released = getSubagentRunByRunId("run-child");
       expect(released?.requesterTurnRunId).toBeUndefined();
       expect(released?.requesterTurnYielded).toBeUndefined();
-      expect(released?.requesterSettleWake).toBeUndefined();
       expect(released).toMatchObject({ delivery: { status: "pending" } });
     },
   );
@@ -937,13 +936,8 @@ describe("requester yield ownership", () => {
   async function armEarlierPartitionWake(runId: string, paused: boolean) {
     await mutateSubagentRuns([runId], (rows) => {
       const next = structuredClone(rows.get(runId)!);
-      next.requesterSettleWake = {
-        status: "pending",
-        attemptCount: 0,
-        batchRunIds: [runId],
-        requesterYieldBatch: true,
-        rearmGeneration: 1,
-      };
+      next.requesterTurnRunId = "run-earlier-turn";
+      next.requesterTurnYielded = true;
       if (paused) {
         next.execution = { status: "terminal", endedAt: Date.now() };
         next.pauseReason = "sessions_yield";
@@ -1144,8 +1138,10 @@ describe("requester yield ownership", () => {
       }),
     ).toBe(true);
     const settled = getSubagentRunByRunId(child.runId);
-    expect(settled?.requesterTurnRunId).toBeUndefined();
-    expect(settled?.requesterSettleWake).toMatchObject({ requesterYieldBatch: true });
+    expect(settled).toMatchObject({
+      requesterTurnRunId: "run-turn-1",
+      requesterTurnYielded: true,
+    });
 
     const turn2Yield = vi.fn();
     const turn2 = createYieldToolForTurn({
@@ -1203,41 +1199,28 @@ describe("requester yield ownership", () => {
     expect(projectWaitAfterEnd(true)).toBe("children");
     turn2Yield.mockClear();
 
-    assert(settled?.requesterSettleWake);
     await mutateSubagentRuns([child.runId], (rows) => {
       const current = rows.get(child.runId);
-      assert(current?.requesterSettleWake);
+      assert(current);
       const terminal: SubagentRunRecord = {
         ...current,
         execution: { status: "terminal", startedAt: 2_000, endedAt: 3_000 },
       };
       return { value: undefined, postimages: new Map([[child.runId, terminal]]) };
     });
-    const wakeIdentity = {
-      requesterSessionKey,
-      requesterAgentId: "main",
-      batchRunIds: [child.runId],
-      rearmGeneration: settled.requesterSettleWake.rearmGeneration,
-    };
-    const currentWakeRunId = buildRequesterSettleWakeIdentity(wakeIdentity).runId;
     const beforeContinuation = structuredClone(getSubagentRunByRunId(child.runId));
     const continuation = createYieldToolForTurn({
       requesterSessionKey,
-      requesterTurnRunId: currentWakeRunId,
+      requesterTurnRunId: "run-result-turn",
       onYield: turn2Yield,
     });
-    await expectYield(continuation, "nothing_pending");
-    const wrongGeneration = createYieldToolForTurn({
-      requesterSessionKey,
-      requesterTurnRunId: buildRequesterSettleWakeIdentity({
-        ...wakeIdentity,
-        rearmGeneration: (wakeIdentity.rearmGeneration ?? 0) + 1,
-      }).runId,
-    });
-    await expectYield(wrongGeneration, {
+    await expectYield(continuation, {
       status: "already_pending",
       pendingChildren: [{ runId: child.runId }],
     });
+    resultsBeingRead.add(child.runId);
+    onTestFinished(() => void resultsBeingRead.delete(child.runId));
+    await expectYield(continuation, "nothing_pending");
     await seedRequiredChild(requesterSessionKey, {
       runId: "unrelated-child",
       childSessionKey: "agent:main:subagent:unrelated",

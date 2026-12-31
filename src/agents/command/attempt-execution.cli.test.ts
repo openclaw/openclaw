@@ -19,7 +19,6 @@ import {
   listSessionEntriesCore,
   loadTranscriptEvents,
   replaceSessionEntry,
-  replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
@@ -65,14 +64,6 @@ import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import {
-  createSubagentAnnounceConfig,
-  createCompletionHandoff,
-  createSubagentAnnounceHandoffOptions,
-  createSubagentAnnounceSessionStore,
-  SUBAGENT_ANNOUNCE_CLAUDE_CLI_DELIVERY_CASES,
-  SUBAGENT_ANNOUNCE_EMBEDDED_DELIVERY_CASES,
-} from "./attempt-execution.announce.test-support.js";
-import {
   cliRuntimeConfig,
   CLI_BINDING_SETTLEMENT_OUTCOMES,
   createCliBindingSettlementCase,
@@ -82,17 +73,12 @@ import {
   makeRunAgentAttemptParams,
   makeSessionEntry,
   resetCliAttemptFixtureDatabases,
-  runTrustedClaudeCompletionForTest,
   type RunAgentAttemptOverrides,
   type RunAgentAttemptParams,
   saveTestAuthProfiles,
 } from "./attempt-execution.cli.test-support.js";
 import { runAgentAttempt as runAgentAttemptImpl } from "./attempt-execution.js";
 import { registerCommandReplyPolicyTests } from "./attempt-execution.reply-policy.test-support.js";
-import {
-  restrictedCompletionCases,
-  type RestrictedCompletion,
-} from "./attempt-execution.restricted-completion.test-fixtures.js";
 import { registerSandboxedDelegatedCliTests } from "./attempt-execution.sandbox-cli.test-support.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
@@ -556,7 +542,6 @@ describe("CLI attempt execution", () => {
     sessionStore: Record<string, SessionEntry>;
     runId: string;
     childTimeoutMs?: number;
-    privateCompletion?: true;
     configuredSelection?: {
       cfg: OpenClawConfig;
       opts: RunAgentAttemptParams["opts"];
@@ -582,7 +567,6 @@ describe("CLI attempt execution", () => {
         message: "outer fallback",
         modelFallbacksOverride: ["claude-cli/opus"],
       }),
-      ...(params.privateCompletion === true ? { privateCompletion: true as const } : {}),
     };
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const manifestMetadataSnapshot = params.configuredSelection?.metadataSnapshot;
@@ -1069,25 +1053,6 @@ describe("CLI attempt execution", () => {
       }
     },
   );
-
-  it("forwards private completion from command options to the embedded entry", async () => {
-    const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
-      "agent:main:private-completion-forward",
-    );
-    runCliAgentMock.mockResolvedValueOnce(makeCliResult("private completion finished"));
-
-    await runOuterCliFallback({
-      sessionKey,
-      sessionEntry,
-      sessionStore,
-      runId: "private-completion-forward",
-      privateCompletion: true,
-    });
-
-    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
-      expect.objectContaining({ privateCompletion: true }),
-    );
-  });
 
   function makeClaudeCliSessionEntry(
     openclawSessionId: string,
@@ -1866,112 +1831,6 @@ describe("CLI attempt execution", () => {
     });
   });
 
-  it.each([
-    ...SUBAGENT_ANNOUNCE_CLAUDE_CLI_DELIVERY_CASES.map((testCase) =>
-      Object.assign({ provider: "claude-cli" }, testCase),
-    ),
-    ...SUBAGENT_ANNOUNCE_EMBEDDED_DELIVERY_CASES.map((testCase) =>
-      Object.assign({ provider: "openai" }, testCase),
-    ),
-  ])("bounds $provider subagent completion handoff tools for $name", async (testCase) => {
-    const { provider } = testCase;
-    const cli = provider === "claude-cli";
-    const model = cli ? "opus" : "gpt-5.4";
-    const sessionKey = `agent:main:direct:${provider}-announce`;
-    const sessionEntry = makeSessionEntry(`openclaw-session-${provider}-announce`);
-    const sessionStore = createSubagentAnnounceSessionStore(sessionKey, sessionEntry, testCase);
-    await writeSessionStoreSeed(sessionStore);
-    const selectedRunner = cli ? runCliAgentMock : runEmbeddedAgentMock;
-    selectedRunner.mockResolvedValueOnce(
-      cli ? makeCliResult("completion announce") : { meta: { durationMs: 1 } },
-    );
-
-    await runStoredAttempt({
-      providerOverride: provider,
-      modelOverride: model,
-      cfg: createSubagentAnnounceConfig(testCase, storePath),
-      sessionEntry,
-      sessionKey,
-      body: "A background task finished. Process the completion update now.",
-      runId: `run-${provider}-announce`,
-      opts: createSubagentAnnounceHandoffOptions({
-        ...testCase,
-        targetSessionKey: sessionKey,
-        targetSessionId: sessionEntry.sessionId,
-        provider,
-        model,
-      }),
-      messageChannel: "telegram",
-      sessionStore,
-    });
-
-    expectMockArgFields(selectedRunner, {
-      provider,
-      sourceReplyDeliveryMode: testCase.sourceReplyDeliveryMode,
-      requireExplicitMessageTarget: cli
-        ? testCase.requireExplicitMessageTarget === true
-        : testCase.requireExplicitMessageTarget,
-      toolsAllow: testCase.expectedToolsAllow,
-      disableTools: testCase.expectedDisableTools,
-      terminalReplyExpectation: "optional",
-      ...(!cli
-        ? {
-            disableMessageTool: testCase.disableMessageTool || undefined,
-            modelRun: testCase.modelRun || undefined,
-            promptMode: testCase.promptMode,
-          }
-        : {}),
-    });
-    expect(cli ? runEmbeddedAgentMock : runCliAgentMock).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["a fallback completion report", true, "inter_session", "report_only"],
-    ["a fallback answering ordinary user input", true, "external_user", undefined],
-    ["a primary completion report", false, "inter_session", undefined],
-  ] as const)(
-    "stamps the command-fallback CLI grant delegation capability for %s",
-    async (_label, isFallbackRetry, kind, expected) => {
-      const runId = `run-command-fallback-delegation-${String(isFallbackRetry)}-${expected}`;
-      const sessionKey = `agent:main:direct:${runId}`;
-      const { runCli } = await createCliSession(sessionKey, makeSessionEntry(`session-${runId}`));
-      const cfg: OpenClawConfig = {
-        session: { store: storePath },
-        ...cliRuntimeConfig("anthropic/claude-opus-4-7", "claude-cli"),
-      };
-      runCliAgentMock.mockResolvedValueOnce(makeCliResult("delegation gate"));
-
-      await runCli({
-        providerOverride: "anthropic",
-        originalProvider: "anthropic",
-        modelOverride: "claude-opus-4-7",
-        cfg,
-        sessionFile: path.join(tmpDir, `${runId}.jsonl`),
-        body: "report the completion",
-        isFallbackRetry,
-        runId,
-        opts: {
-          message: "report the completion",
-          inputProvenance:
-            kind === "inter_session" ? { kind, sourceTool: "subagent_announce" } : { kind },
-        } as RunAgentAttemptParams["opts"],
-        messageChannel: "telegram",
-      });
-
-      const grantContext = buildCliMcpGrantContext({
-        run: firstRunCliAgentArg() as unknown as Parameters<
-          typeof buildCliMcpGrantContext
-        >[0]["run"],
-        config: cfg,
-        requireExplicitMessageTarget: false,
-        agentId: "main",
-        modelProvider: "anthropic",
-        modelId: "claude-opus-4-7",
-      });
-      expect(grantContext.delegationCapability).toBe(expected);
-    },
-  );
-
   it.each(["embedded", "cli"] as const)(
     "keeps the producing turn policy key on %s continuations into main",
     async (backend) => {
@@ -2126,7 +1985,7 @@ describe("CLI attempt execution", () => {
     expect(embeddedArg.suppressLiveStreamOutput).toBe(true);
   });
 
-  it("preserves embedded tools for a verified nested subagent completion", async () => {
+  it("keeps the automation rights and the start callback of a nested completion turn", async () => {
     const runId = "trusted-nested-glm-completion";
     const onExecutionStarted = vi.fn();
     const capability = createCronCreatorAuthorityCapability(runId);
@@ -2134,24 +1993,7 @@ describe("CLI attempt execution", () => {
       throw new Error("expected cron creator authority capability");
     }
     const requesterSessionKey = "agent:main:subagent:parent-child";
-    const childSessionKey = "agent:main:subagent:leaf";
     const requesterSessionId = "parent-child-session";
-    const childSessionId = "leaf-session";
-    const opts = createCompletionHandoff({
-      targetSessionKey: requesterSessionKey,
-      targetSessionId: requesterSessionId,
-      sourceSessionKey: childSessionKey,
-      sourceSessionId: childSessionId,
-      provider: "openai",
-      model: "glm-4.5",
-    });
-    if (opts.inputProvenance?.kind === "inter_session") {
-      delete opts.inputProvenance.sourceChannel;
-    }
-    opts.internalEvents = opts.internalEvents?.map((event) => ({
-      ...event,
-      replyInstruction: "Review and continue.",
-    }));
 
     const embeddedArg = await runOpenClawEmbeddedAttemptForTest({
       runId,
@@ -2166,19 +2008,8 @@ describe("CLI attempt execution", () => {
         inheritedToolPolicyVersion: 1,
         inheritedToolDeny: ["exec"],
       },
-      additionalSessionEntries: {
-        [childSessionKey]: {
-          sessionId: childSessionId,
-          spawnedBy: requesterSessionKey,
-          spawnDepth: 2,
-          subagentRole: "leaf",
-          subagentControlScope: "none",
-          inheritedToolPolicyVersion: 1,
-          inheritedToolDeny: ["exec", "read"],
-        },
-      },
       opts: {
-        ...opts,
+        inputProvenance: { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
         lane: "subagent",
         onExecutionStarted,
         cronCreatorAuthorityCapability: capability,
@@ -2186,7 +2017,7 @@ describe("CLI attempt execution", () => {
     });
 
     expect(embeddedArg.suppressLiveStreamOutput).toBe(false);
-    expect(embeddedArg.terminalReplyExpectation).toBe("optional");
+    expect(embeddedArg.terminalReplyExpectation).toBe("result-required");
     expect(embeddedArg.cronCreatorAuthorityCapability).toBe(capability);
     const callback = embeddedArg.onExecutionStarted;
     if (typeof callback !== "function") {
@@ -2195,7 +2026,6 @@ describe("CLI attempt execution", () => {
     await callback({ lifecycleGeneration: "next-generation" });
     expect(onExecutionStarted).toHaveBeenCalledOnce();
     expect(embeddedArg.disableTools).toBe(false);
-    expect(embeddedArg.trustedInternalHandoff).toEqual(opts.trustedInternalHandoff);
   });
 
   it.each([true, false])("recovers client history on a saved fallback (%s)", async (saved) => {
@@ -2310,91 +2140,6 @@ describe("CLI attempt execution", () => {
         authProfileId: reportedId,
         authProfileIdSource: source,
       });
-    },
-  );
-  it.each(restrictedCompletionCases)(
-    "restricts completion tools for $name",
-    async ({
-      providerName = "claude-cli",
-      execHost,
-      seedChildLineage = true,
-      forge,
-    }: RestrictedCompletion) => {
-      const sessionKey = "agent:main:direct:claude-announce-unverified";
-      const sessionEntry = makeSessionEntry(
-        "openclaw-session-cli-announce-unverified",
-        execHost ? { execHost } : {},
-      );
-      const sessionStore = seedChildLineage
-        ? createSubagentAnnounceSessionStore(sessionKey, sessionEntry, {})
-        : { [sessionKey]: sessionEntry };
-      await writeSessionStoreSeed(sessionStore);
-      runCliAgentMock.mockResolvedValue(makeCliResult("completion announce"));
-
-      for (const sourceReplyDeliveryMode of ["automatic", "message_tool_only"] as const) {
-        runCliAgentMock.mockClear();
-        const opts = createSubagentAnnounceHandoffOptions({
-          sourceReplyDeliveryMode,
-          targetSessionKey: sessionKey,
-          targetSessionId: sessionEntry.sessionId,
-          provider: providerName,
-          model: "opus",
-        });
-        const { trustedInternalHandoff, ...unverifiedOpts } = opts;
-        const forged =
-          trustedInternalHandoff && forge ? forge(trustedInternalHandoff) : trustedInternalHandoff;
-        await runStoredAttempt({
-          providerOverride: providerName,
-          modelOverride: "opus",
-          cfg: { session: { store: storePath } },
-          sessionEntry,
-          sessionKey,
-          body: "A background task finished. Process the completion update now.",
-          runId: `run-cli-announce-unverified-${sourceReplyDeliveryMode}`,
-          opts: { ...unverifiedOpts, ...(forged ? { trustedInternalHandoff: forged } : {}) },
-          messageChannel: "telegram",
-          sessionStore,
-        });
-
-        const messageOnly = !forge && sourceReplyDeliveryMode === "message_tool_only";
-        expectMockArgFields(runCliAgentMock, {
-          provider: providerName,
-          disableTools: !messageOnly,
-          toolsAllow: messageOnly ? ["message"] : undefined,
-          trustedInternalHandoff: undefined,
-        });
-      }
-    },
-  );
-
-  it.each(["direct", "awaiting"])(
-    "preserves inherited denies and rechecks lineage for a %s lookup",
-    async (mode) => {
-      const { context, childSessionKey, childEntry } = await runTrustedClaudeCompletionForTest({
-        storePath,
-        writeSessionStoreSeed,
-        runStoredAttempt,
-        runCliAgentMock,
-        runEmbeddedAgentMock,
-      });
-      const cfg = { session: { store: storePath } };
-      const resolve = () => resolveMcpLoopbackScopedTools({ cfg, context });
-      const first = await resolve();
-      expect(first.tools.map((tool) => tool.name)).toEqual(["read"]);
-      const replacement = {
-        ...childEntry,
-        spawnedBy: "agent:main:direct:another-requester",
-      };
-      const pending = mode === "awaiting" ? resolve() : undefined;
-      if (pending) {
-        replaceSessionEntrySync({ sessionKey: childSessionKey, storePath }, replacement);
-      } else {
-        await replaceSessionEntry({ sessionKey: childSessionKey, storePath }, replacement);
-      }
-      clearSessionStoreCacheForTest();
-      await expect(pending ?? resolve()).rejects.toThrow(
-        "CLI completion tool grant no longer matches its requester policy",
-      );
     },
   );
 });

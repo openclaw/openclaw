@@ -203,7 +203,7 @@ it("announces to the original requester only after the follow-up run ends", asyn
         request.prompt?.includes("Subagent self yield qa remote job finished"),
     ),
     requesterCompletionTurns: count((request) =>
-      request.allInputText?.includes("A background task completed."),
+      request.allInputText?.includes("[Internal task completion event]"),
     ),
     pauseNoticeRequests: count((request) =>
       request.prompt?.includes("A child is paused awaiting a continuation"),

@@ -8,7 +8,7 @@ import {
   waitForFast,
   type SubagentRegistryHarness,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import type { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import type { deliverSubagentPauseNotice } from "../result.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
@@ -22,20 +22,18 @@ type LifecycleEvent = Pick<AgentEventPayload, "runId" | "stream" | "data">;
 
 export function registerYieldFollowupAdoptionTests({
   getRegistry,
-  bindWakeMutation,
   mocks,
   findRequesterRun,
   getLifecycleHandler,
   updateFixtureRun,
   settleLifecycle,
-  wakeRequester,
+  deliverPauseNotice,
 }: {
   getRegistry: () => SubagentRegistryHarness;
-  bindWakeMutation: (entries: readonly SubagentRunRecord[]) => void;
   mocks: Pick<
     ReturnType<typeof createSubagentRegistryMockState>,
     | "callGateway"
-    | "runSubagentAnnounceFlow"
+    | "deliverSubagentResult"
     | "dispatchRecoveryAgent"
     | "entries"
     | "persistRegistryRows"
@@ -44,7 +42,7 @@ export function registerYieldFollowupAdoptionTests({
   getLifecycleHandler: () => (event: LifecycleEvent) => void;
   updateFixtureRun: (runId: string, update: (entry: SubagentRunRecord) => void) => Promise<void>;
   settleLifecycle: (event: LifecycleEvent) => Promise<void>;
-  wakeRequester: Mock<typeof maybeWakeRequesterAfterAllChildrenSettled>;
+  deliverPauseNotice: Mock<typeof deliverSubagentPauseNotice>;
 }) {
   const endedEvent = (runId: string, endedAt = 222): LifecycleEvent => ({
     runId,
@@ -101,14 +99,6 @@ export function registerYieldFollowupAdoptionTests({
     const paused = ending !== "complete";
     if (paused) {
       await claimYield(runId, childSessionKey);
-      wakeRequester.mockImplementation(async (params) => {
-        bindWakeMutation([params.settledEntry]);
-        await params.completeBatch(
-          [params.settledEntry],
-          params.settledEntry.requesterSettleWake?.rearmGeneration,
-        );
-        return true;
-      });
     }
     const observe = async (source: string) => {
       const terminal = {
@@ -144,11 +134,13 @@ export function registerYieldFollowupAdoptionTests({
     if (paused) {
       expect(run?.pauseReason).toBe("sessions_yield");
       expect([run?.execution.outcome, run?.endedReason]).toEqual([undefined, undefined]);
-      expect(wakeRequester).toHaveBeenCalledOnce();
-      expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(new Set(deliverPauseNotice.mock.calls.map(([child]) => child.runId))).toEqual(
+        new Set([runId]),
+      );
+      expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
     } else {
       expect(run?.execution.outcome?.status).toBe("ok");
-      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+      expect(mocks.deliverSubagentResult).toHaveBeenCalledOnce();
     }
     expect(mocks.dispatchRecoveryAgent).not.toHaveBeenCalled();
     expect(mocks.callGateway.mock.calls.filter(([request]) => request.method === "agent")).toEqual(
@@ -228,7 +220,6 @@ export function registerYieldFollowupAdoptionTests({
   const childKey = "agent:main:subagent:yield-followup";
   const pausedId = "run-yield-followup-paused";
   const followupId = "run-yield-followup-continued";
-  const siblingId = "run-yield-followup-sibling";
   const requester = "agent:main:telegram:direct:777";
   const followup = {
     runId: followupId,
@@ -293,16 +284,10 @@ export function registerYieldFollowupAdoptionTests({
       expect(run.pauseReason).toBe("sessions_yield");
     });
     await updateFixtureRun(pausedId, (next) => {
-      next.requesterSettleWake = {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        afterRequesterYield: true,
-        rearmGeneration: 1,
-        batchRunIds: [siblingId, pausedId].toSorted(),
-      };
+      next.requesterTurnRunId = "yielded-requester";
+      next.requesterTurnYielded = true;
     });
-    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
     mockGatewayMethods(mocks.callGateway, {
       "agent.wait": {
         status: "ok",
@@ -318,17 +303,14 @@ export function registerYieldFollowupAdoptionTests({
     expect(adopted).toMatchObject({
       requesterSessionKey: "agent:main:main",
       task: "the remote job finished",
+      requesterTurnRunId: "yielded-requester",
+      requesterTurnYielded: true,
     });
     expect(adopted.pauseReason).toBeUndefined();
-    expect(adopted.requesterSettleWake?.batchRunIds).toEqual([siblingId, followupId].toSorted());
-    expect(adopted.requesterSettleWake).toMatchObject({
-      requesterYieldBatch: true,
-      rearmGeneration: 1,
-    });
 
     await waitForFast(() => {
       expect(requireRun(followupId).execution.endedAt).toBe(444);
-      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalled();
+      expect(mocks.deliverSubagentResult).toHaveBeenCalled();
     });
   });
 
@@ -355,22 +337,22 @@ export function registerYieldFollowupAdoptionTests({
     expect(adopted.generation).toBeGreaterThan(
       expectDefined(successor.generation, "admitted follow-up generation"),
     );
-    expect(adopted.requesterSettleWake).toBeUndefined();
-    expect(wakeRequester).not.toHaveBeenCalled();
-    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(deliverPauseNotice).not.toHaveBeenCalled();
+    expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
     expect(mocks.dispatchRecoveryAgent).not.toHaveBeenCalled();
 
     followUpWait.resolve({ status: "ok", startedAt: 333, endedAt: 444 });
     await waitForFast(() => {
       expect(findRequesterRun(followupId, requester)?.execution.endedAt).toBe(444);
-      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
+      expect(mocks.deliverSubagentResult).toHaveBeenCalledWith(
         expect.objectContaining({
-          childRunId: followupId,
+          runId: followupId,
           requesterSessionKey: requester,
         }),
+        undefined,
       );
     });
-    expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    expect(mocks.deliverSubagentResult).toHaveBeenCalledOnce();
   });
 
   it("keeps a requester-bound follow-up separate when the child publishes its pause", async () => {
@@ -398,8 +380,7 @@ export function registerYieldFollowupAdoptionTests({
     await settleLifecycle(endedEvent(pausedId));
     await getRegistry().testing.sweepOnceForTests();
     expect(requireRun(pausedId, requester).pauseReason).toBe("sessions_yield");
-    expect(requireRun(pausedId, requester).requesterSettleWake?.pauseNotice).toBeUndefined();
-    const pauseNoticeWakes = wakeRequester.mock.calls.length;
+    expect(deliverPauseNotice).toHaveBeenCalledOnce();
 
     vi.setSystemTime(333);
     await registerFollowUp(requester);
@@ -415,17 +396,14 @@ export function registerYieldFollowupAdoptionTests({
       completion: { required: false },
     });
     expect(settled.pauseReason).toBeUndefined();
-    expect(settled.requesterSettleWake).toBeUndefined();
-    expect(settled.completion?.resultText).toBe(
-      "The requester answered this wait with a separate follow-up, which carries its result.",
-    );
+    expect(settled.completion?.resultText).toBeUndefined();
     expect(requireRun(followupId, requester)).toMatchObject({
       expectsCompletionMessage: true,
       execution: { status: "running" },
     });
-    expect(wakeRequester).toHaveBeenCalledTimes(pauseNoticeWakes);
-    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalledWith(
-      expect.objectContaining({ childRunId: pausedId }),
+    expect(deliverPauseNotice).toHaveBeenCalledOnce();
+    expect(mocks.deliverSubagentResult.mock.calls.map(([run]) => run.runId)).not.toContain(
+      pausedId,
     );
   });
 }

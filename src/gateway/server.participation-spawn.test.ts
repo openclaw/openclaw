@@ -180,7 +180,7 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
         expect(listSubagentRunsForRequester(parent.key)).toContainEqual(
           expect.objectContaining({
             runId: child.runId,
-            requesterSettleWake: expect.objectContaining({ requesterYieldBatch: true }),
+            requesterTurnYielded: true,
           }),
         );
         for (const [receipt, parentKey, depth] of [

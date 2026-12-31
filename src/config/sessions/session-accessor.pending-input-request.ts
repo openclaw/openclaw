@@ -127,7 +127,6 @@ export type PendingInputRequest = {
   message: PersistedUserTurnMessage;
   runId: string;
   requestFingerprint?: string;
-  replaySourceSessionKeys?: readonly string[];
   prepareMessageAfterIdempotencyCheck?: (
     message: PersistedUserTurnMessage,
   ) => PersistedUserTurnMessage | undefined;
@@ -143,7 +142,6 @@ export function preparePendingInputRequest(params: PendingInputRequest) {
     message: params.message,
     runId: params.runId,
     idempotencyKey,
-    replaySourceSessionKeys: params.replaySourceSessionKeys,
     ...preparePendingInputMessage(params.message, params.requestFingerprint),
   };
 }
@@ -158,51 +156,27 @@ export function resolvePendingInputReplayRequest(
   requestHash: string;
   owed?: true;
 } {
-  const { message, replaySourceSessionKeys } = prepared;
+  const { message } = prepared;
   const original = {
     message,
     stableMessage: prepared.stableMessage,
     requestHash: prepared.requestHash,
   };
-  if (!replaySourceSessionKeys) {
-    const owedKind =
-      accepted?.state === "queued" && accepted.message_json
-        ? readOwedKind(accepted.message_json)
-        : undefined;
-    if (accepted && owedKind && owedKind === message.provenance?.sourceTool) {
-      return { ...original, requestHash: accepted.request_hash, owed: true };
-    }
-    if (
-      accepted?.run_id === prepared.runId &&
-      accepted.request_hash !== prepared.requestHash &&
-      !prepared.requestHash.startsWith("request:")
-    ) {
-      const request = matchAcceptedPendingInputMessage(message, accepted.request_hash);
-      if (request) {
-        return { message, ...request };
-      }
-    }
-    return original;
+  const owedKind =
+    accepted?.state === "queued" && accepted.message_json
+      ? readOwedKind(accepted.message_json)
+      : undefined;
+  if (accepted && owedKind && owedKind === message.provenance?.sourceTool) {
+    return { ...original, requestHash: accepted.request_hash, owed: true };
   }
   if (
-    prepared.requestHash.startsWith("request:") ||
-    message.provenance?.kind !== "inter_session" ||
-    message.provenance.sourceTool !== "subagent_settle"
+    accepted?.run_id === prepared.runId &&
+    accepted.request_hash !== prepared.requestHash &&
+    !prepared.requestHash.startsWith("request:")
   ) {
-    throw new Error("Pending input source replay requires an internal settle request");
-  }
-  if (accepted?.run_id !== prepared.runId || accepted.request_hash === prepared.requestHash) {
-    return original;
-  }
-  const request = matchAcceptedPendingInputMessage(message, accepted.request_hash);
-  if (request) {
-    return { message, ...request };
-  }
-  for (const sourceSessionKey of new Set(replaySourceSessionKeys)) {
-    const candidate = { ...message, provenance: { ...message.provenance, sourceSessionKey } };
-    const candidateRequest = matchAcceptedPendingInputMessage(candidate, accepted.request_hash);
-    if (candidateRequest) {
-      return { message: candidate, ...candidateRequest };
+    const request = matchAcceptedPendingInputMessage(message, accepted.request_hash);
+    if (request) {
+      return { message, ...request };
     }
   }
   return original;
@@ -212,30 +186,7 @@ export function resolveCommittedPendingInputRequestHash(
   options: PendingInputRequest,
   committedMessage: PersistedUserTurnMessage,
 ): string | undefined {
-  let candidate = preparePendingInputRequest(options);
-  if (options.replaySourceSessionKeys) {
-    if (candidate.idempotencyKey !== `${options.runId}:user`) {
-      throw new Error("Input completion retry conflicts with the accepted run");
-    }
-    const committedProvenance = committedMessage.provenance;
-    const sourceSessionKey = committedProvenance?.sourceSessionKey;
-    if (
-      !options.message.provenance ||
-      committedProvenance?.kind !== "inter_session" ||
-      committedProvenance.sourceTool !== "subagent_settle" ||
-      !sourceSessionKey ||
-      !options.replaySourceSessionKeys.includes(sourceSessionKey)
-    ) {
-      throw new Error("Input completion committed source is outside the frozen settle cohort");
-    }
-    candidate = preparePendingInputRequest({
-      ...options,
-      message: {
-        ...options.message,
-        provenance: { ...options.message.provenance, sourceSessionKey },
-      },
-    });
-  }
+  const candidate = preparePendingInputRequest(options);
   const prepared = options.prepareMessageAfterIdempotencyCheck
     ? options.prepareMessageAfterIdempotencyCheck(candidate.message)
     : candidate.message;

@@ -288,7 +288,7 @@ describe("waitForDescendantSubagentSummary", () => {
           childSessionKey: `agent:main:subagent:${runId}`,
           active: !childrenAlreadyEnded,
           requesterSessionKey: orchestratorSessionKey,
-          delivery: { status: "delivered", disposition: "delivered" },
+          delivery: { status: "delivered" },
           cleanupCompletedAt: childrenAlreadyEnded ? 3000 : undefined,
         }),
       );

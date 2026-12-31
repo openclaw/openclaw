@@ -11,7 +11,9 @@ import {
   findRestartRetainedSubagentRun,
   settleRestartRetainedSubagentRun,
 } from "../agents/subagents/registry/subagent-registry.js";
+import { hasRequesterTurnYielded } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { findInterruptedResult } from "../agents/subagents/result.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
@@ -20,10 +22,7 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import {
-  readQueuedWriterInputForYieldedSession,
-  readUnreadSubagentTask,
-} from "../config/sessions/session-pending-input-source.js";
+import { readUnreadSubagentTask } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   isRestartRecoveryPending,
@@ -65,6 +64,7 @@ import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
+import type { OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -80,10 +80,7 @@ import {
   createRestartAdmissionQueue,
   type RestartAdmissionQueue,
 } from "./session-restart-resume-admission-queue.js";
-import {
-  hasInterruptedCommittedRequesterSettleInput,
-  prepareRestartCompletionCustody,
-} from "./session-restart-resume-custody.js";
+import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import {
   discoverRestartSessionStores,
   prepareRestartStores,
@@ -109,7 +106,7 @@ import { settleRestartStoreMetadata } from "./session-restart-resume-settlement.
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
-type RestartCompletionCustody = Awaited<ReturnType<typeof prepareRestartCompletionCustody>>;
+type RestartCompletionCustody = ReturnType<typeof prepareRestartCompletionCustody>;
 type RestartCustodyPreparation = {
   prepare: () => Promise<RestartCompletionCustody>;
   resume: () => Promise<void>;
@@ -579,7 +576,7 @@ async function resumeRestartStore(
       let custody: Promise<RestartCompletionCustody> | undefined;
       const prepare = () =>
         prepareRestartCompletionCustody(
-          { context, signal, log },
+          { context, signal },
           { target, entries: entry ? [{ sessionKey, entry }] : [] },
         );
       return {
@@ -598,7 +595,7 @@ async function resumeRestartStore(
             );
             try {
               signal.throwIfAborted();
-              return await prepare();
+              return prepare();
             } finally {
               release();
             }
@@ -619,11 +616,7 @@ async function resumeRestartStore(
       if (entry) {
         for (const requester of related) {
           for (const child of getSubagentRunsForRequesterSession(requester)) {
-            if (
-              child.requesterSettleWake?.requesterYieldBatch &&
-              !child.collect &&
-              isYieldedSubagentRun(child)
-            ) {
+            if (hasRequesterTurnYielded(child) && !child.collect && isYieldedSubagentRun(child)) {
               related.add(child.childSessionKey);
             }
           }
@@ -676,7 +669,7 @@ async function resumeRestartStore(
     const resumeEntry = async (
       sessionKey: string,
       snapshotEntry: InternalSessionEntry,
-      { assertCurrent: assertRecoveryCurrent, ownsInput }: RestartCompletionCustody,
+      { assertCurrent: assertRecoveryCurrent }: RestartCompletionCustody,
       stop?: AbortSignal,
     ): Promise<{ accessUnavailable: unknown } | undefined> => {
       const assertWanted = () => {
@@ -685,6 +678,7 @@ async function resumeRestartStore(
       };
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
+      let result: Awaited<ReturnType<OwedWake["admit"]>> | undefined;
       let requesterSignal: AbortSignal | undefined;
       let skipReason = "session-missing";
       try {
@@ -716,15 +710,6 @@ async function resumeRestartStore(
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
-            if (!parked && !skip && selected.lifecycleRunId) {
-              const queued = await readQueuedWriterInputForYieldedSession(
-                { ...target, agentId, sessionKey },
-                selected,
-              );
-              if (queued && ownsInput(queued, agentId, selected.lifecycleRunId)) {
-                parked = "waiting";
-              }
-            }
             if (
               parked === "unreachable" &&
               !skip &&
@@ -745,15 +730,6 @@ async function resumeRestartStore(
                   )))
             ) {
               parked = "resume";
-            }
-            if (
-              parked &&
-              (await hasInterruptedCommittedRequesterSettleInput(
-                { ...target, agentId, sessionKey, sessionId: selected.sessionId },
-                selected,
-              ))
-            ) {
-              parked = undefined;
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
@@ -862,27 +838,39 @@ async function resumeRestartStore(
               );
             }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
-            authority = await prepareSessionSystemTurnAuthority({
-              context,
-              ...target,
-              agentId,
-              sessionKey,
-              sessionId: entry.sessionId,
-              preserveRecordedSource: true,
-              operatorSource,
-              requiredQueuedStartScope,
-              assertCurrent: assertWanted,
-            });
-            requesterSignal = authority?.authority.signal;
+            const interruptedResult = childResume
+              ? undefined
+              : await findInterruptedResult(
+                  { ...target, agentId, sessionKey, sessionId: entry.sessionId },
+                  marker.sourceRunId,
+                  context.resolveGatewayContext,
+                );
+            result = await interruptedResult?.admit((_requester, check) => check());
+            if (!result) {
+              authority = await prepareSessionSystemTurnAuthority({
+                context,
+                ...target,
+                agentId,
+                sessionKey,
+                sessionId: entry.sessionId,
+                preserveRecordedSource: true,
+                operatorSource,
+                requiredQueuedStartScope,
+                assertCurrent: assertWanted,
+              });
+              requesterSignal = authority?.authority.signal;
+            }
             admissionStage = "target";
-            const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
-              operatorAuthority: authority?.authority,
-              // A run started by a restricted session resumes within that session's ceiling.
-              permissionCeiling: operatorSource.permissionCeiling,
-              restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
-              requiredQueuedStartScope,
-              assertCurrent: assertWanted,
-            });
+            const captured =
+              result?.target ??
+              (await captureSessionEventTargetForHost(agentId, sessionKey, {
+                operatorAuthority: authority?.authority,
+                // A run started by a restricted session resumes within that session's ceiling.
+                permissionCeiling: operatorSource.permissionCeiling,
+                restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
+                requiredQueuedStartScope,
+                assertCurrent: assertWanted,
+              }));
             if (captured.sessionId !== entry.sessionId) {
               throw new Error("Session changed before restart resume admission");
             }
@@ -982,6 +970,7 @@ async function resumeRestartStore(
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
+                    ...interruptedResult?.options,
                     ...(unresolved &&
                       !browser &&
                       !memoryImport &&
@@ -1003,8 +992,10 @@ async function resumeRestartStore(
                   },
                 ),
             );
-            const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
+            const admission = authority ?? { release: result?.release ?? (() => {}) };
+            const accepted = acceptRestartResumeReceipt(receipt, sessionKey, admission, log);
             authority = undefined;
+            result = undefined;
             await accepted;
             if (unreadTask) {
               resumedInputIds.add(unreadTask.row.input_id);
@@ -1091,6 +1082,7 @@ async function resumeRestartStore(
         log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
       } finally {
         authority?.release();
+        result?.release?.();
       }
       return undefined;
     };
@@ -1134,7 +1126,6 @@ async function resumeRestartStore(
     };
     const replayQueuedInputs = async (
       session: PreparedRestartStore["orphaned"][number],
-      { ownsInput }: RestartCompletionCustody,
       isHuman: () => boolean,
     ) => {
       const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? target.agentId;
@@ -1173,7 +1164,7 @@ async function resumeRestartStore(
               signal,
               assertCurrent: () => signal.throwIfAborted(),
               endCause,
-              ownsInput: (row) => resumedInputIds.has(row.input_id) || ownsInput(row, agentId),
+              ownsInput: (row) => resumedInputIds.has(row.input_id),
               physicalAgentId: target.physicalAgentId,
               acquireAdmission: () => admissions.acquire(signal, isHuman),
             },
@@ -1207,7 +1198,7 @@ async function resumeRestartStore(
         try {
           const queued = queuedByKey.get(sessionKey);
           if (queued) {
-            await replayQueuedInputs(queued, custody, isHuman);
+            await replayQueuedInputs(queued, isHuman);
           }
           await own.resume();
         } catch (error) {
@@ -1310,7 +1301,7 @@ async function resumeRestartStore(
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued) {
-              await replayQueuedInputs(queued, custody, isHuman);
+              await replayQueuedInputs(queued, isHuman);
             }
           } finally {
             release();

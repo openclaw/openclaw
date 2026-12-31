@@ -38,10 +38,10 @@ import { resolveCompletionFromSessionEntry } from "./subagent-session-reconcilia
 
 export const PROVISIONAL_KILL_RECONCILIATION_MS = 5 * 60_000;
 export const GATEWAY_ADMISSION_RETRY_DELAY_MS = 1_000;
-export const MIN_ANNOUNCE_RETRY_DELAY_MS = 15_000;
-const MAX_ANNOUNCE_RETRY_DELAY_MS = 5 * 60_000;
+const MIN_ANNOUNCE_RETRY_DELAY_MS = 15_000;
+const MAX_ANNOUNCE_RETRY_DELAY_MS = 60_000;
 const ANNOUNCE_RETRY_JITTER = 0.2;
-export const ANNOUNCE_COMPLETION_HARD_EXPIRY_MS = 30 * 60_000;
+const ANNOUNCE_COMPLETION_HARD_EXPIRY_MS = 30 * 60_000;
 export const SESSION_DELIVERY_DEADLINE_MS = ANNOUNCE_COMPLETION_HARD_EXPIRY_MS;
 
 const ANNOUNCE_RETRY_BACKOFF = {
@@ -143,7 +143,6 @@ export async function persistSubagentSessionTiming(
         entry.execution.startedAt !== undefined ||
         sessionEntry.startedAt !== undefined ||
         entry.endedReason !== SUBAGENT_ENDED_REASON_KILLED ||
-        !entry.killReconciliation ||
         storePath !== settled.storePath ||
         sessionEntry.sessionId !== settled.sessionId ||
         sessionEntry.lifecycleRevision !== settled.lifecycleRevision ||
@@ -345,7 +344,7 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
     : entry.cleanup === "delete" &&
         (!isSubagentPausedByYield(entry) ||
           (!entry.waitForMessage && subagentRuns.isCompletionAuthorityRetired(entry)))
-      ? entry.delivery?.discardReason === "task-missing" || keepsUndeliveredSubagentResult(entry)
+      ? keepsUndeliveredSubagentResult(entry)
         ? (entry.delivery?.discardedAt ?? endedAt)
         : endedAt
       : undefined;

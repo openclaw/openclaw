@@ -54,8 +54,7 @@ function grantsSkillAuthoring(options: SkillLibraryRequestOwner, grant: TurnGran
     !client.internal?.agentRuntimeIdentity &&
     !client.internal?.senderAttribution &&
     !client.internal?.pluginRuntimeOwnerId &&
-    !client.internal?.approvalRuntime &&
-    !client.internal?.delegatedToolPolicyHandoffId,
+    !client.internal?.approvalRuntime,
   );
 }
 

@@ -38,20 +38,7 @@ export function createSubagentStoreRunFixture(
       capturedAt: 260,
       terminalReply: { disposition: "visible", text: "done" },
     },
-    delivery: {
-      status: "pending",
-      createdAt: 270,
-      lastAttemptAt: 280,
-      attemptCount: 2,
-      lastError: "retry later",
-      payload: {
-        ...identity,
-        childRunId: "run-one",
-        ...timing,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-      },
-    },
+    delivery: { status: "pending" },
     ...overrides,
   };
 }
@@ -72,6 +59,21 @@ export function loadSubagentRegistryFromSqlite(
       const entry = rowToSubagentRunRecord(row);
       return entry ? [[entry.runId, entry] as const] : [];
     }),
+  );
+}
+
+/** Changes a saved row's JSON, for example to the shape an older version wrote. */
+export function editStoredSubagentRun(
+  runId: string,
+  edit: (payload: Record<string, unknown>) => void,
+): void {
+  const { db } = openOpenClawStateDatabase();
+  const row = db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?").get(runId);
+  const payload = JSON.parse(String(row?.payload_json));
+  edit(payload);
+  db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?").run(
+    JSON.stringify(payload),
+    runId,
   );
 }
 

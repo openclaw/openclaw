@@ -3,7 +3,6 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import {
   backendGatewayClient,
   buildExistingMainStoreEntry,
-  cronMediaCompletionEvent,
   describe0AfterEach0,
   getAgentTestMocks,
   invokeAgent,
@@ -77,7 +76,6 @@ describe("gateway agent handler", () => {
         sessionKey: "agent:main:main",
         idempotencyKey: "test-webchat-origin-channel",
         deliver: true,
-        internalEvents: [cronMediaCompletionEvent()],
         ...testCase.request,
       },
       {

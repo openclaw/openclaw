@@ -4,7 +4,6 @@ import {
   inheritSessionEventToolPolicy,
   narrowSessionEventSettings,
 } from "../../auto-reply/reply/session-event-policy-inheritance.js";
-import type { SessionEntriesCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -12,10 +11,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CronCreatorAuthorityGrant } from "../../gateway/cron-creator-authority-grant.types.js";
-import type {
-  GatewayContextResolver,
-  TrustedAgentToolCaller,
-} from "../../gateway/server-methods/types.js";
+import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { WorkerSessionTurnClaim } from "../../gateway/worker-environments/placement-record.js";
 import type { WorkerTurnExecutionIdentityCapability } from "../../gateway/worker-environments/placement-turn-claim-events.js";
@@ -30,7 +26,6 @@ import {
 import { assertParticipationToolUser } from "../../security/dangerous-tools.js";
 import type { ReplyTurnParticipants } from "../../sessions/session-controller.contracts.js";
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
-import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
@@ -57,7 +52,6 @@ import {
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
 import { createGatewayToolCallerStorage } from "./gateway-caller-context-state.js";
 import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
-import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
 type GatewayToolCallerIdentity = {
   readOnly?: boolean;
@@ -96,7 +90,6 @@ type GatewayToolCallerIdentity = {
   signedAgentRuntimeIdentityToken?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   receiptAuthority?: SessionSourceAssertion;
-  receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
   assertToolAllowed?: (toolName: string) => void;
   workerTurnClaim?: WorkerSessionTurnClaim;
   workspaceBaseRefreshSandbox?: import("../sandbox/types.js").SandboxContext;
@@ -125,17 +118,6 @@ type GatewayToolCallerIdentity = {
 
 const gatewayToolCallerStorage = createGatewayToolCallerStorage<GatewayToolCallerIdentity>();
 
-const receiptAdmissionStorage = new AsyncContext<
-  ReadonlyMap<GatewayToolCallerReceiptAdmission, () => boolean>
->(Symbol("gatewayToolReceiptAdmission"));
-
-export function evaluateGatewayToolCallerReceiptAdmission(
-  admission: GatewayToolCallerReceiptAdmission,
-  otherwise: () => boolean,
-): boolean {
-  return (receiptAdmissionStorage.getStore()?.get(admission) ?? otherwise)();
-}
-
 export type GatewayToolOperatorSelection = Readonly<{
   operatorAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
@@ -146,7 +128,6 @@ type AdmittedGatewayToolCallerParams = {
   admittedRunContext: AdmittedRunContext;
   requesterOrigin?: RequesterOrigin;
   receiptAuthority?: SessionSourceAssertion;
-  receiptAdmission?: GatewayToolCallerReceiptAdmission;
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
@@ -204,7 +185,6 @@ export function createAdmittedGatewayToolCallerIdentity(
         }),
       params.receiptAuthority,
     ),
-    ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
     ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
@@ -250,20 +230,6 @@ export function captureGatewayForkRequester(sessionKey: string, agentId: string)
     userEntryId,
     run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
   };
-}
-
-export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | undefined {
-  const caller = getGatewayToolCallerIdentity();
-  const selection = caller?.personalToolIdentityScoped ? caller.personalToolSelection : undefined;
-  return caller && selection
-    ? {
-        agentId: caller.agentId,
-        sessionKey: caller.sessionKey,
-        runtimePolicySessionKey: caller.runtimePolicySessionKey,
-        requesterOrigin: selection.requesterOrigin,
-        assertCurrent: selection.assertCurrent,
-      }
-    : undefined;
 }
 
 export async function withGatewayPersonalToolUser<T>(
@@ -389,50 +355,21 @@ export function resolveGatewayPersonalToolParticipant(
   return undefined;
 }
 
-export async function prepareGatewayToolCallerAssertion(): Promise<{
-  assertCurrent?: () => void;
-  sessionEntriesCurrent?: SessionEntriesCurrentCheck;
-  release(): void;
-}> {
+export function prepareGatewayToolCallerAssertion() {
   const caller = getGatewayToolCallerIdentity();
   const stopSignals = caller?.operationalRunInstance ? caller.approvalSignals : undefined;
-  const admissions = [...new Set(caller?.receiptAdmissions ?? [])];
-  const prepared = await Promise.all(admissions.map((admission) => admission.prepare()));
-  const predicates = new Map(
-    admissions.map((admission, index) => [admission, () => prepared[index]!.isCurrent()] as const),
-  );
   let active = true;
   const assertCurrent = () => {
     if (!active) {
       throw new Error("agent tool caller admission is no longer active");
     }
-    runWithAsyncStore(receiptAdmissionStorage, predicates, () =>
-      stopSignals?.forEach((signal) => signal.throwIfAborted()),
-    );
+    stopSignals?.forEach((signal) => signal.throwIfAborted());
   };
   assertCurrent();
   return {
     assertCurrent,
-    ...(prepared.length
-      ? {
-          sessionEntriesCurrent: {
-            sources: prepared.flatMap((entry) => entry.current.sources),
-            assertCurrent(entries) {
-              let offset = 0;
-              for (const entry of prepared) {
-                entry.current.assertCurrent(
-                  entries.slice(offset, offset + entry.current.sources.length),
-                );
-                offset += entry.current.sources.length;
-              }
-              assertCurrent();
-            },
-          },
-        }
-      : {}),
     release() {
       active = false;
-      predicates.clear();
     },
   };
 }
@@ -476,12 +413,6 @@ export async function withGatewayToolCallerIdentity<T>(
       throw new Error("agent tool caller approval scopes do not retain the same source");
     }
   }
-  const receiptAdmissions = [
-    ...new Set([
-      ...(inheritedOwner?.receiptAdmissions ?? []),
-      ...(identity.receiptAdmissions ?? []),
-    ]),
-  ];
   const inheritedToolAssertion = inheritedOwner?.assertToolAllowed;
   const suppliedToolAssertion = identity.assertToolAllowed;
   const assertToolAllowed =
@@ -589,7 +520,6 @@ export async function withGatewayToolCallerIdentity<T>(
         inheritedOwner?.receiptAuthority,
         identity.receiptAuthority,
       ),
-      receiptAdmissions: receiptAdmissions.length ? receiptAdmissions : undefined,
       assertToolAllowed,
       approvalSignals: approvalSignals.length ? approvalSignals : undefined,
       workerTurnClaim: inheritedValue("workerTurnClaim"),

@@ -1,12 +1,9 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { AgentCommandDeliveryResult } from "../../agents/command/delivery-result.js";
 import type { AgentCommandOpts } from "../../agents/command/types.js";
 import { ReplaySafeRunAbortError } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
-import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
-import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
@@ -75,49 +72,6 @@ describe("Gateway dispatch run ownership", () => {
       context: f.context,
     };
     return { ...f, params };
-  }
-
-  function createFollowupDispatch() {
-    const f = createDispatch(true);
-    const owner = SessionFollowupCompletion.bind({
-      runId: f.runId,
-      requesterSessionKey: "agent:main:parent",
-      requesterSessionId: "requester-session",
-      requesterAgentId: "main",
-      targetAgentId: "main",
-      targetSessionKey: f.sessionKey,
-      custody: {
-        run: (work) => work(),
-        runWithRequester: (work) => work(),
-        assertCurrent: vi.fn(),
-        signal: new AbortController().signal,
-        release: vi.fn(),
-      },
-    });
-    onTestFinished(() => owner.close());
-    const dispatch = (
-      runId = f.runId,
-      entry = f.entry,
-      assertCurrent?: () => void,
-      onSettled?: Parameters<typeof dispatchAgentRunFromGateway>[0]["onSettled"],
-    ) => {
-      owner.markAccepted(runId);
-      return dispatchAgentRunFromGateway({
-        ...f.params,
-        assertCurrent,
-        admittedRunEntry: entry,
-        ingressOpts: {
-          ...f.params.ingressOpts,
-          message: "followup",
-          abortSignal: entry.input.abortSignal,
-        },
-        runId,
-        abortController: testRpcSourceController(entry),
-        followupCompletion: owner,
-        onSettled,
-      });
-    };
-    return { f, owner, dispatch };
   }
 
   function createSuccessor(
@@ -426,10 +380,9 @@ describe("Gateway dispatch run ownership", () => {
   );
 
   it.each(["same-session", "different-session", "removed-by-abort", "mutated-entry"] as const)(
-    "settles retained followup custody without releasing a %s registration",
+    "settles without releasing a %s registration",
     async (replacement) => {
-      const { f, owner, dispatch } = createFollowupDispatch();
-      const { runId, sessionKey, context, entry } = f;
+      const { runId, sessionKey, context, entry, params } = createDispatch(true);
       const successor = createSuccessor(
         entry,
         runId,
@@ -445,10 +398,7 @@ describe("Gateway dispatch run ownership", () => {
           terminalReply: { disposition: "visible", text: "Original result" },
         }),
       );
-      const observed = vi.fn();
-      const reply = owner.take();
-      void reply.then(observed, observed);
-      const completion = dispatch();
+      const completion = dispatchAgentRunFromGateway(params);
       releaseAfterTest(completion, finishCommand);
       if (replacement === "removed-by-abort") {
         expect(
@@ -468,15 +418,18 @@ describe("Gateway dispatch run ownership", () => {
       }
       finishCommand.resolve();
       await completion;
-      if (replacement === "same-session" || replacement === "mutated-entry") {
-        await expect(reply).rejects.toThrow("lost its Gateway registration");
-      } else {
-        await expect(reply).resolves.toMatchObject(
-          replacement === "removed-by-abort"
-            ? { status: "error", stopReason: "rpc" }
-            : { status: "ok", replyText: "Original result" },
-        );
-      }
+      expect(params.io.emitFinal).toHaveBeenCalledExactlyOnceWith(
+        [
+          true,
+          expect.objectContaining(
+            replacement === "removed-by-abort"
+              ? { status: "timeout", stopReason: "rpc" }
+              : { status: "ok" },
+          ),
+          undefined,
+        ],
+        { runId },
+      );
       if (replacement !== "removed-by-abort") {
         expect(mocks.clearAgentRunContext).not.toHaveBeenCalled();
         expect(rpcSourceTesting.get(runId)).toBe(
@@ -512,113 +465,23 @@ describe("Gateway dispatch run ownership", () => {
       );
     },
   );
-  it("keeps one logical owner across yield and delivers only the admitted successor reply", async () => {
-    const fullReply = "B_YIELD_DONE ".repeat(400) + "SUCCESSOR_END…";
-    const terminalReply = sanitizeAgentRunTerminalReply(fullReply);
-    const { f, owner, dispatch } = createFollowupDispatch();
-    const settlement = createGate();
-    const finishExecution = vi.spyOn(owner, "finishExecution");
-    const entries: SubagentRunRecord[] = [
-      {
-        runId: "descendant",
-        childSessionKey: "agent:main:descendant",
-        requesterSessionKey: f.sessionKey,
-        requesterDisplayKey: f.sessionKey,
-        task: "descendant",
-        cleanup: "keep",
-        createdAt: 1,
-        execution: { status: "terminal" },
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          rearmGeneration: 1,
-          requesterYieldBatch: true,
-        },
-      },
-    ];
-    owner.promoteYield(f.runId, entries, 1);
-    mocks.agentCommand.mockResolvedValueOnce(
-      commandResult({ yielded: true, terminalReply: { disposition: "empty" } }),
-    );
-    const predecessor = dispatch(f.runId, f.entry, undefined, async () => {
-      await settlement.wait();
-      return true;
-    });
-    releaseAfterTest(predecessor, settlement);
-    await Promise.race([settlement.entered, predecessor]);
-    expect(finishExecution).not.toHaveBeenCalled();
-    settlement.resolve();
-    await predecessor;
-    expect(finishExecution).toHaveBeenCalledWith(f.runId);
-    const successor = owner.successor(entries, "exact-successor", vi.fn());
-    await owner.prepareSuccessor(successor);
-    owner.adopt(successor);
-    const successorEntry = createSuccessor(f.entry, successor.runId, {
-      operationalRunInstance: { runId: successor.runId, instanceId: "successor-instance" },
-    });
-    rpcSourceTesting.set(successor.runId, successorEntry);
-    mocks.agentCommand.mockImplementationOnce(async (opts) => {
-      await opts.onExecutionStarted?.();
-      return commandResult({ terminalReply, finalAssistantVisibleText: fullReply }, [
-        { text: "not canonical", mediaUrl: null },
-      ]);
-    });
-    await dispatch(successor.runId, successorEntry);
-    await expect(owner.take()).resolves.toMatchObject({
-      status: "ok",
-      replyText: fullReply,
-      terminalReply,
-    });
-  });
-
-  it.each<[string, Partial<AgentCommandDeliveryResult["meta"]>, string, string | undefined]>([
+  it.each<[string, CommandResult["meta"], string, string | undefined]>([
     [
       "provider failure",
       { error: { kind: "incomplete_turn", message: "provider failed" } },
       "error",
       undefined,
     ],
-    ["RPC cancellation", { aborted: true, stopReason: "rpc" }, "error", "rpc"],
+    ["RPC cancellation", { aborted: true, stopReason: "rpc" }, "timeout", "rpc"],
     ["timeout", { aborted: true, stopReason: "timeout" }, "timeout", "timeout"],
-    ["silent reply", { terminalReply: { disposition: "silent" } }, "ok", undefined],
-    ["empty reply", { terminalReply: { disposition: "empty" } }, "ok", undefined],
-  ])(
-    "passes canonical %s rather than wire status to the completion owner",
-    async (_name, meta, status, stopReason) => {
-      const { owner, dispatch } = createFollowupDispatch();
-      mocks.agentCommand.mockResolvedValueOnce(
-        commandResult(meta, [{ text: "payload is not canonical", mediaUrl: null }]),
-      );
-      await dispatch();
-      const result = await owner.take();
-      expect(result).toMatchObject({ status, ...(stopReason ? { stopReason } : {}) });
-      if (meta.terminalReply) {
-        expect(result?.terminalReply).toEqual(meta.terminalReply);
-        expect(result?.replyText).toBeUndefined();
-      }
-    },
-  );
-
-  it.each(["replaced", "denied"] as const)(
-    "settles an admitted followup without invoking it when activation is %s",
-    async (outcome) => {
-      const { f, owner, dispatch } = createFollowupDispatch();
-      if (outcome === "replaced") {
-        const successor = createSuccessor(f.entry, f.runId, {}, true);
-        rpcSourceTesting.set(f.runId, successor);
-        await expect(dispatch()).rejects.toThrow("lost its Gateway registration");
-        expect(rpcSourceTesting.get(f.runId)).toBe(successor);
-        await expect(owner.take()).rejects.toThrow("lost its Gateway registration");
-      } else {
-        await dispatch(f.runId, f.entry, () => {
-          throw new Error("activation denied");
-        });
-        await expect(owner.take()).resolves.toMatchObject({
-          status: "error",
-          error: "activation denied",
-        });
-      }
-      expect(mocks.agentCommand).not.toHaveBeenCalled();
-    },
-  );
+  ])("reports a returned %s to the caller", async (_name, meta, status, stopReason) => {
+    const { params } = createDispatch(true);
+    mocks.agentCommand.mockResolvedValueOnce(
+      commandResult(meta, [{ text: "partial text", mediaUrl: null }]),
+    );
+    await dispatchAgentRunFromGateway(params);
+    const [frame] = params.io.emitFinal.mock.calls[0] ?? [];
+    expect(frame?.[1]).toMatchObject({ status });
+    expect(frame?.[1]?.stopReason).toBe(stopReason);
+  });
 });

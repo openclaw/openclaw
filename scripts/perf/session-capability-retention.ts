@@ -22,7 +22,7 @@ import { collectForRetentionCheck, expectCollected } from "../../src/test-utils/
 
 const {
   createSubagentSessionStore,
-  withPreparedSessionCapabilityRead,
+  prepareSessionCapabilityRead,
 }: typeof import("../../src/agents/subagents/spawn/subagent-session-store.js") = await import(
   process.argv[2]
     ? pathToFileURL(process.argv[2]).href
@@ -71,13 +71,11 @@ await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     refs.push(new WeakRef(runState), new WeakRef(engine));
     const store = stores[index]!;
     try {
-      await withPreparedSessionCapabilityRead(
-        () => {
-          assert.equal(runState.payload.length, 16_384);
-          assert.equal(store.get(key(index))?.spawnDepth, 2);
-        },
-        { retain: true },
-      );
+      const prepared = await prepareSessionCapabilityRead(() => {
+        assert.equal(runState.payload.length, 16_384);
+        assert.equal(store.get(key(index))?.spawnDepth, 2);
+      });
+      prepared.release();
     } finally {
       await engine.dispose?.();
     }

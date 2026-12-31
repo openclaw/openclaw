@@ -40,8 +40,6 @@ export function readPendingSubagentResults(params: {
   const currentStorePath =
     getSystemEventStorePath(sessionKey, agentId) ??
     resolvePhysicalSessionStorePath({ sessionKey, agentId }, config);
-  let pendingResultCount = 0;
-  let stalled = 0;
   const latest = new Map<string, SubagentRunReadRecord>();
   const queued: SubagentRunReadRecord[] = [];
   for (const entry of runs) {
@@ -53,18 +51,11 @@ export function readPendingSubagentResults(params: {
       continue;
     }
     recordLatestSubagentRun(latest, entry.childSessionKey, entry);
-    const state = "task" in entry ? getPendingSubagentResultState(entry) : entry.pendingResult;
-    if (!state) {
-      continue;
-    }
-    pendingResultCount++;
-    if (state === "queued") {
+    if ("task" in entry ? getPendingSubagentResultState(entry) : entry.pendingResult) {
       queued.push(entry);
-    } else if (state === "stalled") {
-      stalled++;
     }
   }
-  if (!pendingResultCount) {
+  if (!queued.length) {
     return undefined;
   }
   let queuedResultCount = 0;
@@ -75,9 +66,8 @@ export function readPendingSubagentResults(params: {
   }
   const earlier = queued.length - queuedResultCount;
   const counts = {
-    pendingResultCount,
+    pendingResultCount: queued.length,
     queuedResultCount,
-    ...(stalled ? { stalledResultCount: stalled } : {}),
     ...(earlier ? { earlierResultCount: earlier } : {}),
   };
   return { counts, note: formatPendingSubagentNotice(counts) };

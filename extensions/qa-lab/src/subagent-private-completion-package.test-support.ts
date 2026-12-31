@@ -20,7 +20,9 @@ export function readPrivateCompletionNativeRuns(databasePath: string, sessionKey
     "SELECT payload_json FROM subagent_runs WHERE requester_session_key = ? ORDER BY run_id",
     sessionKey,
   ).map((row) => {
-    const run: unknown = JSON.parse(String(row.payload_json));
+    const stored: unknown = JSON.parse(String(row.payload_json));
+    const run =
+      isRecord(stored) && isRecord(stored.parentCompletion) ? stored.parentCompletion : stored;
     if (!isRecord(run) || !isRecord(run.execution)) {
       throw new Error("Expected a native subagent execution in package fixture state");
     }

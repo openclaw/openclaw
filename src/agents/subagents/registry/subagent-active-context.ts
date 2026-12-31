@@ -12,13 +12,13 @@ import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
 import {
   hasOutstandingSubagentCompletion,
   resolveSubagentDeliveryStatus,
+  resultsBeingRead,
 } from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 function quotePromptData(value: string): string {
@@ -46,7 +46,6 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     `session_json=${quotePromptData(entry.childSessionKey)};`,
     `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
     `delivery=${resolveSubagentDeliveryStatus(entry) ?? "pending"};`,
-    `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
     `result_json=${sanitizeForPromptLiteral(JSON.stringify(truncateUtf16Safe(result, PENDING_RESULT_MAX_CHARS)))};`,
     `result_truncated=${result.length > PENDING_RESULT_MAX_CHARS}`,
@@ -97,22 +96,9 @@ export async function buildActiveSubagentRuntimeContext(params: {
       const runs = visible.filter(
         (entry) => latest.get(entry.childSessionKey.trim())?.runId === entry.runId,
       );
-      const matchesWake = createRequesterSettleWakeMatcher({
-        requesterSessionKey: controllerSessionKey,
-        requesterAgentId: agentId,
-        runsById: snapshot,
-      });
       const pending = visible
         .filter(hasOutstandingSubagentCompletion)
-        .filter(
-          (entry) =>
-            !(
-              params.runId &&
-              entry.requesterSettleWake?.status === "dispatching" &&
-              entry.requesterSettleWake.nextAttemptAt === undefined &&
-              matchesWake(entry, params.runId)
-            ),
-        )
+        .filter((entry) => !resultsBeingRead.has(entry.runId))
         .toSorted(
           (left, right) =>
             (left.execution.endedAt ?? 0) - (right.execution.endedAt ?? 0) ||

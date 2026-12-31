@@ -56,7 +56,7 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
 vi.mock("../sessions/wake.js", () => ({ wakeForOwed: wakeMock }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({
-  owe: async () => {},
+  owe: async () => true,
   readPendingOwed: async () => undefined,
   withhold: async () => {},
 }));

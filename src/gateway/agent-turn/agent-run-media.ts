@@ -43,7 +43,6 @@ export function dispatchAgentRunWithMedia(
         channel: runContext?.messageChannel ?? ingressOpts.messageChannel,
         chatType: params.sessionEntry?.chatType,
         activeModel: params.prepared.imageUnderstandingModel,
-        inputProvenance: ingressOpts.inputProvenance,
         execution: {
           signal: abortController.signal,
           assertCurrent: () => dispatch.assertCurrent?.(),
@@ -118,7 +117,6 @@ export function dispatchAgentRunWithMedia(
         if (
           !reply ||
           mediaParams.incognito ||
-          ingressOpts.privateCompletion ||
           ingressOpts.sessionEffects === "internal" ||
           ingressOpts.deliver === true ||
           !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)

@@ -2,18 +2,15 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { buildRequesterSettleWakeIdentity } from "../../agents/subagents/registry/subagent-requester-settle-identity.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import * as pendingInputs from "../../config/sessions/session-accessor.pending-inputs.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -21,11 +18,6 @@ import { withSessionTurn } from "../../sessions/session-controller.admission.js"
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
-import {
-  ensureCanonicalUserProfileForEmail,
-  setCanonicalUserProfileDisplayName,
-} from "../../state/user-profile-writes.js";
-import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import { createAgentTurnTestContext } from "./agent-run-dispatch.test-support.js";
@@ -33,7 +25,6 @@ import {
   prepareAgentRunUserTurn,
   reconcileAgentRunUserTurnCompletion as reconcileCompletion,
   releasePreparedAgentRunUserTurn as release,
-  releasePreparedAgentRunUserTurnAfterFailure as releaseAfterFailure,
 } from "./agent-run-user-turn.js";
 import { createTestRpcSource, testRpcSourceController } from "./rpc-source.test-support.js";
 
@@ -91,33 +82,36 @@ async function expectUserInputs(scope: Parameters<typeof loadTranscriptEvents>[0
   expect(users).toHaveLength(count);
 }
 
-describe("requester-settle processing survives later user turns", () => {
+describe("peer message processing survives later user turns", () => {
   const sessionKey = "agent:main:settle-continuation";
   const sessionId = "settle-continuation-session";
-  const sourceSessionKey = "agent:main:subagent:completed-child";
-  const runId = "announce:requester-settle:main:agent:main:settle-continuation:child:yield-1";
-  const message = "Synthesize the completed child result";
+  const sourceSessionKey = "agent:main:peer";
+  const runId = "peer-message-run";
+  const message = "Peer result";
   const request = { message, idempotencyKey: runId, deliver: false };
   const scope = () => ({ agentId: "main", sessionKey, sessionId, storePath: fixture.storePath() });
   const preparationContext = createAgentTurnTestContext();
-  const logGateway = { ...preparationContext.logGateway, warn: vi.fn() };
+  const delivery = (): Parameters<typeof withSessionSendDelivery>[0]["delivery"] => ({
+    version: 1,
+    runId,
+    source: { agentId: "main", sessionId: "peer-source", sessionKey: sourceSessionKey },
+    target: { agentId: "main", sessionId, sessionKey },
+    sandboxed: false,
+    message,
+  });
   const prepare = (overrides: Partial<Parameters<typeof prepareAgentRunUserTurn>[0]> = {}) =>
-    prepareAgentRunUserTurn(
-      makeTurnParams(scope(), message, runId, {
-        assertCompletionCurrent: () => {},
-        settleWakeReplay: { sourceSessionKeys: [sourceSessionKey], assertCurrent: () => {} },
-        getAbortStopReason: () => "rpc",
-        sessionEntry: loadSessionEntry(scope()) ?? undefined,
-        request,
-        inputProvenance: {
-          kind: "inter_session",
-          sourceSessionKey,
-          sourceTool: "subagent_settle",
-          sourceChannel: "internal",
-        },
-        context: { ...preparationContext, logGateway },
-        ...overrides,
-      }),
+    withSessionSendDelivery({ delivery: delivery() }, () =>
+      prepareAgentRunUserTurn(
+        makeTurnParams(scope(), message, runId, {
+          assertCompletionCurrent: () => {},
+          getAbortStopReason: () => "rpc",
+          sessionEntry: loadSessionEntry(scope()) ?? undefined,
+          request,
+          inputProvenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
+          context: preparationContext,
+          ...overrides,
+        }),
+      ),
     );
   const assistant = (stopReason: "toolUse" | "stop", text = "") => ({
     ...makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp: 2, stopReason }),
@@ -195,12 +189,11 @@ describe("requester-settle processing survives later user turns", () => {
   };
   const expectCompletedReplay = async (
     before: Awaited<ReturnType<typeof loadTranscriptEvents>>,
-    prepareReplay = prepare,
     count = 1,
   ) => {
     rotateAgentEventLifecycleGeneration();
     for (let duplicate = 0; duplicate < count; duplicate++) {
-      const replay = await prepareReplay();
+      const replay = await prepare();
       expect(completion(replay)).toMatchObject({ reason: "completed", status: "ok" });
       await expectAcknowledgement(replay, completedPayload);
       expect(await loadTranscriptEvents(scope())).toEqual(before);
@@ -209,129 +202,10 @@ describe("requester-settle processing survives later user turns", () => {
     expect(await loadTranscriptEvents(scope())).toEqual(before);
   };
   beforeEach(async () => {
-    logGateway.warn.mockClear();
     reads.command.mockReset().mockResolvedValue({ payloads: [], meta: { yielded: true } });
     const entry = { sessionId, updatedAt: 1 };
     await upsertSessionEntryCore(scope(), entry);
   });
-
-  it.each(["completed", "stopped", "transient"] as const)(
-    "retains an interrupted child's direct completion receipt across %s",
-    async (outcome) => {
-      const controller = new AbortController();
-      const direct = (abortSignal?: AbortSignal) =>
-        prepare({
-          abortSignal,
-          privateCompletion: undefined,
-          settleWakeReplay: undefined,
-          subagentCompletions: [],
-          inputProvenance: {
-            kind: "inter_session",
-            sourceSessionKey,
-            sourceTool: "subagent_announce",
-          },
-          request: {
-            ...request,
-            internalEvents: [
-              {
-                type: "task_completion",
-                source: "subagent",
-                childSessionKey: sourceSessionKey,
-                announceType: "subagent task",
-                taskLabel: "synthetic child",
-                status: "unknown",
-                statusLabel: "worker outcome unknown",
-                result: "",
-                noVisibleResult: true,
-                replyInstruction: "Report result",
-              },
-            ],
-          },
-        });
-      const original = await direct(controller.signal);
-      if (outcome === "stopped") {
-        controller.abort();
-        await original.recorder!.waitForPendingInputSettlement!();
-        expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "rpc" });
-      }
-      if (outcome === "completed") {
-        await original.recorder!.persistApproved();
-        await complete(original);
-      }
-      if (outcome === "transient") {
-        await releaseAfterFailure(
-          original,
-          new Error("Synthetic pre-consumption failure"),
-          controller.signal,
-        );
-      } else {
-        await release(original);
-      }
-      rotateAgentEventLifecycleGeneration();
-      const replay = await direct();
-      if (outcome === "transient") {
-        expectNoReconciliation(replay);
-        expect(await replay.recorder!.persistApproved()).toMatchObject({ appended: true });
-        await complete(replay);
-      } else {
-        expect(completion(replay)).toMatchObject({
-          reason: outcome === "stopped" ? "cancelled" : outcome,
-        });
-      }
-      await release(replay);
-      const before = await loadTranscriptEvents(scope());
-      const duplicate = await direct();
-      expect(completion(duplicate)).toMatchObject({
-        reason: outcome === "stopped" ? "cancelled" : "completed",
-      });
-      expect(await loadTranscriptEvents(scope())).toEqual(before);
-      await release(duplicate);
-    },
-  );
-
-  it.each([false, true])(
-    "reconciles prior private input but admits a fresh deliverable continuation (private=%s)",
-    async (privateCompletion) => {
-      const boundRequest = { ...request, expectedExistingSessionId: sessionId };
-      const original = await prepare({
-        privateCompletion: privateCompletion ? true : undefined,
-        request: boundRequest,
-      });
-      await original.recorder!.persistApproved();
-      await complete(original);
-      await release(original);
-      rotateAgentEventLifecycleGeneration();
-      const retryRunId = buildRequesterSettleWakeIdentity({
-        requesterSessionKey: sessionKey,
-        requesterAgentId: "main",
-        batchRunIds: ["child"],
-        rearmGeneration: 1,
-        hasPrivateCompletion: privateCompletion,
-        retainedWake: { status: "pending", attemptCount: 1, nextAttemptAt: 30_000 },
-      }).runId;
-      expect(retryRunId).toBe(privateCompletion ? runId : `${runId}:retry-1`);
-      const retryMessage = privateCompletion
-        ? message
-        : `${message}. Continue from the current transcript.`;
-      const retry = await prepare({
-        privateCompletion: privateCompletion ? true : undefined,
-        runId: retryRunId,
-        request: { ...boundRequest, idempotencyKey: retryRunId, message: retryMessage },
-        message: retryMessage,
-        effectiveTranscriptInputText: retryMessage,
-      });
-      if (privateCompletion) {
-        await expectAcknowledgement(retry, completedPayload);
-      } else {
-        expectNoReconciliation(retry);
-        expect(await retry.recorder!.persistApproved()).toMatchObject({ appended: true });
-        await complete(retry);
-      }
-      await release(retry);
-      await expectUserInputs(scope(), privateCompletion ? 1 : 2);
-      expect(reads.command).not.toHaveBeenCalled();
-    },
-  );
 
   it("reconciles one completed yielded input after two newer finished turns without reopening it", async () => {
     const original = await prepare();
@@ -358,51 +232,16 @@ describe("requester-settle processing survives later user turns", () => {
       ),
     ).toMatchObject({ entryId: persisted?.messageId, appended: false });
     expect(completed).toMatchObject({ reason: "completed", status: "ok" });
-    await expectCompletedReplay(before, prepare, 2);
+    await expectCompletedReplay(before, 2);
     expect(reads.command).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-  ])(
-    "durably cancels settlement (private=%s, consumed=%s) without acknowledging success",
-    async (privateCompletion, consumed) => {
-      const controller = new AbortController();
-      const original = await prepare({
-        abortSignal: controller.signal,
-        privateCompletion: privateCompletion ? true : undefined,
-        request: { ...request, expectedExistingSessionId: sessionId },
-      });
-      if (consumed) {
-        await original.recorder!.persistApproved();
-      }
-      controller.abort();
-      await original.recorder!.waitForPendingInputSettlement!();
-      expect(completion(original)).toMatchObject({ reason: "cancelled", status: "error" });
-      await release(original, "cancelled");
-      rotateAgentEventLifecycleGeneration();
-      const replay = await prepare();
-      expect(completion(replay)).toMatchObject({ reason: "cancelled" });
-      await expectAcknowledgement(replay, {
-        status: "error",
-        summary: "cancelled",
-        stopReason: "rpc",
-      });
-      expect(reads.command).not.toHaveBeenCalled();
-      await release(replay, "cancelled");
-    },
-  );
-
-  it("reopens the same consumed settle input after the shutdown owner interrupts it", async () => {
+  it("reopens the same consumed input after the shutdown owner interrupts it", async () => {
     const controller = new AbortController();
     const original = await prepare({ abortSignal: controller.signal });
     await original.recorder!.persistApproved();
     controller.abort(createAgentRunRestartAbortError());
     await original.recorder!.waitForPendingInputSettlement!();
-    expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "restart" });
     await release(original, "interrupted");
     rotateAgentEventLifecycleGeneration();
     const replay = await prepare();
@@ -414,32 +253,6 @@ describe("requester-settle processing survives later user turns", () => {
     await expectCompletedReplay(await loadTranscriptEvents(scope()));
   });
 
-  it("cannot publish a cancellation after losing completion authority", async () => {
-    let current = true;
-    const controller = new AbortController();
-    const original = await prepare({
-      abortSignal: controller.signal,
-      assertCompletionCurrent: () => {
-        if (!current) {
-          throw new Error("completion authority revoked");
-        }
-      },
-    });
-    await original.recorder!.persistApproved();
-    const before = await loadTranscriptEvents(scope());
-    current = false;
-    controller.abort();
-    await expect(original.recorder!.waitForPendingInputSettlement!()).rejects.toThrow(
-      "completion authority revoked",
-    );
-    expect(logGateway.warn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("completion authority revoked"),
-    );
-    expect(completion(original)).toBeUndefined();
-    await expect(complete(original)).rejects.toThrow("completion authority revoked");
-    expect(await loadTranscriptEvents(scope())).toEqual(before);
-    await expect(release(original)).rejects.toThrow("completion authority revoked");
-  });
   it.each([false, true])(
     "retains timeout input until its producer settles (classified=%s)",
     async (classified) => {
@@ -500,22 +313,7 @@ describe("requester-settle processing survives later user turns", () => {
   );
 
   it("preserves live peer-delivery success and duplicate reconciliation", async () => {
-    const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
-      version: 1,
-      runId,
-      source: { agentId: "main", sessionId: "peer-source", sessionKey: sourceSessionKey },
-      target: { agentId: "main", sessionId, sessionKey },
-      sandboxed: false,
-      message: "Peer result",
-    };
-    const preparePeer = () =>
-      withSessionSendDelivery({ delivery }, () =>
-        prepare({
-          settleWakeReplay: undefined,
-          inputProvenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
-        }),
-      );
-    const original = await preparePeer();
+    const original = await prepare();
     await original.recorder!.persistApproved();
     expect(
       original.recorder!.getPendingInputMessage!()?.["__openclaw"]?.sessionSendDelivery,
@@ -523,7 +321,7 @@ describe("requester-settle processing survives later user turns", () => {
     await complete(original);
     await release(original);
     const before = await loadTranscriptEvents(scope());
-    await expectCompletedReplay(before, preparePeer);
+    await expectCompletedReplay(before);
     expect(reads.command).not.toHaveBeenCalled();
   });
 });
@@ -563,35 +361,20 @@ it("keeps the committed child target and later owner metadata through input pers
   });
 });
 
-it("persists subagent completion handoff prompts as hidden inter-session turns", async () => {
-  const sessionKey = "agent:main:completion-handoff";
-  const sessionId = "completion-handoff-session";
+it("persists a helper's own message as a hidden inter-session turn", async () => {
+  const sessionKey = "agent:main:helper-message";
+  const sessionId = "helper-message-session";
   const target = { agentId: "main", sessionKey, sessionId, storePath: fixture.storePath() };
   await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
   const provenance = {
     kind: "inter_session" as const,
     sourceSessionKey: "agent:main:subagent:child",
-    sourceTool: "subagent_announce",
+    sourceTool: "sessions_send",
+    sourceRole: "subagent" as const,
   };
-  const message = "Continue the OpenClaw runtime event.";
-  const params = makeTurnParams(target, message, "announce:completion-handoff", {
+  const message = "The first half is ready.";
+  const params = makeTurnParams(target, message, "helper-message", {
     inputProvenance: provenance,
-    request: {
-      internalEvents: [
-        {
-          type: "task_completion",
-          source: "subagent",
-          childSessionKey: provenance.sourceSessionKey,
-          childSessionId: "child-session-id",
-          announceType: "completion",
-          taskLabel: "child task",
-          status: "ok",
-          statusLabel: "completed",
-          result: "child result",
-          replyInstruction: "Deliver the child result.",
-        },
-      ],
-    },
   });
   await withTurn(params, async (recorder) => {
     expect(await recorder.persistApproved()).toMatchObject({ appended: true });
@@ -603,117 +386,3 @@ it("persists subagent completion handoff prompts as hidden inter-session turns",
     { message: { role: "user", display: false, content: message, provenance } },
   ]);
 });
-
-it.each([
-  { originalName: "Original requester", restored: false },
-  { originalName: null, restored: false },
-  { originalName: "Original requester", restored: true },
-])(
-  "retains accepted sender presentation (name=$originalName, restored=$restored)",
-  async ({ originalName, restored }) => {
-    const sessionKey = "agent:main:private-sender";
-    const sessionId = "private-sender-session";
-    const runId = "announce:private-sender";
-    const target = { agentId: "main", sessionKey, sessionId, storePath: fixture.storePath() };
-    await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
-    const profileOptions = {
-      path: path.resolve(fixture.sessionsDir(), "../../../state/openclaw.sqlite"),
-    };
-    const profile = await ensureCanonicalUserProfileForEmail(
-      "private-sender@example.test",
-      profileOptions,
-    );
-    const rename = (name: string | null) =>
-      setCanonicalUserProfileDisplayName(profile.id, name, profileOptions);
-    const { profile: original } = await rename(originalName);
-    const clientFor = (displayName: string | null, profileId = profile.id, resumed = false) =>
-      createSyntheticPluginRuntimeClient({
-        operatorRunAuthority: resumed
-          ? createTestOperatorAuthority({ profileId, scopes: [] })
-          : undefined,
-        agentToolCaller: resumed
-          ? undefined
-          : {
-              agentId: "main",
-              sessionKey,
-              requesterOrigin: {
-                sessionKey,
-                operatorProfileId: profileId,
-                messageProvider: "webchat",
-                chatType: "direct",
-                senderId: profileId,
-              },
-            },
-        authenticatedUserProfile: resumed
-          ? undefined
-          : {
-              profileId,
-              displayName,
-              avatarRevision: "0",
-              hasAvatar: false,
-              updatedAt: original.updatedAt,
-            },
-      });
-    const params = makeTurnParams(target, "Retained private result", runId, {
-      privateCompletion: true,
-      request: {
-        expectedExistingSessionId: sessionId,
-        deliver: false,
-      },
-      inputProvenance: {
-        kind: "inter_session",
-        sourceTool: "subagent_announce",
-        sourceSessionKey: "agent:main:subagent:sender-child",
-      },
-      client: clientFor(original.displayName),
-    });
-    await withTurn(params, async (recorder) => {
-      const input = expectDefined(recorder.getPendingInputMessage?.(), "accepted input");
-      expect(input["__openclaw"]).toMatchObject({ senderId: profile.id, senderIsOwner: false });
-      if (originalName === null) {
-        expect(input["__openclaw"]).not.toHaveProperty("senderName");
-      } else {
-        expect(input["__openclaw"]).toHaveProperty("senderName", originalName);
-      }
-      const { profile: renamed } = await rename("Renamed requester");
-      const retryParams = {
-        ...params,
-        client: clientFor(renamed.displayName, profile.id, restored),
-      };
-      expect(recorder.getPendingInputMessage?.()).toEqual(input);
-      const retained = await pendingInputs.listSessionPendingInputs(target);
-      expect(retained.items).toMatchObject([{ state: "queued", message: input }]);
-      const prepareAndRelease = (candidate: TurnParams) => withTurn(candidate, async () => {});
-      await expect(prepareAndRelease(retryParams)).rejects.toThrow("already admitted");
-      for (const mismatch of [
-        { message: "Changed result", effectiveTranscriptInputText: "Changed result" },
-        { client: clientFor(original.displayName, "different-profile", restored) },
-      ]) {
-        await expect(prepareAndRelease({ ...retryParams, ...mismatch })).rejects.toThrow(
-          "conflicts with the accepted input",
-        );
-      }
-      const readSubmitted = pendingInputs.readSessionSubmittedInput;
-      let current = true;
-      using _ = vi
-        .spyOn(pendingInputs, "readSessionSubmittedInput")
-        .mockImplementationOnce(async (...args) => {
-          const submitted = await readSubmitted(...args);
-          current = false;
-          return submitted;
-        });
-      await expect(
-        prepareAndRelease({
-          ...retryParams,
-          assertCurrent: () => {
-            if (!current) {
-              throw new Error("Private source revoked");
-            }
-          },
-        }),
-      ).rejects.toThrow("Private source revoked");
-      expect(await pendingInputs.listSessionPendingInputs(target)).toEqual(retained);
-      expect(await loadTranscriptEvents(target)).toEqual([]);
-    });
-  },
-);

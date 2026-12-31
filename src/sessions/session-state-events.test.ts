@@ -371,7 +371,14 @@ describe("session state events", () => {
         inputProvenance: { kind: "inter_session", sourceSessionKey: "agent:main:source" },
       }),
     ).toEqual({ actorType: "agent", actorId: "agent:main:source" });
-    expect(classifySessionStateActor({ internalEvents: [{}] })).toEqual({ actorType: "system" });
+    expect(
+      classifySessionStateActor({
+        inputProvenance: { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
+      }),
+    ).toEqual({ actorType: "system" });
+    expect(classifySessionStateActor({ sessionEffects: "internal" })).toEqual({
+      actorType: "system",
+    });
   });
 
   it("does not register a group routed into the configured main session", async () => {

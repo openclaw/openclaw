@@ -33,6 +33,26 @@ export function recordResumedAgentRunReply(runId: string, payloads: readonly unk
   }
 }
 
+const collected = new Set<Set<string>>();
+
+const collectorOf = (runId: string) => [...collected].find((runs) => runs.has(runId));
+
+/** The answer to this paused run goes to whoever asked for it, not to the chat's channel. */
+export function collectRunAnswer(runId: string): () => void {
+  const runs = new Set([runId]);
+  collected.add(runs);
+  return () => collected.delete(runs);
+}
+
+/** The turn that continues a collected run is collected too, in case it pauses again. */
+export function continueCollecting(resumesRunId: string, runId: string): void {
+  collectorOf(resumesRunId)?.add(runId);
+}
+
+export function isRunAnswerCollected(runId: string | undefined): boolean {
+  return runId !== undefined && collectorOf(runId) !== undefined;
+}
+
 export function readResumedAgentRunReply(runId: string): unknown[] | undefined {
   const reply = state.replies.get(runId);
   return reply && Date.now() - reply.at <= RESUMED_REPLY_TTL_MS ? reply.payloads : undefined;

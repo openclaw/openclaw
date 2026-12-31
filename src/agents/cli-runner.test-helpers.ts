@@ -584,26 +584,3 @@ export function createContextEngineCustodyFixture() {
     },
   };
 }
-
-export function createPersistedCompletionHandoff(
-  sourceSessionKey: string,
-  sourceSessionId: string,
-  target: { sessionKey: string; sessionId: string },
-) {
-  return {
-    trustedInternalHandoff: {
-      kind: "subagent-completion" as const,
-      sourceSessionKey,
-      sourceSessionId,
-      targetSessionKey: target.sessionKey,
-      targetSessionId: target.sessionId,
-      provider: "claude-cli",
-      model: "opus",
-    },
-    inputProvenance: {
-      kind: "inter_session" as const,
-      sourceTool: "subagent_announce",
-      sourceSessionKey,
-    },
-  };
-}

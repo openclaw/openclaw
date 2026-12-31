@@ -92,7 +92,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
   }
   const requesterSessionKey = params.sessionKey ?? input.policySessionKey;
   const requesterPolicy =
-    params.disableTools === true || params.trustedInternalHandoff
+    params.disableTools === true
       ? undefined
       : (
           await prepareConversationCapabilityProfile({
@@ -153,8 +153,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
   const canKeepSandboxServerTools =
     !input.isSideQuestion && sandbox?.sandboxed && !sandbox.sandboxRequired && hostToolsAllowed;
   if (
-    (params.trustedInternalHandoff ||
-      senderRestricted ||
+    (senderRestricted ||
       delegatedExecution ||
       workspaceOnly ||
       mediatedExecution ||
@@ -165,20 +164,11 @@ export async function resolveCliRuntimeToolPolicy(input: {
       !input.canEnforceExactToolAvailability ||
       !input.bundleMcp ||
       input.skipsTurnPreparation ||
-      params.sessionEntry?.execHost === "node" ||
-      params.trustedInternalHandoff?.settleBatch !== undefined
+      params.sessionEntry?.execHost === "node"
     ) {
       throw new Error(
-        `CLI backend ${input.backendId} cannot enforce ${senderRestricted ? "conversation" : delegatedExecution ? "delegated execution" : params.trustedInternalHandoff ? "completion" : "workspace-only"} tool policy`,
+        `CLI backend ${input.backendId} cannot enforce ${senderRestricted ? "conversation" : delegatedExecution ? "delegated execution" : "workspace-only"} tool policy`,
       );
-    }
-    if (params.cliMcpStartup) {
-      return {
-        params,
-        runtimeToolsAllowPolicy: undefined,
-        managedNativeTools,
-        nativeExecutionTools: params.cliToolAvailability?.native,
-      };
     }
     managedNativeTools =
       params.cliToolAvailability === undefined &&
@@ -291,15 +281,7 @@ export async function retainPolicyAllowedManagedNativeTools(
     return params;
   }
   const nativeWebSearchEnabled = resolveCliNativeWebSearchEnabled(params, backend);
-  const resolved = await resolveCapabilityProfile();
-  const { policy } = resolved;
-  const profile =
-    policy.requesterPolicySource === "completion-handoff"
-      ? {
-          ...resolved,
-          policy: { ...policy, inheritedToolPolicy: policy.sessionInheritedToolPolicy },
-        }
-      : resolved;
+  const profile = await resolveCapabilityProfile();
   const refused = new Set(
     conferred
       .filter(
@@ -336,7 +318,6 @@ export function withCliToolSearch(
   const availability = params.cliToolAvailability;
   if (
     !nativeToolSearch ||
-    params.cliMcpStartup ||
     !availability ||
     params.disableTools ||
     availability.openClaw.length === 0 ||

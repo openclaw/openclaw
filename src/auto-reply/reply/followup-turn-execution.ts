@@ -4,6 +4,7 @@ import {
 } from "../../agents/cron-creator-authority-context.js";
 import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { resumeCronRight } from "../../agents/paused-turn-cron-right.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
@@ -496,8 +497,19 @@ export async function executeFollowupTurn(params: {
               getCommandOwnerAuthority(run)?.isCurrent,
             )
           : undefined;
+      const resumed = run.internalEventExecution?.resumesRunId;
       const capability =
         channelOwner ??
+        (resumed && turn.session.kind === "session"
+          ? resumeCronRight({
+              runId: turn.runId,
+              resumesRunId: resumed,
+              sessionKey: turn.session.key,
+              agentId: run.agentId,
+              operatorAuthority: turn.queued.operatorAuthority,
+              readSession: turn.session.current,
+            })
+          : undefined) ??
         (!roomEvent &&
         !run.scheduledAutomation &&
         !run.inputProvenance &&

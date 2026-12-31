@@ -11,14 +11,10 @@ import {
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyPipelineStep,
 } from "./tool-policy-pipeline.js";
-import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
 import {
-  attachToolAllowlistIntersection,
-  attachToolExecutionAllowlist,
   buildPluginToolGroups,
   expandPolicyWithPluginGroups,
   mergeAlsoAllowPolicy,
-  readToolAllowlistIntersection,
   type ToolPolicyLike,
 } from "./tool-policy.js";
 
@@ -52,39 +48,10 @@ function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   return mergeAlsoAllowPolicy(policy, alsoAllow);
 }
 
-export function withSourceBoundCompletionMessage(
-  policy: ToolPolicyLike | undefined,
-): ToolPolicyLike | undefined {
-  const allow = policy?.allow;
-  if (
-    !isToolExecutionAllowlist(allow) &&
-    !readToolAllowlistIntersection(allow ?? [])?.some(isToolExecutionAllowlist)
-  ) {
-    return mergePolicyAllowlist(policy, ["message"]);
-  }
-  if (!allow?.length || isFrozenTemplateToolAllowPolicy(policy)) {
-    return policy;
-  }
-  const extend = (limit: string[]) => {
-    if (!limit.length || limit.includes("message")) {
-      return limit;
-    }
-    const names = limit.concat("message");
-    return isToolExecutionAllowlist(limit) ? attachToolExecutionAllowlist(names) : names;
-  };
-  const limits = readToolAllowlistIntersection(allow);
-  if (!limits) {
-    return { ...policy, allow: extend(allow) };
-  }
-  const extended = limits.map(extend);
-  return { ...policy, allow: attachToolAllowlistIntersection(extended.flat(), extended) };
-}
-
 export function resolveConversationToolPolicies(params: {
   capabilityProfile: Pick<ResolvedConversationCapabilityProfile, "policy">;
   additionalProfileAllow?: readonly string[];
   additionalPolicyAllow?: readonly string[];
-  additionalInheritedAllow?: readonly ["message"];
 }) {
   const policy = params.capabilityProfile.policy;
   const profileAllow = [
@@ -113,10 +80,7 @@ export function resolveConversationToolPolicies(params: {
     sandboxPolicy: mergePolicyAllowlist(policy.sandboxPolicy, params.additionalPolicyAllow),
     subagentPolicy: mergePolicyAllowlist(policy.subagentPolicy, params.additionalPolicyAllow),
     runtimeToolPolicy: policy.runtimeToolPolicyForInheritance,
-    inheritedToolPolicy:
-      params.additionalInheritedAllow && policy.requesterPolicySource === "completion-handoff"
-        ? withSourceBoundCompletionMessage(policy.inheritedToolPolicy)
-        : mergePolicyAllowlist(policy.inheritedToolPolicy, params.additionalInheritedAllow),
+    inheritedToolPolicy: policy.inheritedToolPolicy,
   };
 }
 

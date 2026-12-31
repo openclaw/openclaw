@@ -25,7 +25,6 @@ export function projectNativeMcpRunContext(run: ConversationCapabilityProfilePar
     messageThreadId: run.messageThreadId,
     memberRoleIds: run.memberRoleIds,
     inputProvenance: run.inputProvenance,
-    trustedInternalHandoff: run.trustedInternalHandoff,
     scheduledToolPolicy: run.scheduledToolPolicy,
   };
 }

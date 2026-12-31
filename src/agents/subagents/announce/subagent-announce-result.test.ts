@@ -10,17 +10,13 @@ import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js"
 import { textAssistant } from "../../test-helpers/sparse-transcript.test-support.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
-import {
-  readChildCompletionFindings as prepareFindings,
-  readSubagentRunAnnounceResult as prepareResult,
-} from "./subagent-announce-output.js";
+import { readSubagentRunAnnounceResult as prepareResult } from "./subagent-announce-output.js";
 import { outputTesting as testing } from "./subagent-announce-overrides.test-support.js";
 
 describe("exact-run announcement results", () => {
   const published = new Map<string, SubagentRunRecord>();
   const readCurrent = (runId: string) => published.get(runId);
   const readResult = (child: SubagentRunRecord) => prepareResult(child, readCurrent);
-  const readFindings = (children: SubagentRunRecord[]) => prepareFindings(children, readCurrent);
   type FindTranscriptEvent =
     typeof import("../../../config/sessions/session-accessor.js").findTranscriptEvent;
   const storePath = "/tmp/completed-session-store";
@@ -77,11 +73,6 @@ describe("exact-run announcement results", () => {
   }
 
   const found = (event: unknown) => (event === undefined ? undefined : { event });
-  const replaceWithSilence = (child: SubagentRunRecord) =>
-    published.set(child.runId, {
-      ...structuredClone(child),
-      completion: { required: true, terminalReply: { disposition: "silent" } },
-    });
   function assistant(runId: string, text: string) {
     return {
       type: "message",
@@ -126,14 +117,6 @@ describe("exact-run announcement results", () => {
       text: "early answer\n\nlast answer",
       turnTainted: true,
     });
-  });
-
-  it("shows the failure next to an early reply when the last turn fails", async () => {
-    const child = completedChild("early answer");
-    child.execution.outcome = { status: "error", error: "model request failed" };
-    child.completion = { required: true, resultText: "early answer" };
-    const findings = await readFindings([child]);
-    expect(findings?.text).toMatch(/status: .*model request failed[\s\S]*early answer/u);
   });
 
   it("marks a joined result as network content because its sources are not recorded", async () => {
@@ -234,55 +217,28 @@ describe("exact-run announcement results", () => {
     await expect(readResult(child)).resolves.toMatchObject({ text });
   });
 
-  it.each(["retired", "recovered", "before batch", "after batch"] as const)(
+  it.each(["retired", "recovered"] as const)(
     "rejects replaced result authority: %s",
     async (change) => {
-      const batch = change.endsWith("batch");
-      const child = completedChild(batch ? "first answer" : "original answer");
-      const second = batch ? completedChild("second answer", "second") : undefined;
+      const child = completedChild("original answer");
       const started = createDeferred();
       const release = createDeferred();
       testing.setDepsForTest({
-        findTranscriptEvent: async (scope, match) => {
-          const selected = second && scope.sessionId === "second-session" ? second : child;
-          if (selected === (second ?? child)) {
-            started.resolve();
-            await release.promise;
-          }
-          const event = assistant(
-            selected.runId,
-            batch ? `${selected === second ? "second" : "first"} answer` : "original answer",
-          );
+        findTranscriptEvent: async (_scope, match) => {
+          started.resolve();
+          await release.promise;
+          const event = assistant(child.runId, "original answer");
           return found(matchesTranscriptEvent(event, match) ? event : undefined);
         },
       });
-      const result = second ? readFindings([child, second]) : readResult(child);
-      const rejected =
-        change === "after batch"
-          ? undefined
-          : expect(result).rejects.toThrow(
-              batch
-                ? "A child result changed while preparing the completion batch"
-                : "transcript identity changed during announcement",
-            );
+      const rejected = expect(readResult(child)).rejects.toThrow(
+        "transcript identity changed during announcement",
+      );
       await started.promise;
-      if (batch) {
-        await Promise.resolve();
-      }
-      if (change === "after batch") {
-        release.resolve();
-        const prepared = await result;
-        expect(prepared.isCurrent()).toBe(true);
-        expect(prepared.text).toContain("first answer");
-        replaceWithSilence(child);
-        expect(prepared.isCurrent()).toBe(false);
-        return;
-      } else if (change === "retired") {
+      if (change === "retired") {
         published.delete(child.runId);
-      } else if (change === "recovered") {
-        published.set(child.runId, structuredClone(child));
       } else {
-        replaceWithSilence(child);
+        published.set(child.runId, structuredClone(child));
       }
       release.resolve();
       await rejected;
@@ -317,7 +273,7 @@ describe("exact-run announcement results", () => {
         assistant("replacement-run", "newer archive result"),
       ],
     );
-    const prepared = await readFindings([child]);
+    const prepared = await readResult(child);
     expect(prepared.text).toContain(text);
     expect(prepared.text).not.toMatch(/older archive result|newer archive result/);
     expect(child.completion?.terminalReply).toBe(terminalReply);

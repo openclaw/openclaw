@@ -47,9 +47,6 @@ function armPendingScan(activeRuntime: ActiveSessionDeliveryRuntime): void {
 
 function resolveRetryDelayMs(entry: QueuedSessionDelivery, now: number): number {
   const claimDelayMs = Math.max(0, (entry.availableAt ?? 0) - now);
-  if (entry.kind === "agentTurn" && entry.owner?.kind === "subagent_completion") {
-    return Math.min(claimDelayMs, Math.max(0, entry.owner.deadlineAt - now));
-  }
   if (entry.retryCount <= 0) {
     return claimDelayMs;
   }

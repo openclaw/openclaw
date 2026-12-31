@@ -119,7 +119,6 @@ export function createInternalAgentTurnFacade(
       const acceptanceResult = createDeferredCore<GatewayMethodDispatchResponse>();
       let finalResult: Deferred<GatewayMethodDispatchResponse> | undefined;
       let postAcceptanceError: Error | undefined;
-      let privateSourceSettlement: Promise<void> | undefined;
       let acceptedAbortOwner: { entry: RpcSourceRef; runId: string } | undefined;
       let emittedAbortOwner: { entry: RpcSourceRef; runId: string } | undefined;
       let startOwnerPublished = false;
@@ -226,9 +225,6 @@ export function createInternalAgentTurnFacade(
       const io: AgentTurnIo = {
         emitStartOwner: (runId, owner) => {
           emittedAbortOwner = { runId, entry: owner };
-          if (dispatchOptions.privateCompletion) {
-            privateSourceSettlement = owner.input.settlement.promise;
-          }
           publishStartOwner(runId, owner);
         },
         emitAcceptance: (frame, meta) => {
@@ -345,10 +341,7 @@ export function createInternalAgentTurnFacade(
                     }
                   : undefined,
                 executionSource: dispatchOptions.executionSource,
-                privateCompletion: dispatchOptions.privateCompletion,
                 replyExpectation: dispatchOptions.replyExpectation,
-                settleWakeReplay: dispatchOptions.settleWakeReplay,
-                subagentCompletions: dispatchOptions.subagentCompletions,
               });
             },
             {
@@ -397,13 +390,7 @@ export function createInternalAgentTurnFacade(
       })();
       return await waitForGatewayDispatch(
         method,
-        dispatchOptions.privateCompletion
-          ? response.then(async (result) => {
-              await privateSourceSettlement;
-              options.assertContextCurrent?.();
-              return result;
-            })
-          : response,
+        response,
         dispatchOptions.timeoutMs,
         dispatchOptions.signal,
         dispatchOptions.cancelOnDeadline || dispatchOptions.onSignalAbort

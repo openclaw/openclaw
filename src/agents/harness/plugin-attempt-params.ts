@@ -2,7 +2,6 @@ import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/
 import { createExactToolMatcher, type ToolGrantOptions } from "../../shared/tool-grant.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
-import { buildAgentInternalEventContext } from "../internal-events.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
@@ -30,7 +29,6 @@ export async function preparePluginHarnessParams<
   setToolPolicyScope?: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
-    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void,
   setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
@@ -79,16 +77,6 @@ export async function preparePluginHarnessParams<
     effectiveParams.pluginHarnessToolPolicyScope === "conversation" &&
       effectiveParams.toolsAllow === policyParams.toolsAllow &&
       policies.sessionEventSteerEligible,
-    harness.id !== "codex" ||
-      effectiveParams.pluginHarnessToolPolicyScope !== "conversation" ||
-      effectiveParams.requireWorkspaceOnly === true ||
-      effectiveParams.delegationCapability === "host_only" ||
-      effectiveParams.delegationCapability === "report_only" ||
-      effectiveParams.trigger === "memory"
-      ? undefined
-      : policies.toolPolicyRestricted
-        ? "restricted-conversation"
-        : "conversation",
   );
   setInputAttachmentReadAllowed(
     (effectiveParams.exactToolGrant
@@ -107,10 +95,9 @@ export async function preparePluginHarnessParams<
 function foldRuntimeEventContext(
   params: import("./types.js").AgentHarnessAttemptParamsV3,
 ): import("./types.js").AgentHarnessAttemptParamsV2["currentInboundContext"] {
-  const fragments = buildAgentInternalEventContext(
-    params.internalEvents,
-    params.runtimeContextFragments,
-  ).filter((fragment) => fragment.text.trim());
+  const fragments = (params.runtimeContextFragments ?? []).filter((fragment) =>
+    fragment.text.trim(),
+  );
   if (fragments.length === 0) {
     return params.currentInboundContext;
   }

@@ -16,7 +16,6 @@ import { closeAuthProfileReadPool } from "../auth-profiles/sqlite.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { resolveOwnerPromptNumbers } from "../owner-display.js";
 import { buildAgentSystemPrompt } from "../system-prompt.js";
-import { createCompletionHandoff } from "./attempt-execution.announce.test-support.js";
 import {
   cliRuntimeConfig,
   makeRunAgentAttemptParams,
@@ -142,14 +141,7 @@ describe("embedded attempt harness pinning", () => {
         cfg,
         sessionEntry,
         messageChannel: "telegram",
-        opts: createCompletionHandoff({
-          targetSessionKey: sessionKey,
-          targetSessionId: sessionEntry.sessionId,
-          sourceSessionKey: "agent:main:subagent:owner-child",
-          sourceSessionId: "owner-child-session",
-          provider: "openai",
-          model: "gpt-5.4",
-        }),
+        opts: { inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" } },
       },
       sessionKey,
     );

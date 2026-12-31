@@ -2,7 +2,6 @@ import type { AgentWaitParams } from "../../packages/gateway-protocol/src/index.
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.js";
-import type { SubagentCompletionToolHandoffRegistration } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime.types.js";
@@ -26,7 +25,6 @@ export type GatewayInstanceAgentDispatchOptions = {
   prepareDispatchCurrent?: () => Promise<void>;
   allowModelOverride?: boolean;
   allowSyntheticModelOverride?: boolean;
-  delegatedToolPolicyHandoff?: SubagentCompletionToolHandoffRegistration;
   expectFinal?: boolean;
   forceSyntheticClient?: boolean;
   runtimeContextFragments?: RuntimeContextFragment[];

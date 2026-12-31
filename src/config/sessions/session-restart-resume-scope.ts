@@ -70,21 +70,15 @@ export function isCompletedRestartResumeSelection(
     InternalSessionEntry,
     "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
   >,
-  selection: { sourceRunId?: string; parked?: boolean; interruptedOperation?: unknown },
+  selection: { sourceRunId?: string },
 ): boolean {
-  if (
-    entry.status !== "done" ||
-    entry.lifecycleRunId ||
-    !entry.lastRunId ||
-    (entry.activeWriterRunId && entry.activeWriterRunId !== entry.lastRunId)
-  ) {
-    return false;
-  }
-  return selection.sourceRunId
-    ? entry.lastRunId === selection.sourceRunId
-    : selection.parked === true &&
-        !selection.interruptedOperation &&
-        entry.lastRunId.startsWith("announce:requester-settle:");
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId !== undefined &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId) &&
+    entry.lastRunId === selection.sourceRunId
+  );
 }
 
 export function restartResumeSelectionOwnsRetainedRun(

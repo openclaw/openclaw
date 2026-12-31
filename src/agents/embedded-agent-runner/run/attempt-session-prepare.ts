@@ -19,7 +19,7 @@ import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
-import { isOptionalTopLevelSettleWake } from "../../reply-completion.js";
+import { isOptionalSubagentResultTurn } from "../../reply-completion.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
@@ -210,7 +210,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     replyToMode: attempt.replyToMode,
     hasRepliedRef: attempt.hasRepliedRef,
     sessionKey: attempt.sessionKey,
-    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
+    isOptionalResultTurn: () => isOptionalSubagentResultTurn(attempt),
   });
   if (attempt.swarmCollector) {
     installSwarmCollectorTerminalHook(activeSession.agent);
@@ -350,22 +350,12 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           (isRestartInput ||
             shouldPreserveUserFacingSessionStateForInputProvenance(attempt.inputProvenance)) &&
           (!orphanProvenance || orphanProvenance.kind === "external_user");
-        const resumeChildResult =
-          isRestartInput &&
-          orphanProvenance?.kind === "inter_session" &&
-          orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
         // An internal continuation reads saved session mail in place; merging would repeat it.
         const savedMail =
           attempt.skipPreparedUserTurnMessage === true &&
           orphanProvenance?.sourceTool === "sessions_send";
-        if (
-          reconciledCurrentUser ||
-          preserveUnansweredUser ||
-          resumeChildResult ||
-          foreignOrphan ||
-          savedMail
-        ) {
+        if (reconciledCurrentUser || preserveUnansweredUser || foreignOrphan || savedMail) {
           return undefined;
         }
         if (candidate?.removeLeaf) {

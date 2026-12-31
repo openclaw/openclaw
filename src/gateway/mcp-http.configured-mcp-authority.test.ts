@@ -256,7 +256,6 @@ afterAll(async () => {
 
 async function prepareTurn(
   name: string,
-  completion: boolean,
   signal: AbortSignal,
   {
     skillLibraryAuthoring,
@@ -270,15 +269,6 @@ async function prepareTurn(
 ) {
   const sessionId = "configured-" + name;
   const sessionKey = "agent:" + agentId + ":" + sessionId;
-  const childSessionKey = "agent:" + agentId + ":subagent:" + sessionId;
-  const childEntry = (spawnedBy: string) => ({
-    sessionId: sessionId + "-child",
-    updatedAt: Date.now(),
-    spawnedBy,
-    spawnDepth: 1,
-    inheritedToolPolicyVersion: 1 as const,
-    inheritedToolAllow: ["read", "probe__*", "skill_workshop", "skill_library"],
-  });
   const entry = {
     sessionId,
     updatedAt: Date.now(),
@@ -286,9 +276,6 @@ async function prepareTurn(
     permissionMode: "full" as const,
   };
   await replaceSessionEntry({ agentId, sessionKey }, entry);
-  if (completion) {
-    await replaceSessionEntry({ agentId, sessionKey: childSessionKey }, childEntry(sessionKey));
-  }
   const runId = sessionId + "-run";
   const admission = prepareSystemAgentRunAdmission(config, runId, agentId, "configured-mcp-test");
   admissions.push(admission);
@@ -319,24 +306,6 @@ async function prepareTurn(
     runId,
     timeoutMs: 60_000,
     abortSignal: signal,
-    ...(completion
-      ? {
-          trustedInternalHandoff: {
-            kind: "subagent-completion" as const,
-            sourceSessionKey: childSessionKey,
-            sourceSessionId: sessionId + "-child",
-            targetSessionKey: sessionKey,
-            targetSessionId: sessionId,
-            provider: "claude-cli",
-            model: "sonnet",
-          },
-          inputProvenance: {
-            kind: "inter_session" as const,
-            sourceTool: "subagent_announce",
-            sourceSessionKey: childSessionKey,
-          },
-        }
-      : {}),
   });
   contexts.push(context);
   const { token, rpc } = await mcp.connectPreparedCliTurn(context, signal);
@@ -355,12 +324,6 @@ async function prepareTurn(
     preparedToolNames: context.params.cliToolAvailability?.openClaw,
     revoke: async () => {
       expect(revokeMcpLoopbackClientGrant(token)).toBe(true);
-    },
-    reassign: async () => {
-      await replaceSessionEntry(
-        { agentId, sessionKey: childSessionKey },
-        childEntry("agent:" + agentId + ":someone-else"),
-      );
     },
   };
 }
@@ -407,7 +370,7 @@ it("skips unrelated plugin factories when the CLI mints an empty MCP grant", asy
   mcp.expectMcpToolNames(await mcp.readOkMcpPayload(uncapped), ["skill_workshop"]);
   expect(factory).toHaveBeenCalled();
 
-  const allowed = await prepareTurn("probe-only", false, signal, { toolsAllow: ["probe__echo"] });
+  const allowed = await prepareTurn("probe-only", signal, { toolsAllow: ["probe__echo"] });
   factory.mockClear();
   const listed = await allowed.rpc("tools/list");
   expect(listed.body.result?.tools).toEqual(
@@ -426,7 +389,7 @@ it("skips unrelated plugin factories when the CLI mints an empty MCP grant", asy
   expect((await allowed.call("skill_workshop", { action: "list" })).isError).toBe(true);
   expect(factory).toHaveBeenCalled();
 
-  const emptyGrant = await prepareTurn("empty-grant", false, signal, { toolsAllow: [] });
+  const emptyGrant = await prepareTurn("empty-grant", signal, { toolsAllow: [] });
   expect(emptyGrant.preparedToolNames).toEqual([]);
   factory.mockClear();
   const upstreamCalls = probe.counts["tools/call"];
@@ -442,24 +405,15 @@ it("skips unrelated plugin factories when the CLI mints an empty MCP grant", asy
 });
 
 it("serves complete configured-server instructions", async ({ signal }) => {
-  const turn = await prepareTurn("allowed", false, signal);
+  const turn = await prepareTurn("allowed", signal);
   const initialized = await turn.rpc("initialize", {});
   expect(initialized.body.result?.instructions).toBe("## probe\n" + PROBE_INSTRUCTIONS);
 });
 
-it.for(
-  OPERATIONS.flatMap((operation) => [
-    { ...operation, change: "revoked grant", completion: false },
-    { ...operation, change: "reassigned completion lineage", completion: true },
-  ]),
-)(
-  "calls known $tool during refresh and refuses the next call after a $change",
+it.for(OPERATIONS)(
+  "calls known $tool during refresh and refuses the next call after a revoked grant",
   async (operation, { signal }) => {
-    const turn = await prepareTurn(
-      operation.tool + (operation.completion ? "-lineage" : "-revoked"),
-      operation.completion,
-      signal,
-    );
+    const turn = await prepareTurn(operation.tool + "-revoked", signal);
     expect(await turn.call(operation.tool, operation.args)).toEqual({
       isError: false,
       text: expect.stringContaining(operation.text),
@@ -472,7 +426,7 @@ it.for(
     probe.state.onToolsList = async () => {
       refreshStarted.resolve();
       await releaseRefresh.promise;
-      await (operation.completion ? turn.reassign() : turn.revoke());
+      await turn.revoke();
       changed.resolve();
     };
     try {
@@ -487,7 +441,7 @@ it.for(
         name: operation.tool,
         arguments: operation.args,
       });
-      expect(denied.status).toBe(operation.completion ? 500 : 401);
+      expect(denied.status).toBe(401);
       expect(probe.counts["tools/list"]).toBe((before["tools/list"] ?? 0) + 1);
       expect(probe.counts[operation.method]).toBe((before[operation.method] ?? 0) + 1);
     } finally {
@@ -511,7 +465,7 @@ it.for(["personal", "workspace"] as const)(
       },
     };
     const name = "workshop-" + defaultTarget;
-    const humanTurn = await prepareTurn(name, false, signal, { skillLibraryAuthoring: human });
+    const humanTurn = await prepareTurn(name, signal, { skillLibraryAuthoring: human });
     const humanDefinitions = {
       library: await workshopDefinition(humanTurn, "skill_library"),
       workshop: await workshopDefinition(humanTurn),
@@ -523,7 +477,7 @@ it.for(["personal", "workspace"] as const)(
         "authors only their personal library",
       );
     }
-    const completionTurn = await prepareTurn(name, true, signal);
+    const completionTurn = await prepareTurn(name, signal);
     expect({
       library: await workshopDefinition(completionTurn, "skill_library"),
       workshop: await workshopDefinition(completionTurn),
@@ -568,9 +522,9 @@ it.for([
     const name = "workshop-" + agentId;
     const toolsAllow = ["skill_workshop", "skill_library"];
     const humanDefinition = await workshopDefinition(
-      await prepareTurn(name, false, signal, { skillLibraryAuthoring: human, agentId, toolsAllow }),
+      await prepareTurn(name, signal, { skillLibraryAuthoring: human, agentId, toolsAllow }),
     );
-    const completionTurn = await prepareTurn(name, true, signal, { agentId, toolsAllow });
+    const completionTurn = await prepareTurn(name, signal, { agentId, toolsAllow });
     expect(await workshopDefinition(completionTurn)).toEqual(humanDefinition);
     expect(humanDefinition).toBeUndefined();
     expect(await completionTurn.call("skill_workshop", create)).toEqual({

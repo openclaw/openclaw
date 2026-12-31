@@ -87,23 +87,18 @@ it.each([
   },
 );
 
-it.each([
-  { delegationCapability: "report_only" as const },
-  { delegationCapability: "host_only" as const },
-  { requireWorkspaceOnly: true },
-  { pluginHarnessToolPolicyRestricted: true },
-])("turns native delegation off for a restricted run (%j)", async (overrides) => {
-  const config = await startConfig(overrides);
-  for (const key of DELEGATION_KEYS) {
-    expect(config[key]).toBe(false);
-  }
-});
+it.each([{ requireWorkspaceOnly: true }, { pluginHarnessToolPolicyRestricted: true }])(
+  "turns native delegation off for a restricted run (%j)",
+  async (overrides) => {
+    const config = await startConfig(overrides);
+    for (const key of DELEGATION_KEYS) {
+      expect(config[key]).toBe(false);
+    }
+  },
+);
 
 it("never advertises unavailable delegation tools", () => {
   for (const params of [
-    Object.assign(createAttemptParams({ provider: "openai" }), {
-      delegationCapability: "report_only" as const,
-    }),
     Object.assign(createAttemptParams({ provider: "openai" }), { toolsAllow: ["openclaw"] }),
     Object.assign(createAttemptParams({ provider: "openai" }), { disableTools: true }),
   ]) {

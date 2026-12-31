@@ -19,13 +19,16 @@ import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persi
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
 const { announceSpy } = vi.hoisted(() => ({
-  announceSpy: vi.fn(async (): Promise<"delivered" | "undelivered"> => "delivered"),
+  announceSpy: vi.fn<typeof import("../result.js").deliverSubagentResult>(async () => {}),
 }));
 
-vi.mock("../announce/subagent-announce.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../announce/subagent-announce.js")>()),
-  runSubagentAnnounceFlow: announceSpy,
+vi.mock("../announce/subagent-announce-output.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../announce/subagent-announce-output.js")>()),
   captureSubagentCompletionReply: vi.fn(async () => undefined),
+}));
+vi.mock("../result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../result.js")>()),
+  deliverSubagentResult: announceSpy,
 }));
 
 export { announceSpy };
@@ -98,7 +101,7 @@ export function useSubagentPersistenceFixture() {
   beforeEach(() => {
     expect(tempStateDir, "Previous persistence fixture cleanup is incomplete").toBeNull();
     setRuntimeConfigSnapshot({});
-    announceSpy.mockReset().mockResolvedValue("delivered");
+    announceSpy.mockReset().mockResolvedValue(undefined);
     resetSubagentPersistenceGatewayCalls(callGateway);
     vi.mocked(onAgentEvent)
       .mockReset()

@@ -28,8 +28,8 @@ function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
 }
 
 it.each([
-  [0, [15_000, 30_000, 60_000, 120_000, 240_000, 250_000, 250_000, 250_000, 250_000, 250_000]],
-  [1, [18_000, 36_000, 72_000, 144_000, 288_000, 300_000, 300_000, 300_000, 300_000, 300_000]],
+  [0, [15_000, 30_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000]],
+  [1, [18_000, 36_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000]],
 ])("preserves the announce retry schedule through attempt 10 at jitter draw %s", (draw, delays) => {
   const randomSpy = vi.spyOn(Math, "random").mockReturnValue(draw);
   try {

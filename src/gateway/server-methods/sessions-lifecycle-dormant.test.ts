@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import * as registry from "../../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
+import { deliverSubagentPauseNotice } from "../../agents/subagents/result.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -25,8 +26,9 @@ const runTarget = { runId: childRunId, sessionKey: childKey, sessionId: childId 
 it.each([false, true])(
   "deleting a paused child preserves storage iff retirement fails (%s)",
   async (fails) => {
+    vi.mocked(deliverSubagentPauseNotice).mockReset().mockResolvedValue();
+    fixture.announce.mockResolvedValue();
     await captureRuntimeConfigAsyncReader()();
-    fixture.wake.mockResolvedValue(false);
     await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       ...parentTarget,
@@ -64,7 +66,7 @@ it.each([false, true])(
     await fixture.settle();
     expect(subagentRuns.get(childRunId)).toMatchObject({
       pauseReason: "sessions_yield",
-      requesterSettleWake: { pauseNotice: { acknowledgment: "Paused awaiting continuation." } },
+      waitForMessage: true,
     });
     const parent = loadSessionEntry(parentTarget);
     const failure = "controlled dormant obligation retirement failure";
@@ -79,13 +81,17 @@ it.each([false, true])(
     if (fails) {
       expectRpcFailure(result, { code: "UNAVAILABLE", message: expect.stringContaining(failure) });
       expect(loadSessionEntry(target)).toMatchObject({ sessionId: childId });
+      await fixture.settle();
+      expect(fixture.announce).not.toHaveBeenCalled();
       return;
     }
     expect(result).toMatchObject({ ok: true, result: { deleted: true } });
     expect(loadSessionEntry(target)).toBeUndefined();
     const run = subagentRuns.get(childRunId);
     expect(run?.pauseReason).toBeUndefined();
-    expect(run?.requesterSettleWake?.pauseNotice).toBeUndefined();
+    expect(deliverSubagentPauseNotice).toHaveBeenCalledOnce();
+    await fixture.settle();
+    expect(fixture.announce).toHaveBeenCalledOnce();
     expect(loadSessionEntry(parentTarget)).toEqual(parent);
   },
 );

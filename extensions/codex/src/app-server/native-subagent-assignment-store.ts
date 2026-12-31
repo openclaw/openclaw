@@ -1,7 +1,6 @@
-import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createPreparedNativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
-import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentAssignmentStore } from "./native-subagent-pending-assignments.js";
 import type { CodexNativeSubagentSubmissionStore } from "./native-subagent-submission.js";
@@ -81,35 +80,6 @@ export function createNativeSubagentAssignmentStore(params: {
           status: undelivered.status,
           childSessionKey: assignment.runId,
         });
-        try {
-          if (identity.kind !== "session" || !identity.sessionKey || !params.authority) {
-            throw new Error("Native completion has no parent transcript authority.");
-          }
-          const note = await appendSessionTranscriptMessageByIdentityStrict({
-            agentId: identity.agentId,
-            sessionId: owner.sessionId,
-            sessionKey: identity.sessionKey,
-            preparation: { source: params.authority.prepared.source },
-            updateMode: "inline",
-            message: {
-              role: "custom",
-              customType: "openclaw.system-note",
-              display: true,
-              content:
-                "OpenClaw couldn’t deliver a background task’s result and has stopped retrying. Check the helper’s chat in Codex. Not sure which one? Ask an admin to check the Gateway logs at the time of this notice.",
-              timestamp: Date.now(),
-              idempotencyKey: `codex-undelivered:${owner.lifecycleRevision ?? owner.sessionId}:${assignment.childThreadId}:${assignment.nativeTurnId ?? "initial"}`,
-            },
-          });
-          if (note.kind !== "result") {
-            throw new Error(`Native completion note was ${note.kind}.`);
-          }
-        } catch (error) {
-          embeddedAgentLog.warn("Could not persist native completion retirement note", {
-            childSessionKey: assignment.runId,
-            error: formatErrorMessage(error),
-          });
-        }
       }
       return applied;
     },

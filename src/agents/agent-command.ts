@@ -16,7 +16,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { defaultRuntime, type RuntimeEnv, withoutRuntimeOutput } from "../runtime.js";
-import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
@@ -185,7 +184,6 @@ async function agentCommandInternalOwned(
     runOwnedSessionId = sessionId;
   const sessionStateActor = classifySessionStateActor({
     inputProvenance: opts.inputProvenance,
-    internalEvents: opts.internalEvents,
     sessionEffects: opts.sessionEffects,
   });
   let sessionReboundDuringRun = false;
@@ -221,7 +219,6 @@ async function agentCommandInternalOwned(
     if (
       sessionStateActor.actorType === "human" &&
       !isSubagentLane &&
-      !opts.internalEvents?.length &&
       opts.bootstrapContextRunKind !== "cron"
     ) {
       releaseForeground = await beginForegroundSessionMaintenance(sessionKey ?? sessionId);
@@ -325,10 +322,7 @@ async function agentCommandInternalOwned(
           updatedAt: now,
           status: undefined,
           abortedLastRun: false,
-          endedAt:
-            entry.status === undefined && isCompletionReportInputProvenance(opts.inputProvenance)
-              ? entry.endedAt
-              : undefined,
+          endedAt: undefined,
           lastRunError: undefined,
           sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
           lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,

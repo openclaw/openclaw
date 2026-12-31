@@ -15,7 +15,7 @@ import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { captureSubagentCommands } from "./subagent-control-commands.js";
 import {
-  holdWaitingSubagentResults,
+  dropUndeliveredSubagentResults,
   isUndeliveredSubagentResult,
   listUndeliveredSubagentResults,
 } from "./subagent-control-drop-results.js";
@@ -46,7 +46,6 @@ import type {
   SubagentAdminKillResult,
   SubagentRunKillResult,
 } from "./subagent-control.types.js";
-import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import { pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
@@ -322,7 +321,6 @@ async function killSubagentRunTree(
               }
             };
             assertCurrent();
-            retireSubagentControllerInputs(entry);
             await params.scope.limitSettlement(retireSubagentObligations, entry, assertCurrent, {
               detachRequester: true,
               retirementBatch,
@@ -342,7 +340,7 @@ async function killSubagentRunTree(
           tree.entry.pauseReason === "sessions_yield" ||
           (params.suppressTaskDelivery &&
             suppressCompletedWakes &&
-            (tree.entry.requesterSettleWake || pendingLateExecRunId(tree.entry))) ||
+            pendingLateExecRunId(tree.entry)) ||
           commands?.owners.length
         ) {
           let stopped: Awaited<ReturnType<typeof killLatestSubagentRun>> | undefined;
@@ -566,13 +564,11 @@ export async function killSessionSubagentRuns(params: {
   storePath?: string;
   assertCurrent?: () => void;
   beforeKill?: () => boolean | Promise<boolean>;
-  onSaveWait?: (save: Promise<unknown>) => void;
 }) {
   return killSelectedSubagentRuns({
     ...(await prepareSessionSubagentKillSelection(params)),
     includeInteractive: "all",
     beforeKill: params.beforeKill,
-    onSaveWait: params.onSaveWait,
   });
 }
 
@@ -583,7 +579,6 @@ type SelectedKill = KillSelection & {
   stopParentAfterCapture?: boolean;
   onCancelled?: (entry: SubagentRunRecord) => void;
   beforeKill?: (sealRootSelection: () => void) => boolean | Promise<boolean>;
-  onSaveWait?: (save: Promise<unknown>) => void;
 };
 
 type StopState = {
@@ -640,7 +635,6 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
           suppressTaskDelivery: true,
           deferInertRoots: true,
           onCancelled: params.onCancelled,
-          onSaveWait: params.onSaveWait,
           runs: late,
         },
         stop,
@@ -654,12 +648,10 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
       result.continuationRetired ||= next.continuationRetired;
     }
     const undropped = stop?.mark.accepted ? listUndeliveredSubagentResults(stop.mark) : [];
-    const dropErrors = undropped
-      .filter((entry) => !entry.requesterSettleWake)
-      .map(
-        (entry) =>
-          `Subagent result could not be dropped: ${stop?.dropErrors.get(entry.runId) ?? "it is still being added to the chat"}`,
-      );
+    const dropErrors = undropped.map(
+      (entry) =>
+        `Subagent result could not be dropped: ${stop?.dropErrors.get(entry.runId) ?? "it is still being added to the chat"}`,
+    );
     const earlierErrors = [...(params.preparationErrors ?? []), ...dropErrors];
     const errors = [...earlierErrors, ...result.errors];
     const stopped = {
@@ -688,23 +680,15 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
 async function killSubagentRunsOnce(params: SelectedKill, stop: StopState | undefined) {
   let accepted = true;
   let unaddedResults = 0;
-  const waking = new Set<string>();
   const stopParent = async (sealRootSelection: () => void) => {
-    const waiting =
-      stop && holdWaitingSubagentResults({ ...stop, assertCurrent: params.assertCurrent });
-    try {
-      accepted = params.beforeKill ? await params.beforeKill(sealRootSelection) : true;
-      if (accepted && stop && waiting) {
-        stop.mark.accept();
-        unaddedResults = await waiting.drop(params.onSaveWait);
-        for (const entry of listUndeliveredSubagentResults(stop.mark)) {
-          if (entry.requesterSettleWake && stop.mark.isRoot(entry)) {
-            waking.add(entry.runId);
-          }
-        }
-      }
-    } finally {
-      waiting?.release();
+    accepted = params.beforeKill ? await params.beforeKill(sealRootSelection) : true;
+    if (accepted && stop) {
+      stop.mark.accept();
+      unaddedResults = await dropUndeliveredSubagentResults({
+        ...stop,
+        onCancelled: params.onCancelled,
+        assertCurrent: params.assertCurrent,
+      });
     }
     sealRootSelection();
   };
@@ -719,12 +703,7 @@ async function killSubagentRunsOnce(params: SelectedKill, stop: StopState | unde
     const stopped = await killSubagentRunTree({
       suppressTaskDelivery: params.suppressTaskDelivery,
       keepUndeliveredResults: true,
-      onCancelled: (entry) => {
-        if (waking.delete(entry.runId)) {
-          unaddedResults += 1;
-        }
-        params.onCancelled?.(entry);
-      },
+      onCancelled: params.onCancelled,
       stopRequestCommands: true,
       trees: acceptedTrees,
       scope,

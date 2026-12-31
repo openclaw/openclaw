@@ -85,6 +85,7 @@ import {
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { SubagentOrigin } from "../../sessions/owed.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import {
   resolveSessionDispatchKind,
@@ -264,7 +265,12 @@ export async function captureSessionEventTargetForHost(
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     producerPolicy?: SessionEventSourcePolicy;
-    restored?: { policy: unknown };
+    restored?: {
+      policy: unknown;
+      neverSignedIn?: true;
+      /** The helper whose result the turn reads. Whoever asked for it may add to that turn. */
+      subagent?: Pick<SubagentOrigin, "deliveryContext" | "private">;
+    };
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
     /** Mode of the narrower session whose request this event resumes. */
@@ -279,7 +285,12 @@ export async function captureSessionEventTargetForHost(
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
   const producerPolicy = options.restored
-    ? restoreSourcePolicy(options.restored.policy, operatorAuthority, requestedSessionKey)
+    ? restoreSourcePolicy(
+        options.restored.policy,
+        operatorAuthority,
+        requestedSessionKey,
+        options.restored.neverSignedIn,
+      )
     : options.producerPolicy;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
@@ -340,7 +351,7 @@ export async function captureSessionEventTargetForHost(
   const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
-      ? await prepareGatewayToolCallerAssertion()
+      ? prepareGatewayToolCallerAssertion()
       : undefined;
   const assertCaptureCurrent = () => {
     options.assertCaptureCurrent?.();
@@ -349,7 +360,7 @@ export async function captureSessionEventTargetForHost(
       return;
     }
     if (preparedCaller) {
-      preparedCaller.assertCurrent?.();
+      preparedCaller.assertCurrent();
     } else {
       caller.receiptAuthority?.();
       if (caller.approvalSignals?.some((signal) => signal.aborted)) {
@@ -494,11 +505,22 @@ export async function captureSessionEventTargetForHost(
     const origin = caller?.requesterOrigin?.conversationId?.trim()
       ? caller.requesterOrigin
       : inheritedOrigin;
+    const helper = options.restored?.subagent;
+    const resultOrigin =
+      helper && !helper.private && target.deliver !== false && producerPolicy?.sender
+        ? captureRequesterOrigin({
+            requesterOrigin: {
+              ...producerPolicy.sender,
+              sessionKey,
+              messageThreadId: helper.deliveryContext?.threadId,
+            },
+          })
+        : undefined;
     const originSessionKey = origin?.sessionKey?.trim();
     const originAgentId = originSessionKey
       ? parseAgentSessionKey(originSessionKey)?.agentId
       : undefined;
-    const requesterOrigin =
+    const callerOrigin =
       inheritCallerRequester &&
       origin &&
       originSessionKey &&
@@ -509,15 +531,19 @@ export async function captureSessionEventTargetForHost(
       resolveSessionEventKey(agentId, originSessionKey) === sessionKey
         ? captureRequesterOrigin({ requesterOrigin: origin })
         : undefined;
-    const requesterSteerEligible =
-      requesterOrigin &&
+    const callerSteerEligible =
+      callerOrigin &&
       !options.producerPolicy &&
       (inheritedOrigin
         ? callerRun?.sessionEventRequesterSteerEligible &&
           !resolveGatewayToolCallerSteerNarrowed(caller)
-        : resolveGatewayToolCallerSteerEligible(caller))
-        ? (true as const)
-        : undefined;
+        : resolveGatewayToolCallerSteerEligible(caller));
+    const requesterOrigin = resultOrigin ?? callerOrigin;
+    const requesterSteerEligible = (
+      resultOrigin ? producerPolicy?.requesterMayJoin : callerSteerEligible
+    )
+      ? (true as const)
+      : undefined;
     targetScopes.set(target, {
       env,
       operatorAuthority,
@@ -530,7 +556,8 @@ export async function captureSessionEventTargetForHost(
       requesterOrigin,
       turnSender: producerPolicy?.sender ?? captureSourcePolicy(target, asker).sender,
       requesterSteerEligible,
-      runtimePolicySessionKey: options.runtimePolicySessionKey,
+      runtimePolicySessionKey:
+        options.runtimePolicySessionKey ?? producerPolicy?.runtimePolicySessionKey,
       interaction,
       ...(interaction ||
       options.scheduledRequester ||
@@ -1035,6 +1062,13 @@ export function readSessionEventTargetScheduledOrigin(
   target: SessionEventTarget,
 ): true | undefined {
   return targetScopes.get(target)?.scheduledOrigin;
+}
+
+export function setSessionEventTargetProducingRunModel(
+  target: SessionEventTarget,
+  producingRunModel: ModelRef | undefined,
+): void {
+  targetScopes.set(target, { ...targetScopes.get(target)!, producingRunModel });
 }
 
 export function readSessionEventTargetProducingRunModel(

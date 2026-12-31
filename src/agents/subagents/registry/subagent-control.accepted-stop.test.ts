@@ -285,7 +285,6 @@ it("lifecycle cleanup joins terminal controller disposal before completing", asy
     await fixture.settle();
     const entry = expectDefined(subagentRuns.get(target.runId), "terminal child");
     expect(entry.execution.status).toBe("terminal");
-    expect(entry.requesterSettleWake).toBeUndefined();
     expect(getGatewayContextResolver(entry)).toBeUndefined();
     pending = killSessionSubagentRuns({
       cfg: getRuntimeConfig(),
@@ -695,8 +694,6 @@ it.each([
   { mode: "completed", startsAfterCleanup: false },
   { mode: "self-disposal", startsAfterCleanup: true },
   { mode: "self-disposal after turn completion", startsAfterCleanup: true },
-  { mode: "self-disposal during wake cancellation", startsAfterCleanup: true },
-  { mode: "self-disposal after registry binding loss", startsAfterCleanup: true },
   { mode: "completed callback error", startsAfterCleanup: true },
   { mode: "retained error", startsAfterCleanup: true },
   { mode: "controller replaced", startsAfterCleanup: true },
@@ -704,14 +701,8 @@ it.each([
   "normal terminal cleanup preserves exact Stop ownership ($mode, afterCleanup=$startsAfterCleanup)",
   async ({ mode, startsAfterCleanup }) => {
     const sourceOnlyDisposal = mode === "self-disposal after turn completion";
-    const registryBindingLoss = mode === "self-disposal after registry binding loss";
-    const retiresDuringStop =
-      mode === "self-disposal during wake cancellation" || registryBindingLoss;
-    const selfDisposal = mode === "self-disposal" || sourceOnlyDisposal || retiresDuringStop;
+    const selfDisposal = mode === "self-disposal" || sourceOnlyDisposal;
     const completed = mode === "completed" || mode === "controller replaced" || selfDisposal;
-    if (retiresDuringStop) {
-      fixture.wake.mockResolvedValue(false);
-    }
     const requester = "agent:main:main";
     const key = (id: string) => `agent:main:subagent:${id}`;
     let rootStorePath = "";
@@ -731,7 +722,7 @@ it.each([
         requesterSessionKey: id === "child" ? key("root") : requester,
         requesterDisplayKey: requester,
         task: "retained cleanup ownership",
-        collect: id !== "root" || !retiresDuringStop,
+        collect: true,
         sessionEntry,
       });
     }
@@ -760,13 +751,11 @@ it.each([
     let callbackCompleted = false;
     let pending: ReturnType<typeof killAllControlledSubagentRuns> | undefined;
     let stopReturned = false;
-    let bindingLost = false;
     const stop = () =>
       killAllControlledSubagentRuns({
         cfg: getRuntimeConfig(),
         controller: controlController,
         runs: [root],
-        ...(retiresDuringStop ? { suppressTaskDelivery: true } : {}),
       });
     let resources: PluginRegistryInspectionResources | undefined;
     if (mode === "completed callback error") {
@@ -794,34 +783,15 @@ it.each([
         }
         if (selfDisposal) {
           const selected = expectDefined(subagentRuns.get(root.runId), "terminal cleanup row");
-          expect(getGatewayContextResolver(selected)).toBe(
-            retiresDuringStop ? resolver : undefined,
-          );
-          if (retiresDuringStop) {
-            expect(selected.requesterSettleWake).toBeDefined();
-          }
-          if (registryBindingLoss) {
-            interceptRegistryWrite(root.runId, (next) => () => {
-              if (next?.suppressCompletionDelivery && !next.requesterSettleWake) {
-                const current = expectDefined(subagentRuns.get(root.runId), "wake owner");
-                expect(getGatewayContextResolver(current)).toBe(resolver);
-                clearGatewayContextResolver(current);
-                bindingLost = true;
-              }
-            });
-          }
+          expect(getGatewayContextResolver(selected)).toBeUndefined();
           pending = stop();
           const result = await pending;
           stopReturned = true;
           const retired = expectDefined(subagentRuns.get(root.runId), "retired cleanup row");
           expect(getGatewayContextResolver(retired)).toBeUndefined();
-          expect(retired.requesterSettleWake).toBeUndefined();
           expect(settlement.status).toBe("pending");
           expect(getRpcSource(root.runId)).toBe(registration.entry);
           expect(getGatewayContextResolver(registration.entry!.input)).toBe(resolver);
-          if (registryBindingLoss) {
-            expect(bindingLost).toBe(true);
-          }
           if (result.status === "error") {
             throw new Error(result.error);
           }
@@ -869,9 +839,7 @@ it.each([
       cleanupGate.release();
       await fixture.settle();
       expect(subagentRuns.get(root.runId)?.cleanupCompletedAt).toBeTypeOf("number");
-      expect(getGatewayContextResolver(subagentRuns.get(root.runId)!)).toBe(
-        retiresDuringStop ? resolver : undefined,
-      );
+      expect(getGatewayContextResolver(subagentRuns.get(root.runId)!)).toBeUndefined();
       expect(settlement.status).toBe("pending");
       expect(resolveSubagentSessionStatus(subagentRuns.get("child"))).toBe("running");
       if (startsAfterCleanup && !selfDisposal) {

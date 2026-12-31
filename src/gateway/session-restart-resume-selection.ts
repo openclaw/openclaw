@@ -7,7 +7,6 @@ import {
   matchesSubagentChildSessionIdentity,
   matchesSubagentChildSessionOwner,
 } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
@@ -18,7 +17,8 @@ import {
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
-import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { isSubagentPausedByYield } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
+import { hasSubagentRunEnded } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -33,7 +33,6 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
@@ -301,7 +300,12 @@ export async function selectLiveRestartResumeSessions(
     const childRun = getLatestLiveSubagentRunByChildSessionKey(operation.key);
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      (chatInputRunId || (needsResume && (!childRun || isRequesterSettleMemberReady(childRun))));
+      (chatInputRunId ||
+        (needsResume &&
+          (!childRun ||
+            (childRun.execution.status !== "running" &&
+              hasSubagentRunEnded(childRun) &&
+              !isSubagentPausedByYield(childRun)))));
     add({
       sessionKey: operation.key,
       agentId: operation.agentId,
@@ -311,11 +315,7 @@ export async function selectLiveRestartResumeSessions(
       sourceRunId,
       chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,
-      ...(input?.continuationCaller ||
-      isSubagentCompletionSourceId(input?.sourceTurnId) ||
-      isCompletionReportInputProvenance(provenance)
-        ? { completionInput: true as const }
-        : {}),
+      ...(input?.continuationCaller ? { completionInput: true as const } : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
       needsResume,

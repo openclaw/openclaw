@@ -75,7 +75,6 @@ export function createSyntheticPluginRuntimeClient(
       | "pluginSubagentRequester"
       | "runtimePluginToolGrant"
       | "pluginSubagentToolsAllow"
-      | "delegatedToolPolicyHandoffId"
       | "sessionCreation"
     > & { scopes?: string[] },
 ): NonNullable<GatewayRequestOptions["client"]> {
@@ -135,9 +134,6 @@ export function createSyntheticPluginRuntimeClient(
         : {}),
       ...(params?.pluginSubagentToolsAllow
         ? { pluginSubagentToolsAllow: [...params.pluginSubagentToolsAllow] }
-        : {}),
-      ...(params?.delegatedToolPolicyHandoffId
-        ? { delegatedToolPolicyHandoffId: params.delegatedToolPolicyHandoffId }
         : {}),
     },
   };

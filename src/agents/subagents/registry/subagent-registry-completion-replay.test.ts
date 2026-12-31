@@ -34,7 +34,7 @@ it("replays a successor completed before registration without replacing its pred
   const prepared = prepareAgentRunTerminalReply({ rawText: fullAnswer });
   const startedAt = Date.now();
   const endedAt = startedAt + 1;
-  fixture.announce.mockResolvedValue("delivered");
+  fixture.announce.mockResolvedValue(undefined);
   fixture.gateway.mockImplementation(async (request) => {
     if (request.method !== "agent.wait") {
       throw new Error(`Unexpected registry RPC ${request.method}`);

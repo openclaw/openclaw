@@ -49,7 +49,6 @@ import {
 } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
-import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import {
   bindImmutableSubagentRun,
@@ -600,7 +599,6 @@ it("settles a plugin-origin requester cohort and killed-child cleanup during shu
     entry(`child-${index}`, {
       completion: { required: true },
       delivery: { status: "pending" as const },
-      requesterSettleWake: { status: "pending" as const, attemptCount: 0, rearmGeneration: 1 },
     }),
   );
   const stopped = entry("killed", {
@@ -623,33 +621,18 @@ it("settles a plugin-origin requester cohort and killed-child cleanup during shu
       throw new Error("Stress fixture unexpectedly called the Gateway");
     }),
   );
-  const context = captureOpenClawStateWorkerContext();
   const completions = children.map((child) =>
     change(child.runId, (row) => {
       row.execution = { status: "terminal", startedAt: 1, endedAt: 2, outcome: { status: "ok" } };
       row.completion = { required: true, capturedAt: 2, resultText: `result ${child.runId}` };
     }),
   );
-  const wakes = children.map((child) =>
-    mutateRequesterCompletionBatch({
-      entries: [child],
-      context,
-      assertCurrent: () => {},
-      operation: {
-        kind: "transition",
-        state: { status: "dispatching", attemptCount: 1, rearmGeneration: 1 },
-      },
-    }),
-  );
   const settlement = host.run(() =>
     instance.run(() =>
-      Promise.all(wakes).then(() =>
-        mutateRequesterCompletionBatch({
-          entries: [...subagentRuns.values()].filter(({ runId }) => runId !== stopped.runId),
-          context,
-          operation: { kind: "settle", outcome: { delivered: true, path: "direct" } },
-          assertCurrent: () => {},
-        }),
+      Promise.all(
+        children.map((child) =>
+          change(child.runId, { delivery: { status: "delivered", deliveredAt: 3 } }),
+        ),
       ),
     ),
   );
@@ -672,6 +655,7 @@ it("settles a plugin-origin requester cohort and killed-child cleanup during shu
     expect(saved.get(child.runId)).toMatchObject({
       execution: { status: "terminal" },
       completion: { resultText: `result ${child.runId}` },
+      delivery: { status: "delivered" },
     });
   }
   expect(saved.get(stopped.runId)).toMatchObject({
@@ -679,7 +663,6 @@ it("settles a plugin-origin requester cohort and killed-child cleanup during shu
     killReconciliation: { suppressTaskDelivery: true },
     suppressAnnounceReason: "killed",
   });
-  expect([...saved.values()].every((row) => row.requesterSettleWake === undefined)).toBe(true);
 });
 
 it("installs captured raw postimages and runtime custody before notifying every projection", async () => {
@@ -980,7 +963,6 @@ it.each(["before ACK", "inside failing callback"] as const)(
 it("retains the execution's Gateway binding through immutable metadata publications", async () => {
   const child = entry("bound");
   child.execution = { status: "terminal", endedAt: 2 };
-  child.requesterSettleWake = { status: "pending", attemptCount: 0 };
   const gateway = createGatewayContext();
   let gatewayOpen = true;
   const resolver = () => (gatewayOpen ? gateway : undefined);

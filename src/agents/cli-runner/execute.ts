@@ -44,7 +44,6 @@ import {
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
-import { cliMcpCatalogDigest } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
@@ -160,16 +159,6 @@ export async function executePreparedCliRun(
       ? backend.resumeArgs.map((entry) => entry.replaceAll("{sessionId}", resolvedSessionId))
       : undefined;
   const useResume = resumeArgs !== undefined;
-  if (
-    params.cliMcpStartup &&
-    (!useResume ||
-      params.forkCliSessionOnResume ||
-      !localProcess ||
-      cliMcpCatalogDigest(resolvedSessionId, context.systemPromptReport) !==
-        params.cliMcpStartup.digest)
-  ) {
-    throw new Error("Cannot resume the CLI requester in its original native session");
-  }
   const resendSystemPromptForSoftResume = context.reusableCliSession.mode === "reuse-with-drift";
   let systemPromptFile: Awaited<ReturnType<typeof writeCliSystemPromptFile>> | undefined;
 

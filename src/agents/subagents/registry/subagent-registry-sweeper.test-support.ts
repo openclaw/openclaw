@@ -49,7 +49,9 @@ export function createArchivedSubagentSweeperRun(
 export function createSubagentSweeperHarness(
   entry = createSubagentSweeperRun(),
   runs = new Map<string, SubagentRunRecord>(),
-  sweeperOptions: Partial<Pick<SweeperOptions, "countPendingDescendantRuns">> = {},
+  sweeperOptions: Partial<
+    Pick<SweeperOptions, "countPendingDescendantRuns" | "isTerminalTailActive">
+  > = {},
 ) {
   runs.set(entry.runId, entry);
   const execute = stateWorker.runOpenClawStateWorkerOperation;
@@ -84,7 +86,6 @@ export function createSubagentSweeperHarness(
     callGateway: vi.fn(),
     warn: vi.fn(),
     startSubagentAnnounceCleanupFlow: vi.fn(() => true),
-    resumeRequesterSettleWake: vi.fn(),
   };
   const childLookup = mockSubagentSweeperChildLookup(runs);
   const collectorLookup: SweeperOptions["getRunsForCollectorGroup"] = (
@@ -108,7 +109,6 @@ export function createSubagentSweeperHarness(
     ...callbacks,
     runs,
     clearPendingLifecycleError: vi.fn(),
-    resumePendingRequesterSettlements: () => false,
     cleanupCollectorLaunchResources: vi.fn(async () => true),
     retireSupersededRun: vi.fn(),
     retireObligations: vi.fn(async () => {}),

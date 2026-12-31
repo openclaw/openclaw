@@ -8,9 +8,9 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
+import * as finalize from "../agents/subagents/registry/subagent-registry-lifecycle-finalize-cleanup.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { SubagentRegistryWriteError } from "../agents/subagents/registry/subagent-registry-persistence.js";
-import * as wake from "../agents/subagents/registry/subagent-registry-requester-wake-mutation.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import * as recoveryControl from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -229,13 +229,10 @@ it.each([
         );
       }
       if (retry) {
-        const createSettlement = wake.createRequesterWakeSettlement;
-        vi.spyOn(wake, "createRequesterWakeSettlement").mockImplementation((params) => {
-          const run = createSettlement(params);
-          return async () => {
-            await settle.promise;
-            await run();
-          };
+        const finalizeCleanup = finalize.finalizeSubagentCleanup;
+        vi.spyOn(finalize, "finalizeSubagentCleanup").mockImplementation(async (...args) => {
+          await settle.promise;
+          return finalizeCleanup(...args);
         });
         const start = execution.startAgentRunExecution;
         vi.spyOn(execution, "startAgentRunExecution").mockImplementation(async (params) => {
@@ -270,8 +267,8 @@ it.each([
       await waitForRun(runId);
       if (retry) {
         await expect
-          .poll(() => subagentRuns.get(runId)?.requesterSettleWake, { timeout: 10000 })
-          .toBeDefined();
+          .poll(() => subagentRuns.get(runId)?.execution.status, { timeout: 10000 })
+          .toBe("terminal");
         const pending = subagentRuns.get(runId)!;
         const inspect = {
           key: childSessionKey,
@@ -314,7 +311,7 @@ it.each([
           .poll(
             () => {
               const row = subagentRuns.get(runId);
-              return row?.cleanupCompletedAt !== undefined && !row.requesterSettleWake
+              return row?.cleanupCompletedAt !== undefined
                 ? row.execution.outcome?.status
                 : undefined;
             },
@@ -966,9 +963,7 @@ it.each([
           .poll(
             () => {
               const row = subagentRuns.get(successor!.runId);
-              return row?.cleanupCompletedAt !== undefined && !row.requesterSettleWake
-                ? row.delivery?.status
-                : undefined;
+              return row?.cleanupCompletedAt !== undefined ? row.delivery?.status : undefined;
             },
             { timeout: 15000 },
           )

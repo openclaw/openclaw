@@ -47,7 +47,6 @@ export async function acknowledgeSessionStateNoticesInWorker(
             watcherSessionKey,
             cursors,
             now,
-            sessionEntryCurrentSources: options.sessionEntriesCurrent?.sources,
           },
         });
         context.admission.assertCurrent();
@@ -57,7 +56,6 @@ export async function acknowledgeSessionStateNoticesInWorker(
         }
       },
       assertCurrent,
-      options.sessionEntriesCurrent,
     );
   } catch (error) {
     log.warn(`failed to acknowledge session state notices: ${String(error)}`);

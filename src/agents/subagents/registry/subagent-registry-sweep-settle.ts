@@ -37,6 +37,7 @@ import {
 import {
   hasRequesterFollowupForMessageWait,
   plainReplyPauses,
+  readPauseMessage,
   resolveYieldedRunContinuation,
 } from "./subagent-registry-run-pause.js";
 import type { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
@@ -207,9 +208,6 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   return true;
 }
 
-const ANSWERED_MESSAGE_WAIT_RESULT =
-  "The requester answered this wait with a separate follow-up, which carries its result.";
-
 async function settleAnsweredMessageWait(params: {
   runId: string;
   entry: SubagentRunRecord;
@@ -218,8 +216,7 @@ async function settleAnsweredMessageWait(params: {
   detachRequester: (entry: SubagentRunRecord) => Promise<void>;
 }): Promise<boolean> {
   const { runId, entry, readScope, complete } = params;
-  const resultText =
-    entry.requesterSettleWake?.pauseNotice?.acknowledgment ?? ANSWERED_MESSAGE_WAIT_RESULT;
+  const resultText = readPauseMessage(entry);
   subagentRegistryLog.info("Settling subagent message wait answered by a requester follow-up", {
     runId,
     requesterSessionKey: entry.requesterSessionKey,
@@ -337,6 +334,7 @@ export async function settleRestartInterruptedSubagentRun(params: {
     }
   }
   const saved = answer?.completedAt !== undefined ? answer : undefined;
+  const noReply = entry.completion?.resultText ? undefined : { disposition: "empty" as const };
   if (!saved) {
     subagentRegistryLog.warn("Settling subagent interrupted by Gateway restart", {
       runId,
@@ -354,7 +352,7 @@ export async function settleRestartInterruptedSubagentRun(params: {
       outcome: saved
         ? { status: "ok" }
         : { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
-      terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : { disposition: "empty" },
+      terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : noReply,
       reason: saved ? SUBAGENT_ENDED_REASON_COMPLETE : SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,

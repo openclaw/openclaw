@@ -530,9 +530,7 @@ function describeSubagentSeamKinds(relativePath: string, source: string) {
     return [];
   }
 
-  const isAnnounceDispatchPath =
-    relativePath === "src/agents/subagents/announce/subagent-announce.ts" ||
-    relativePath === "src/agents/subagents/announce/subagent-announce-dispatch.ts";
+  const isResultDeliveryPath = relativePath === "src/agents/subagents/result.ts";
   const importsSpawnRuntime = hasAnyImportSource(source, [
     "./subagent-spawn.js",
     "./acp-spawn.js",
@@ -561,11 +559,9 @@ function describeSubagentSeamKinds(relativePath: string, source: string) {
       "../../../sessions/session-lifecycle-events.js",
     ]);
   const importsAnnounceDelivery = hasAnyImportSource(source, [
-    "./subagent-announce.js",
-    "./subagent-announce-dispatch.js",
-    "../announce/subagent-announce.js",
-    "../announce/subagent-announce-dispatch.js",
-    "./subagent-announce-queue.js",
+    "../result.js",
+    "../subagents/result.js",
+    "../../agents/subagents/result.js",
     "../infra/outbound/bound-delivery-router.js",
     "../utils/delivery-context.shared.js",
     "../gateway/call.js",
@@ -601,8 +597,8 @@ function describeSubagentSeamKinds(relativePath: string, source: string) {
     ],
     [
       "subagent-announce-delivery",
-      importsAnnounceDelivery || isAnnounceDispatchPath,
-      /\brunSubagentAnnounceFlow\b|\brunSubagentAnnounceDispatch\b|\benqueueAnnounce\b|\bresolveBoundDeliveryDestination\b|\bqueueEmbeddedAgentMessage\b|\bwaitForEmbeddedAgentRunEnd\b|\bqueue-fallback\b|\bdirect-primary\b/,
+      importsAnnounceDelivery || isResultDeliveryPath,
+      /\bdeliverSubagentResult\b|\bsaveResultAndWake\b|\bresolveBoundDeliveryDestination\b|\bqueueEmbeddedAgentMessage\b/,
     ],
     [
       "subagent-session-cleanup",

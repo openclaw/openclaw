@@ -17,7 +17,6 @@ import { createTestAdmittedRunContext } from "../../admitted-run-context.test-su
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import * as sessionEntryRuntime from "../announce/subagent-announce-delivery.runtime.js";
-import { startControlProducer } from "./subagent-control-native.test-support.js";
 import * as ended from "./subagent-lifecycle-events.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup.js";
@@ -42,72 +41,51 @@ export function registerCleanupBurstAuthorityTest({
   createRunEntry,
   createLifecycleController,
 }: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
-  it("bounds a cleanup burst while retaining admitted work when admission closes", async () => {
-    rootWork.resetGatewayWorkAdmission();
-    const joinCleanup = observeRootWork();
-    const entries = Array.from({ length: 130 }, (_, index) =>
-      createRunEntry({
-        runId: `bounded-cleanup-${index}`,
-        childSessionKey: `agent:main:subagent:bounded-cleanup-${index}`,
-        endedAt: 4_000,
-        expectsCompletionMessage: true,
-      }),
-    );
-    const runs = new Map(entries.map((entry) => [entry.runId, entry]));
-    const announcesStarted = createDeferredCore();
-    const gate = createDeferredCore();
-    const started: string[] = [];
-    const announce = vi.fn(
-      async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
-        if (announce.mock.calls.length === 2) {
-          announcesStarted.resolve();
-        }
-        await gate.promise;
-        return "delivered" as const;
-      },
-    );
-    const controller = createLifecycleController({
-      entry: entries[0]!,
-      runs,
-      runSubagentAnnounceFlow: announce,
-    });
-    const runBackgroundWork = controller.runBackgroundWork;
-    using preparation = vi.spyOn(controller, "runBackgroundWork");
-    preparation.mockImplementation((entry, run) =>
-      runBackgroundWork(entry, (release) => {
-        if (!started.includes(entry.childSessionKey)) {
-          started.push(entry.childSessionKey);
-        }
-        return run(release);
-      }),
-    );
-    try {
-      for (const entry of entries) {
-        expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      }
-      await announcesStarted.promise;
-      expect(announce).toHaveBeenCalledTimes(2);
-      expect(started).toEqual(entries.slice(0, 2).map((entry) => entry.childSessionKey));
-      expect(rootWork.getActiveGatewayRootWorkCount()).toBe(entries.length);
-      rootWork.markGatewayRestartDraining();
-      gate.resolve();
-      await joinCleanup(true);
-      expect(rootWork.getActiveGatewayRootWorkCount()).toBe(0);
-      expect(started).toEqual(entries.map((entry) => entry.childSessionKey));
-      expect(announce).toHaveBeenCalledTimes(entries.length);
-      expect(new Set(announce.mock.calls.map(([params]) => params.childSessionKey))).toEqual(
-        new Set(entries.map((entry) => entry.childSessionKey)),
-      );
-      expect([...runs.values()].every((entry) => entry.cleanupCompletedAt !== undefined)).toBe(
-        true,
-      );
-    } finally {
-      gate.resolve();
-      await joinCleanup();
-      controller.clearRuntimeState();
+  it.each([false, true])(
+    "reports every child of a burst once and leaves the results owed during a restart drain (draining: %s)",
+    async (draining) => {
       rootWork.resetGatewayWorkAdmission();
-    }
-  });
+      const joinCleanup = observeRootWork();
+      const entries = Array.from({ length: 130 }, (_, index) =>
+        createRunEntry({
+          runId: `bounded-cleanup-${index}`,
+          childSessionKey: `agent:main:subagent:bounded-cleanup-${index}`,
+          endedAt: 4_000,
+          expectsCompletionMessage: true,
+        }),
+      );
+      const runs = new Map(entries.map((entry) => [entry.runId, entry]));
+      const deliver = vi.fn<SubagentLifecycleOptions["deliverSubagentResult"]>(async () => {});
+      const controller = createLifecycleController({
+        entry: entries[0]!,
+        runs,
+        deliverSubagentResult: deliver,
+      });
+      try {
+        for (const entry of entries) {
+          expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        }
+        expect(rootWork.getActiveGatewayRootWorkCount()).toBe(entries.length);
+        if (draining) {
+          rootWork.markGatewayRestartDraining();
+        }
+        await joinCleanup(true);
+        expect(rootWork.getActiveGatewayRootWorkCount()).toBe(0);
+        expect(deliver).toHaveBeenCalledTimes(entries.length);
+        expect(new Set(deliver.mock.calls.map(([run]) => run.childSessionKey))).toEqual(
+          new Set(entries.map((entry) => entry.childSessionKey)),
+        );
+        for (const run of runs.values()) {
+          expect(run.delivery?.status).toBe(draining ? "pending" : "delivered");
+          expect(run.cleanupCompletedAt !== undefined).toBe(!draining);
+        }
+      } finally {
+        await joinCleanup();
+        controller.clearRuntimeState();
+        rootWork.resetGatewayWorkAdmission();
+      }
+    },
+  );
 }
 
 export function registerDroppedQueuedCleanupTest({
@@ -116,55 +94,38 @@ export function registerDroppedQueuedCleanupTest({
 }: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("does not announce a result dropped while its cleanup waits for a slot", async () => {
     const joinCleanup = observeRootWork();
-    const entries = Array.from({ length: 3 }, (_, index) =>
-      createRunEntry({
-        runId: `dropped-cleanup-${index}`,
-        childSessionKey: `agent:main:subagent:dropped-cleanup-${index}`,
-        endedAt: 4_000,
-        expectsCompletionMessage: true,
-        delivery: { status: "pending" },
-      }),
-    );
-    const dropped = entries[2]!;
-    const runs = new Map(entries.map((entry) => [entry.runId, entry]));
-    const slotsTaken = createDeferredCore();
-    const gate = createDeferredCore();
-    const announce = vi.fn(
-      async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
-        if (announce.mock.calls.length === 2) {
-          slotsTaken.resolve();
-        }
-        await gate.promise;
-        return "delivered" as const;
-      },
-    );
-    const controller = createLifecycleController({
-      entry: entries[0]!,
-      runs,
-      runSubagentAnnounceFlow: announce,
+    const dropped = createRunEntry({
+      endedAt: 4_000,
+      expectsCompletionMessage: true,
+      delivery: { status: "pending" },
     });
+    const gate = createDeferredCore();
+    const deliverSubagentResult = vi.fn(async () => {});
+    const controller = createLifecycleController({
+      entry: dropped,
+      deliverSubagentResult,
+      countPendingDescendantRuns: async (_childSessionKey, assertCurrent) => {
+        assertCurrent();
+        return 0;
+      },
+    });
+    const slots = [0, 1].map(() => controller.runBackgroundWork(dropped, () => gate.promise));
     try {
-      for (const entry of entries) {
-        expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      }
-      await slotsTaken.promise;
+      expect(controller.startSubagentAnnounceCleanupFlow(dropped)).toBe(true);
       expect(
-        await controller.retireSubagentObligations(dropped, () => {}, {
-          requesterNotified: true,
-          retirePendingDelivery: true,
-        }),
+        await controller.retireSubagentObligations(dropped, () => {}, { dropResult: true }),
       ).toBe(true);
+      expect(fixtures.readLifecycleRun(dropped).cleanupCompletedAt).toBeUndefined();
       gate.resolve();
       await joinCleanup(true);
-      expect(announce.mock.calls.map(([params]) => params.childSessionKey)).not.toContain(
-        dropped.childSessionKey,
-      );
-      expect(runs.get(dropped.runId)).toMatchObject({
+      expect(deliverSubagentResult).not.toHaveBeenCalled();
+      expect(fixtures.readLifecycleRun(dropped)).toMatchObject({
         delivery: { status: "not_required" },
         cleanupCompletedAt: expect.any(Number),
       });
     } finally {
       gate.resolve();
+      await Promise.all(slots);
       await joinCleanup();
       controller.clearRuntimeState();
     }
@@ -220,17 +181,16 @@ export function registerDetachedCleanupAuthorityTest({
       ),
     );
     let inheritedStorage: boolean | undefined;
-    const runSubagentAnnounceFlow = vi.fn(async () => {
+    const deliverSubagentResult = vi.fn(async () => {
       await cleanupReady.promise;
       // Check before dispatch, which independently detaches an agent turn.
       inheritedStorage = Boolean(getSessionActorStorageBinding({}));
       await dispatch();
       await transcripts.runWithOwnedSessionTranscriptWrite({ sessionKey }, freshTranscriptWrite);
-      return "delivered" as const;
     });
     const controller = createLifecycleController({
       entry,
-      runSubagentAnnounceFlow,
+      deliverSubagentResult,
     });
 
     const assertCurrent = () => {
@@ -267,7 +227,7 @@ export function registerDetachedCleanupAuthorityTest({
     cleanupReady.resolve();
     await joinCleanup();
     expect(inheritedStorage).toBe(false);
-    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    expect(deliverSubagentResult).toHaveBeenCalledOnce();
     await expect(dispatch.mock.results[0]?.value).resolves.toEqual(delivered);
     expect(freshTranscriptWrite).toHaveBeenCalledOnce();
     expect(fixtures.readLifecycleRun(entry).delivery?.status).toBe("delivered");
@@ -295,9 +255,7 @@ export function registerDirectSessionCleanupAuthorityTests({
       suppressCompletionDelivery: true,
       delivery: {
         status: "delivered",
-        disposition: "delivered",
         deliveredAt: 4_010,
-        announcedAt: 4_020,
       },
     });
     const controller = createLifecycleController({ entry });
@@ -494,7 +452,6 @@ export function registerDeliveryRetryOwnerTests({
           ? {
               cleanupCompletedAt: Date.now(),
               cleanupHandled: false,
-              requesterSettleWake: { status: "pending", attemptCount: 0 },
             }
           : {},
         { resumeSubagentRun: resume },
@@ -531,129 +488,47 @@ export function registerDeliveryRetryOwnerTests({
     },
   );
 
-  it("keeps the announce deadline waiting for its live requester, then expires an orphan", async () => {
+  it("keeps a required final scheduled after detached cleanup failures", async () => {
     await useRetryTimers();
-    const finished = createDeferredCore<"undelivered">();
-    const announceStarted = createDeferredCore();
-    const announce = vi.fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>(async () => {
-      announceStarted.resolve();
-      return finished.promise;
+    const maintenance = setTimeout(() => {}, 30_000);
+    const countPendingDescendantRuns = vi.fn<
+      SubagentLifecycleOptions["countPendingDescendantRuns"]
+    >(async () => {
+      throw new Error("descendant preparation failed");
     });
+    const deliverSubagentResult = vi.fn(async () => {});
     using run = fixture(
-      {
-        requesterTurnRunId: "live-expiry-requester",
-        delivery: {
-          status: "pending",
-          requesterDelivery: { state: "waiting", blockingRunId: "live-expiry-requester" },
-        },
-      },
-      { runSubagentAnnounceFlow: announce },
+      { outcome: { status: "ok" }, endedReason: ended.SUBAGENT_ENDED_REASON_COMPLETE },
+      { countPendingDescendantRuns, deliverSubagentResult },
     );
-    const requester = startControlProducer(
-      run.entry.requesterSessionKey,
-      "expiry-requester",
-      "/synthetic/requester/sessions.json",
-      undefined,
-      "live-expiry-requester",
-    );
-    requester.operation.setPhase("running");
-    const progress = setInterval(
-      () => requester.operation.watchdog.progress("semantic", "requester-work"),
-      60_000,
-    );
+    const { entry, controller, read } = run;
     const join = observeRootWork();
+    const advanceRetry = async () => {
+      await vi.advanceTimersByTimeAsync(
+        resolveAnnounceRetryDelayMs(countPendingDescendantRuns.mock.calls.length),
+      );
+      await join(true);
+    };
     try {
-      run.controller.startSubagentAnnounceCleanupFlow(run.entry);
-      await announceStarted.promise;
-      expect(announce).toHaveBeenCalledOnce();
-      expect(run.read().delivery?.requesterDelivery).toMatchObject({
-        state: "waiting",
-        blockingRunId: "live-expiry-requester",
-      });
-      const signal = announce.mock.calls[0]![0].signal!;
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
-      expect(requester.operation.result).toBeNull();
-      expect(signal.aborted).toBe(false);
-      await requester.finish();
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
-      expect(signal.aborted).toBe(true);
+      controller.startSubagentAnnounceCleanupFlow(entry);
+      await join(true);
+      expect(read().cleanupHandled).toBe(false);
+      for (let retry = 0; retry < 6; retry += 1) {
+        await advanceRetry();
+      }
+      expect(countPendingDescendantRuns).toHaveBeenCalledTimes(7);
+      expect(deliverSubagentResult).not.toHaveBeenCalled();
+      expect(read().delivery?.status).toBe("pending");
+      expect(controller.scheduledResumeTimers.size).toBe(1);
+      countPendingDescendantRuns.mockResolvedValue(0);
+      await advanceRetry();
+      expect(rootWork.getActiveGatewayRootWorkCount()).toBe(0);
+      expect(read().delivery?.status).toBe("delivered");
+      expect(read().cleanupCompletedAt).toBeTypeOf("number");
+      expect(deliverSubagentResult).toHaveBeenCalledOnce();
     } finally {
-      clearInterval(progress);
-      finished.resolve("undelivered");
-      await requester.finish();
       await join();
+      clearTimeout(maintenance);
     }
   });
-
-  it.each(["delivered", "expired", "expired during preparation"] as const)(
-    "keeps a required final scheduled after detached cleanup failures (%s)",
-    async (outcome) => {
-      await useRetryTimers();
-      const maintenance = setTimeout(() => {}, 30_000);
-      const countPendingDescendantRuns = vi.fn<
-        SubagentLifecycleOptions["countPendingDescendantRuns"]
-      >(async () => {
-        throw new Error("descendant preparation failed");
-      });
-      const runSubagentAnnounceFlow = vi.fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>(
-        async () => "undelivered",
-      );
-      using run = fixture(
-        {
-          outcome: { status: "ok" },
-          endedReason: ended.SUBAGENT_ENDED_REASON_COMPLETE,
-          delivery: { status: "pending", deadlineAt: Date.now() + 30 * 60_000 },
-        },
-        { countPendingDescendantRuns, runSubagentAnnounceFlow },
-      );
-      const { entry, controller, read } = run;
-      const join = observeRootWork();
-      const advanceRetry = async () => {
-        await vi.advanceTimersByTimeAsync(
-          resolveAnnounceRetryDelayMs(countPendingDescendantRuns.mock.calls.length),
-        );
-        await join(true);
-      };
-      try {
-        controller.startSubagentAnnounceCleanupFlow(entry);
-        await join(true);
-        expect(read().cleanupHandled).toBe(false);
-        for (let retry = 0; retry < 3; retry += 1) {
-          await advanceRetry();
-        }
-        expect(countPendingDescendantRuns).toHaveBeenCalledTimes(4);
-        expect(read().requesterSettleWake).toBeUndefined();
-        expect(read().delivery?.status).toBe("pending");
-        expect(controller.scheduledResumeTimers.size).toBe(1);
-        if (outcome === "delivered") {
-          countPendingDescendantRuns.mockResolvedValue(0);
-          runSubagentAnnounceFlow.mockResolvedValue("delivered");
-        } else if (outcome === "expired") {
-          vi.setSystemTime(entry.delivery!.deadlineAt!);
-        } else {
-          countPendingDescendantRuns.mockImplementationOnce(async () => {
-            vi.setSystemTime(entry.delivery!.deadlineAt!);
-            throw new Error("descendant preparation crossed delivery deadline");
-          });
-        }
-        await advanceRetry();
-        if (outcome === "expired during preparation") {
-          await advanceRetry();
-        }
-        expect(rootWork.getActiveGatewayRootWorkCount()).toBe(0);
-        expect(read().delivery?.status).toBe("delivered");
-        expect(read().cleanupCompletedAt).toBeTypeOf("number");
-        if (outcome !== "delivered") {
-          expect(countPendingDescendantRuns).toHaveBeenCalledTimes(outcome === "expired" ? 4 : 5);
-          expect(runSubagentAnnounceFlow.mock.lastCall?.[0].signal?.aborted).toBe(true);
-        }
-        expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(
-          outcome === "expired during preparation" ? 6 : 5,
-        );
-      } finally {
-        await join();
-        clearTimeout(maintenance);
-      }
-    },
-  );
 }

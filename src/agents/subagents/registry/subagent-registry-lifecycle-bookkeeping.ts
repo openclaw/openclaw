@@ -8,17 +8,18 @@ import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   CleanupBookkeepingParams,
-  SubagentLifecycleWakeContext,
+  SubagentLifecycleObligationContext,
 } from "./subagent-registry-lifecycle-context.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
-import { scheduleRequesterSettleWake } from "./subagent-registry-lifecycle-wake.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
+import { isRequesterTurnLive } from "./subagent-requester-turn-liveness.js";
 
 export async function completeCleanupBookkeeping(
-  context: SubagentLifecycleWakeContext,
+  context: SubagentLifecycleObligationContext,
   cleanupParams: CleanupBookkeepingParams,
 ): Promise<void> {
   const params = context.options;
@@ -45,7 +46,7 @@ export async function completeCleanupBookkeeping(
       assertSubagentRegistryWriteSourceCurrent(stateContext);
       const current = getCurrentSubagentRunOwner(params.runs, entry);
       const rowOwnershipMatches =
-        current !== undefined || (decision.retireAfterSettle && !params.runs.has(entry.runId));
+        current !== undefined || (decision.retireImmediately && !params.runs.has(entry.runId));
       return (
         rowOwnershipMatches &&
         cleanupParams.isCurrent?.() !== false &&
@@ -138,6 +139,10 @@ export async function completeCleanupBookkeeping(
     mutate: (draft, current) => {
       const suppressSessionEffects = !context.sessionEffectsHostCurrent(current);
       cleanupParams.finalizeDelivery?.(draft);
+      if (hasRequesterTurnYielded(draft) && !isRequesterTurnLive(draft)) {
+        draft.requesterTurnRunId = undefined;
+        draft.requesterTurnYielded = undefined;
+      }
       decision = subagentTerminalTransition.cleanup(draft, cleanupParams, suppressSessionEffects);
     },
   });
@@ -153,8 +158,5 @@ export async function completeCleanupBookkeeping(
   }
   scheduleCleanupTails(decision);
   assertPublishedOwner();
-  if (decision.wakeRequester) {
-    scheduleRequesterSettleWake(context, entry.runId, entry, stateContext);
-  }
   context.resumeAncestorCleanup(entry);
 }

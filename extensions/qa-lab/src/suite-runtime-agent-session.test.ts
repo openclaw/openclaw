@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { closeQaRuntimeStores, wrapPromptDataBlock } from "openclaw/plugin-sdk/qa-runtime";
+import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -22,6 +22,7 @@ import { splitQaModelRef } from "./model-selection.js";
 import { createQaChannelTransport } from "./qa-channel-transport.js";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { subagentResultText } from "./subagent-result-fixture.js";
 import { writeQaSuiteArtifacts } from "./suite-artifacts.js";
 import * as sessionApi from "./suite-runtime-agent-session.js";
 import {
@@ -123,23 +124,20 @@ describe("qa suite runtime agent session helpers", () => {
     const childKey = "agent:qa:subagent:child";
     const childReply = "Child complete.";
     const request = await append({ role: "user", content: "Delegate a task." });
-    const settlement = await append({
+    const delivery = await append({
       role: "user",
-      content:
-        "status: ok\n" +
-        wrapPromptDataBlock({ label: "Child result", text: childReply, encoding: "verbatim" }),
-      provenance: {
-        kind: "inter_session",
-        sourceChannel: "internal",
-        sourceTool: "subagent_settle",
-        sourceSessionKey: childKey,
-      },
+      content: subagentResultText({
+        title: "qa-sidecar",
+        result: childReply,
+        sessionKey: childKey,
+      }),
+      provenance: { kind: "internal_system", sourceTool: "exec" },
     });
-    assert(request && settlement);
+    assert(request && delivery);
     await appendEvent({
       type: "custom_message",
       id: "context",
-      parentId: settlement.messageId,
+      parentId: delivery.messageId,
       customType: "openclaw.runtime-context",
       content: "Runtime context for the child.",
       display: false,
@@ -167,7 +165,7 @@ describe("qa suite runtime agent session helpers", () => {
     await appendEvent({
       type: "custom",
       id: "side-note",
-      parentId: settlement.messageId,
+      parentId: delivery.messageId,
       appendMode: "side",
       customType: "fixture",
     });

@@ -10,6 +10,7 @@ import {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { helpersAwaitedByTurn } from "../agents/subagents/registry/subagent-registry-read.js";
 import {
   resetSubagentRegistryForTests,
   testing,
@@ -133,7 +134,7 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
                   delivery:
                     index === 0
                       ? { status: "delivered" as const }
-                      : { status: "discarded" as const, discardReason: "expired" as const },
+                      : { status: "not_required" as const },
                 },
               ]),
             ),
@@ -144,13 +145,10 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
         const running = cohort()[0]!;
         expect(running.execution.status).toBe("running");
         release.resolve();
-        await vi.waitUntil(
-          () => subagentRuns.get(running.runId)?.requesterSettleWake?.requesterYieldBatch === true,
-          { timeout: 15_000 },
-        );
-        expect(subagentRuns.get(running.runId)?.requesterSettleWake?.batchRunIds).toEqual([
-          running.runId,
-        ]);
+        await vi.waitUntil(() => subagentRuns.get(running.runId)?.requesterTurnYielded === true, {
+          timeout: 15_000,
+        });
+        expect(helpersAwaitedByTurn(parent.runId).map((run) => run.runId)).toEqual([running.runId]);
         releaseChild.resolve();
         await vi.waitUntil(
           () => subagentRuns.get(running.runId)?.delivery?.status === "delivered",
@@ -171,16 +169,13 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
       const child = () =>
         [...subagentRuns.values()].find((run) => run.requesterTurnRunId === parent.runId);
       await vi.waitUntil(
-        () =>
-          child()?.execution.status === "terminal" &&
-          child()?.delivery?.requesterDelivery?.state === "waiting",
+        () => child()?.execution.status === "terminal" && child()?.delivery?.status === "pending",
         { timeout: 15_000 },
       );
       const runId = child()!.runId;
       await gateway.client.request("agent.wait", { runId, timeoutMs: 30_000 });
       await vi.waitUntil(() => !hasLiveAgentRunContext(runId), { timeout: 10_000 });
       expect(child()?.execution.outcome?.status).toBe("ok");
-      expect(child()?.delivery?.requesterDelivery?.blockingRunId).toBe(parent.runId);
       if (realHoldMs) {
         console.log(
           JSON.stringify({

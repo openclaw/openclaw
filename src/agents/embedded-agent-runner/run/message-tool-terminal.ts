@@ -120,7 +120,7 @@ export function installMessageToolTerminalHook(
     agent: Agent;
     onDeliveredSourceReply?: () => void;
     progressCardRefreshOperation?: ReplyOperation;
-    isOptionalSettleWake?: () => boolean;
+    isOptionalResultTurn?: () => boolean;
   },
 ): void {
   const finalReplyInputs = new Set<object>();
@@ -215,7 +215,7 @@ export function installMessageToolTerminalHook(
       inputScope !== undefined &&
       !context.isError &&
       isResumingAlreadyPendingSessionsYieldResult(toolName, context.result) &&
-      (deliveredReplyInputs.has(inputScope) || params.isOptionalSettleWake?.() === true);
+      (deliveredReplyInputs.has(inputScope) || params.isOptionalResultTurn?.() === true);
     if (endsAfterPendingYield) {
       finalReplyInputs.add(inputScope);
     }

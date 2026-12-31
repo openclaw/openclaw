@@ -60,10 +60,7 @@ describeLive("watched child follow-up yield", () => {
           await waitForFinal(parentKey, initialMarker, `${initialMarker}\n${initialResult}`);
           const child = await until("original completion wake committed", () =>
             listSubagentRunsForRequester(parentKey).find(
-              (run) =>
-                run.taskName === "followup_worker" &&
-                run.delivery?.status === "delivered" &&
-                run.requesterSettleWake === undefined,
+              (run) => run.taskName === "followup_worker" && run.delivery?.status === "delivered",
             ),
           );
           expect(child).toMatchObject({
@@ -80,7 +77,6 @@ describeLive("watched child follow-up yield", () => {
             runId: child.runId,
             delivery: child.delivery,
             cleanupCompletedAt: child.cleanupCompletedAt,
-            wakeConsumed: child.requesterSettleWake === undefined,
           });
 
           await gateway.request("agent", {
@@ -158,7 +154,6 @@ describeLive("watched child follow-up yield", () => {
               (run) => run.runId === sendReceipt?.runId,
             );
             return completed?.delivery?.status === "delivered" &&
-              completed.requesterSettleWake === undefined &&
               (await countPendingDescendantRuns(parentKey, () => {})) === 0
               ? true
               : undefined;
@@ -168,9 +163,9 @@ describeLive("watched child follow-up yield", () => {
             const provenance = asOptionalRecord(message.provenance);
             return (
               message.role === "user" &&
-              provenance?.kind === "inter_session" &&
-              provenance.sourceTool === "subagent_settle" &&
-              provenance.sourceSessionKey === childSessionKey
+              provenance?.kind === "internal_system" &&
+              provenance.sourceTool === "exec" &&
+              extractFirstTextBlock(message)?.includes(childSessionKey) === true
             );
           });
           expect(

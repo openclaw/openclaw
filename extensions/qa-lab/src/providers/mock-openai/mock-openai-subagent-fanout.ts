@@ -6,7 +6,7 @@ import {
   subagentFanoutTaskForProvider,
 } from "./mock-openai-contracts.js";
 import { buildAssistantEvents } from "./mock-openai-events.js";
-import { extractAllRequestTexts, isMockSubagentSettledWake } from "./mock-openai-input.js";
+import { extractAllRequestTexts, readSubagentResults } from "./mock-openai-input.js";
 import { buildScenarioToolCallEvents, canCallScenarioTool } from "./mock-openai-tool-routing.js";
 
 export function planSubagentFanoutTurn(params: {
@@ -78,13 +78,19 @@ export function planSubagentFanoutTurn(params: {
     scenarioState.subagentFanoutPhase = 0;
     scenarioState.subagentFanoutCompletedWorkers.clear();
   }
-  if (
-    isSubagentFanoutPrompt &&
-    scenarioState.subagentFanoutPhase === 0 &&
-    isMockSubagentSettledWake(currentPrompt) &&
-    /\bALPHA-OK\b/i.test(currentPrompt) &&
-    /\bBETA-OK\b/i.test(currentPrompt)
-  ) {
+  const delivered = readSubagentResults(currentPrompt).filter(
+    ({ title, status }) => title.startsWith("qa-fanout-") && status === "completed",
+  );
+  const kickoff = allInputText.toLowerCase().lastIndexOf("subagent fanout synthesis check");
+  for (const { title, result } of readSubagentResults(allInputText.slice(Math.max(0, kickoff)))) {
+    if (title === "qa-fanout-alpha" && result === "ALPHA-OK") {
+      scenarioState.subagentFanoutCompletedWorkers.add("alpha");
+    }
+    if (title === "qa-fanout-beta" && result === "BETA-OK") {
+      scenarioState.subagentFanoutCompletedWorkers.add("beta");
+    }
+  }
+  if (isSubagentFanoutPrompt && scenarioState.subagentFanoutPhase === 0 && delivered.length > 0) {
     scenarioState.subagentFanoutPhase = 2;
   }
   if (isSubagentFanoutPrompt && scenarioState.subagentFanoutPhase === 3) {
@@ -99,7 +105,10 @@ export function planSubagentFanoutTurn(params: {
         thread: false,
       });
     }
-    if (hasCompletedToolOutput && scenarioState.subagentFanoutPhase === 1) {
+    if (
+      (hasCompletedToolOutput || delivered.length > 0) &&
+      scenarioState.subagentFanoutPhase === 1
+    ) {
       scenarioState.subagentFanoutPhase = 2;
       return buildToolCallEventsWithArgs("sessions_spawn", {
         task: subagentFanoutTaskForProvider(providerVariant, "beta"),
@@ -109,12 +118,6 @@ export function planSubagentFanoutTurn(params: {
     }
   }
   if (scenarioState.subagentFanoutPhase === 2) {
-    if (/\bALPHA-OK\b/i.test(allInputText)) {
-      scenarioState.subagentFanoutCompletedWorkers.add("alpha");
-    }
-    if (/\bBETA-OK\b/i.test(allInputText)) {
-      scenarioState.subagentFanoutCompletedWorkers.add("beta");
-    }
     if (fanoutHasPrivateSourceReply && !fanoutRequiresMessageTool) {
       return buildAssistantEvents("");
     }
@@ -122,18 +125,15 @@ export function planSubagentFanoutTurn(params: {
       return completeSubagentFanout();
     }
     if (hasCompletedYield) {
-      return buildAssistantEvents("");
+      return buildAssistantEvents(delivered.length > 0 ? "NO_REPLY" : "");
     }
     if (canCallSessionsYield) {
       return buildToolCallEventsWithArgs("sessions_yield", {
         message: "Waiting for both QA fanout workers to finish.",
       });
     }
-    if (fanoutRequiresMessageTool) {
+    if (fanoutRequiresMessageTool || hasCompletedToolOutput || delivered.length > 0) {
       return buildAssistantEvents("");
-    }
-    if (hasCompletedToolOutput) {
-      return completeSubagentFanout();
     }
   }
   return null;

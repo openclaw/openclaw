@@ -127,25 +127,11 @@ flow:
             message: expected the accepted child provider request to contain inherited parent user history separately from its code-free task
         - set: parentCompletionRequest
           value:
-            expr: |-
-              (async () => {
-                const expected = `${config.childResultPrefix} ${config.contextNeedle}`;
-                // Settled batches omit child IDs from model text. Bind their result
-                // through the native accepted run and the child's own transcript.
-                const nativeRun = env.mock && env.runtimeId === 'openclaw'
-                  ? (await readNativeQaSubagentRuns(env, sessionKey)).find((run) => run.runId === acceptedChild?.runId && run.childSessionKey === acceptedChild?.childSessionKey && run.requesterSessionKey === sessionKey && run.execution.status === 'terminal' && run.execution.outcome?.status === 'ok' && run.delivery?.status === 'delivered')
-                  : undefined;
-                const childFinal = nativeRun ? (await readSessionTranscriptSummary(env, nativeRun.childSessionKey)).finalText : undefined;
-                return forkDebugRequests.find((request) =>
-                  (request.plannedToolName === 'message' ? request.plannedToolArgs?.message === expected : !request.plannedToolName) &&
-                  (String(request.prompt ?? '').includes(`sourceSession=${acceptedChild?.childSessionKey} `) ||
-                   String(request.allInputText ?? '').includes(`session_key: ${acceptedChild?.childSessionKey}\n`) ||
-                   (nativeRun && childFinal === expected && typeof spawnRequest.sessionId === 'string' && request.sessionId === spawnRequest.sessionId && request.cursor > inheritedChildRequest.request.cursor && String(request.prompt ?? '').includes('Child completion results:') && String(request.prompt ?? '').includes(expected))));
-              })()
+            expr: "forkDebugRequests.find((request) => (request.plannedToolName === 'message' ? request.plannedToolArgs?.message === `${config.childResultPrefix} ${config.contextNeedle}` : !request.plannedToolName) && String(request.prompt ?? '').includes(`session_key: ${acceptedChild?.childSessionKey}\n`) && String(request.prompt ?? '').includes(`${config.childResultPrefix} ${config.contextNeedle}`))"
         - assert:
             expr: "!env.mock || Boolean(parentCompletionRequest)"
             message:
-              expr: "`expected the parent completion request to deliver the accepted child's result; requests=${JSON.stringify(forkDebugRequests.map((request) => ({ cursor: request.cursor, tool: request.plannedToolName, resultMatches: request.plannedToolArgs?.message === `${config.childResultPrefix} ${config.contextNeedle}`, childSource: String(request.prompt ?? '').includes(`sourceSession=${acceptedChild?.childSessionKey} `) || String(request.allInputText ?? '').includes(`session_key: ${acceptedChild?.childSessionKey}\\n`) })))}`"
+              expr: "`expected the parent completion request to deliver the accepted child's result; requests=${JSON.stringify(forkDebugRequests.map((request) => ({ cursor: request.cursor, tool: request.plannedToolName, resultMatches: request.plannedToolArgs?.message === `${config.childResultPrefix} ${config.contextNeedle}`, childSource: String(request.prompt ?? '').includes(`session_key: ${acceptedChild?.childSessionKey}\\n`) })))}`"
         # Native Codex threads can rotate. Bind completion to the canonical parent:
         # either its final reply or its successful message-tool call, according to
         # the active delivery policy. The outbound channel result is checked above.

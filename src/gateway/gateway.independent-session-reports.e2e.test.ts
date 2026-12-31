@@ -1146,10 +1146,7 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
       return { text: `${marker}_${step}_OK` };
     };
     const isWake = (text: string) =>
-      text.includes(RUNTIME_EVENT_USER_PROMPT) ||
-      text.includes("[Subagent Context]") ||
-      text.includes("sourceTool=subagent_announce") ||
-      text.includes("sourceTool=subagent_settle");
+      text.includes(RUNTIME_EVENT_USER_PROMPT) || text.includes("[OpenClaw subagent result]");
 
     registerProofModelScript(marker, ({ tools, modelInput, prompt, result }) => {
       if (tools.length === 0) {

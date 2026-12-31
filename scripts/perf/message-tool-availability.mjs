@@ -27,14 +27,7 @@ if (args.help) {
   process.exit(0);
 }
 assert(args.build && args.state && args.out, "--build, --state and --out are required; see --help");
-const stages = [
-  "normal",
-  "source-only",
-  "normal-again",
-  "internal-wake",
-  "recovery",
-  "normal-after-recovery",
-];
+const stages = ["normal", "internal-wake", "recovery", "normal-after-recovery"];
 const model = "fixture-model";
 const prompt = "Reply SYNTHETIC_DONE without using tools.";
 
@@ -148,32 +141,7 @@ async function worker() {
     cleanupBundleMcpOnRunEnd: true,
     onAgentToolResult: (event) => outcomes.push(event),
   };
-  if (stage === "source-only") {
-    const registration = {
-      sourceSessionKey: child,
-      sourceSessionId: "synthetic-child",
-      targetSessionKey: sessionKey,
-      targetSessionId: sessionId,
-      idempotencyKey: "synthetic-handoff",
-    };
-    const handoffId = (await built(build, "registerSubagentCompletionToolHandoff"))(registration);
-    params.trustedInternalHandoff = (await built(build, "consumeSubagentCompletionToolHandoff"))({
-      ...registration,
-      handoffId,
-      sourceTool: "subagent_announce",
-      provider: "anthropic",
-      model,
-    });
-    assert(params.trustedInternalHandoff);
-    params.inputProvenance = {
-      kind: "inter_session",
-      sourceChannel: "internal",
-      sourceSessionKey: child,
-      sourceTool: "subagent_announce",
-    };
-    params.sourceReplyDeliveryMode = "message_tool_only";
-    params.forceMessageTool = true;
-  } else if (stage === "internal-wake" || stage === "recovery") {
+  if (stage === "internal-wake" || stage === "recovery") {
     params.inputProvenance =
       stage === "recovery"
         ? { kind: "internal_system", sourceTool: "main_session_restart_recovery" }
@@ -429,20 +397,6 @@ async function main() {
                 },
               ]
             : [];
-        if (n === 1 && stage === "source-only" && route !== "none") {
-          for (const input of [
-            {
-              action: "send",
-              channel: "webchat",
-              target: "wrong-target",
-              message: "Synthetic negative",
-            },
-            { action: "broadcast", targets: ["wrong-target"], message: "Synthetic negative" },
-            { action: "react", emoji: "✅" },
-          ]) {
-            calls.push({ name: "message", input });
-          }
-        }
         if (
           n === 1 &&
           route === "configured" &&

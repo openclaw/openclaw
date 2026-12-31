@@ -27,7 +27,6 @@ import {
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { hasCommittedMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import { log } from "../logger.js";
-import { markActiveEmbeddedRunAbandoned, type EmbeddedAgentQueueHandle } from "../runs.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
@@ -592,11 +591,7 @@ export function createEmbeddedAttemptIdleInterruption(input: {
 export function createEmbeddedAttemptRunAbort(input: {
   abortActiveSession: ActiveSessionAbort;
   activeSession: Pick<AgentSession, "abortCompaction" | "isCompacting">;
-  attempt: Pick<
-    EmbeddedRunAttemptParams,
-    "onAttemptTimeout" | "runId" | "sessionFile" | "sessionId" | "sessionKey"
-  >;
-  getQueueHandle: () => EmbeddedAgentQueueHandle | undefined;
+  attempt: Pick<EmbeddedRunAttemptParams, "onAttemptTimeout" | "runId" | "sessionId">;
   isProbeSession: boolean;
   log: AbortLog;
   runAbortController: AbortController;
@@ -633,15 +628,5 @@ export function createEmbeddedAttemptRunAbort(input: {
       }
     }
     void input.abortActiveSession(input.runAbortController.signal.reason);
-    const queueHandle = input.getQueueHandle();
-    if (isTimeout && queueHandle) {
-      markActiveEmbeddedRunAbandoned({
-        sessionId: input.attempt.sessionId,
-        handle: queueHandle,
-        sessionKey: input.attempt.sessionKey,
-        sessionFile: input.attempt.sessionFile,
-        reason: "timeout",
-      });
-    }
   };
 }

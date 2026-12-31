@@ -41,8 +41,7 @@ import {
 } from "./embedded-agent-runner.wire.test-support.js";
 import * as promptCacheRequestObserver from "./embedded-agent-runner/prompt-cache-request-observer.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
-import type { AgentInternalEvent } from "./internal-events.js";
-import { RUNTIME_EVENT_USER_PROMPT } from "./internal-runtime-context.js";
+import { formatAgentInternalEventsForPrompt } from "./internal-events.js";
 import { buildSubagentPrivateCompletionInstruction } from "./subagents/completion/subagent-completion-instructions.js";
 import { startPromptCacheMcpServer } from "./test-helpers/prompt-cache-mcp.test-support.js";
 
@@ -337,18 +336,17 @@ it.for(cases)(
             const provenance =
               turn === 8
                 ? {
-                    kind: "inter_session" as const,
-                    sourceSessionKey: "agent:main:subagent:cache-child",
-                    sourceChannel: "internal",
-                    sourceTool: "subagent_announce",
+                    kind: "internal_system" as const,
+                    sourceTool: "exec",
+                    sourceRole: "subagent" as const,
                   }
                 : undefined;
-            const internalEvents: AgentInternalEvent[] | undefined = provenance
-              ? [
+            const transcriptPrompt = provenance
+              ? formatAgentInternalEventsForPrompt([
                   {
                     type: "task_completion",
                     source: "subagent",
-                    childSessionKey: provenance.sourceSessionKey,
+                    childSessionKey: "agent:main:subagent:cache-child",
                     childSessionId: "cache-child",
                     announceType: "subagent task",
                     taskLabel: "Synthetic cache verification",
@@ -357,10 +355,7 @@ it.for(cases)(
                     result: "Synthetic child verification completed.",
                     replyInstruction: buildSubagentPrivateCompletionInstruction(undefined),
                   },
-                ]
-              : undefined;
-            const transcriptPrompt = provenance
-              ? RUNTIME_EVENT_USER_PROMPT
+                ])
               : `visible turn ${turn}`;
             const admission = prepareSystemAgentRunAdmission(
               config,
@@ -404,7 +399,6 @@ it.for(cases)(
                 messageProvider: responses ? "webchat" : "telegram",
                 abortSignal: signal,
                 inputProvenance: provenance,
-                internalEvents,
                 preparedRunAdmission: admission,
                 onExecutionPhase: ({ phase }) => {
                   if (phase === "model_call_started" && !responses) {

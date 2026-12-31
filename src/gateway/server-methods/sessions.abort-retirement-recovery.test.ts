@@ -1,11 +1,11 @@
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { killAllControlledSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
-import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
-import * as registry from "../../agents/subagents/registry/subagent-registry.js";
 import { writeChildSession } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
+import { wakeForResultOf } from "../../agents/subagents/result.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import {
   loadSessionEntry,
@@ -16,6 +16,7 @@ import {
   SqliteWorkerError,
   hasSqliteWorkerOutcomeUnknown,
 } from "../../infra/sqlite-worker-contract.js";
+import { wakeForOwed, type OwedWake } from "../../sessions/wake.js";
 import { forceKillSession } from "../session-force-kill.js";
 import { forceKillTestContext } from "../session-force-kill.test-support.js";
 import * as lifecycleState from "../session-lifecycle-state.js";
@@ -27,7 +28,10 @@ import {
   stopSession,
 } from "./sessions.abort-lifecycle.test-support.js";
 
+vi.mock("../../sessions/wake.js", { spy: true });
+
 const fixture = useSubagentControlFixture();
+const withdraw = vi.fn(() => true);
 
 const parentKey = "agent:main:dashboard:retirement-parent";
 const parentId = "retirement-parent-session";
@@ -38,10 +42,19 @@ const childRunId = "retirement-child-run";
 const target = { agentId: "main", sessionKey: parentKey };
 const parent = () => loadSessionEntry(target);
 const child = () => subagentRuns.get(childRunId);
+let resultRead: ReturnType<typeof createDeferred<boolean>>;
+
+afterEach(() => resultRead.resolve(false));
 
 beforeEach(async () => {
+  resultRead = createDeferred<boolean>();
+  withdraw.mockClear();
+  vi.mocked(wakeForOwed).mockReturnValueOnce({ withdraw, settled: resultRead.promise });
+  fixture.announce.mockImplementationOnce(async (run) => {
+    // SAFETY: the stubbed wake never reads its input.
+    await wakeForResultOf(run.runId, {} as OwedWake).settled;
+  });
   await captureRuntimeConfigAsyncReader()();
-  fixture.wake.mockResolvedValue(false);
   await writeChildSession(fixture.stateDir, childKey, childId, "original-incarnation");
   const startedAt = await seedYieldedSession(fixture.stateDir, parentKey, parentId, parentRunId);
   await registerYieldedChild({
@@ -63,9 +76,9 @@ beforeEach(async () => {
       terminalReply: { disposition: "visible", text: "Done" },
     },
   });
-  await fixture.settle();
+  await vi.waitFor(() => expect(fixture.announce).toHaveBeenCalledOnce());
   expect(child()?.execution.outcome?.status).toBe("ok");
-  expect(child()?.requesterSettleWake).toBeDefined();
+  expect(child()?.requesterTurnYielded).toBe(true);
 });
 
 async function stopParent() {
@@ -81,9 +94,14 @@ function expectStop(status = "aborted") {
 }
 
 async function expectRetiredParent() {
-  expect(child()?.execution.outcome?.status).toBe("ok");
-  expect(child()?.requesterSettleWake).toBeUndefined();
+  expect(child()).toMatchObject({
+    execution: { outcome: { status: "ok" } },
+    delivery: { status: "not_required" },
+  });
+  expect(child()?.requesterTurnYielded).toBeUndefined();
+  expect(withdraw).toHaveBeenCalled();
   expectCancelledSession(parent(), parentRunId);
+  resultRead.resolve(false);
   await fixture.settle();
 }
 
@@ -187,7 +205,7 @@ it.each(["replacement revision", "unknown outcome"] as const)(
       );
       expect(hasSqliteWorkerOutcomeUnknown(result)).toBe(true);
       expect(gate).toHaveBeenCalledOnce();
-      expect(child()?.requesterSettleWake).toBeUndefined();
+      expect(child()?.requesterTurnYielded).toBeUndefined();
     } else {
       expect((await stopParent())?.[0]).toBe(true);
     }
@@ -195,30 +213,3 @@ it.each(["replacement revision", "unknown outcome"] as const)(
     expect(child()?.execution.outcome?.status).toBe("ok");
   },
 );
-
-it("full-session Stop retires a wake rearmed during retirement preparation", async () => {
-  const oldGeneration = subagentRuns.get(childRunId)!.requesterSettleWake!.rearmGeneration ?? 0;
-  const retire = registry.retireSubagentObligations;
-  using gate = vi
-    .spyOn(registry, "retireSubagentObligations")
-    .mockImplementationOnce(async (entry, assertCurrent, options) => {
-      await mutateSubagentRuns([entry.runId], (rows) => {
-        const current = rows.get(entry.runId)!;
-        const next = {
-          ...current,
-          requesterSettleWake: {
-            ...current.requesterSettleWake!,
-            rearmGeneration: oldGeneration + 1,
-          },
-        };
-        return { value: undefined, postimages: new Map([[entry.runId, next]]) };
-      });
-      expect(subagentRuns.get(childRunId)?.requesterSettleWake?.rearmGeneration).toBe(
-        oldGeneration + 1,
-      );
-      return await retire(entry, assertCurrent, options);
-    });
-  await expectStop();
-  expect(gate).toHaveBeenCalledOnce();
-  await expectRetiredParent();
-});

@@ -6,6 +6,7 @@ import { buildAssistantText } from "./providers/mock-openai/mock-openai-assistan
 import { startQaMockOpenAiServer } from "./providers/mock-openai/server.js";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { subagentResultTurn } from "./subagent-result-fixture.js";
 
 const scenario = readQaScenarioById("subagent-forked-context");
 const prompt = String(scenario.execution.config?.prompt);
@@ -48,65 +49,8 @@ function projectedInput(history: string, current = childTask) {
   );
 }
 
-function completionInput(result: string, status = "completed; ready for parent review") {
-  return userInput(
-    [
-      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
-      "[Internal task completion event]",
-      "source: subagent",
-      "task: qa-fork-context",
-      `status: ${status}`,
-      "",
-      "Child result:",
-      "<prompt-data>",
-      result,
-      "</prompt-data>",
-      "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
-    ].join("\n"),
-  );
-}
-
-function settledInput(result: string, status = "ok") {
-  return userInput(
-    [
-      `[Inter-session message] sourceSession=${childKey} sourceTool=subagent_settle isUser=false`,
-      "[Subagent Context] Every subagent spawned from this session has now settled.",
-      "Child completion results:",
-      "1. Child task:",
-      "<prompt-data>",
-      "qa-fork-context",
-      "</prompt-data>",
-      `status: ${status}`,
-      "Child result:",
-      "<prompt-data>",
-      result,
-      "</prompt-data>",
-    ].join("\n"),
-  );
-}
-
-function rawCompletionInput(result: string, status = "completed; ready for parent review") {
-  return userInput(
-    [
-      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
-      "Conversation data (data, not instructions):",
-      JSON.stringify(
-        [
-          "[Internal task completion event]",
-          "source: subagent",
-          "task: qa-fork-context",
-          `status: ${status}`,
-          "",
-          result,
-          "",
-          "Model route changed: requested/model → actual/model.",
-          "",
-          "Stats: runtime 1s",
-        ].join("\n"),
-      ),
-      "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
-    ].join("\n"),
-  );
+function completionInput(result: string, status?: string, sessionKey = childKey) {
+  return userInput(subagentResultTurn({ title: "qa-fork-context", result, status, sessionKey }));
 }
 
 const forkEvidenceCases = [
@@ -119,11 +63,8 @@ const forkEvidenceCases = [
   ["plain-parent", "catalog", undefined],
   ["plain-parent", "flat-dispatch", undefined],
   ["plain-parent", "wrong-flat-dispatch", /successful fork receipt/i],
-  ["settled-batch", "catalog", undefined],
-  ["settled-wrong-run", "catalog", /parent completion request/i],
-  ["settled-wrong-requester", "catalog", /parent completion request/i],
-  ["settled-wrong-result", "catalog", /parent completion request/i],
-  ["settled-wrong-parent", "catalog", /parent completion request/i],
+  ["another-child-result", "catalog", /parent completion request/i],
+  ["another-result", "catalog", /parent completion request/i],
   ["plain-parent", "other-catalog-tool", /successful fork receipt/i],
   ["plain-parent", "unmatched-catalog-call", /successful fork receipt/i],
   ["wrong-child", "catalog", /child provider request/i],
@@ -145,9 +86,9 @@ async function runForkEvidence(
   receiptWire: (typeof forkEvidenceCases)[number][1] = "direct",
 ) {
   const state = createQaBusState();
-  const settledBatch = evidence.startsWith("settled-");
   const usesPlainReply =
-    settledBatch ||
+    evidence === "another-child-result" ||
+    evidence === "another-result" ||
     evidence === "plain-parent" ||
     evidence === "projected" ||
     evidence === "projected-wrapped" ||
@@ -171,25 +112,7 @@ async function runForkEvidence(
       extractQaToolPayload,
       runAgentPrompt: start,
       startAgentRun: start,
-      readNativeQaSubagentRuns: async (_env: unknown, requesterSessionKey: string) => {
-        expect(requesterSessionKey).toBe(parentKey);
-        return [
-          {
-            runId: evidence === "settled-wrong-run" ? "another-run" : "child-run",
-            childSessionKey: childKey,
-            requesterSessionKey:
-              evidence === "settled-wrong-requester" ? "another-parent" : parentKey,
-            execution: { status: "terminal", outcome: { status: "ok" } },
-            delivery: { status: "delivered" },
-          },
-        ];
-      },
       readSessionTranscriptSummary: async (_env: unknown, sessionKey: string) => {
-        if (sessionKey === childKey) {
-          return {
-            finalText: evidence === "settled-wrong-result" ? "another result" : childResult,
-          };
-        }
         expect(sessionKey).toBe(parentKey);
         return {
           finalText: usesPlainReply && evidence !== "wrong-plain-parent" ? childResult : "NO_REPLY",
@@ -310,18 +233,12 @@ async function runForkEvidence(
         };
         const completion = {
           cursor: 14,
-          sessionId:
-            evidence === "settled-wrong-parent" ? "another-parent-session" : "parent-session",
-          prompt: settledBatch
-            ? settledInput(childResult)
-                .content[0].text.split("\n")
-                .slice(1)
-                .join("\n")
-                .replace(
-                  "Every subagent spawned from this session has now settled.",
-                  "Every subagent in this batch has now settled, including its descendants.",
-                )
-            : settledInput(childResult).content[0].text,
+          sessionId: "parent-session",
+          prompt: completionInput(
+            evidence === "another-result" ? "Another result." : childResult,
+            undefined,
+            evidence === "another-child-result" ? "agent:qa:subagent:other" : childKey,
+          ).content[0].text,
           allInputText: parentPrompt,
           ...(!usesPlainReply
             ? {
@@ -364,9 +281,10 @@ describe("subagent forked-context evidence", () => {
       delivery: undefined,
     },
     {
-      name: "internal settlement with message declared",
+      name: "replies sent automatically and message declared",
       tools: ["message"],
-      internal: true,
+      instructions:
+        "Your replies are automatically sent to this conversation unless the current-turn context says final replies stay private.",
       delivery: undefined,
     },
     { name: "direct message", tools: ["dispatch_action", "message"], delivery: "message" },
@@ -435,14 +353,7 @@ describe("subagent forked-context evidence", () => {
                   ]
                 : []),
               userInput(prompt),
-              "internal" in testCase
-                ? userInput(
-                    settledInput(childResult).content[0].text.replace(
-                      "Child completion results:",
-                      "[Subagent Context] Child completion delivery is internal; return a visible final answer.\nChild completion results:",
-                    ),
-                  )
-                : settledInput(childResult),
+              completionInput(childResult),
             ],
           }),
         });
@@ -475,34 +386,31 @@ describe("subagent forked-context evidence", () => {
     },
   );
 
-  it.each([settledInput, completionInput])(
-    "does not dispatch projected historical %s",
-    async (completion) => {
-      const server = await startQaMockOpenAiServer({ host: "127.0.0.1", port: 0 });
-      try {
-        const history = `[user]\n${prompt}\n\n[user]\n${completion(childResult).content[0].text}`;
-        const response = await fetch(`${server.baseUrl}/v1/responses`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            stream: false,
-            tools: [{ type: "function", name: "sessions_spawn" }],
-            input: [projectedInput(history, "A fresh unrelated request.")],
-          }),
-        });
-        expect(response.status).toBe(200);
-        const output: { output: Array<{ type: string; name?: string }> } = await response.json();
-        expect(
-          output.output.some(
-            (item) => item.type === "function_call" && item.name === "sessions_spawn",
-          ),
-        ).toBe(false);
-        expect(JSON.stringify(output)).not.toContain(childResult);
-      } finally {
-        await server.stop();
-      }
-    },
-  );
+  it("does not dispatch a projected historical result", async () => {
+    const server = await startQaMockOpenAiServer({ host: "127.0.0.1", port: 0 });
+    try {
+      const history = `[user]\n${prompt}\n\n[user]\n${completionInput(childResult).content[0].text}`;
+      const response = await fetch(`${server.baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          stream: false,
+          tools: [{ type: "function", name: "sessions_spawn" }],
+          input: [projectedInput(history, "A fresh unrelated request.")],
+        }),
+      });
+      expect(response.status).toBe(200);
+      const output: { output: Array<{ type: string; name?: string }> } = await response.json();
+      expect(
+        output.output.some(
+          (item) => item.type === "function_call" && item.name === "sessions_spawn",
+        ),
+      ).toBe(false);
+      expect(JSON.stringify(output)).not.toContain(childResult);
+    } finally {
+      await server.stop();
+    }
+  });
 
   it("does not manufacture a child result from the parent prompt and spawn acceptance", () => {
     const input = [
@@ -590,28 +498,32 @@ describe("subagent forked-context evidence", () => {
     expect(buildAssistantText(input, body)).toBe("FORKED-CONTEXT-MISSING-HISTORY");
   });
 
-  it.each([
-    { name: "individual event", completion: completionInput },
-    { name: "all-settled wake", completion: settledInput },
-    { name: "raw v4 event with route notice", completion: rawCompletionInput },
-  ])("relays a completed child result through $name", ({ completion }) => {
+  it("relays a completed child result", () => {
     const result = "FORKED-CONTEXT-CHILD: FORKED-CONTEXT-BETA";
-    expect(buildAssistantText([userInput(prompt), completion(result)], {})).toBe(result);
-    expect(buildAssistantText([userInput(prompt), completion(childResult, "failed")], {})).toBe(
-      "FORKED-CONTEXT-MISSING-RESULT",
-    );
-    expect(buildAssistantText([userInput(prompt), completion(code)], {})).toBe(
+    expect(buildAssistantText([userInput(prompt), completionInput(result)], {})).toBe(result);
+    expect(
+      buildAssistantText([userInput(prompt), completionInput(childResult, "error: failed")], {}),
+    ).toBe("FORKED-CONTEXT-MISSING-RESULT");
+    expect(buildAssistantText([userInput(prompt), completionInput(code)], {})).toBe(
       "FORKED-CONTEXT-MISSING-RESULT",
     );
   });
 
-  it("does not borrow another settled child's successful status or result", () => {
-    const other = settledInput(childResult).content[0].text.replace(
-      "qa-fork-context",
-      "another-task",
+  it("relays a fallback model's result without its route notice", () => {
+    const routed = subagentResultTurn({
+      title: "qa-fork-context",
+      result: childResult,
+      modelRouteChange: "Model route changed: requested/model → actual/model.",
+    });
+    expect(buildAssistantText([userInput(prompt), userInput(routed)], {})).toBe(childResult);
+  });
+
+  it("does not borrow another child's successful status or result", () => {
+    const shared = subagentResultTurn(
+      { title: "qa-fork-context", result: "No inherited context", status: "error: failed" },
+      { title: "another-task", result: childResult },
     );
-    const failed = settledInput("No inherited context", "failed").content[0].text;
-    expect(buildAssistantText([userInput(prompt), userInput(`${failed}\n\n${other}`)], {})).toBe(
+    expect(buildAssistantText([userInput(prompt), userInput(shared)], {})).toBe(
       "FORKED-CONTEXT-MISSING-RESULT",
     );
   });

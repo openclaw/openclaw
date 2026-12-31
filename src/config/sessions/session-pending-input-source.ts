@@ -16,7 +16,6 @@ import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-import type { InternalSessionEntry } from "./types.js";
 
 async function readPendingInputSource<T>(
   scope: PendingInputScope,
@@ -24,13 +23,7 @@ async function readPendingInputSource<T>(
   pendingOnly: boolean,
   includeCompletion: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
-  {
-    registeredRun,
-    requesterSettleOnly,
-  }: {
-    registeredRun?: RegisteredRunOccurrence;
-    requesterSettleOnly?: true;
-  } = {},
+  { registeredRun }: { registeredRun?: RegisteredRunOccurrence } = {},
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
@@ -56,7 +49,6 @@ async function readPendingInputSource<T>(
               idempotencyKey,
               pendingOnly,
               includeCompletion,
-              requesterSettleOnly,
             },
           },
           binding.authority,
@@ -92,7 +84,6 @@ async function readPendingInputSource<T>(
           kind: "source",
           sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
           registeredRun,
-          requesterSettleOnly,
           sessionId,
           idempotencyKey,
           pendingOnly,
@@ -128,45 +119,6 @@ export function hasRegisteredRunInput(
       committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
     { registeredRun },
   );
-}
-
-export async function hasCommittedRequesterSettleInput(
-  scope: PendingInputScope,
-  idempotencyKey: string,
-): Promise<boolean> {
-  return (
-    (await readPendingInputSource(
-      scope,
-      idempotencyKey,
-      false,
-      false,
-      ({ current, pending, committed, committedRequesterSettle }) =>
-        current &&
-        !pending &&
-        (committedRequesterSettle === true ||
-          (committed?.provenance?.sourceTool === "subagent_settle" &&
-            readMessageIdempotencyKey(committed) === idempotencyKey)),
-      { requesterSettleOnly: true },
-    )) ?? false
-  );
-}
-
-export async function readQueuedWriterInputForYieldedSession(
-  scope: Omit<PendingInputScope, "sessionId">,
-  entry: InternalSessionEntry,
-) {
-  const writer = entry.activeWriterRunId;
-  if (
-    !writer ||
-    !entry.lifecycleRunId ||
-    writer === entry.lifecycleRunId ||
-    entry.status !== undefined ||
-    !Number.isFinite(entry.endedAt) ||
-    entry.pendingFinalDelivery
-  ) {
-    return undefined;
-  }
-  return readQueuedRunInput({ ...scope, sessionId: entry.sessionId }, writer);
 }
 
 function readQueuedRunInput(scope: PendingInputScope, runId: string) {

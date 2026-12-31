@@ -700,7 +700,7 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
       {
         kind: "attempt_context" as const,
         harness: "codex" as const,
-        trigger: "announce" as const,
+        trigger: "subagent" as const,
         outcome: "ok" as const,
         created: 18,
         finalized: 15,
@@ -736,10 +736,10 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     expect(listeners).toHaveLength(1);
     expect(readTurnObjectCensus).not.toHaveBeenCalled();
     expectMetrics(scrapeMetrics(exporter.handler))(
-      `openclaw_turn_objects_created{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 18
-openclaw_turn_objects_finalized{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 15
-openclaw_turn_objects_live{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 3
-openclaw_turn_objects_live_settled{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 2`,
+      `openclaw_turn_objects_created{harness="codex",kind="attempt_context",outcome="ok",trigger="subagent"} 18
+openclaw_turn_objects_finalized{harness="codex",kind="attempt_context",outcome="ok",trigger="subagent"} 15
+openclaw_turn_objects_live{harness="codex",kind="attempt_context",outcome="ok",trigger="subagent"} 3
+openclaw_turn_objects_live_settled{harness="codex",kind="attempt_context",outcome="ok",trigger="subagent"} 2`,
     );
     expect(readTurnObjectCensus).toHaveBeenCalledOnce();
     expectDefined(listeners[0], "Prometheus diagnostics listener")(

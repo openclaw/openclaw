@@ -65,7 +65,6 @@ function fixture(
       throw new Error("Unexpected Gateway call");
     },
     cleanupBrowserSessionsForLifecycleEnd: cleanupBrowser,
-    ownersByEntry: new Map(),
   });
   setRuntimeConfigSnapshot(controller.options.getRuntimeConfig());
   return {
@@ -200,7 +199,7 @@ it("retires a terminal callback when another completion replaces its session-eff
 });
 
 it.each(["keep", "delete", "quiet", "suppressed"] as const)(
-  "publishes %s cleanup before waking the requester",
+  "finishes %s cleanup with the right parent obligations",
   async (mode) => {
     const delivering = mode === "keep" || mode === "delete";
     const suppressed = mode === "suppressed";
@@ -219,30 +218,19 @@ it.each(["keep", "delete", "quiet", "suppressed"] as const)(
             endedAt: 4_000,
             endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
             outcome: { status: "ok" },
-            delivery: {
-              status: "pending",
-              createdAt: 3_000,
-              attemptCount: 2,
-              nextAttemptAt: 5_000,
-            },
+            delivery: { status: "pending" },
           },
     );
+    if (mode === "delete") {
+      await upsertSessionEntryCore(
+        { agentId: "worker", sessionKey: "global" },
+        { sessionId: "session-id", lifecycleRevision: "session-revision", updatedAt: 1 },
+      );
+    }
     const writes: SubagentRunRecord[] = [];
-    const wake = vi.fn(async () => {
-      if (!delivering) {
-        expect(readLifecycleRun(entry)).toMatchObject({
-          cleanupCompletedAt: expect.any(Number),
-          delivery: { status: "not_required" },
-          requesterSettleWake: { status: "pending" },
-        });
-        expect(readLifecycleRun(entry).delivery?.attemptCount).toBeUndefined();
-      }
-      return false;
-    });
     const { controller, cleanupBrowser, complete, read } = fixture({
       entry,
       callGateway: vi.fn(),
-      maybeWakeRequesterAfterAllChildrenSettled: wake,
       beforeWrite: ({ postimages }) => {
         const row = postimages.get(entry.runId);
         if (row) {
@@ -261,16 +249,20 @@ it.each(["keep", "delete", "quiet", "suppressed"] as const)(
       await settleRoots();
     }
 
-    const completed = read();
-    expect(wake).toHaveBeenCalledTimes(suppressed ? 0 : 1);
-    expect(completed.cleanupCompletedAt).toBeTypeOf("number");
+    const completed = mode === "delete" ? writes.at(-1)! : read();
+    if (mode === "delete") {
+      expect(controller.options.runs.has(entry.runId)).toBe(false);
+    } else {
+      expect(completed.cleanupCompletedAt).toBeTypeOf("number");
+    }
     if (delivering) {
-      expect(controller.options.runSubagentAnnounceFlow).toHaveBeenCalledExactlyOnceWith(
+      expect(controller.options.deliverSubagentResult).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           childSessionKey: "global",
           childAgentId: "worker",
           cleanup: mode,
         }),
+        undefined,
       );
       expect(controller.options.notifyContextEngineSubagentEnded).toHaveBeenCalledOnce();
       for (const reason of ["subagent-run-complete", "subagent-run-cleanup"]) {
@@ -280,17 +272,15 @@ it.each(["keep", "delete", "quiet", "suppressed"] as const)(
       }
       expect(completed).toMatchObject({
         delivery: { status: "delivered" },
-        requesterSettleWake: { status: "pending" },
         browserCleanupDispatchedAt: expect.any(Number),
       });
-      expect(completed.retireAfterSettle).toBe(mode === "delete" ? true : undefined);
       expect(cleanupBrowser).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ sessionKeys: ["agent:worker:global"] }),
       );
       return;
     }
     for (const row of writes) {
-      if (row.delivery?.attemptCount === undefined) {
+      if (row.wakeOnDescendantSettle === undefined) {
         expect(row.cleanupCompletedAt).toBeTypeOf("number");
       }
     }
@@ -301,7 +291,7 @@ it.each(["keep", "delete", "quiet", "suppressed"] as const)(
     expect(completed.delivery).toEqual({
       status: "not_required",
     });
-    expect(controller.options.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(controller.options.deliverSubagentResult).not.toHaveBeenCalled();
   },
 );
 
@@ -424,7 +414,6 @@ it("settles a queued browser cleanup claim after the killed run retires", async 
       cleanup: "delete",
       completedAt: 4_000,
       preserveTranscript: true,
-      skipRequesterSettleWake: true,
     });
     await withinTest(retirement.entered, signal);
     const commit = lifecyclePersistence.commitSubagentLifecycleMutation;

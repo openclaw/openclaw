@@ -291,7 +291,7 @@ describe("gateway agent handler", () => {
         const result = `${"Completed follow-up detail. ".repeat(200)}The separately requested follow-up is complete.`;
         const { terminalReply } = prepareAgentRunTerminalReply({ rawText: result });
         const completion = createDeferred<AgentWaitResult>();
-        const announce = mocks.registryAnnounce.mockResolvedValue("delivered");
+        const announce = mocks.deliverSubagentResult.mockResolvedValue();
         mocks.registryCallGateway.mockReturnValue(completion.promise);
         await addSubagentRunForTests({
           runId: previousRunId,
@@ -376,15 +376,13 @@ describe("gateway agent handler", () => {
           requesterSessionKey: followUpRequester.sessionKey,
           requesterOrigin: followUpRequester.origin,
         });
-        expect(announce).toHaveBeenCalledWith(
-          expect.objectContaining({
-            childSessionKey,
-            childRunId: runId,
-            requesterSessionKey: followUpRequester.sessionKey,
-            terminalReply,
-          }),
-        );
-        const prepared = await readSubagentRunAnnounceResult(run, (id) => subagentRuns.get(id));
+        expect(announce.mock.calls[0]?.[0]).toMatchObject({
+          childSessionKey,
+          runId,
+          requesterSessionKey: followUpRequester.sessionKey,
+          completion: { terminalReply },
+        });
+        const prepared = await readSubagentRunAnnounceResult(run);
         expect(prepared.text).toBe(result);
         expect(prepared.isCurrent()).toBe(true);
       },

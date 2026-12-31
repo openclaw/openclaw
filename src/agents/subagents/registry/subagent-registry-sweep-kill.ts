@@ -23,7 +23,7 @@ import {
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
-import { matchesSubagentKillIntent } from "./subagent-control-kill-intent.js";
+import { matchesSubagentKillIntent, pausedBeforeKillAt } from "./subagent-control-kill-intent.js";
 import {
   prepareSubagentKillSession,
   type SubagentKillSession,
@@ -33,6 +33,7 @@ import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunForChild } from "./subagent-registry-queries.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
+import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import {
   resolveSubagentRunDeadlineMs,
@@ -384,6 +385,7 @@ async function confirmProvisionalSubagentKill(
   if (
     completion &&
     completionEndedAt !== undefined &&
+    completionEndedAt > (pausedBeforeKillAt(entry) ?? 0) &&
     completionBelongsToGeneration &&
     (completion.reason !== SUBAGENT_ENDED_REASON_KILLED ||
       killedSnapshotExpiredDeadline !== undefined)
@@ -430,25 +432,25 @@ async function confirmProvisionalSubagentKill(
   if (runs.get(runId)?.suppressCompletionDelivery !== true) {
     await params.retireObligations(runs.get(runId)!);
   }
-  if (!isCurrentKill() || runs.get(runId)?.requesterSettleWake) {
+  if (!isCurrentKill()) {
     return false;
   }
   const published = await mutateSubagentRuns(
     [runId],
     (rows) => {
       const current = rows.get(runId);
-      if (
-        !current ||
-        !isCurrentKill(current) ||
-        current.requesterSettleWake ||
-        findNextRunCreatedAt() !== undefined
-      ) {
+      if (!current || !isCurrentKill(current) || findNextRunCreatedAt() !== undefined) {
         return { value: undefined };
       }
       const next: SubagentRunRecord = {
         ...current,
+        execution: {
+          ...current.execution,
+          endedAt: Math.max(current.execution.endedAt ?? killedAt, killedAt),
+        },
         suppressCompletionDelivery:
-          isSubagentDeliveryClosed(current) || current.requesterTurnRunId !== undefined
+          isSubagentDeliveryClosed(current) ||
+          (current.requesterTurnRunId !== undefined && !hasRequesterTurnYielded(current))
             ? true
             : undefined,
         suppressAnnounceReason: undefined,

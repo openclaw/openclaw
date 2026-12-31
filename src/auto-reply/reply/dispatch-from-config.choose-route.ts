@@ -550,7 +550,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
 
   const restrictedRuntime =
     replyOptions?.operatorAuthority?.participationCeiling ||
-    admittedSessionSettingsRestrictRuntime(replyOptions?.admittedSessionSettings);
+    (!replyOptions?.internalEventExecution?.subagentCompletions &&
+      admittedSessionSettingsRestrictRuntime(replyOptions?.admittedSessionSettings));
   let takeover:
     | { payload: ReplyPayload; deliveryId: string; recordProcessed: () => void }
     | undefined;
@@ -619,6 +620,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const error = replyOptions?.operatorAuthority?.participationCeiling
       ? PARTICIPATION_RUNTIME_ERROR
       : "This session's bound runtime cannot enforce its permission or tool policy; use an embedded runtime for this restricted conversation.";
+    if (replyOptions?.internalEventExecution?.subagentCompletions) {
+      replyOptions.internalEventExecution.onFailed?.(new Error(error));
+    }
     takeover = {
       payload: { text: error, isError: true },
       deliveryId: "restricted-runtime-takeover",

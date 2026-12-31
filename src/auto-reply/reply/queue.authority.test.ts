@@ -477,7 +477,7 @@ describe("followup queue authority", () => {
   });
 
   it("splits collect batches when queued authority facts change", async () => {
-    const q = createQueueCase({ mode: "collect", debounceMs: 0 }, 3);
+    const q = createQueueCase({ mode: "collect", debounceMs: 0 }, 2);
     const route = { originatingChannel: "slack" as const, originatingTo: "channel:A" };
     const pluginGrant = createRun({ prompt: "plugin grant", ...route });
     pluginGrant.run.runtimePluginToolGrant = {
@@ -486,28 +486,16 @@ describe("followup queue authority", () => {
     };
     const scheduled = createRun({ prompt: "scheduled authority", ...route });
     scheduled.run.scheduledToolPolicy = { version: 1, mode: "trusted" };
-    const handoff = createRun({ prompt: "trusted handoff", ...route });
-    handoff.run.trustedInternalHandoff = {
-      kind: "subagent-completion",
-      sourceSessionKey: "agent:child",
-      targetSessionKey: "agent:parent",
-      targetSessionId: "session-1",
-      provider: "openai",
-      model: "gpt-5.6-luna",
-    };
     q.add(pluginGrant);
     q.add(scheduled);
-    q.add(handoff);
     q.start();
     await q.done.promise;
     expect(q.calls.map((call) => call.prompt)).toEqual([
       expect.stringContaining("plugin grant"),
       expect.stringContaining("scheduled authority"),
-      expect.stringContaining("trusted handoff"),
     ]);
     expect(q.calls[0]?.run.runtimePluginToolGrant).toEqual(pluginGrant.run.runtimePluginToolGrant);
     expect(q.calls[1]?.run.scheduledToolPolicy).toEqual(scheduled.run.scheduledToolPolicy);
-    expect(q.calls[2]?.run.trustedInternalHandoff).toEqual(handoff.run.trustedInternalHandoff);
   });
 
   it.each([

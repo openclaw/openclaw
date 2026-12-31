@@ -26,10 +26,7 @@ export type SessionMutationPreemptOptions = Readonly<
     waitingInputs: "cancel" | "keep";
     shouldPreempt?: () => boolean;
     settleTimeoutMs?: number | null;
-    stopChildren?: (
-      applyParentStop: () => Promise<boolean>,
-      onSaveWait: (save: Promise<unknown>) => void,
-    ) => Promise<SessionStopChildrenResult>;
+    stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
   } & (
     | { reason: CausedAbortError; cause?: never }
     | { reason?: Error; cause: ChatAbortDiagnosticReason }
@@ -49,7 +46,6 @@ export type SessionMutationPolicy =
     };
 
 export type SessionMutationPreemption = {
-  saves: { waits: Promise<unknown>[]; onWait?: () => void };
   settlement: Promise<void>;
   timeoutMs: number | null;
   sessionKey: string;
@@ -128,7 +124,6 @@ export async function prepareSessionMutationCompetition(params: {
         ? cancel()
         : false;
     const stopChildren = options.stopChildren;
-    const saves: SessionMutationPreemption["saves"] = { waits: [] };
     const stop = stopSession({
       source: "mutation",
       assertCurrent,
@@ -145,22 +140,15 @@ export async function prepareSessionMutationCompetition(params: {
       onError: (target) => (didMutationCancellationCommit(target) ? "continue" : undefined),
       stopChildren: stopChildren
         ? async (applyParentStop) =>
-            await stopChildren(
-              async () => {
-                await applyParentStop();
-                return true;
-              },
-              (save) => {
-                saves.waits.push(save);
-                saves.onWait?.();
-              },
-            )
+            await stopChildren(async () => {
+              await applyParentStop();
+              return true;
+            })
         : undefined,
     });
     const settlement = stop.completed.then((outcome) => outcome.settled);
     void settlement.catch(() => {});
     const preemption: SessionMutationPreemption = {
-      saves,
       settlement,
       timeoutMs:
         options.settleTimeoutMs === undefined
@@ -200,31 +188,13 @@ export async function runPreemptedSessionMutation<T>(params: {
     preemption.kind,
   );
   const timeout = createDeferredCore<never>();
-  let finished = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const startTimeout = () => {
-    if (preemption.timeoutMs === null || finished) {
-      return;
-    }
+  if (preemption.timeoutMs !== null) {
     timer = setTimeout(() => {
       timedOut = true;
       timeout.reject(timeoutError);
     }, preemption.timeoutMs);
     timer.unref?.();
-  };
-  const pauseForSaves = () => {
-    clearTimeout(timer);
-    const joined = preemption.saves.waits.length;
-    void Promise.allSettled(preemption.saves.waits).then(() => {
-      if (joined === preemption.saves.waits.length) {
-        startTimeout();
-      }
-    });
-  };
-  preemption.saves.onWait = pauseForSaves;
-  startTimeout();
-  if (preemption.saves.waits.length > 0) {
-    pauseForSaves();
   }
   const task = (async () => {
     const settlements = await waitUnlessAborted(
@@ -243,7 +213,6 @@ export async function runPreemptedSessionMutation<T>(params: {
         if (timedOut) {
           throw timeoutError;
         }
-        finished = true;
         clearTimeout(timer);
         params.signal?.throwIfAborted();
         return await params.run();
@@ -254,7 +223,6 @@ export async function runPreemptedSessionMutation<T>(params: {
   try {
     return await Promise.race([task, timeout.promise]);
   } finally {
-    finished = true;
     clearTimeout(timer);
   }
 }

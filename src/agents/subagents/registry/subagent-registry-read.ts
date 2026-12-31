@@ -51,6 +51,7 @@ import {
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { owesRequesterCompletion } from "./subagent-requester-settle-identity.js";
+import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentTask,
@@ -176,7 +177,17 @@ function isWaitingSubagentRun(entry: SubagentRunRecord): boolean {
 }
 
 export function hasRequesterWakeForRun(child: SubagentRunRecord, runId: string): boolean {
-  return child.requesterSettleWake?.requesterRunId === runId;
+  return hasRequesterTurnYielded(child) && child.requesterTurnRunId === runId;
+}
+
+/** The helpers whose results a paused turn still waits for. */
+export function helpersAwaitedByTurn(runId: string): SubagentRunRecord[] {
+  return [...subagentRuns.values()].filter(
+    (child) =>
+      hasRequesterWakeForRun(child, runId) &&
+      owesRequesterCompletion(child) &&
+      !subagentRuns.isCompletionAuthorityRetired(child),
+  );
 }
 
 type YieldWaitSource = "waiting" | "resume" | undefined;
@@ -189,13 +200,10 @@ export function resolveYieldWaitingChild(
 ): YieldWaitSource {
   let source: YieldWaitSource;
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-    if (
-      resolveRecordedRequester(child) !== agentId ||
-      child.requesterSettleWake?.requesterYieldBatch !== true
-    ) {
+    if (resolveRecordedRequester(child) !== agentId || !hasRequesterTurnYielded(child)) {
       continue;
     }
-    const wakeRunId = child.requesterSettleWake.requesterRunId;
+    const wakeRunId = child.requesterTurnRunId;
     if (wakeRunId && !hasRequesterWakeForRun(child, runId)) {
       const owner = subagentRuns.getRequesterCompletion(child);
       const requester = subagentRuns.get(runId);
@@ -274,7 +282,7 @@ export function* listYieldWaitingSessions() {
           : {}),
       };
     }
-    if (entry.requesterSettleWake?.requesterYieldBatch) {
+    if (hasRequesterTurnYielded(entry)) {
       yield {
         sessionKey: entry.requesterSessionKey,
         agentId: resolveRecordedRequester(entry),
@@ -341,19 +349,16 @@ export function hasLiveRequesterChildWait(
   }
   const runId = resolveSessionYieldedRequesterRunId(entry);
   return getSubagentRunsForRequesterSession(sessionKey).some((child) => {
-    const wake = child.requesterSettleWake;
+    const parked = hasRequesterTurnYielded(child);
     const sameTurn = runId !== undefined && hasRequesterWakeForRun(child, runId);
     const pending =
       mode === "batch"
-        ? wake?.requesterYieldBatch &&
-          wake.requesterRunId &&
-          wake.batchRunIds?.includes(child.runId)
+        ? parked
         : !child.collect &&
-          (wake ||
+          (parked ||
             isRetainedUnendedSubagentRun(child, mode.now) ||
             isYieldedSubagentRun(child) ||
-            child.delivery?.status === "pending" ||
-            child.delivery?.status === "in_progress");
+            child.delivery?.status === "pending");
     const matches =
       Boolean(pending) &&
       resolveRecordedRequester(child) === agentId &&
@@ -404,18 +409,6 @@ export function resolveSessionYieldWait(
   if (session.archivedAt !== undefined || session.incognito) {
     return undefined;
   }
-  const interruptedRunId = session.lifecycleRunId ?? session.lastRunId;
-  if (interruptedRunId?.startsWith("announce:requester-settle:")) {
-    for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-      if (
-        !subagentRuns.isCompletionAuthorityRetired(child) &&
-        resolveRecordedRequester(child) === agentId &&
-        child.requesterSettleWake !== undefined
-      ) {
-        return "waiting";
-      }
-    }
-  }
   const ownWait = getLatestLiveSubagentRunByChildSessionKey(
     sessionKey,
     (run) =>
@@ -439,12 +432,11 @@ export function resolveSessionYieldWait(
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
     if (
       resolveRecordedRequester(child) === agentId &&
-      (child.requesterSettleWake ||
+      (hasRequesterTurnYielded(child) ||
         (owesRequesterCompletion(child) &&
           (child.execution.status !== "terminal" ||
             isYieldedSubagentRun(child) ||
-            child.delivery?.status === "pending" ||
-            child.delivery?.status === "in_progress")))
+            child.delivery?.status === "pending")))
     ) {
       return "waiting";
     }
@@ -525,7 +517,6 @@ export async function countPendingDescendantRuns(
   assertCurrent: () => void,
   options?: {
     excludeSettledDelivery?: boolean;
-    childSessionKeys?: readonly string[];
     requesterAgentId?: string;
   },
 ): Promise<number> {

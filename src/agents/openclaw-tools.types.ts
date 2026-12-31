@@ -162,7 +162,6 @@ export type OpenClawToolsOptions = {
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   cronSelfRemoveOnlyJobId?: string;
   requireCronCreationPlan?: boolean;
-  sourceReplyOnly?: boolean;
   assertCollectorWriteAuthority?: () => void;
   disablePluginTools?: boolean;
   beforeToolCallHookContext?: HookContext;

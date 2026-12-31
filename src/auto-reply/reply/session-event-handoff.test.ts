@@ -20,6 +20,7 @@ import {
   createAgentRunRestartAbortError,
   createCausedAbortError,
 } from "../../agents/run-termination.js";
+import { captureRequesterLimits } from "../../agents/subagents/registry/subagent-requester-limits.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -1584,6 +1585,29 @@ describe("session event requester origin", () => {
       expect(readSessionEventTargetRequesterOrigin(target)).toBeUndefined();
       expect(readSessionEventTargetTurnSender(target)?.senderName).toBe("Alice");
     }));
+
+  it.for<[string, { private?: true }, OriginOpts, true | undefined]>([
+    ["may add to the turn that reads a helper's result", {}, {}, true],
+    ["can't add to a private one", { private: true }, {}, undefined],
+    ["can't add to one from a run with fewer tools", {}, { unattested: true }, undefined],
+  ])("the requester %s", async ([_name, helper, run, joins], { receiptState: { env } }) => {
+    const limits = await withCaller(run, () =>
+      captureRequesterLimits("main", sessionKey, undefined),
+    );
+    const saved = JSON.stringify({ ...limits, toolsAllow: ["read", "exec"] });
+    const target = await captureTarget("main", sessionKey, {
+      env,
+      restored: {
+        policy: JSON.parse(saved),
+        neverSignedIn: true,
+        subagent: { ...helper, deliveryContext: { threadId: alice.messageThreadId ?? undefined } },
+      },
+    });
+    expect(readSessionEventTargetRequesterSteerEligible(target)).toBe(joins);
+    expect(readSessionEventTargetRequesterOrigin(target)).toEqual(
+      helper.private ? undefined : alice,
+    );
+  });
 
   it.for(originCases)(
     "%s",

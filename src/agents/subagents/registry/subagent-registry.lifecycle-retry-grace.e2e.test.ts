@@ -1,24 +1,25 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { handleSubagentsCommand } from "../../../auto-reply/reply/commands-subagents.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import {
+  loadExactSessionEntryReadOnly,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
+import { readDescendantSubagentFallbackReply } from "../../../cron/isolated-agent/subagent-followup.js";
 import { callGateway } from "../../../gateway/call.js";
+import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
+import { prepareRestartCompletionCustody } from "../../../gateway/session-restart-resume-custody.js";
+import { resumeMarkedSessions } from "../../../gateway/session-restart-resume.js";
 import { emitAgentEvent, onAgentEvent } from "../../../infra/agent-events.js";
-import {
-  emitTrustedDiagnosticEvent,
-  onTrustedInternalDiagnosticEvent,
-  runWithSubagentDiagnostics,
-} from "../../../infra/diagnostic-events.js";
-import {
-  createDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
-} from "../../../infra/diagnostic-trace-context.js";
-import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { describeWatchdogStop } from "../../../sessions/session-controller.watchdog-error.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
+import { wakeForOwed } from "../../../sessions/wake.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -30,21 +31,17 @@ import {
   emitAcpLifecycleError,
   resolveAcpLifecycleEndFields,
 } from "../../command/acp-lifecycle.js";
-import {
-  formatAgentInternalEventsForPrompt,
-  type AgentInternalEvent,
-} from "../../internal-events.js";
+import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
+import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
-import { testing as deliveryTesting } from "../announce/subagent-announce-delivery.test-support.js";
-import {
-  announceTesting,
-  outputTesting,
-} from "../announce/subagent-announce-overrides.test-support.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import { outputTesting } from "../announce/subagent-announce-overrides.test-support.js";
+import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
+import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
   createExternalRequesterSessionEntry,
   settleYieldedCliTurn,
@@ -53,20 +50,25 @@ import {
   type GatewayRequest,
 } from "./subagent-registry.lifecycle-fixture.test-support.js";
 import {
-  createLifecycleAgentCallWaits,
   createLifecycleWaits,
+  createParentWakeWaits,
 } from "./subagent-registry.lifecycle-waits.test-support.js";
-import { createRequesterWakeSessionFixture } from "./subagent-registry.requester-wake-session.test-support.js";
+import {
+  createGatewayContext,
+  createRequesterWakeSessionFixture,
+} from "./subagent-registry.requester-wake-session.test-support.js";
 import * as mod from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import * as requesterTurnLiveness from "./subagent-requester-turn-liveness.js";
 
 const noop = () => {};
 const REQUESTER = "agent:main:main";
 
 let lifecycleHandler: Parameters<typeof onAgentEvent>[0] | undefined;
-let agentCallGates = new Map<string, Promise<void>>();
-let releaseAgentCallGate: (() => void) | undefined;
-let agentCallWaits: ReturnType<typeof createLifecycleAgentCallWaits>;
+type ParentWake = { id: string; to: string; text: string; resumesRunId?: string };
+let parentWakes: ParentWake[] = [];
+let heldTurns = new Map<string, ReturnType<typeof createDeferred<void>>>();
+let wakeWaits: ReturnType<typeof createParentWakeWaits>;
 let chatHistoryBySessionKey = new Map<string, Array<Record<string, unknown>>>();
 let transcriptEventsBySessionKey = new Map<string, unknown[]>();
 let sessionStore: Record<string, SessionStoreEntry> = {};
@@ -81,20 +83,6 @@ const callGatewayMock = vi.fn(async (request: GatewayRequest) => {
     const sessionKey = request.params?.sessionKey ?? "";
     return { messages: chatHistoryBySessionKey.get(sessionKey) ?? [] };
   }
-  if (method === "agent") {
-    agentCallWaits.notifyAgentCall();
-    const sourceSessionKey = request.params?.inputProvenance?.sourceSessionKey;
-    const gate = sourceSessionKey ? agentCallGates.get(sourceSessionKey) : undefined;
-    if (gate) {
-      await gate;
-    }
-    return {
-      result: {
-        payloads: [{ text: "completion delivered" }],
-        deliveryStatus: { status: "sent", resultCount: 1 },
-      },
-    };
-  }
   return {};
 });
 const onAgentEventMock = vi.mocked(onAgentEvent);
@@ -103,6 +91,7 @@ const loadConfigMock = vi.mocked(getRuntimeConfig);
 vi.mock("../../../config/config.js", { spy: true });
 vi.mock("../../../gateway/call.js", { spy: true });
 vi.mock("../../../infra/agent-events.js", { spy: true });
+vi.mock("../../../sessions/wake.js", { spy: true });
 // mock-isolation: Retry tests supply registry handles without discovering installed plugins.
 vi.mock("../../runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../../../plugins/registry-empty.js");
@@ -166,7 +155,8 @@ beforeEach(async () => {
   };
   setRuntimeConfigSnapshot(config);
   loadConfigMock.mockClear().mockReturnValue(config);
-  agentCallGates = new Map();
+  parentWakes = [];
+  heldTurns = new Map();
   chatHistoryBySessionKey = new Map();
   transcriptEventsBySessionKey = new Map();
   sessionStore = {
@@ -177,29 +167,23 @@ beforeEach(async () => {
     sessionStore[REQUESTER]!,
   );
   vi.useFakeTimers();
-  agentCallWaits = createLifecycleAgentCallWaits(REQUESTER, () => getAgentCalls().length);
+  wakeWaits = createParentWakeWaits(() => parentWakes.length);
+  vi.mocked(wakeForOwed).mockImplementation(({ owed, options }) => {
+    const wake: ParentWake = { id: owed.id, to: owed.to.sessionKey, text: owed.text };
+    parentWakes.push(wake);
+    wakeWaits.notifyWake();
+    const readByParent = async () => {
+      await heldTurns.get(owed.id)?.promise;
+      wake.resumesRunId = options?.resumesRunId;
+      await options?.onAdopted?.();
+      return true;
+    };
+    return { withdraw: () => false, settled: readByParent() };
+  });
   const gatewayDeps = {
     callGateway: callGatewayMock as typeof import("../../../gateway/call.js").callGateway,
     getRuntimeConfig: loadConfigMock,
   };
-  announceTesting.setDepsForTest(gatewayDeps);
-  deliveryTesting.setDepsForTest({
-    ...gatewayDeps,
-    loadSessionEntry: ({ sessionKey }) => sessionStore[sessionKey],
-    getRequesterSessionActivity: (requesterSessionKey, requester) => {
-      const entry = sessionStore[requesterSessionKey];
-      return {
-        sessionId: entry?.sessionId,
-        target: captureSessionTarget({
-          storeScope: requester.storePath ?? sessionStorePath,
-          sessionKey: requester.canonicalKey,
-          agentId: requester.agentId,
-          incarnation: entry?.sessionId,
-        }),
-        isActive: false,
-      };
-    },
-  });
   outputTesting.setDepsForTest({
     ...gatewayDeps,
     findTranscriptEvent: async ({ sessionKey }, match) => {
@@ -216,19 +200,16 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  releaseAgentCallGate?.();
-  releaseAgentCallGate = undefined;
+  heldTurns.forEach((turn) => turn.resolve());
   try {
     try {
       await vi.advanceTimersByTimeAsync(0);
     } finally {
-      await agentCallWaits.settle();
+      await wakeWaits.settle();
     }
   } finally {
     lifecycleHandler = undefined;
-    deliveryTesting.setDepsForTest();
     outputTesting.setDepsForTest();
-    announceTesting.setDepsForTest();
     await mod.resetSubagentRegistryForTests({ persist: false });
     vi.useRealTimers();
     vi.unstubAllEnvs();
@@ -239,7 +220,17 @@ afterEach(async () => {
 
 const { flushAsync, waitForRun, waitForDeliveredCleanup } = createLifecycleWaits(REQUESTER);
 
-const waitForCalls = (count: number) => agentCallWaits.waitForAgentCallCount(count);
+const waitForWakes = (count: number) => wakeWaits.waitForWakeCount(count);
+const flushOwnedWork = () => wakeWaits.flushOwnedWork();
+const resultId = (runId: string) => `subagent:${runId}`;
+const holdParentTurn = (runId: string) => heldTurns.set(resultId(runId), createDeferred<void>());
+const endParentTurn = (runId: string) => {
+  heldTurns.get(resultId(runId))?.resolve();
+  heldTurns.delete(resultId(runId));
+};
+/** Notices that a child paused are no results. */
+const resultsFor = (sessionKey: string) =>
+  parentWakes.filter(({ id, to }) => to === sessionKey && !id.endsWith(":paused"));
 async function advanceAndFlush(ms: number) {
   await vi.advanceTimersByTimeAsync(ms);
   await flushAsync();
@@ -314,8 +305,6 @@ const markYielded = (requesterTurnRunId: string) =>
     requesterTurnRunId,
   });
 
-const firstOutcome = () => getAgentCalls()[0]?.params?.internalEvents?.[0];
-
 function setAssistantOutput(sessionKey: string, text: string, runId: string) {
   const message = { role: "assistant", content: text, stopReason: "stop", __openclaw: { runId } };
   chatHistoryBySessionKey.set(sessionKey, [message]);
@@ -324,16 +313,59 @@ function setAssistantOutput(sessionKey: string, text: string, runId: string) {
   transcriptEventsBySessionKey.set(sessionKey, events);
 }
 
-function getAgentCalls() {
-  return (callGatewayMock.mock.calls as [GatewayRequest][])
-    .map(([request]) => request)
-    .filter((request): request is GatewayRequest => request.method === "agent");
+const visibleChild = (name: string) => ({
+  runId: `run-${name}`,
+  childSessionKey: `agent:main:subagent:${name}`,
+  expectsCompletionMessage: true,
+});
+
+async function activateRegistry(context = createGatewayContext()) {
+  await mod.initSubagentRegistry();
+  await mod.activateSubagentRegistry(() => context);
+  return context;
 }
 
-function getRequesterWakeCalls() {
-  return getAgentCalls().filter((request) =>
-    request.params?.idempotencyKey?.startsWith("announce:requester-settle:"),
-  );
+async function restartRegistry(context = createGatewayContext()) {
+  lifecycleHandler = undefined;
+  await mod.resetSubagentRegistryForTests({ persist: false });
+  await activateRegistry(context);
+  await flushAsync();
+}
+
+/** What Gateway startup does for a chat that still waits for results. */
+async function restartGateway() {
+  const context = createGatewayContext();
+  await restartRegistry(context);
+  prepareRestartCompletionCustody(
+    { context, signal: new AbortController().signal },
+    {
+      target: { agentId: "main", physicalAgentId: "main", storePath: sessionStorePath },
+      entries: [{ sessionKey: REQUESTER, entry: sessionStore[REQUESTER]! }],
+    },
+  ).resume();
+}
+
+async function yieldParent(
+  requesterTurnRunId: string,
+  children: ReturnType<typeof visibleChild>[],
+) {
+  expect(await markYielded(requesterTurnRunId)).toBeGreaterThan(0);
+  await settleYieldedTurn(requesterTurnRunId, children);
+}
+
+const pauseRun = (runId: string, sessionKey: string) =>
+  lifecycleHandler!({
+    stream: "lifecycle",
+    runId,
+    seq: 1,
+    ts: Date.now(),
+    sessionKey,
+    data: { phase: "end", endedAt: Date.now(), yielded: true },
+  });
+
+async function sweep() {
+  await mod.testing.sweepOnceForTests();
+  await flushOwnedWork();
 }
 
 async function expectSettledInfo(runId: string) {
@@ -380,12 +412,10 @@ it("delivers a yielded visible child exactly once", async () => {
   const settled = findRun(runId);
   expect(settled).toMatchObject({
     execution: { status: "running" },
-    requesterTurnRunId: undefined,
-    requesterTurnYielded: undefined,
-    requesterSettleWake: { batchRunIds: [runId], requesterYieldBatch: true },
+    requesterTurnRunId,
+    requesterTurnYielded: true,
   });
-  expect(settled?.delivery?.lastError).not.toBe("completion_handoff_pending");
-  expect(getAgentCalls()).toHaveLength(0);
+  expect(parentWakes).toEqual([]);
 
   const endedAt = Date.now();
   const terminalResult = {
@@ -394,20 +424,21 @@ it("delivers a yielded visible child exactly once", async () => {
     terminalReply: { disposition: "visible" as const, text: "visible dashboard child complete" },
   };
   emitLifecycleEvent(runId, terminalResult, { sessionKey: childSessionKey });
-  await waitForCalls(1);
+  await waitForWakes(1);
   await waitForDeliveredCleanup(runId);
-  expect(getAgentCalls()).toHaveLength(1);
-  expect(getRequesterWakeCalls()).toHaveLength(1);
-  expect(getRequesterWakeCalls()[0]?.params).toMatchObject({
-    sessionKey: REQUESTER,
-    message: expect.stringContaining("visible final answer"),
-  });
+  expect(parentWakes).toEqual([
+    {
+      id: resultId(runId),
+      to: REQUESTER,
+      text: expect.stringContaining("visible dashboard child complete"),
+      resumesRunId: requesterTurnRunId,
+    },
+  ]);
   await expectSettledInfo(runId);
 
   emitLifecycleEvent(runId, terminalResult, { sessionKey: childSessionKey });
   await advanceAndFlush(30_000);
-  expect(getAgentCalls()).toHaveLength(1);
-  expect(getRequesterWakeCalls()).toHaveLength(1);
+  expect(parentWakes).toHaveLength(1);
 });
 
 it("does not replay a final delivered before requester yield", async () => {
@@ -419,149 +450,57 @@ it("does not replay a final delivered before requester yield", async () => {
   );
 
   endRun(runId, "child complete");
-  await waitForCalls(1);
-  await waitForDeliveredCleanup(runId, { allowPendingRequesterSettleWake: true });
+  await waitForWakes(1);
+  await waitForDeliveredCleanup(runId);
 
-  const completed = findRun(runId);
-  expect(completed?.delivery?.requesterVisibleFinal).toEqual({
-    requesterTurnRunId,
-    batchRunIds: [runId],
-  });
   await expectSettledInfo(runId);
-  expect(getAgentCalls()).toHaveLength(1);
   expect(await markYielded(requesterTurnRunId)).toBe(1);
   await settleYieldedTurn(requesterTurnRunId, [
     { runId, childSessionKey, expectsCompletionMessage: true },
   ]);
 
   await advanceAndFlush(30_000);
-  expect(getAgentCalls()).toHaveLength(1);
-  expect(getRequesterWakeCalls()).toHaveLength(0);
-  const settled = mod.getSubagentRunByRunId(runId);
-  expect(settled?.delivery?.requesterVisibleFinal).toBeUndefined();
-  expect(settled?.requesterSettleWake).toBeUndefined();
+  expect(parentWakes).toHaveLength(1);
+  expect(parentWakes[0]?.resumesRunId).toBeUndefined();
 });
 
-it("settles a yielded batch after racing sibling deliveries", async () => {
+it("reports racing siblings once each and lets the last one continue the yielded turn", async () => {
   const requesterTurnRunId = "run-requester-yield-race";
-  const { runId, childSessionKey: alphaSessionKey } = await prepareRun(
-    "yield-alpha",
-    "alpha complete",
-    requesterTurnRunId,
-  );
-  const { childSessionKey: betaSessionKey } = await prepareRun(
-    "yield-beta",
-    "beta complete",
-    requesterTurnRunId,
-  );
+  const alpha = await prepareRun("yield-alpha", "alpha complete", requesterTurnRunId);
+  const beta = await prepareRun("yield-beta", "beta complete", requesterTurnRunId);
+  holdParentTurn(beta.runId);
 
-  agentCallGates.set(
-    betaSessionKey,
-    new Promise<void>((resolve) => {
-      releaseAgentCallGate = resolve;
-    }),
-  );
-
-  endRun(runId, "alpha complete");
-  await waitForCalls(1);
-  await waitForDeliveredCleanup(runId, { allowPendingRequesterSettleWake: true });
-
-  endRun("run-yield-beta", "beta complete", Date.now() + 1);
-  await waitForCalls(2);
-  const betaBeforeYield = expectDefined(findRun("run-yield-beta"), "beta run before yield");
-  await mutateSubagentRuns([betaBeforeYield.runId], (rows) => {
-    const current = expectDefined(rows.get(betaBeforeYield.runId), "beta delivery owner");
-    const postimage = {
-      ...current,
-      delivery: { ...current.delivery, status: "in_progress" as const },
-    };
-    return { value: undefined, postimages: new Map([[current.runId, postimage]]) };
-  });
+  endRun(alpha.runId, "alpha complete");
+  await waitForWakes(1);
+  await waitForDeliveredCleanup(alpha.runId);
+  endRun(beta.runId, "beta complete", Date.now() + 1);
+  await waitForWakes(2);
 
   expect(await markYielded(requesterTurnRunId)).toBe(2);
-  agentCallGates.delete(betaSessionKey);
-  releaseAgentCallGate?.();
-  await settleYieldedTurn(requesterTurnRunId, [
-    { runId, childSessionKey: alphaSessionKey, expectsCompletionMessage: true },
-    { runId: "run-yield-beta", childSessionKey: betaSessionKey, expectsCompletionMessage: true },
-  ]);
-
-  await waitForDeliveredCleanup(runId);
-
-  const yieldedBatch = mod.listSubagentRunsForRequester(REQUESTER);
-  expect(yieldedBatch.map(({ runId: id }) => id)).toEqual([runId, "run-yield-beta"]);
-  for (const entry of yieldedBatch) {
-    expect(entry.delivery).toMatchObject({ status: "delivered", disposition: "delivered" });
-    expect(entry.requesterSettleWake?.rearmGeneration).toBeUndefined();
-  }
-  await waitForCalls(3);
-  expect(getRequesterWakeCalls()).toHaveLength(1);
-
-  await waitForDeliveredCleanup(runId);
-  await waitForDeliveredCleanup("run-yield-beta");
-  await expectSettledInfo(runId);
-  await expectSettledInfo("run-yield-beta");
-
-  expect(getRequesterWakeCalls()).toHaveLength(1);
-  expect(getRequesterWakeCalls()[0]?.params).toMatchObject({
-    idempotencyKey: expect.stringContaining(":yield-1"),
-    message: expect.stringContaining("visible final answer"),
-  });
-  expect(
-    mod
-      .listSubagentRunsForRequester(REQUESTER)
-      .filter((run) => run.runId === runId || run.runId === "run-yield-beta")
-      .every((run) => run.requesterSettleWake === undefined),
-  ).toBe(true);
-
-  await advanceAndFlush(30_000);
-  expect(getRequesterWakeCalls()).toHaveLength(1);
-});
-
-it("wakes a frozen live child only after registry completion", async () => {
-  const requesterTurnRunId = "run-requester-live-child";
-  const { runId, childSessionKey: liveChildSessionKey } = await prepareRun(
-    "frozen-live-child",
-    "live child complete",
+  await settleYieldedTurn(
     requesterTurnRunId,
+    [alpha, beta].map(({ runId, childSessionKey }) => ({
+      runId,
+      childSessionKey,
+      expectsCompletionMessage: true,
+    })),
   );
+  endParentTurn(beta.runId);
+  await waitForDeliveredCleanup(beta.runId);
+  await advanceAndFlush(30_000);
 
-  expect(await markYielded(requesterTurnRunId)).toBe(1);
-  expect(
-    await mod.settleRequesterAfterSessionSpawns({
-      requesterSessionKey: REQUESTER,
-      requesterTurnRunId,
-      requesterYielded: true,
-      acceptedSessionSpawns: [{ runId, childSessionKey: liveChildSessionKey }],
+  expect(parentWakes).toEqual([
+    expect.objectContaining({
+      id: resultId(alpha.runId),
+      text: expect.stringContaining("alpha complete"),
+      resumesRunId: undefined,
     }),
-  ).toBe(true);
-
-  const liveChild = expectDefined(findRun(runId), "live child run");
-  expect(
-    await maybeWakeRequesterAfterAllChildrenSettled({
-      isSourceCurrent: () => true,
-      requesterSessionKey: REQUESTER,
-      settledEntry: liveChild,
-      transitionBatch: () => {
-        throw new Error("A live child cannot transition requester delivery");
-      },
-      completeBatch: noop,
+    expect.objectContaining({
+      id: resultId(beta.runId),
+      text: expect.stringContaining("beta complete"),
+      resumesRunId: requesterTurnRunId,
     }),
-  ).toBe(false);
-  await flushAsync();
-
-  expect(getRequesterWakeCalls()).toHaveLength(0);
-  expect(liveChild.execution.status).toBe("running");
-
-  endRun(runId, "live child complete", Date.now() + 1);
-  await waitForCalls(1);
-  await waitForDeliveredCleanup(runId);
-
-  expect(findRun(runId)?.execution).toMatchObject({
-    status: "terminal",
-    endedAt: expect.any(Number),
-  });
-  expect(getRequesterWakeCalls()).toHaveLength(1);
+  ]);
 });
 
 it.each(["transient-error", "terminal-error"] as const)(
@@ -570,41 +509,16 @@ it.each(["transient-error", "terminal-error"] as const)(
     const retried = kind === "transient-error";
     const text = retried ? "Final answer transient" : "fatal summary";
     const { runId } = await prepareRun(kind, text);
-    const trace = createDiagnosticTraceContext();
-    const dispatch = callGatewayMock.getMockImplementation()!;
-    const observed = vi.fn();
-    callGatewayMock.mockImplementation(async (request) => {
-      if (request.method === "agent") {
-        observed(getActiveDiagnosticTraceContext());
-      }
-      return dispatch(request);
+    emitLifecycleEvent(runId, {
+      phase: "error",
+      error: retried ? "rate limit" : "fatal failure",
+      endedAt: Date.now(),
     });
-    onTestFinished(() => {
-      callGatewayMock.mockImplementation(dispatch);
-    });
-    onTestFinished(onTrustedInternalDiagnosticEvent(noop));
-    runWithSubagentDiagnostics(
-      (id) => id === runId,
-      () => {
-        emitTrustedDiagnosticEvent({
-          type: "run.completed",
-          runId,
-          trace,
-          outcome: "error",
-          durationMs: 1,
-        });
-        emitLifecycleEvent(runId, {
-          phase: "error",
-          error: retried ? "rate limit" : "fatal failure",
-          endedAt: Date.now(),
-        });
-      },
-    );
     await flushAsync();
-    expect(getAgentCalls()).toHaveLength(0);
+    expect(parentWakes).toHaveLength(0);
     if (retried) {
       await vi.advanceTimersByTimeAsync(14_999);
-      expect(getAgentCalls()).toHaveLength(0);
+      expect(parentWakes).toHaveLength(0);
       const restartedAt = Date.now();
       emitLifecycleEvent(runId, { phase: "start", startedAt: restartedAt });
       await waitForRun(
@@ -612,7 +526,7 @@ it.each(["transient-error", "terminal-error"] as const)(
         (run) => run.execution.status === "running" && run.execution.startedAt === restartedAt,
       );
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(getAgentCalls()).toHaveLength(0);
+      expect(parentWakes).toHaveLength(0);
       const endedAt = Date.now();
       endRun(runId, text, endedAt);
       await waitForRun(
@@ -625,12 +539,10 @@ it.each(["transient-error", "terminal-error"] as const)(
     } else {
       await advanceAndFlush(15_000);
     }
-    await waitForCalls(1);
-    expect(firstOutcome()?.status).toBe(retried ? "ok" : "error");
-    expect(observed).toHaveBeenCalledExactlyOnceWith(retried ? undefined : trace);
-    if (!retried) {
-      expect(firstOutcome()?.statusLabel).toContain("fatal failure");
-    }
+    await waitForWakes(1);
+    expect(parentWakes[0]?.text).toContain(
+      retried ? "status: completed" : "status: error: fatal failure",
+    );
   },
 );
 
@@ -639,13 +551,13 @@ it("caps frozen output at 100KB and retains it after keep cleanup", async () => 
 
   emitLifecycleEvent(runId, { phase: "end", endedAt: Date.now() });
   await flushAsync();
-  await agentCallWaits.settle();
+  await wakeWaits.settle();
 
   const prepared = await mod.prepareSubagentRunsByRunIds([runId]);
   const retained = prepared.consume((runs) => runs.get(runId));
   expect(retained.ready).toBe(true);
   const run = expectDefined(retained.ready ? retained.value : undefined, "retained child run");
-  expect(getAgentCalls()).toHaveLength(0);
+  expect(parentWakes).toHaveLength(0);
   expect(run.runId).toBe(runId);
   expect(run.cleanupCompletedAt).toBeTypeOf("number");
   expect(typeof run.completion?.resultText).toBe("string");
@@ -664,7 +576,7 @@ it("records a bare aborted end event as cancellation after retry grace", async (
   emitLifecycleEvent(runId, { phase: "end", aborted: true, endedAt: Date.now() });
   await flushAsync();
 
-  expect(getAgentCalls()).toHaveLength(0);
+  expect(parentWakes).toHaveLength(0);
   expect(findRun(runId)?.execution.status).toBe("running");
 
   let lastPublished: SubagentRunRecord | undefined;
@@ -673,7 +585,7 @@ it("records a bare aborted end event as cancellation after retry grace", async (
   });
   try {
     await advanceAndFlush(15_000);
-    await agentCallWaits.settle();
+    await wakeWaits.settle();
   } finally {
     stopRecording();
   }
@@ -682,31 +594,23 @@ it("records a bare aborted end event as cancellation after retry grace", async (
     endedReason: "subagent-killed",
     execution: { outcome: { status: "error", error: "subagent run terminated" } },
   });
-  expect(getAgentCalls()).toHaveLength(1);
-  expect(JSON.stringify(getAgentCalls()[0]?.params)).toContain(
-    "ended without a result: 1 stopped, killed, or deleted before finishing",
-  );
+  expect(parentWakes).toHaveLength(1);
+  expect(parentWakes[0]?.text).toContain("status: killed: subagent run terminated");
 });
 
 const STALL_TEXT = "the agent made no progress, so OpenClaw stopped it";
-const STOPPED_TEXT = "ended without a result: 1 stopped, killed, or deleted before finishing";
 
 it.each([
   {
     name: "stall",
     reason: () => describeWatchdogStop([], undefined, undefined, false),
-    status: `${STOPPED_TEXT} (stall): ${STALL_TEXT}`,
+    status: `status: killed: ${STALL_TEXT}`,
   },
   {
     name: "stall-backend-error",
     reason: () => describeWatchdogStop([], undefined, undefined, false),
     failure: new Error("backend rejected the stop"),
-    status: `${STOPPED_TEXT} (stall-backend-error): ${STALL_TEXT}`,
-  },
-  {
-    name: "stall-".padEnd(600, "x"),
-    reason: () => describeWatchdogStop([], undefined, undefined, false),
-    status: `${STOPPED_TEXT} (${"stall-".padEnd(300, "x")}): ${STALL_TEXT}`,
+    status: `status: killed: ${STALL_TEXT}`,
   },
   {
     name: "closed-backend",
@@ -717,17 +621,17 @@ it.each([
         undefined,
         false,
       ),
-    status: `${STOPPED_TEXT} (closed-backend)`,
+    status: "status: killed",
   },
   {
     name: "user-stop",
     reason: () => createAgentRunDirectAbortError("user-stop"),
-    status: `${STOPPED_TEXT} (user-stop)`,
+    status: "status: killed",
   },
   {
     name: "timeout",
     reason: () => new DOMException("deadline", "TimeoutError"),
-    status: "timed out",
+    status: "status: timeout",
   },
 ] as {
   name: string;
@@ -754,14 +658,10 @@ it.each([
     emitAcpLifecycleEnd({ ...context, endFields: resolveAcpLifecycleEndFields(controller.signal) });
   }
   await advanceAndFlush(30_000);
-  await waitForCalls(1);
-  expect(firstOutcome()?.statusLabel).toBe(status);
-  const parentParams = getAgentCalls()[0]?.params;
-  expect(JSON.stringify(parentParams)).not.toContain("backend rejected the stop");
-  expect(
-    formatAgentInternalEventsForPrompt(parentParams?.internalEvents as AgentInternalEvent[]),
-  ).toContain(status);
-  expect(getAgentCalls()).toHaveLength(1);
+  await waitForWakes(1);
+  expect(parentWakes).toHaveLength(1);
+  expect(parentWakes[0]?.text).toContain(status);
+  expect(parentWakes[0]?.text).not.toContain("backend rejected the stop");
 });
 
 it.each([
@@ -776,12 +676,7 @@ it.each([
   async ({ first, second, restart }) => {
     const suffix = `stall-${first}-${second}-${restart}`;
     const { runId, childSessionKey } = await prepareRun(suffix, "Partial");
-    agentCallGates.set(
-      childSessionKey,
-      new Promise<void>((resolve) => {
-        releaseAgentCallGate = resolve;
-      }),
-    );
+    holdParentTurn(runId);
     const endedAt = Date.now();
     const report = (text: "old" | "new", at: number) =>
       emitLifecycleEvent(
@@ -796,13 +691,10 @@ it.each([
         { sessionKey: childSessionKey },
       );
     report(first, endedAt);
-    await waitForCalls(1);
+    await waitForWakes(1);
     if (restart) {
-      lifecycleHandler = undefined;
-      await mod.resetSubagentRegistryForTests({ persist: false });
-      await mod.initSubagentRegistry();
-      await mod.activateSubagentRegistry(() => ({}) as never);
-      await flushAsync();
+      await restartGateway();
+      await waitForWakes(2);
       expect(lifecycleHandler).toBeDefined();
     }
     expect(findRun(runId)).toMatchObject({
@@ -813,12 +705,12 @@ it.each([
       report(second, at);
       await advanceAndFlush(1_000);
     }
-    agentCallGates.delete(childSessionKey);
-    releaseAgentCallGate?.();
-    await agentCallWaits.settle();
+    endParentTurn(runId);
+    await wakeWaits.settle();
     await advanceAndFlush(30 * 60_000);
-    expect(findRun(runId)?.delivery?.status).toBe(restart ? "pending" : undefined);
-    expect(getAgentCalls()).toHaveLength(1);
+    expect(findRun(runId)).toBeUndefined();
+    expect(new Set(parentWakes.map(({ id }) => id))).toEqual(new Set([resultId(runId)]));
+    expect(parentWakes).toHaveLength(restart ? 2 : 1);
   },
 );
 
@@ -834,24 +726,482 @@ it.each([false, true])("settles provider timeout (recovered: %s)", async (recove
     endedAt: Date.now(),
     ...(!recovered ? { stopReason: "restart", error: "provider timed out" } : {}),
   });
-  await flushAsync();
-  expect(getAgentCalls()).toHaveLength(0);
+  await flushOwnedWork();
+  expect(parentWakes).toHaveLength(0);
   if (recovered) {
     endRun(runId, text);
     await flushAsync();
   } else {
     await advanceAndFlush(30_000);
   }
-  await waitForCalls(1);
-  expect(firstOutcome()?.status).toBe(recovered ? "ok" : "timeout");
+  await waitForWakes(1);
+  expect(parentWakes[0]?.text).toContain(recovered ? "status: completed" : "status: timeout");
   if (!recovered) {
     expect(findRun(runId)?.execution.outcome?.status).toBe("timeout");
     return;
   }
   await waitForDeliveredCleanup(runId);
   await advanceAndFlush(30_000);
+  expect(parentWakes).toHaveLength(1);
+});
+
+it.each([
+  { archiveAfterMinutes: 1, retiredAfterMs: 60_000, restart: false },
+  { archiveAfterMinutes: 0, retiredAfterMs: 5 * 60_000 + 1, restart: true },
+])(
+  "keeps a cron run's finished delete-cleanup child readable without a wake (archive=$archiveAfterMinutes, restart=$restart)",
+  async ({ archiveAfterMinutes, retiredAfterMs, restart }) => {
+    const cronRunSessionKey = "agent:main:cron:job-spawn-only:run:sess-cron";
+    const child = visibleChild("cron-child");
+    const cfg = loadConfigMock();
+    loadConfigMock.mockReturnValue({
+      ...cfg,
+      agents: { defaults: { subagents: { archiveAfterMinutes } } },
+    });
+    sessionStore[cronRunSessionKey] = { sessionId: "sess-cron", updatedAt: 1 };
+    await replaceSessionEntry(
+      { storePath: sessionStorePath, sessionKey: cronRunSessionKey },
+      sessionStore[cronRunSessionKey],
+    );
+    const context = await activateRegistry();
+    await mod.registerSubagentRun(
+      createSubagentRunParams({
+        ...child,
+        sessionEntry: await prepareChildSession(child.childSessionKey, "sess-cron-child"),
+        requesterSessionKey: cronRunSessionKey,
+        requesterDisplayKey: "cron",
+        cleanup: "delete",
+      }),
+    );
+
+    endRun(child.runId, "CRON CHILD ANSWER");
+    await flushOwnedWork();
+    expect(mod.getSubagentRunByRunId(child.runId)?.delivery?.status).toBe("delivered");
+    if (restart) {
+      await restartRegistry(context);
+      await flushOwnedWork();
+    }
+
+    await expect(
+      readDescendantSubagentFallbackReply({ sessionKey: cronRunSessionKey, runStartedAt: 0 }),
+    ).resolves.toBe("CRON CHILD ANSWER");
+
+    await vi.advanceTimersByTimeAsync(retiredAfterMs);
+    await flushOwnedWork();
+    await sweep();
+    expect(mod.getSubagentRunByRunId(child.runId)).toBeUndefined();
+    expect(parentWakes).toEqual([]);
+  },
+);
+
+it.each(["after", "before"] as const)(
+  "wakes a yielded requester with a result that finished %s the yield while its sibling is paused",
+  async (finished) => {
+    await activateRegistry();
+    const requesterTurnRunId = "requester-yield";
+    const done = visibleChild("done");
+    const slow = visibleChild("slow");
+    await spawnVisibleChild({ ...slow, requesterTurnRunId });
+    const turnEnd = createDeferred();
+    if (finished === "after") {
+      await spawnVisibleChild({ ...done, requesterTurnRunId });
+    } else {
+      const liveTurn = vi
+        .spyOn(requesterTurnLiveness, "requesterTurnEnd")
+        .mockImplementation(() => turnEnd.promise);
+      onTestFinished(() => liveTurn.mockRestore());
+      await mod.registerSubagentRun(
+        createSubagentRunParams({
+          ...done,
+          sessionEntry: await prepareChildSession(done.childSessionKey, "sess-run-done"),
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+          requesterTurnRunId,
+          completionTarget: "parent",
+        }),
+      );
+      endRun(done.runId, "done findings");
+      await waitForRun(done.runId, (run) => run.execution.status === "terminal");
+      await flushAsync();
+      expect(parentWakes).toEqual([]);
+    }
+    await yieldParent(requesterTurnRunId, [done, slow]);
+    pauseRun(slow.runId, slow.childSessionKey);
+    await waitForRun(slow.runId, (run) => run.pauseReason === "sessions_yield");
+    if (finished === "after") {
+      endRun(done.runId, "done findings");
+    }
+    turnEnd.resolve();
+    await waitForDeliveredCleanup(done.runId);
+    expect(resultsFor(REQUESTER)).toEqual([
+      expect.objectContaining({
+        id: resultId(done.runId),
+        text: expect.stringContaining("done findings"),
+        resumesRunId: undefined,
+      }),
+    ]);
+
+    const resumeRunId = "run-slow-resume";
+    expect(
+      await mod.adoptPausedSubagentRunForFollowUp({
+        childSessionKey: slow.childSessionKey,
+        runId: resumeRunId,
+        task: "background command finished",
+      }),
+    ).toBe(true);
+    endRun(resumeRunId, "slow findings");
+    await waitForDeliveredCleanup(resumeRunId);
+    await sweep();
+    expect(resultsFor(REQUESTER)).toHaveLength(2);
+    const last = resultsFor(REQUESTER)[1];
+    expect(last).toMatchObject({
+      id: resultId(resumeRunId),
+      text: expect.stringContaining("slow findings"),
+      resumesRunId: requesterTurnRunId,
+    });
+    expect(last?.text).not.toContain("done findings");
+  },
+);
+
+it("gives the outer parent one final answer from a nested parent that yields twice", async () => {
+  await activateRegistry();
+  const nested = visibleChild("nested-b");
+  await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
+  await yieldParent("requester-a-turn", [nested]);
+
+  const nestedFixture = createRequesterWakeSessionFixture({
+    requesterSessionKey: nested.childSessionKey,
+    getSessionStore: () => sessionStore,
+    getSessionStorePath: () => sessionStorePath,
+  });
+  const first = visibleChild("c1");
+  const second = visibleChild("c2");
+  for (const child of [first, second]) {
+    await nestedFixture.spawnVisibleChild({ ...child, requesterTurnRunId: nested.runId });
+  }
+  const yieldNestedTurn = async (runId: string) => {
+    const tool = createSessionsYieldTool({
+      sessionId: `sess-${nested.runId}`,
+      claimYield: createRequesterYieldCallback({
+        requesterSessionKey: nested.childSessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId: runId,
+      }),
+      onYield: () => {},
+    });
+    const result = await tool.execute(`yield-${runId}`, {});
+    expect(result?.details).toMatchObject({ status: "yielded" });
+    pauseRun(runId, nested.childSessionKey);
+  };
+  await yieldNestedTurn(nested.runId);
+  await nestedFixture.settleTurn(nested.runId, [first, second], true);
+  await flushOwnedWork();
+
+  endRun(first.runId, "first partition result");
+  await flushOwnedWork();
+  expect(resultsFor(nested.childSessionKey)).toHaveLength(1);
+  expect(resultsFor(nested.childSessionKey)[0]?.text).toContain("first partition result");
+
+  const adoptedRunId = "run-nested-b-adopted";
+  const adopt = (runId: string) =>
+    mod.adoptPausedSubagentRunForFollowUp({
+      childSessionKey: nested.childSessionKey,
+      runId,
+      task: "A partition settled",
+    });
+  expect(await adopt(adoptedRunId)).toBe(true);
+  await yieldNestedTurn(adoptedRunId);
+  await flushOwnedWork();
+  expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
+  expect(resolveSubagentYieldWaitSource(subagentRuns.get(adoptedRunId)!)).toBe("waiting");
+
+  endRun(second.runId, "second partition result");
+  await flushOwnedWork();
+  expect(resultsFor(nested.childSessionKey)).toHaveLength(2);
+  expect(resultsFor(REQUESTER)).toEqual([]);
+
+  const finalRunId = "run-nested-b-final";
+  expect(await adopt(finalRunId)).toBe(true);
+  endRun(finalRunId, "final answer");
+  await flushOwnedWork();
+
+  expect(resultsFor(REQUESTER)).toEqual([
+    expect.objectContaining({
+      id: resultId(finalRunId),
+      text: expect.stringContaining("final answer"),
+      resumesRunId: "requester-a-turn",
+    }),
+  ]);
+});
+
+it("reports a stopped child and its finished sibling to a yielded parent once each", async () => {
+  await activateRegistry();
+  const requesterTurnRunId = "requester-stopped";
+  const stopped = visibleChild("stopped");
+  const finished = visibleChild("finished");
+  const notified = visibleChild("notified");
+  const children = [stopped, finished, notified];
+  for (const child of children) {
+    await spawnVisibleChild({ ...child, requesterTurnRunId });
+  }
+  await yieldParent(requesterTurnRunId, children);
+  await mod.markSubagentRunTerminated({
+    runId: notified.runId,
+    reason: "killed",
+    suppressTaskDelivery: true,
+  });
+  await mod.retireSubagentObligations(
+    expectDefined(mod.getSubagentRunByRunId(notified.runId), "canceled child"),
+    () => {},
+    { dropResult: true },
+  );
+  emitLifecycleEvent(
+    stopped.runId,
+    { phase: "end", endedAt: Date.now(), aborted: true, stopReason: "aborted" },
+    { sessionKey: stopped.childSessionKey },
+  );
+  await flushOwnedWork();
+  expect(parentWakes).toHaveLength(1);
+  expect(parentWakes[0]).toMatchObject({
+    id: resultId(stopped.runId),
+    text: expect.stringContaining("status: killed"),
+    resumesRunId: undefined,
+  });
+  expect(parentWakes[0]?.text).toContain("(no output)");
+
+  endRun(finished.runId, "finished sibling findings");
+  await flushOwnedWork();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await sweep();
+  expect(parentWakes).toHaveLength(2);
+  expect(parentWakes[1]).toMatchObject({
+    id: resultId(finished.runId),
+    text: expect.stringContaining("finished sibling findings"),
+    resumesRunId: requesterTurnRunId,
+  });
+  expect(parentWakes[1]?.text).not.toContain("run-stopped");
+  expect(mod.getSubagentRunByRunId(stopped.runId)).toBeUndefined();
+});
+
+it("delivers a yielded result despite an older failed grandchild awaiting cleanup", async () => {
+  const oldTime = Date.now() - 5 * 24 * 60 * 60 * 1000;
+  const oldParentKey = "agent:main:subagent:old-parent";
+  await mod.addSubagentRunForTests({
+    runId: "old-parent",
+    childSessionKey: oldParentKey,
+    childAgentId: "main",
+    requesterSessionKey: REQUESTER,
+    requesterAgentId: "main",
+    createdAt: oldTime,
+    endedAt: oldTime + 100,
+    delivery: { status: "delivered" },
+    cleanupCompletedAt: oldTime + 100,
+  });
+  await mod.addSubagentRunForTests({
+    runId: "old-grandchild",
+    childSessionKey: "agent:main:subagent:old-grandchild",
+    childAgentId: "main",
+    requesterSessionKey: oldParentKey,
+    requesterAgentId: "main",
+    createdAt: oldTime + 10,
+    endedAt: oldTime + 50,
+    outcome: { status: "error", error: "Gateway lifecycle dispatch unavailable" },
+    completion: { required: true, resultText: "unrelated old result" },
+  });
+  const requesterTurnRunId = "current-requester";
+  const child = visibleChild("current-child");
+  await spawnVisibleChild({ ...child, requesterTurnRunId });
+  await yieldParent(requesterTurnRunId, [child]);
+  endRun(child.runId, "current counting result");
+  await waitForDeliveredCleanup(child.runId);
+
+  expect(resultsFor(REQUESTER)).toHaveLength(1);
+  expect(resultsFor(REQUESTER)[0]?.text).toContain("current counting result");
+  expect(resultsFor(REQUESTER)[0]?.text).not.toContain("unrelated old result");
+  const oldGrandchild = mod.getSubagentRunByRunId("old-grandchild");
+  expect(oldGrandchild?.delivery?.status).toBe("pending");
+  expect(oldGrandchild?.cleanupCompletedAt).toBeUndefined();
+});
+
+it("keeps the chat of a child with a raw session key after its result was read", async () => {
+  const context = await activateRegistry();
+  const requesterTurnRunId = "requester-raw";
+  const child = { ...visibleChild("raw"), childSessionKey: "global" };
+  await mod.registerSubagentRun(
+    createSubagentRunParams({
+      ...child,
+      childAgentId: "main",
+      sessionEntry: await prepareChildSession(child.childSessionKey, "sess-raw"),
+      requesterSessionKey: REQUESTER,
+      requesterAgentId: "main",
+      requesterTurnRunId,
+      gatewayContextResolver: context.resolveGatewayContext,
+    }),
+  );
+  await yieldParent(requesterTurnRunId, [child]);
+  endRun(child.runId, "raw complete");
+  await waitForDeliveredCleanup(child.runId);
+  await activateRegistry(context);
+  await sweep();
+
+  expect(parentWakes).toHaveLength(1);
+  const retained = loadSubagentRegistryFromSqlite().get(child.runId);
+  expect(retained).toMatchObject({
+    childSessionKey: "global",
+    childAgentId: "main",
+    childSessionIdentity: { sessionId: "sess-raw", lifecycleRevision: "original" },
+    delivery: { status: "delivered" },
+    cleanupCompletedAt: expect.any(Number),
+    browserCleanupDispatchedAt: expect.any(Number),
+  });
+  expect(retained?.execution.suppressSessionEffects).not.toBe(true);
   expect(
-    getAgentCalls().filter((request) => request.params?.idempotencyKey?.startsWith("announce:v1:")),
-  ).toHaveLength(1);
-  expect(getRequesterWakeCalls()).toHaveLength(0);
+    loadExactSessionEntryReadOnly({
+      agentId: "main",
+      storePath: sessionStorePath,
+      sessionKey: "global",
+    })?.entry,
+  ).toMatchObject({ sessionId: "sess-raw", lifecycleRevision: "original" });
+});
+
+it("delivers an adopted self-yield follow-up once while the parent is still reading it", async () => {
+  const context = await activateRegistry();
+  const childSessionKey = "agent:main:subagent:self-yield-followup";
+  const kickoffRunId = "run-self-yield-kickoff";
+  const followupRunId = "run-self-yield-followup";
+  const sessionEntry = await prepareChildSession(childSessionKey, "sess-self-yield-followup");
+  const register = (runId: string, expectsCompletionMessage: boolean) =>
+    mod.registerSubagentRun(
+      createSubagentRunParams({
+        runId,
+        childSessionKey,
+        sessionEntry,
+        requesterSessionKey: REQUESTER,
+        requesterAgentId: "main",
+        expectsCompletionMessage,
+        gatewayContextResolver: context.resolveGatewayContext,
+      }),
+    );
+  await register(kickoffRunId, true);
+  await mod.claimSubagentYield({
+    runId: kickoffRunId,
+    sessionKey: childSessionKey,
+    agentId: "main",
+    waitForMessage: true,
+    hasPendingWork: () => false,
+  });
+  await register(followupRunId, false);
+  pauseRun(kickoffRunId, childSessionKey);
+  await flushOwnedWork();
+  expect(resultsFor(REQUESTER)).toEqual([]);
+
+  holdParentTurn(followupRunId);
+  const wakesBefore = parentWakes.length;
+  endRun(followupRunId, "follow-up completed");
+  await waitForWakes(wakesBefore + 1);
+  await mod.testing.sweepOnceForTests();
+  await flushAsync();
+  endParentTurn(followupRunId);
+  await waitForDeliveredCleanup(followupRunId);
+  await sweep();
+  expect(resultsFor(REQUESTER)).toEqual([
+    expect.objectContaining({
+      id: resultId(followupRunId),
+      text: expect.stringContaining("follow-up completed"),
+    }),
+  ]);
+});
+
+it.each([
+  { pendingStop: false, error: "Gateway stopped", endedReason: "subagent-error" },
+  { pendingStop: true, error: "operator requested Stop", endedReason: "subagent-killed" },
+])(
+  "reports a child that was live at shutdown after the restart (pending Stop=$pendingStop)",
+  async ({ pendingStop, error, endedReason }) => {
+    const context = await activateRegistry();
+    const resolver = expectDefined(context.resolveGatewayContext, "draining Gateway context");
+    const child = visibleChild("shutdown");
+    const sessionEntry = await prepareChildSession(child.childSessionKey, "sess-shutdown");
+    await mod.addSubagentRunForTests({
+      ...child,
+      childAgentId: "main",
+      childSessionIdentity: sessionEntry,
+      requesterSessionKey: REQUESTER,
+      requesterAgentId: "main",
+      killIntent: pendingStop ? { requestedAt: Date.now(), reason: error } : undefined,
+    });
+    bindGatewayContextResolver(subagentRuns.get(child.runId)!, resolver);
+    const claim = claimAgentRunContext(
+      child.runId,
+      { sessionKey: child.childSessionKey, sessionId: sessionEntry.sessionId },
+      { trackOwner: true },
+    );
+    onTestFinished(() => releaseAgentRunContext(child.runId, claim));
+
+    await mod.terminateLiveSubagentsForShutdown(resolver);
+
+    const settled = loadSubagentRegistryFromSqlite().get(child.runId);
+    expect(settled).toMatchObject({
+      endedReason,
+      execution: { status: "terminal", outcome: { status: "error", error } },
+    });
+    expect(settled?.killIntent).toBeUndefined();
+    expect(parentWakes).toEqual([]);
+
+    releaseAgentRunContext(child.runId, claim);
+    await restartGateway();
+    await flushOwnedWork();
+    await vi.advanceTimersByTimeAsync(PROVISIONAL_KILL_RECONCILIATION_MS);
+    await sweep();
+    expect(parentWakes).toEqual([
+      expect.objectContaining({
+        id: resultId(child.runId),
+        to: REQUESTER,
+        text: expect.stringContaining(error),
+      }),
+    ]);
+  },
+);
+
+it("wakes a yielded parent when startup fails its child's unreachable yield", async () => {
+  const child = visibleChild("restart-lost-yield");
+  const parentRunId = "parent-before-restart";
+  await spawnVisibleChild({ ...child, requesterTurnRunId: parentRunId });
+  await yieldParent(parentRunId, [child]);
+  pauseRun(child.runId, child.childSessionKey);
+  await flushOwnedWork();
+  expect(subagentRuns.get(child.runId)?.pauseReason).toBe("sessions_yield");
+  for (const [sessionKey, runId] of [
+    [REQUESTER, parentRunId],
+    [child.childSessionKey, child.runId],
+  ] as const) {
+    for (const data of [
+      { phase: "start" },
+      { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
+    ]) {
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey,
+        agentId: "main",
+        event: { runId, sessionId: sessionStore[sessionKey]!.sessionId, ts: Date.now(), data },
+      });
+    }
+  }
+  await resumeMarkedSessions({
+    context: createGatewayContext(),
+    signal: new AbortController().signal,
+    log: { warn: vi.fn() },
+  });
+  await waitForDeliveredCleanup(child.runId);
+
+  const statusOf = (sessionKey: string) =>
+    loadExactSessionEntryReadOnly({ agentId: "main", sessionKey })?.entry.status;
+  expect(statusOf(child.childSessionKey)).toBe("failed");
+  expect(statusOf(REQUESTER)).not.toBe("failed");
+  expect(resultsFor(REQUESTER)).toEqual([
+    expect.objectContaining({
+      id: resultId(child.runId),
+      text: expect.stringContaining("no registered continuation can resume it"),
+      resumesRunId: parentRunId,
+    }),
+  ]);
 });

@@ -9,6 +9,8 @@ import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { PARTICIPATION_RUNTIME_ERROR } from "../../agents/participation-ceiling.js";
+import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
 import {
@@ -215,6 +217,47 @@ it.for([
     });
   },
 );
+
+it("refuses a participant's helper result for good in an ACP chat", async ({ signal }) => {
+  await withOpenClawTestState({ label: "session-event-acp-participant" }, async (state) => {
+    await configureEventState(state);
+    const scope = { agentId: "main", sessionKey: "agent:main:acp:participant" };
+    await replaceSessionEntry(scope, {
+      sessionId: "acp-participant",
+      updatedAt: 1,
+      acp: {
+        backend: "acpx",
+        agent: "cursor",
+        runtimeSessionName: scope.sessionKey,
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    });
+    runEmbeddedAgentMock.mockReset();
+    const receipt = handoff.enqueueSessionEventForHost("Helper result", {
+      ...scope,
+      source: "task",
+      subagentCompletions: [],
+      execResultStored: true,
+      abortSignal: signal,
+      expectedTarget: await captureSessionEventTargetForHost("main", scope.sessionKey, {
+        operatorAuthority: createParticipationTestAuthority({
+          kind: "send",
+          profileId: "participant",
+          sessionKey: scope.sessionKey,
+        }),
+      }),
+    });
+    await expect(receipt.settled).resolves.toMatchObject({
+      status: "failed",
+      executionStarted: false,
+      error: expect.stringContaining(PARTICIPATION_RUNTIME_ERROR),
+      retryable: false,
+    });
+    expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+  });
+});
 
 it.for([
   "new-session",

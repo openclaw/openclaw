@@ -243,6 +243,8 @@ export function buildSessionEventContext(params: {
     | "sourceRunId"
     | "completedToolCall"
     | "mcpTask"
+    | "turnTainted"
+    | "subagentCompletions"
     | "scheduledAutomation"
     | "memoryImport"
     | "recoverScriptWake"
@@ -250,6 +252,7 @@ export function buildSessionEventContext(params: {
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
+    | "media"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -271,6 +274,7 @@ export function buildSessionEventContext(params: {
     RuntimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
     Body: text,
     BodyForAgent: text,
+    ...(options.media?.length ? { media: [...options.media] } : {}),
     InternalTurnSource: "event",
     GatewayRunToolBindings:
       options.source === "restart" && options.memoryImport
@@ -290,6 +294,10 @@ export function buildSessionEventContext(params: {
         ? { completedToolCall: options.completedToolCall }
         : {}),
       ...(options.source === "exec" && options.mcpTask ? { mcpTask: options.mcpTask } : {}),
+      ...(options.source === "exec" && options.turnTainted ? { turnTainted: true as const } : {}),
+      ...(options.source === "exec" && options.subagentCompletions
+        ? { sourceRole: "subagent" as const }
+        : {}),
       ...(automation && automation.job.state.runningAtMs !== undefined
         ? {
             jobId: automation.job.id,

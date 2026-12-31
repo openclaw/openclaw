@@ -456,7 +456,7 @@ test("reset cannot publish while a terminal completion owns an awaited capture",
   const completion = vi.spyOn(completionOwner, "completeSubagentRunAttempt");
   const entered = createDeferredCore();
   const release = createDeferredCore();
-  const announce = await import("../../agents/subagents/announce/subagent-announce.js");
+  const announce = await import("../../agents/subagents/announce/subagent-announce-output.js");
   const capture = announce.captureSubagentCompletionReply;
   vi.spyOn(announce, "captureSubagentCompletionReply").mockImplementation(async (...args) => {
     entered.resolve();

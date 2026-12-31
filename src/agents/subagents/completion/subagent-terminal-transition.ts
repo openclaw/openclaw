@@ -12,14 +12,7 @@ import {
   matchesSubagentKillIntent,
 } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentKillSession } from "../registry/subagent-control-session.js";
-import {
-  clearDeliveryState,
-  consumeSubagentPauseNotice,
-  ensureCompletionState,
-  disarmDiscardedRun,
-  isTerminalDiscardedSubagentRun,
-  recordRequesterHandoff,
-} from "../registry/subagent-delivery-state.js";
+import { clearDeliveryState, ensureCompletionState } from "../registry/subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
@@ -48,7 +41,6 @@ import {
   hasRequesterTurnYielded,
   isSubagentPausedByYield,
 } from "../registry/subagent-requester-turn-custody.js";
-import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
 import { getSubagentTerminalReplySummary } from "../registry/subagent-run-payload-facts.js";
 import {
   resolveSubagentRunEffectiveEndedAt,
@@ -204,7 +196,7 @@ function planTerminalCompletion(
   const entry = structuredClone(currentEntry);
   const heldReply = getHeldSubagentReply(currentEntry);
   if (completeParams.parentTakeover) {
-    consumeSubagentPauseNotice(entry);
+    entry.pauseMessage = undefined;
     entry.recovery = "takeover";
   }
   let suppressSessionEffects =
@@ -360,6 +352,7 @@ function planTerminalCompletion(
     suppressSessionEffects ? true : undefined,
   );
   entry.waitForMessage = undefined;
+  entry.pauseMessage = undefined;
   if (entry.pauseReason !== undefined) {
     entry.pauseReason = undefined;
   }
@@ -415,8 +408,7 @@ function planTerminalCompletion(
     terminalReply?.disposition === "empty" &&
     terminalReply.code !== "message-tool-not-called" &&
     !joinedReply &&
-    !hasRequesterTurnYielded(entry) &&
-    entry.requesterSettleWake === undefined;
+    !hasRequesterTurnYielded(entry);
   if (closesAsIntentionalNonDelivery) {
     entry.delivery = { status: "not_required" };
     entry.suppressCompletionDelivery = true;
@@ -452,28 +444,6 @@ function planTerminalCompletion(
     );
   } else {
     updateSubagentArchiveAtMs(entry, params.getRuntimeConfig());
-  }
-  const delivery = entry.delivery;
-  if (
-    delivery?.payload &&
-    delivery.status !== "delivered" &&
-    typeof delivery.announcedAt !== "number"
-  ) {
-    delivery.payload = {
-      ...delivery.payload,
-      startedAt: entry.execution.startedAt,
-      endedAt: entry.execution.endedAt,
-      outcome: entry.execution.outcome,
-      terminalReply: entry.completion?.terminalReply,
-    };
-  }
-  if (
-    entry.completionTarget === "parent" &&
-    entry.delivery?.status === "pending" &&
-    !entry.delivery.requesterDelivery &&
-    isClaimedByLiveRequesterTurn(entry)
-  ) {
-    recordRequesterHandoff(entry, entry.requesterTurnRunId);
   }
   const mutated = !isDeepStrictEqual(currentEntry, entry);
   const suppressedForSteerRestart = params.suppressAnnounceForSteerRestart(entry);
@@ -617,42 +587,23 @@ function planCleanupBookkeeping(
   params: CleanupBookkeepingParams,
   suppressSessionEffects: boolean,
 ) {
-  const discarded = isTerminalDiscardedSubagentRun(entry);
-  const skipWake = params.skipRequesterSettleWake || discarded;
   const isDeleteCleanup = !params.provisionalKill && params.cleanup === "delete";
   const completed = !params.provisionalKill && !entry.collect;
-  const retireAfterSettle =
+  const retireImmediately =
     completed &&
-    ((isDeleteCleanup &&
-      (!isCronRunSessionKey(entry.requesterSessionKey) ||
-        (discarded && entry.delivery?.discardReason === "expired"))) ||
+    ((isDeleteCleanup && !isCronRunSessionKey(entry.requesterSessionKey)) ||
       (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
         entry.suppressAnnounceReason !== "killed"));
-  const retireImmediately = retireAfterSettle && skipWake && !params.retainForCleanup;
-  const wakeRequester = completed && !skipWake;
-  if (discarded && !params.provisionalKill) {
-    disarmDiscardedRun(entry);
-  }
   if (!params.provisionalKill && !retireImmediately) {
     entry.cleanupCompletedAt = params.completedAt;
     if (suppressSessionEffects) {
       entry.execution.suppressSessionEffects = true;
     }
-    if (entry.collect) {
-      entry.requesterSettleWake = undefined;
-    } else if (wakeRequester) {
-      if (retireAfterSettle) {
-        entry.retireAfterSettle = true;
-      }
-      entry.requesterSettleWake ??= { status: "pending", attemptCount: 0 };
-    }
   }
   return {
     retireImmediately,
-    retireAfterSettle,
-    wakeRequester,
-    retireBinding: !params.provisionalKill && !wakeRequester,
-    clearPendingError: isDeleteCleanup || retireAfterSettle,
+    retireBinding: !params.provisionalKill,
+    clearPendingError: isDeleteCleanup || retireImmediately,
     removeTranscript: !params.preserveTranscript && !entry.completion?.preserveTranscript,
     retireMcp: entry.spawnMode !== "session",
     contextEndedReason: isDeleteCleanup

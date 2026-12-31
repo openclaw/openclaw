@@ -1,7 +1,5 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import { recordGoalCommandSettlement } from "../../auto-reply/reply/goal-continuation.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
@@ -18,7 +16,6 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { chatRef } from "../../sessions/chat-ref.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -38,7 +35,6 @@ import {
   prepareSessionMaintenanceRequest,
   type SessionMaintenanceRequest,
 } from "../session-maintenance/run.js";
-import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import { persistAssistantTranscriptRepairRecord } from "./assistant-transcript-repair.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import {
@@ -200,8 +196,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
         result,
         goalUsage,
         compactionAccounting: compactionFact,
-        touchInteraction:
-          params.opts.bootstrapContextRunKind !== "cron" && !params.opts.internalEvents?.length,
+        touchInteraction: params.opts.bootstrapContextRunKind !== "cron",
         preserveRuntimeModel:
           result.meta.providerStarted === false ||
           fallbackExhausted ||
@@ -223,7 +218,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
           body,
           transcriptBody,
           inputProvenance: params.opts.inputProvenance,
-          privateCompletion: params.opts.privateCompletion,
           result,
           sessionId: effectiveSessionId,
           sessionKey: internalSessionTarget?.sessionKey ?? sessionKey ?? effectiveSessionId,
@@ -509,19 +503,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
         params.opts.abortSignal?.throwIfAborted();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       }),
-      onDeliveryResult: (
-        delivered: AgentCommandDeliveryResult,
-        preparedPayloads: ReplyPayload[],
-      ) => {
-        const producer = deliverySource;
-        if (sessionKey && !sessionReboundDuringRun && producer) {
-          SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () => ({
-            chat: chatRef({ agentId: sessionAgentId, storePath, sessionKey }),
-            sessionId: runOwnedSessionId,
-            lifecycleRevision: producer.lifecycleRevision,
-            payloads: selectSourceDeliverablePayloads(preparedPayloads, params.opts),
-          }));
-        }
+      onDeliveryResult: (delivered: AgentCommandDeliveryResult) => {
         const deliveryStatus = delivered.deliveryStatus;
         if (deliveryStatus) {
           terminal.metadata.terminalDelivery = {
@@ -619,14 +601,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
     !hasResultError &&
     classifyAgentRunTerminalOutcome(outcome) === "success" &&
     (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
-  recordGoalCommandSettlement({
-    runId,
-    sessionKey,
-    storePath,
-    agentId: sessionAgentId,
-    result,
-    succeeded,
-  });
   return {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(

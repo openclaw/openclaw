@@ -84,7 +84,7 @@ import { hasCodexAppServerSiblingRouteWork } from "./turn-router.js";
 export type CodexResumeThreadContext = CodexThreadRequestContext & {
   binding: CodexAppServerThreadBinding;
   requireRestrictedThreadConfigFingerprint?: boolean;
-  stageBindingReplacement: (operation: string, reason?: "tools" | "runtime") => void;
+  stageBindingReplacement: (operation: string) => void;
   prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
   buildLoadedPluginThreadConfig?: (
     binding: CodexAppServerThreadBinding,
@@ -188,7 +188,7 @@ export async function resumeExistingCodexThread(
       context.buildResumeParams(promptBinding, authProfileId, resumeConfig),
     );
     if (!isRestrictedThreadConfigCompatible(params, context, resumeParams, authProfileId)) {
-      stageBindingReplacement("rotating changed restricted thread configuration", "tools");
+      stageBindingReplacement("rotating changed restricted thread configuration");
       return undefined;
     }
     const requestModelProvider =
@@ -490,10 +490,7 @@ export async function resumeExistingCodexThread(
       error,
       rpcMethod: error instanceof CodexAppServerRpcError ? error.method : undefined,
     });
-    stageBindingReplacement(
-      "rotating a stale thread binding",
-      ordinaryAppConfigChanged ? "tools" : "runtime",
-    );
+    stageBindingReplacement("rotating a stale thread binding");
   } finally {
     disposeConfiguration?.();
   }

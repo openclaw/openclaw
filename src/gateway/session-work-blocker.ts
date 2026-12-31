@@ -49,9 +49,7 @@ export function findSessionWorkspaceBlocker(params: {
     (run) =>
       run.execution.endedAt === undefined ||
       run.killReconciliation ||
-      run.requesterSettleWake ||
-      run.delivery?.status === "pending" ||
-      run.delivery?.status === "in_progress",
+      run.delivery?.status === "pending",
   );
   if (child) {
     return {

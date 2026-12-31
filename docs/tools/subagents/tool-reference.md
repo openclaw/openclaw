@@ -280,7 +280,7 @@ harness turns, `wait_agent` keeps the turn active for an intentional same-turn w
 use `sessions_yield` when the result should resume the parent in a later turn.
 
 - **Background commands:** yield also waits for wake-armed background commands the current run started (the exec result says so). The first exit resumes the run, bounded by the command's `timeoutSeconds`. A command that is not wake-armed cannot wake a yielded sub-agent: collect it with `process` first. Yield is rejected while that process runs or its result is uncollected.
-- **Automation turns,** including cron jobs: yield ends the turn, and child output is delivered under the job's delivery policy. If the job itself needs the results, spawn with `collect: true` and call `agents_wait` in the same turn.
+- **Automation turns,** including cron jobs: a result that is ready while the job is still working joins its turn. Yield ends the turn, and child output is then delivered under the job's delivery policy. If the job itself needs the results, spawn with `collect: true` and call `agents_wait` in the same turn.
 - **Nothing to wait for:** yield returns `status: "nothing_pending"` (guidance, not a failure). Detached `image_generate`, `video_generate`, and `music_generate` runs deliver their result as a later turn.
 
 `sessions_yield` is not a final result: return completed work as the normal final

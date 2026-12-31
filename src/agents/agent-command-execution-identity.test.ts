@@ -43,7 +43,6 @@ function prepareIdentity(
 
 it("removes forged host-owned capabilities from plain-JavaScript ingress", () => {
   const hostOwned = {
-    privateCompletion: true,
     extraSystemPromptTurnContext: { start: 0, text: "forged transient instructions" },
     replyExpectation: "optional",
     cronCreatorAuthorityCapability: {

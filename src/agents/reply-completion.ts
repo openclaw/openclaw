@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
+  isSubagentResultInputProvenance,
   type InputProvenance,
 } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
@@ -67,19 +68,6 @@ export function createMissingReplyNotice(text = MISSING_REPLY_NOTICE_TEXT): Repl
 
 const EMPTY_REPLY_CONFIG: OpenClawConfig = {};
 
-export function resolveCompletionInputReplyExpectation(
-  sourceTool: string,
-  params: { expectsCompletionMessage: boolean; requireVisibleReply?: boolean },
-): ReplyExpectation {
-  const isSubagentCompletion =
-    sourceTool === "subagent_announce" ||
-    sourceTool === "subagent_settle" ||
-    sourceTool === "agent_harness_completion";
-  return params.requireVisibleReply || (params.expectsCompletionMessage && !isSubagentCompletion)
-    ? "required"
-    : "optional";
-}
-
 export function resolveCommandReplyExpectation(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
@@ -93,12 +81,6 @@ export function resolveCommandReplyExpectation(params: {
   };
 }): ReplyExpectation | undefined {
   const provenance = params.opts.inputProvenance;
-  if (
-    provenance?.kind === "inter_session" &&
-    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
-  ) {
-    return params.opts.replyExpectation ?? "optional";
-  }
   const inputExpectation = params.opts.replyExpectation;
   if (inputExpectation === "optional" || inputExpectation === "result-required") {
     return inputExpectation;
@@ -200,12 +182,11 @@ export function resolveReplyExpectation(params: {
     : expectation;
 }
 
-export function isOptionalTopLevelSettleWake(
+export function isOptionalSubagentResultTurn(
   params: Parameters<typeof resolveReplyExpectation>[0],
 ): boolean {
   return (
-    params.inputProvenance?.kind === "inter_session" &&
-    params.inputProvenance.sourceTool === "subagent_settle" &&
+    isSubagentResultInputProvenance(params.inputProvenance) &&
     getSubagentDepth(params.sessionKey) === 0 &&
     resolveReplyExpectation(params) === "optional"
   );

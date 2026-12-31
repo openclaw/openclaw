@@ -106,7 +106,7 @@ it("keeps default-mode participant authority when publishing after a native chil
                 }),
               }),
             }),
-            requesterSettleWake: expect.objectContaining({ requesterYieldBatch: true }),
+            requesterTurnYielded: true,
           }),
         );
         reply(held, childResult);

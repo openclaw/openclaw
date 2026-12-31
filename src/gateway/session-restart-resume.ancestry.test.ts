@@ -1,14 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { persistAgentSession } from "../agents/command/attempt-execution.shared.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
-import {
-  reserveSubagentCompletionControllerSource,
-  reserveSubagentControllerSource,
-} from "../agents/subagents/announce/subagent-announce-controller-source.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import { buildRequesterSettleWakeIdentity } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
-import { captureRequesterContinuationCaller } from "../agents/subagents/requester-cron-authority.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
@@ -37,7 +30,7 @@ import {
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
 import {
-  pendingYieldWake,
+  pausedRequesterTurn,
   persistYieldedRun,
   spyOnResumeSources,
 } from "./session-restart-resume.lifecycle.test-support.js";
@@ -62,14 +55,7 @@ function recordedRequester(cfg: OpenClawConfig, senderId = "111") {
   );
 }
 
-it.each([
-  "missing",
-  "saved",
-  "live-before-backend",
-  "preparing-completion",
-  "preparing-reopened-completion",
-  "preparing-individual-completion",
-] as const)(
+it.each(["missing", "saved", "live-before-backend"] as const)(
   "keeps a later yielded root's requester separate from its adopted child (%s)",
   (custody) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -125,7 +111,7 @@ it.each([
         completionRequesterSessionId: root.sessionId,
         completionRequesterLifecycleRevision: lifecycleRevision,
         expectsCompletionMessage: true,
-        requesterSettleWake: pendingYieldWake(laterRunId, childRunId),
+        ...pausedRequesterTurn(laterRunId),
       });
       subagentRuns.set(childRunId, child);
       const claim = claimAgentRunContext(
@@ -135,102 +121,24 @@ it.each([
       );
       const { resume, resumedSources } = spyOnResumeSources("adopted-root-resume");
       try {
-        if (
-          custody === "live-before-backend" ||
-          custody === "preparing-completion" ||
-          custody === "preparing-reopened-completion" ||
-          custody === "preparing-individual-completion"
-        ) {
-          const completion =
-            custody === "preparing-completion" || custody === "preparing-reopened-completion"
-              ? buildRequesterSettleWakeIdentity({
-                  requesterSessionKey: root.sessionKey,
-                  requesterAgentId: root.agentId,
-                  batchRunIds: [childRunId],
-                })
-              : undefined;
-          const controllerInput =
-            custody === "preparing-individual-completion"
-              ? expectDefined(
-                  await reserveSubagentCompletionControllerSource(child, "individual-completion"),
-                  "reserved individual completion input",
-                )
-              : completion
-                ? expectDefined(
-                    await reserveSubagentControllerSource(
-                      child,
-                      completion.batchKey,
-                      completion.runId,
-                      captureRequesterContinuationCaller({
-                        requesterSessionKey: root.sessionKey,
-                        requesterSessionId: root.sessionId,
-                        requesterAgentId: root.agentId,
-                        batch: [child],
-                        rearmGeneration: undefined,
-                        runId: completion.runId,
-                        isCurrent: () => subagentRuns.get(childRunId) === child,
-                      }),
-                    ),
-                    "reserved child-settlement input",
-                  )
-                : undefined;
-          if (custody === "preparing-individual-completion") {
-            expect(controllerInput?.continuationCaller).toBeUndefined();
-          }
-          await withSessionTurn({ ...root, controllerInput }, async (operation) => {
+        if (custody === "live-before-backend") {
+          await withSessionTurn(root, async (operation) => {
             const active = expectDefined(operation, "independent interrupted requester");
             await active.bindToolAuthoritySnapshotAsync({
               personalToolOwner: {
-                operatorAuthority: controllerInput
-                  ? requesterAuthority(cfg, "111")
-                  : laterAuthority,
+                operatorAuthority: laterAuthority,
               },
               fingerprint: () => "adopted-restart-policy",
               fingerprintAsync: async () => "adopted-restart-policy",
               project: () => "adopted-restart-policy",
               projectAsync: async () => "adopted-restart-policy",
             });
-            if (custody === "preparing-reopened-completion") {
-              const initialEntry = expectDefined(
-                loadExactSessionEntry(root)?.entry,
-                "yielded requester entry",
-              );
-              expect(initialEntry.endedAt).toBe(120);
-              const prepared = await persistAgentSession({
-                ...root,
-                storePath: resolveDefaultSessionStorePath(root.agentId),
-                sessionStore: { [root.sessionKey]: initialEntry },
-                initialEntry,
-                entry: {
-                  ...initialEntry,
-                  updatedAt: Date.now(),
-                  status: undefined,
-                  abortedLastRun: false,
-                  endedAt: undefined,
-                  lastRunError: undefined,
-                },
-                shouldPersist: (current) =>
-                  current?.sessionId === root.sessionId &&
-                  current.lifecycleRevision === lifecycleRevision,
-              });
-              expect(prepared).toMatchObject({
-                sessionId: root.sessionId,
-                lifecycleRunId: laterRunId,
-                activeWriterRunId: laterRunId,
-                lifecycleRevision,
-              });
-              expect(loadExactSessionEntry(root)?.entry.endedAt).toBeUndefined();
-            }
             await persistRunningSessionsForRestart({ cfg });
           });
         } else {
           await persistRunningSessionsForRestart({ cfg });
         }
-        const unavailable =
-          custody === "missing" ||
-          custody === "preparing-completion" ||
-          custody === "preparing-reopened-completion" ||
-          custody === "preparing-individual-completion";
+        const unavailable = custody === "missing";
         expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toEqual(
           unavailable
             ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
@@ -248,12 +156,9 @@ it.each([
           signal: new AbortController().signal,
           log: { warn },
         });
-        expect(resumedSources).toEqual(unavailable ? [] : [laterSource]);
-        if (unavailable) {
-          expect(warn).toHaveBeenCalledWith(
-            expect.stringContaining("The original requester's sign-in was not saved"),
-          );
-        }
+        expect(resumedSources).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("(yield-waiting)"));
+        expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(false);
       } finally {
         resume.mockRestore();
         releaseAgentRunContext(childRunId, claim);
@@ -573,11 +478,11 @@ it.each([
       bindSessionControllerSource(input, source);
       attachSessionControllerInputOperation(source, operation);
       try {
+        const sourcePolicy = { sender: {}, settings: {} };
         await persistRunningSessionsForRestart({ cfg });
         expect(loadExactSessionEntry(parent)?.entry.resumeAfterRestart).toEqual(
           delegated === "yielded" ? { operatorSource: delegatedSource } : undefined,
         );
-        const sourcePolicy = { settings: {}, sender: {} };
         expect(loadExactSessionEntry(chat)?.entry.resumeAfterRestart).toEqual(
           {
             finished: {

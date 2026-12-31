@@ -7,7 +7,6 @@ vi.mock("../media-generation-activity.js", async (importOriginal) => {
   return { ...observeMediaActivity(actual, taskExecutorMocks) };
 });
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -16,33 +15,30 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { saveMediaBuffer } from "../../media/store.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveGeneratedMediaSessionDeliveryRoute } from "../subagents/announce/subagent-announce-origin.js";
 import {
   createMediaCompletionFixture,
-  expectFallbackMediaAnnouncement,
   resetMediaBackgroundMocks,
 } from "./media-generate-background.test-support.js";
-import { buildSavedMediaAttachment } from "./media-generate-result-shared.js";
 const taskExecutorMocks = vi.hoisted(() => ({
   createOperation: vi.fn(),
   recordProgress: vi.fn(),
   completeOperation: vi.fn(),
   failOperation: vi.fn(),
 }));
-const announceDeliveryMocks = vi.hoisted(() => ({
-  deliverSubagentAnnouncement: vi.fn(),
-}));
+const { send, reply } = vi.hoisted(() => ({ send: vi.fn(), reply: vi.fn() }));
 const sessionMocks = vi.hoisted((): { entry: SessionEntry } => ({
   entry: { sessionId: "media-requester", updatedAt: 1 },
 }));
 const transcriptMocks = vi.hoisted(() => ({ events: [] as unknown[] }));
-const announce = announceDeliveryMocks.deliverSubagentAnnouncement;
-const mediaTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-vi.mock("../subagents/announce/subagent-announce-delivery.js", () => announceDeliveryMocks);
+vi.mock("./generated-media-delivery.js", () => ({ sendGeneratedMedia: send }));
+vi.mock("../subagents/result.js", () => ({
+  deliverOwedResult: reply,
+  deliverSubagentResult: vi.fn(),
+}));
 // mock-isolation: Keep the session database outside this routing fixture.
 vi.mock("../../config/sessions/session-transcript-hydration.js", () => ({
   prepareSessionTranscriptHydration: () => ({
@@ -74,10 +70,11 @@ const {
 } = await import("./media-generate-background.js");
 
 beforeEach(() => {
-  resetMediaBackgroundMocks({ taskExecutorMocks, announceDeliveryMocks });
+  resetMediaBackgroundMocks(taskExecutorMocks);
   setRuntimeConfigSnapshot({});
   taskExecutorMocks.createOperation.mockReturnValue({ taskId: "task-123" });
-  announce.mockResolvedValue({ delivered: true, path: "direct" });
+  send.mockReset().mockResolvedValue("sent");
+  reply.mockReset().mockResolvedValue(undefined);
   resetAgentEventsForTest();
 });
 afterEach(() => {
@@ -89,17 +86,15 @@ afterEach(() => {
 });
 
 function expectReplyInstruction(required: string[]) {
-  const events: unknown = announce.mock.calls[0]?.[0]?.internalEvents;
-  assert(Array.isArray(events), "Expected delivered internal events");
-  const event: Record<string, unknown> | undefined = events.at(0);
-  const instruction = String(event?.replyInstruction);
-  for (const text of [...required, "Keep internal task/session details private"]) {
-    expect(instruction).toContain(text);
+  expect(reply).toHaveBeenCalledOnce();
+  const text = String(reply.mock.calls[0]?.[0].text);
+  const instruction = text.slice(text.lastIndexOf("Action:"));
+  for (const part of [...required, "Keep internal task/session details private"]) {
+    expect(instruction).toContain(part);
   }
-  for (const text of ['message(action="send")', "NO_REPLY", "MEDIA:"]) {
-    expect(instruction).not.toContain(text);
+  for (const part of ['message(action="send")', "NO_REPLY", "MEDIA:"]) {
+    expect(instruction).not.toContain(part);
   }
-  return event;
 }
 
 function completion(kind: "image" | "music" | "video", result: string, mediaUrls?: string[]) {
@@ -132,6 +127,7 @@ it.each([
       model: "gpt-image-1",
       count: 1,
       wakeResult: "generated",
+      mediaUrls: ["/tmp/generated.png"],
       contentText: "generated",
       details: {},
     }));
@@ -171,12 +167,10 @@ it.each([
     setDelivery("changed-room", "changed-bot");
     await backgroundWork();
     expect(run).toHaveBeenCalledOnce();
-    expect(announce).toHaveBeenCalledOnce();
-    const delivered = announce.mock.calls[0]?.[0];
-    assert(delivered);
+    expect(send).toHaveBeenCalledOnce();
     expect(
       resolveGeneratedMediaSessionDeliveryRoute({
-        ...delivered,
+        requesterSessionOrigin: send.mock.calls[0]?.[0].origin,
         sessionKey: "agent:main:main",
       }).route,
     ).toEqual({
@@ -202,29 +196,32 @@ it("wakes the original conversation with generated attachments and visible-reply
     ...completed,
     attachments,
   });
-  expect(announce.mock.lastCall?.[0]).not.toHaveProperty("completionRequesterSessionId");
-  expectFallbackMediaAnnouncement({
-    deliverAnnouncementMock: announce,
-    requesterSessionKey: completed.handle.requesterSessionKey,
-    channel: "discord",
-    to: "channel:1",
-    source: "music_generation",
-    announceType: "music generation task",
-    resultMediaPath: `MEDIA:${path}`,
-    mediaUrls: [path, ...attachments.map((attachment) => attachment.path)],
+  expect(send.mock.lastCall?.[0]).toMatchObject({
+    requester: { sessionKey: completed.handle.requesterSessionKey },
+    origin: { channel: "discord", to: "channel:1" },
+    files: { [path]: {}, ...Object.fromEntries(attachments.map((file) => [file.path, file])) },
   });
-  const event = expectReplyInstruction([
+  expect(reply.mock.lastCall?.[0]).toMatchObject({
+    to: { sessionKey: completed.handle.requesterSessionKey },
+    text: expect.stringContaining(`MEDIA:${path}`),
+    originFacts: {
+      subagent: { deliveryContext: { channel: "discord", to: "channel:1" }, media: [] },
+    },
+  });
+  expect(send.mock.invocationCallOrder[0]).toBeLessThan(reply.mock.invocationCallOrder[0]!);
+  expectReplyInstruction([
     "do not send them again",
     "Check the result against what the user asked for",
     "generate again with adjusted parameters",
     "current visible-reply contract",
+    ...attachments.map((file) => file.path),
   ]);
-  expect(event?.attachments).toEqual(attachments);
   musicGenerationTaskLifecycle.completeTaskRun({ handle: completed.handle, count: 1 });
   await expect(musicGenerationTaskLifecycle.wakeTaskCompletion(completed)).resolves.toEqual({
     status: "permanent_failure",
   });
-  expect(announce).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledOnce();
+  expect(reply).toHaveBeenCalledOnce();
 });
 it("settles without a second send when the message tool already delivered the media", async () => {
   const path = "/tmp/generated-sent.png";
@@ -243,7 +240,8 @@ it("settles without a second send when the message tool already delivered the me
       completion("image", `Generated an image.\nMEDIA:${path}`, [path]),
     ),
   ).resolves.toEqual({ status: "delivered" });
-  expect(announce).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(reply).not.toHaveBeenCalled();
 });
 it("announces only the remaining files when the message tool sent part of a batch", async () => {
   const sent = "/tmp/track.mp3";
@@ -262,9 +260,7 @@ it("announces only the remaining files when the message tool sent part of a batc
     ...completion("music", "Generated a track and cover art.", [sent, cover.path]),
     attachments: [{ type: "audio", mimeType: "audio/mpeg", path: sent }, cover],
   });
-  expect(announce.mock.lastCall?.[0].internalEvents).toMatchObject([
-    { mediaUrls: [cover.path], attachments: [cover] },
-  ]);
+  expect(send.mock.lastCall?.[0].files).toEqual({ [cover.path]: cover });
 });
 it("still wakes the requester after a nonfinal message-tool media send", async () => {
   const path = "/tmp/generated-preview-sent.png";
@@ -281,34 +277,20 @@ it("still wakes the requester after a nonfinal message-tool media send", async (
   await imageGenerationTaskLifecycle.wakeTaskCompletion(
     completion("image", `Generated an image.\nMEDIA:${path}`, [path]),
   );
-  expect(announce).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledOnce();
+  expect(reply).toHaveBeenCalledOnce();
 });
 it("admits the exact successful image outputs, not paths from completion text or media URLs", async () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-image-completion-input-"));
-  try {
-    const png = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
-      "base64",
-    );
-    const saved = await saveMediaBuffer(png, "image/png", "tool-image-generation");
-    const unrelatedPath = "/tmp/unrelated-completion-image.png";
-    await imageGenerationTaskLifecycle.wakeTaskCompletion({
-      ...completion("image", `Generated an image. Inspect ${unrelatedPath}`, [unrelatedPath]),
-      attachments: [buildSavedMediaAttachment("image", saved)],
-    });
-    expect(announce.mock.lastCall?.[0]).toMatchObject({
-      inputAttachments: [
-        {
-          type: "image",
-          mimeType: "image/png",
-          content: png.toString("base64"),
-        },
-      ],
-    });
-    expect(announce.mock.lastCall?.[0].inputAttachments).toHaveLength(1);
-  } finally {
-    vi.unstubAllEnvs();
-  }
+  const unrelatedPath = "/tmp/unrelated-completion-image.png";
+  await imageGenerationTaskLifecycle.wakeTaskCompletion({
+    ...completion("image", `Generated an image. Inspect ${unrelatedPath}`, [unrelatedPath]),
+    attachments: [
+      { type: "image", mimeType: "image/png", path: "/tmp/lobster.png", name: "a.png" },
+    ],
+  });
+  expect(reply.mock.lastCall?.[0].originFacts.subagent.media).toEqual([
+    { path: "/tmp/lobster.png", contentType: "image/png", fileName: "a.png", kind: "image" },
+  ]);
 });
 
 it("keeps the detached video tool run context registered until terminal status", async () => {
@@ -333,13 +315,12 @@ it("keeps the detached video tool run context registered until terminal status",
 });
 
 it("keeps active video generation failure wakes agent-mediated", async () => {
-  announce.mockResolvedValue({ delivered: true, path: "steered" });
   await videoGenerationTaskLifecycle.wakeTaskCompletion({
     ...completion("video", "All video generation models failed."),
     status: "error",
     statusLabel: "failed",
   });
-  expect(announce).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
   expectReplyInstruction([
     "retry with adjusted parameters",
     "tell the user briefly what failed",

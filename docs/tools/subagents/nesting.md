@@ -23,7 +23,7 @@ depth.
         maxChildrenPerAgent: 5, // max active children per agent session (default: 5, range 1-100)
         maxConcurrent: 8, // concurrent child runs per spawning session (default: 8)
         runTimeoutSeconds: 900, // default timeout for sessions_spawn (0 = no timeout)
-        announceTimeoutMs: 120000, // gateway announce timeout, excluding accepted queue waits
+        announceTimeoutMs: 120000, // time limit for sending generated media
       },
     },
   },

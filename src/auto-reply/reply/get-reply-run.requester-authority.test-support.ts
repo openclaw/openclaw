@@ -1,18 +1,16 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
 import { readReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
-import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import {
-  captureRequesterContinuationCaller,
-  prepareRequesterCronAuthority,
-  promoteRequesterCronAuthority,
-  consumeRequesterCronAuthorityAdmission,
-  revokeRequesterCronAuthority,
-} from "../../agents/subagents/requester-cron-authority.js";
+  dropCronRight,
+  keepCronRight,
+  resumeCronRight,
+} from "../../agents/paused-turn-cron-right.js";
+import * as requesterSessions from "../../agents/subagents/announce/subagent-announce-delivery.runtime.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -205,22 +203,6 @@ export function registerPendingRequesterAuthorityCases({
       const sessionKey = "agent:default:discord:channel:123";
       const sessionId = "pending-owner-session";
       const originalRunId = "pending-owner-run";
-      const child = createSubagentRunRecord({
-        runId: "pending-child",
-        requesterTurnRunId: originalRunId,
-        requesterAgentId: "default",
-        childSessionKey: "agent:default:subagent:child",
-        requesterSessionKey: sessionKey,
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          requesterYieldBatch: true,
-          rearmGeneration: 1,
-          batchRunIds: ["pending-child"],
-        },
-      });
-      const batch = [child];
-      const runs = new Map([[child.runId, child]]);
       const sessionEntry: SessionEntry = { sessionId, updatedAt: 1, lifecycleRevision: "original" };
       loadSessionEntryMock.mockReturnValue(sessionEntry);
       const { operationalRunInstance } = createTestAdmittedRunContext(originalRunId);
@@ -233,6 +215,22 @@ export function registerPendingRequesterAuthorityCases({
       )!;
       const params = baseParams();
       setRuntimeConfigSnapshot(params.cfg);
+      const loadRequester = vi
+        .spyOn(requesterSessions, "loadRequesterSessionEntry")
+        .mockResolvedValue({
+          cfg: params.cfg,
+          entry: sessionEntry,
+          canonicalKey: sessionKey,
+          agentId: "default",
+        });
+      const resume = () =>
+        resumeCronRight({
+          runId: "successor",
+          resumesRunId: originalRunId,
+          sessionKey,
+          agentId: "default",
+          readSession: () => sessionEntry,
+        });
       try {
         await runWithCronCreatorAuthorityCapability(scope, () =>
           withGatewayToolCallerIdentity(
@@ -242,27 +240,10 @@ export function registerPendingRequesterAuthorityCases({
               operationalRunInstance,
               approvalAuthority: authority,
             },
-            async () => {
-              const prepared = prepareRequesterCronAuthority({
-                requesterSessionKey: sessionKey,
-                requesterAgentId: "default",
-                requesterTurnRunId: originalRunId,
-              });
-              try {
-                const capture = await prepared?.bind({ batch, runs });
-                expect(capture).toBeDefined();
-                capture!.commit();
-              } finally {
-                await prepared?.release();
-              }
-            },
+            () => keepCronRight({ runId: originalRunId, sessionKey, agentId: "default" }),
           ),
         );
-        promoteRequesterCronAuthority({
-          requesterTurnRunId: originalRunId,
-          batch,
-          rearmGeneration: 1,
-        });
+        expect(resume()).toBeDefined();
         const provenance =
           kind === "inter-session"
             ? { kind: "inter_session" as const, sourceTool: "sessions_send" }
@@ -283,32 +264,14 @@ export function registerPendingRequesterAuthorityCases({
           opts: { suppressNextUserMessagePersistence: kind === "replay" },
         });
         expect(runReplyAgent).toHaveBeenCalledOnce();
-        await captureRequesterContinuationCaller({
-          requesterSessionKey: sessionKey,
-          requesterSessionId: sessionId,
-          requesterAgentId: "default",
-          batch,
-          rearmGeneration: 1,
-          runId: "successor",
-          isCurrent: () => true,
-        }).run(async () => {
-          const admission = consumeRequesterCronAuthorityAdmission({
-            runId: "successor",
-            sessionKey,
-            sessionId,
-            inputProvenance: {
-              kind: "inter_session",
-              sourceTool: "subagent_settle",
-              sourceSessionKey: child.childSessionKey,
-            },
-          });
-          expect(Boolean(admission)).toBe(kind !== "fresh-non-owner" && kind !== "fresh-owner");
-          if (admission) {
-            expect(admission.callerOrigin).toEqual({ kind: "unknown" });
-          }
-        });
+        const resumed = resume();
+        expect(Boolean(resumed)).toBe(kind !== "fresh-non-owner" && kind !== "fresh-owner");
+        if (resumed) {
+          expect(resumed.callerOrigin).toEqual({ kind: "unknown" });
+        }
       } finally {
-        revokeRequesterCronAuthority(sessionKey);
+        dropCronRight(sessionKey);
+        loadRequester.mockRestore();
         releaseAgentRunDelegatedAuthority(authority);
         clearAgentRunContext(originalRunId);
         clearRuntimeConfigSnapshot();

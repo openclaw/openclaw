@@ -18,6 +18,7 @@ import {
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import {
   runWithChildDiagnosticTraceContext,
@@ -70,8 +71,23 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
+  options?: Pick<
+    SessionEventOptions,
+    | "deliver"
+    | "deliveryContext"
+    | "media"
+    | "onAdopted"
+    | "privateCompletion"
+    | "replyExpectation"
+    | "resumesRunId"
+    | "subagentCompletions"
+    | "timeoutOverrideSeconds"
+    | "turnTainted"
+    | "unansweredText"
+  >;
   onStartFailed?: () => void;
+  /** The saved result as it should read now that its turn is about to start. */
+  revise?: (saved: Owed) => Owed;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -130,10 +146,11 @@ const log = createSubsystemLogger("sessions/wake");
 const loopsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
 
 export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
+  const { to } = wake.owed;
   const key = JSON.stringify([
-    wake.owed.to.storePath,
-    wake.owed.to.agentId,
-    wake.owed.to.sessionKey,
+    resolveSqliteTargetFromSessionStorePath(to.storePath, { agentId: to.agentId }).path,
+    to.agentId,
+    to.sessionKey,
     wake.requester,
   ]);
   const part: Part = {
@@ -305,7 +322,7 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
     finish(waiting, item, false);
     return false;
   }
-  item.owed = stored;
+  item.owed = item.revise?.(stored) ?? stored;
   return true;
 }
 
@@ -390,6 +407,22 @@ async function gather(
     );
     head.owed = { ...head.owed, text };
     head.admits = admits;
+    const shared = [head, ...others].flatMap(({ options }) => options ?? []);
+    if (shared.length > 0) {
+      head.options = {
+        ...head.options,
+        media: shared.flatMap(({ media }) => media ?? []),
+        onAdopted: async () => {
+          for (const options of shared) {
+            await options.onAdopted?.();
+          }
+        },
+        subagentCompletions:
+          head.options?.subagentCompletions &&
+          shared.flatMap((options) => options.subagentCompletions ?? []),
+        unansweredText: shared.flatMap((options) => options.unansweredText ?? []).join("\n"),
+      };
+    }
     for (const item of others) {
       head.parts.push(...item.parts);
       item.releaseRequest();
@@ -405,6 +438,9 @@ const turnKey = ({ owed, options }: Waiting) =>
     owed.kind,
     owed.originFacts?.sourceRunId,
     options?.resumesRunId,
+    options?.privateCompletion,
+    options?.replyExpectation,
+    options?.turnTainted,
     owed.originFacts?.mcpTask,
     owed.originFacts?.sourcePolicy,
     owed.originFacts?.execDelivery,

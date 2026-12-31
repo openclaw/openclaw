@@ -41,8 +41,9 @@ import {
 import * as taskRuntime from "../media-generation-task-status.js";
 import { prepareWorkspaceBuildGroup } from "../prepared-model-runtime.facts.js";
 import { discardPreparedPluginGeneration } from "../prepared-model-runtime.plugin-lifetime.js";
-import * as announcements from "../subagents/announce/subagent-announce-delivery.js";
+import * as subagentResult from "../subagents/result.js";
 import { runWithAgentWorkspaceReadiness } from "../workspace-readiness.js";
+import * as generatedMedia from "./generated-media-delivery.js";
 import { createImageGenerateTool } from "./image-generate-tool.js";
 import {
   imageGenerationTaskLifecycle,
@@ -302,10 +303,8 @@ it.each([false, true])(
       );
       const reference = path.join(fixture.dir, "reference.png");
       fs.writeFileSync(reference, png);
-      vi.spyOn(announcements, "deliverSubagentAnnouncement").mockResolvedValue({
-        delivered: true,
-        path: "direct",
-      });
+      vi.spyOn(generatedMedia, "sendGeneratedMedia").mockResolvedValue("sent");
+      vi.spyOn(subagentResult, "deliverOwedResult").mockResolvedValue();
       const completeTaskRun = imageGenerationTaskLifecycle.completeTaskRun.bind(
         imageGenerationTaskLifecycle,
       );

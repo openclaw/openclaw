@@ -8,7 +8,6 @@ import {
   type ScheduledToolPolicyContext,
 } from "./scheduled-tool-policy.js";
 import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
-import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "./tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js";
@@ -33,7 +32,6 @@ export type WebSearchToolPolicyParams = {
   senderUsername?: string | null;
   senderE164?: string | null;
   inputProvenance?: InputProvenance;
-  trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   runtimeToolAllowlist?: string[];
   preparedRequesterPolicy?: Pick<
@@ -114,10 +112,6 @@ export function resolveWebSearchToolPolicy(
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
       inputProvenance: params.inputProvenance,
-      trustedInternalHandoff: params.trustedInternalHandoff,
-      sessionId: params.sessionId,
-      modelProvider: params.modelProvider,
-      modelId: params.modelId,
       senderPolicyMode: params.scheduledToolPolicy ? "never" : "always",
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",

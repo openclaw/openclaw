@@ -3,9 +3,10 @@ import {
   classifyAgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
-import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
-import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
+import { waitForAgentRunReply } from "../../agents/run-wait.js";
+import { helpersAwaitedByTurn } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { collectRunAnswer } from "../../infra/resumed-agent-run-replies.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
@@ -14,18 +15,19 @@ import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-e
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 
+const WAIT_INTERVAL_MS = 60_000;
+
+/** A source that waits for one final answer gets it from the turn that continues a paused run. */
 export function prepareSourceReplyContinuation(
-  params: Pick<AgentTurnParams, "followupRun" | "sessionKey" | "opts">,
+  params: Pick<AgentTurnParams, "followupRun" | "opts">,
   runId: string,
 ) {
   const { followupRun } = params;
   const { queuedFollowupReplyDisposition: source, originatingChannel: channel } = followupRun;
-  const sessionKey = params.sessionKey ?? followupRun.run.sessionKey;
   if (
     source?.kind !== "deliver" ||
     !source.deliver.onYielded ||
-    !source.deliver.ownsCompletion?.(channel) ||
-    !sessionKey
+    !source.deliver.ownsCompletion?.(channel)
   ) {
     return undefined;
   }
@@ -37,74 +39,44 @@ export function prepareSourceReplyContinuation(
     followupRun.abortSignal ??
     params.opts?.abortSignal ??
     new AbortController().signal;
-  const completion = SessionFollowupCompletion.bind({
-    runId,
-    targetSessionKey: sessionKey,
-    custody: {
+  const readAnswer = async (): Promise<
+    Pick<QueuedFollowupReplyBatch, "runId" | "payloads" | "completion">
+  > => {
+    const reply = await waitForAgentRunReply({
+      runId,
+      timeoutMs: WAIT_INTERVAL_MS,
+      resumed: true,
+      untilTerminal: true,
       signal,
-      assertCurrent: () => signal.throwIfAborted(),
-      release: () => undefined,
-    },
-    getSourceReplyDeliveryMode: () => followupRun.run.sourceReplyDeliveryMode ?? "automatic",
-  });
-  const deliverRetainedReply = async (releaseCallbacks?: () => void) => {
-    using resources = new DisposableStack();
-    if (releaseCallbacks) {
-      resources.defer(releaseCallbacks);
+    });
+    const terminal = buildAgentRunTerminalOutcomeFromWaitResult(reply);
+    const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
+    const answeredBy = reply.runId ?? runId;
+    if (classification === "cancellation") {
+      return { runId: answeredBy, payloads: [], completion: { kind: "aborted" } };
     }
-    resources.defer(() => completion.close());
-    let outcome: QueuedFollowupReplyBatch["completion"];
-    let payloads: ReplyPayload[] = [];
-    try {
-      const reply = await completion.take();
-      const terminal = buildAgentRunTerminalOutcomeFromWaitResult(reply);
-      const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
-      if (classification === "success") {
-        const prepared = reply?.preparedReply;
-        if (!prepared) {
-          throw new Error("The resumed answer has no current session.");
-        }
-        const transcript = await acquireTranscriptLease(prepared.chat, prepared);
-        resources.defer(transcript.release);
-        completion.assertCurrent();
-        transcript.assertCurrent();
-        if (!suppressReply) {
-          payloads = selectSourceDeliverablePayloads(prepared.payloads, followupRun.run);
-        }
-        outcome = { kind: "completed" };
-      } else {
-        outcome =
-          classification === "cancellation"
-            ? { kind: "aborted" }
-            : { kind: "failed", error: reply?.error ?? "Agent run failed" };
-      }
-    } catch (error) {
-      outcome = { kind: "failed", error: formatErrorMessage(error) };
+    if (classification !== "success" || reply.yielded || !reply.payloads) {
+      throw new Error(reply.error ?? "The paused run ended without an answer.");
     }
-    if (!signal.aborted) {
-      await source.deliver({
-        kind: "queued-followup",
-        runId: completion.runId,
-        originatingChannel: channel,
-        payloads,
-        completion: outcome,
-      });
-    }
+    return {
+      runId: answeredBy,
+      payloads: suppressReply
+        ? []
+        : selectSourceDeliverablePayloads(reply.payloads as ReplyPayload[], followupRun.run),
+      completion: { kind: "completed" },
+    };
   };
-  completion.markAccepted(runId);
   return {
-    async settle(result: AgentTurnExecutionResult) {
+    settle(result: AgentTurnExecutionResult) {
       if (
         result.outcome.kind !== "settled" ||
         result.outcome.status !== "ok" ||
-        !result.outcome.result.meta.yielded
+        !result.outcome.result.meta.yielded ||
+        helpersAwaitedByTurn(runId).length === 0
       ) {
         return;
       }
-      const settlement = await completion.settle(runId, { status: "ok", yielded: true });
-      if (settlement.kind !== "yielded") {
-        return;
-      }
+      const stopCollecting = collectRunAnswer(runId);
       const releaseCallbacks = followupRun[replyCallbackCustody]?.retain();
       followupRun.queuedFollowupReplyDisposition = { kind: "drop", reason: "completion-retained" };
       if (!signal.aborted) {
@@ -112,16 +84,27 @@ export function prepareSourceReplyContinuation(
           defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`),
         );
       }
-      completion.finishExecution(runId);
-      void runOutsideAdmittedTurnScopes(() => deliverRetainedReply(releaseCallbacks)).catch(
-        (error: unknown) =>
-          defaultRuntime.error?.(`source reply continuation: ${formatErrorMessage(error)}`),
+      void runOutsideAdmittedTurnScopes(async () => {
+        try {
+          const answer = await readAnswer().catch((error: unknown) => ({
+            runId,
+            payloads: [],
+            completion: { kind: "failed" as const, error: formatErrorMessage(error) },
+          }));
+          if (!signal.aborted) {
+            await source.deliver({
+              kind: "queued-followup",
+              originatingChannel: channel,
+              ...answer,
+            });
+          }
+        } finally {
+          stopCollecting();
+          releaseCallbacks?.();
+        }
+      }).catch((error: unknown) =>
+        defaultRuntime.error?.(`source reply continuation: ${formatErrorMessage(error)}`),
       );
-    },
-    close() {
-      if (followupRun.queuedFollowupReplyDisposition === source) {
-        completion.close();
-      }
     },
   };
 }

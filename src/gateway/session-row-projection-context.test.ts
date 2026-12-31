@@ -150,11 +150,7 @@ it("patches list facts after keyed publications without rebuilding for progress-
   for (let update = 0; update < 100; update++) {
     run = {
       ...initialRun,
-      requesterSettleWake: {
-        status: "pending",
-        attemptCount: 0,
-        progressOperationId: `progress-${update}`,
-      },
+      deleteCleanupDispatchedAt: update,
     };
     subagentRuns.set(run.runId, run);
     subagentRuns.commitOwnership(run);

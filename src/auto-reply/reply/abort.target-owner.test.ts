@@ -18,7 +18,6 @@ import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs
 import { createLazyExecTool } from "../../agents/lazy-exec-tool.js";
 import {
   addSubagentRunForTests,
-  getSubagentRunByChildSessionKey,
   releaseSubagentRun,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import {
@@ -496,9 +495,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         if (child) {
           expect(child.abortSignal.aborted).toBe(true);
           expect(child.result).toMatchObject({ kind: "aborted", code: "aborted_by_user" });
-          expect((await getSubagentRunByChildSessionKey(child.key))?.endedReason).toBe(
-            "subagent-killed",
-          );
         }
         expect(ordinaryCommand).toMatchObject({ exited: true, exitReason: "manual-cancel" });
         expect(ordinaryCommand.finalizationFailed === true).toBe(phase === "cleanup-error");

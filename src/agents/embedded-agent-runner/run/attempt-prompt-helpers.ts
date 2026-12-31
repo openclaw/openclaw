@@ -348,7 +348,6 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "currentInboundEventKind"
   | "inputProvenance"
   | "spawnedBy"
-  | "trustedInternalHandoff"
   | "contextEngineAgentId"
   | "sessionKey"
   | "sandboxSessionKey"

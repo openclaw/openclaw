@@ -333,11 +333,11 @@ describe("sweepCronRunSessions", () => {
     expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
 
     child.execution = { status: "terminal", endedAt: now, outcome: { status: "ok" } };
-    child.delivery = { status: "in_progress", disposition: "session_queued" };
+    child.delivery = { status: "pending" };
     await expectSweep(now + 5 * 60_000);
     expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
 
-    child.delivery = { status: "delivered", disposition: "delivered" };
+    child.delivery = { status: "delivered" };
     await expectSweep(now + 10 * 60_000, 1);
     expect(log.warn).not.toHaveBeenCalled();
     expect(readSessionEntries(storePath)).toEqual({});

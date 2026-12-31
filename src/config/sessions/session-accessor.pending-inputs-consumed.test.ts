@@ -529,12 +529,8 @@ it.each(["pending", "completed", "transcript", "prepared transcript", "public pe
     const beforeTranscript = transcriptRows();
     await restart();
     const replay = stage(runId, {
-      message: {
-        ...original,
-        provenance: { ...original.provenance, sourceSessionKey: "child-a" },
-      },
+      message: original,
       trackCompletion: state !== "public pending",
-      replaySourceSessionKeys: ["child-a", "child-b"],
       prepareMessageAfterIdempotencyCheck,
     });
     if (state === "public pending" || state === "pending") {
@@ -562,14 +558,13 @@ it.each(["pending", "completed", "transcript", "prepared transcript", "public pe
 it.each([
   ["completed", "content", "conflicts with the accepted input"],
   ["completed", "sender", "conflicts with the accepted input"],
-  ["completed", "tool", "requires an internal settle request"],
+  ["completed", "tool", "conflicts with the accepted input"],
   ["completed", "run", "conflicts with the accepted input"],
-  ["completed", "outside cohort", "conflicts with the accepted input"],
+  ["completed", "source", "conflicts with the accepted input"],
   ["completed", "session", undefined],
   ["completed", "authority", "source owner changed"],
   ["transcript", "content", "conflicts with the committed input"],
-  ["transcript", "run", "conflicts with the accepted run"],
-  ["transcript", "outside cohort", "committed source is outside the frozen settle cohort"],
+  ["transcript", "source", "conflicts with the committed input"],
   ["transcript", "authority after prepare", "source owner changed"],
   ["transcript", "malformed", "invalid persisted user message"],
 ] as const)("does not substitute a settle %s when %s differs", async (state, difference, error) => {
@@ -600,7 +595,6 @@ it.each([
   let current = true;
   const replay = request(difference === "run" ? "announce:other-run" : runId, {
     trackCompletion: true,
-    replaySourceSessionKeys: difference === "outside cohort" ? ["child-a"] : ["child-a", "child-b"],
     assertCurrent: () => {
       if (difference === "authority" || !current) {
         throw new Error("source owner changed");
@@ -620,7 +614,7 @@ it.each([
         : {}),
       provenance: {
         ...original.provenance,
-        sourceSessionKey: "child-a",
+        ...(difference === "source" ? { sourceSessionKey: "child-a" } : {}),
         ...(difference === "tool" ? { sourceTool: "sessions_send" } : {}),
       },
     },
@@ -632,51 +626,6 @@ it.each([
   }
   expect(snapshot()).toEqual(before);
 });
-
-it.each(["missing", "outside cohort", "wrong tool"] as const)(
-  "rejects a committed %s source before lossy preparation",
-  async (source) => {
-    const runId = "announce:lossy-settle";
-    const incoming = internalMessage(runId, "subagent_settle", "child-b");
-    const committedProvenance =
-      source === "missing"
-        ? undefined
-        : {
-            ...incoming.provenance,
-            sourceTool: source === "wrong tool" ? "sessions_send" : "subagent_settle",
-            sourceSessionKey: source === "outside cohort" ? "child-outside" : "child-b",
-          };
-    const lossyPrepare = (candidate: PersistedUserTurnMessage): PersistedUserTurnMessage => {
-      const { provenance: _provenance, ...rest } = candidate;
-      return { ...rest, ...(committedProvenance ? { provenance: committedProvenance } : {}) };
-    };
-    const first = await stage(runId, {
-      message: incoming,
-      trackCompletion: true,
-      prepareMessageAfterIdempotencyCheck: lossyPrepare,
-    });
-    promoteSync(first);
-    await finish(first);
-    expect(pendingCount()).toBe(0);
-    expect(completionRows()).toEqual([]);
-    const before = transcriptRows();
-    let preparations = 0;
-    await expect(
-      stage(runId, {
-        message: incoming,
-        trackCompletion: true,
-        replaySourceSessionKeys: ["child-a", "child-b"],
-        prepareMessageAfterIdempotencyCheck: (candidate) => {
-          preparations += 1;
-          return lossyPrepare(candidate);
-        },
-      }),
-    ).rejects.toThrow("committed source is outside the frozen settle cohort");
-    expect(preparations).toBe(0);
-    expect(completionRows()).toEqual([]);
-    expect(transcriptRows()).toEqual(before);
-  },
-);
 
 it("opens a same-version store without completion tracking and installs it only on private use", async () => {
   const version = query("PRAGMA user_version").get();

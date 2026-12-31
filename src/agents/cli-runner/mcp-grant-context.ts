@@ -14,7 +14,6 @@ import {
   bindCronManagementToolConstruction,
   captureCronRequesterGrantIssuer,
 } from "../cron-creator-authority-context.js";
-import type { DelegationCapability } from "../delegation-capability.js";
 import {
   buildHarnessHostRequester,
   readCurrentUserInputProvenance,
@@ -26,8 +25,6 @@ import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
 import { collectExplicitAllowlist } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
-
-const cliMcpDelegationCapability = Symbol("cliMcpDelegationCapability");
 
 export function finalizeCliMcpGrant(
   context: McpLoopbackRequestContext | undefined,
@@ -67,20 +64,6 @@ export function finalizeCliMcpGrant(
     assertCurrent: source.assertCurrent,
     ...(personalToolParticipants ? { personalToolParticipants } : {}),
   };
-}
-
-export function buildCliMcpDelegationCapabilityBinding(capability: DelegationCapability): object {
-  return capability !== "full" ? { [cliMcpDelegationCapability]: capability } : {};
-}
-
-function readCliMcpDelegationCapability(run: object): DelegationCapability | undefined {
-  if (!(cliMcpDelegationCapability in run)) {
-    return undefined;
-  }
-  const capability = run[cliMcpDelegationCapability];
-  return capability === "full" || capability === "report_only" || capability === "host_only"
-    ? capability
-    : undefined;
 }
 
 function buildCliMcpExecSession(
@@ -180,17 +163,9 @@ export function buildCliMcpGrantContext(params: {
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
   const currentMessagingTarget = normalizeOptionalString(params.run.currentMessagingTarget);
   const nativeChannelId = normalizeOptionalString(params.run.chatId);
-  const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
-  const delegationCapability = readCliMcpDelegationCapability(params.run);
   const factoryInputProvenance =
     params.run.inputProvenance ??
     readCurrentUserInputProvenance(params.run, params.run.promptOrigin === "host");
-  const sourceReplyOnly =
-    params.run.inputProvenance?.kind === "inter_session" &&
-    params.run.inputProvenance.sourceTool === "subagent_announce" &&
-    params.run.sourceReplyDeliveryMode === "message_tool_only" &&
-    grantedToolsAllow?.length === 1 &&
-    grantedToolsAllow[0] === "message";
   return {
     sessionKey,
     ...(Object.keys(requester).length > 0 ? { requester } : {}),
@@ -205,10 +180,7 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.conversationToolPolicy
       ? { conversationToolPolicy: structuredClone(params.run.conversationToolPolicy) }
       : {}),
-    ...(params.run.trustedInternalHandoff
-      ? { trustedInternalHandoff: params.run.trustedInternalHandoff }
-      : {}),
-    ...(params.run.trustedInternalHandoff || params.run.inputProvenance?.kind === "internal_system"
+    ...(params.run.inputProvenance?.kind === "internal_system"
       ? { inputProvenance: params.run.inputProvenance }
       : factoryInputProvenance
         ? { recordedInputProvenance: factoryInputProvenance }
@@ -241,7 +213,6 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.toolExecutionAllow || params.run.controlOperation
       ? { toolExecutionAllow: [...(params.run.toolExecutionAllow ?? [])] }
       : {}),
-    ...(delegationCapability ? { delegationCapability } : {}),
     ...(params.run.scheduledToolPolicy
       ? { scheduledToolPolicy: { ...params.run.scheduledToolPolicy } }
       : {}),
@@ -279,7 +250,6 @@ export function buildCliMcpGrantContext(params: {
     accountId: normalizeOptionalString(params.run.agentAccountId),
     inboundEventKind: params.run.currentInboundEventKind,
     sourceReplyDeliveryMode: params.run.sourceReplyDeliveryMode,
-    ...(sourceReplyOnly ? { sourceReplyOnly: true } : {}),
     taskSuggestionDeliveryMode: params.run.taskSuggestionDeliveryMode,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget ? true : undefined,
     senderIsOwner: params.run.senderIsOwner === true,

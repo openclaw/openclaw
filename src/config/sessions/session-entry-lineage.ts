@@ -68,7 +68,6 @@ type InheritedSessionToolPolicy = Pick<
   | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
-  | "inheritedToolPolicyScope"
   | "delegatedOperatorSource"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
@@ -102,9 +101,6 @@ export function preserveSessionInheritedToolPolicy(
       : {}),
     ...(entry?.inheritedToolPolicySource
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
-      : {}),
-    ...(entry?.inheritedToolPolicyScope
-      ? { inheritedToolPolicyScope: entry.inheritedToolPolicyScope }
       : {}),
     ...(entry?.delegatedOperatorSource
       ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }

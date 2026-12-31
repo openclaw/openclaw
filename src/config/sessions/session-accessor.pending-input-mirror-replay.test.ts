@@ -89,7 +89,6 @@ async function commitMirroredInput() {
       runId,
       message,
       trackCompletion: true,
-      replaySourceSessionKeys: ["worker-a", "worker-b"],
       assertCurrent: () => {},
     });
     if (receipt) {
@@ -101,11 +100,8 @@ async function commitMirroredInput() {
 }
 
 it("replays a committed native prompt without duplicating the mirrored input", async () => {
-  const { scope, original, committed, transcript, replay } = await commitMirroredInput();
-  const receipt = await replay({
-    ...original,
-    provenance: { ...original.provenance, kind: "inter_session", sourceSessionKey: "worker-a" },
-  });
+  const { scope, committed, transcript, replay } = await commitMirroredInput();
+  const receipt = await replay();
   expect(receipt.state).toBe("queued");
   expect(receipt.message).toEqual(committed);
   const readForeign = await prepareForeignLiveSessionPendingInputEntries(scope);
@@ -132,6 +128,10 @@ it("still rejects changed completion content and requester facts against a nativ
   );
   const changed: PersistedUserTurnMessage[] = [
     { ...original, content: "Different result" },
+    {
+      ...original,
+      provenance: { ...original.provenance, kind: "inter_session", sourceSessionKey: "worker-a" },
+    },
     {
       ...original,
       __openclaw: {

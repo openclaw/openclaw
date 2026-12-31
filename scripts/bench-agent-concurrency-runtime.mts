@@ -29,15 +29,6 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
   };
 
   try {
-    replaceModule("../src/agents/subagents/announce/subagent-announce.ts", {
-      captureSubagentCompletionReply: async () => undefined,
-    } satisfies Pick<
-      typeof import("../src/agents/subagents/announce/subagent-announce.js"),
-      "captureSubagentCompletionReply"
-    >);
-    replaceModule("../src/agents/subagents/announce/subagent-announce.requester-settle-wake.ts", {
-      maybeWakeRequesterAfterAllChildrenSettled: async () => false,
-    } satisfies typeof import("../src/agents/subagents/announce/subagent-announce.requester-settle-wake.js"));
     const persistence =
       await import("../src/agents/subagents/registry/subagent-registry-persistence.js");
     if (mode === "memory") {

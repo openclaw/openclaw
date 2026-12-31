@@ -576,41 +576,18 @@ describe("subagents info", () => {
   });
 
   it.each([
-    ["legacy", "delivered", undefined, "settled", undefined],
-    [
-      "consumed",
-      "delivered",
-      { state: "consumed", runId: "recipient" },
-      "settled",
-      "marked consumed",
-    ],
-    ["pending", "pending", { state: "waiting" }, "pending", "waiting"],
-    ["waiting", "in_progress", { state: "waiting" }, "in_progress", "waiting"],
-    ["discarded wait", "discarded", { state: "waiting" }, "discarded", undefined],
-    [
-      "discarded after consumption",
-      "discarded",
-      { state: "consumed", runId: "recipient" },
-      "discarded",
-      "marked consumed",
-    ],
+    ["delivered", "settled"],
+    ["pending", "pending"],
   ] as const)(
-    "reports only recorded completion and input state for %s",
-    async (id, status, requesterDelivery, handling, input) => {
+    "reports %s delivery as handled, not as a confirmed reply",
+    async (status, handling) => {
       const now = Date.now();
-      const run = timedRun(id, "inspect result", now - 1000, {
+      const run = timedRun(`info-${status}`, "inspect result", now - 1000, {
         endedAt: now,
-        delivery: { status, requesterDelivery },
+        delivery: { status },
       });
       const text = await inspectRun(run);
       expect(text).toContain(`Completion handling: ${handling}`);
-      if (input) {
-        expect(text).toContain(`Parent input: ${input}`);
-      } else {
-        expect(text).not.toContain("Parent input:");
-      }
-      expect(text).not.toContain("User-facing reply:");
-      expect(text).not.toContain("saved in the parent transcript");
       expect(text).not.toContain("Delivery: delivered");
     },
   );
@@ -619,7 +596,6 @@ describe("subagents info", () => {
     const now = Date.now();
     const run = timedRun("info-leak", "Inspect the stuck run", now - 20_000, {
       endedAt: now - 1_000,
-      delivery: { status: "suspended", lastError: "Needs manual follow-up." },
       outcome: {
         status: "error",
         error: [
@@ -634,7 +610,7 @@ describe("subagents info", () => {
     const text = await inspectRun(run);
     expectText(
       text,
-      ["Subagent info", "Outcome: error", "Task summary: Needs manual follow-up."],
+      ["Subagent info", "Outcome: error"],
       ["OpenClaw runtime context (internal):", "Internal task completion event"],
     );
   });

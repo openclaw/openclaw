@@ -10,16 +10,12 @@ export function resolveRunCensusTrigger(params: {
   trigger?: EmbeddedRunTrigger;
   spawnedBy?: string | null;
   sessionKey?: string;
-  trustedInternalHandoff?: unknown;
   messageChannel?: string;
   inputProvenance?: InputProvenance;
   currentInboundEventKind?: string;
 }): CensusTrigger {
   if (params.trigger === "cron" || isCronExecutionInputProvenance(params.inputProvenance)) {
     return "cron";
-  }
-  if (params.trustedInternalHandoff) {
-    return "announce";
   }
   if (
     params.messageChannel === "heartbeat" ||

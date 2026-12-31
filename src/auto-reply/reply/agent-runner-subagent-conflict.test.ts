@@ -65,22 +65,23 @@ it("settles a reply visibly when the reactivation cohort changes before replacem
   vi.spyOn(persistence, "mutateSubagentRuns").mockImplementation(async (ids, plan, options) => {
     if (ids.includes("reply-followup") && !changedCohort) {
       changedCohort = true;
-      await mutate(["completed-task"], (rows) => ({
-        value: undefined,
-        postimages: new Map([
-          [
-            "completed-task",
-            {
-              ...rows.get("completed-task")!,
-              requesterSettleWake: {
-                status: "pending",
-                attemptCount: 0,
-                batchRunIds: ["completed-task", "new-cohort-member"],
+      await mutate(["completed-task", "new-cohort-member"], (rows) => {
+        const completed = rows.get("completed-task")!;
+        return {
+          value: undefined,
+          postimages: new Map([
+            [
+              "new-cohort-member",
+              {
+                ...completed,
+                runId: "new-cohort-member",
+                generation: undefined,
+                createdAt: completed.createdAt - 1,
               },
-            },
-          ],
-        ]),
-      }));
+            ],
+          ]),
+        };
+      });
     }
     return mutate(ids, plan, options);
   });

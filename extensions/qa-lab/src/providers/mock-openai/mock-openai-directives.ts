@@ -19,11 +19,14 @@ function extractLastCapture(text: string, pattern: RegExp) {
   return lastMatch?.[1]?.trim() || null;
 }
 
+const RESULT_INSTRUCTION_RE = /^Action:\n[\s\S]*?^End OpenClaw runtime context\.$/gmu;
+
 export function extractExactReplyDirective(text: string) {
+  const authored = text.replace(RESULT_INSTRUCTION_RE, "");
   return (
-    extractLastCapture(text, /reply(?: with)? exactly\s+`([^`]+)`/i) ??
-    extractLastCapture(text, /reply(?: with)? exactly:\s*([^\n]+)/i) ??
-    extractLastCapture(text, /reply(?: with)? exactly\s+(?!with\b)([^\s`.,;:!?]+)/i)
+    extractLastCapture(authored, /reply(?: with)? exactly\s+`([^`]+)`/i) ??
+    extractLastCapture(authored, /reply(?: with)? exactly:\s*([^\n]+)/i) ??
+    extractLastCapture(authored, /reply(?: with)? exactly\s+(?!with\b)([^\s`.,;:!?]+)/i)
   );
 }
 

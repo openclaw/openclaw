@@ -57,8 +57,8 @@ describe("CLI yield turn end", () => {
     },
   );
 
-  it("ends an optional settle wake at a resuming already_pending without a reply", async () => {
-    const { interrupt, turnEnd } = setup({ isOptionalSettleWake: () => true });
+  it("ends a helper's result turn that needs no answer at a resuming already_pending", async () => {
+    const { interrupt, turnEnd } = setup({ isOptionalResultTurn: () => true });
     turnEnd.observe("sessions_yield", alreadyPending);
     turnEnd.onToolResult("mcp__openclaw__sessions_yield", false);
     await vi.waitFor(() => expect(interrupt).toHaveBeenCalledWith("source_reply"));
@@ -69,9 +69,9 @@ describe("CLI yield turn end", () => {
     ["paused", true],
     ["running", false],
   ] as const)(
-    "keeps a settle wake open when no pending child will wake the session (%s, armed %s)",
+    "keeps a helper's result turn open when no pending child will wake the session (%s, armed %s)",
     async (state, wakeArmed) => {
-      const { interrupt, turnEnd } = setup({ isOptionalSettleWake: () => true });
+      const { interrupt, turnEnd } = setup({ isOptionalResultTurn: () => true });
       turnEnd.observe("sessions_yield", pendingCall(state, wakeArmed));
       turnEnd.onToolResult("mcp__openclaw__sessions_yield", false);
       await Promise.resolve();
@@ -79,8 +79,8 @@ describe("CLI yield turn end", () => {
     },
   );
 
-  it("keeps the turn open once the settle wake owes a reply", async () => {
-    const { interrupt, turnEnd } = setup({ isOptionalSettleWake: () => false });
+  it("keeps a helper's result turn open once it needs an answer", async () => {
+    const { interrupt, turnEnd } = setup({ isOptionalResultTurn: () => false });
     turnEnd.observe("sessions_yield", alreadyPending);
     turnEnd.onToolResult("mcp__openclaw__sessions_yield", false);
     await Promise.resolve();

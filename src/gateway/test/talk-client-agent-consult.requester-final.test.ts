@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -6,10 +6,9 @@ import {
   createEmbeddedRunHandle,
   testing as embeddedRunsTesting,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
-import {
-  finalizeRequesterFinalAttachment,
-  promoteRequesterFinalAttachment,
-} from "../../agents/subagents/requester-final-attachment.js";
+import * as runWait from "../../agents/run-wait.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -79,7 +78,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   embeddedRunsTesting.resetActiveEmbeddedRuns();
 });
-afterEach(() => embeddedRunsTesting.resetActiveEmbeddedRuns());
+afterEach(() => {
+  subagentRuns.delete("run-child");
+  embeddedRunsTesting.resetActiveEmbeddedRuns();
+});
 
 it.each([
   [true, false],
@@ -87,16 +89,14 @@ it.each([
   [true, true],
   [false, true],
 ])(
-  "Talk requester-final: preserves a promoted final only for a current owner (%s, yielded=%s)",
+  "Talk requester-final: speaks the awaited final only for a current owner that yielded (%s, yielded=%s)",
   async (current, yielded) => {
-    const batch = {
-      requesterAgentId: agentId,
-      requesterSessionKey: sessionKey,
-      batchRunIds: ["run-child"],
-      rearmGeneration: current ? 1 : 2,
-    };
-    const finalAssistantVisibleText = current ? "late final" : "stale final";
-    const instance = { instanceId: `instance:${batch.rearmGeneration}`, runId: "run-talk" };
+    const replyText = "late final";
+    const wait = vi
+      .spyOn(runWait, "waitForAgentRunReply")
+      .mockResolvedValue({ status: "ok", replyText });
+    onTestFinished(() => wait.mockRestore());
+    const instance = { instanceId: "instance:talk", runId: "run-talk" };
     mocks.createOperationalRunInstanceRef.mockReturnValueOnce(instance);
     const core = createDeferredCore<{
       payloads: never[];
@@ -150,8 +150,16 @@ it.each([
     runner.runPrompt.adoptCompletionClaims();
     const run = runner.runPrompt({ prompt: "investigate", requesterFinal: { append } });
     await vi.waitFor(() => expect(mocks.runEmbeddedAgentCore).toHaveBeenCalledOnce());
-    expect(promoteRequesterFinalAttachment({ ...batch, requesterTurnRunId: "run-talk" })).toBe(
-      true,
+    subagentRuns.set(
+      "run-child",
+      createSubagentRunRecord({
+        runId: "run-child",
+        requesterSessionKey: sessionKey,
+        requesterAgentId: agentId,
+        requesterTurnRunId: "run-talk",
+        requesterTurnYielded: yielded ? true : undefined,
+        expectsCompletionMessage: true,
+      }),
     );
     core.resolve({
       payloads: [],
@@ -163,15 +171,14 @@ it.each([
     runCurrent = current;
     expect(runner.runPrompt.claimAppend()).toBe(current);
     expect(runner.runPrompt.claimAppend()).toBe(false);
-    finalizeRequesterFinalAttachment({
-      ...batch,
-      requesterSessionId: sessionId,
-      requesterYieldBatch: true,
-      pause: false,
-      delivered: true,
-      finalAssistantVisibleText,
+    await new Promise((resolve) => {
+      setImmediate(resolve);
     });
-    expect(append.mock.calls).toEqual(current ? [[finalAssistantVisibleText]] : []);
+    const spoken = current && yielded;
+    expect(append.mock.calls).toEqual(spoken ? [[replyText]] : []);
+    expect(wait.mock.calls).toEqual(
+      spoken ? [[expect.objectContaining({ runId: "run-talk", resumed: true })]] : [],
+    );
   },
 );
 

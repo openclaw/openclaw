@@ -36,9 +36,8 @@ when possible instead of scheduling more delivery retries. New work is not block
 
 Use `/subagents info <runId>` to check the result and any error.
 `Completion handling: settled` means OpenClaw finished handling the child’s
-result. `Parent input: marked consumed` means the parent recorded the input.
-Neither tells you whether a reply reached the chat. `cleanup: "delete"` and
-session cleanup can remove the run or its transcript.
+result. It doesn't tell you whether a reply reached the chat. `cleanup: "delete"`
+and session cleanup can remove the run or its transcript.
 
 ## Liveness and recovery
 

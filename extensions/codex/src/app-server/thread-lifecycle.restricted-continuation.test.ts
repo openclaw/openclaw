@@ -131,7 +131,6 @@ it.each(["warm", "cold"] as const)("persists and reuses a %s hidden leaf thread"
   const { read, idle, start, calls } = await createFixture(undefined, {
     sessionKey,
     config,
-    delegationCapability: "full",
     pluginHarnessToolPolicyRestricted: false,
     pluginHarnessToolPolicySafeDeniedTools: ["sessions_spawn", "subagents"],
   });
@@ -249,7 +248,6 @@ it("preserves the exact durable predecessor when a changed-policy fresh start fa
 
 it.each([
   ["disabled tools", { disableTools: true }],
-  ["host-only delegation", { delegationCapability: "host_only" }],
   ["workspace-only work", { requireWorkspaceOnly: true }],
   ["turn policy", { pluginHarnessToolPolicyScope: "turn" }],
   ["temporary empty allowlist", { toolsAllow: [], pluginHarnessToolPolicyScope: "turn" }],

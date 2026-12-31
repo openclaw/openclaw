@@ -98,7 +98,7 @@ export function admissionFixture(owners = 800, now = Date.now()) {
           collect: false,
           execution: { status: "terminal", endedAt: now - 100 },
           cleanupCompletedAt: undefined,
-          delivery: { status: child % 8 === 0 ? "pending" : "suspended" },
+          delivery: { status: child % 8 === 0 ? "pending" : "delivered" },
         };
         persisted.set(descendant.runId, descendant);
         if (child === 8) {

@@ -644,90 +644,87 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
       const submitNative = vi.fn();
       let nativeQueueEntered = false;
       try {
-        await capabilityReads.withPreparedSessionCapabilityRead(
-          () => {
-            const store = capabilityReads.createSubagentSessionStore(storePath, "main");
-            expect(store.get(sessionKey)?.sessionId).toBe(sessionId);
-            return (async () => {
-              await patchSessionEntryCore(scope, () => ({ inheritedToolDeny: ["write"] }));
-              await expect(
-                submit(async (prepared) => {
-                  const handle = createEmbeddedRunHandle({
-                    runId: "child-follow-up",
-                    toolAuthorityFingerprint: prepared.toolAuthorityFingerprint,
-                  });
-                  handle.messageInjectionV2 = createSteeredCliMessageInjection({
-                    context: {
-                      params: { runId: "run", workspaceDir: state.workspaceDir },
-                      backendResolved: { id: "claude-cli" },
+        await capabilityReads.withPreparedSessionCapabilityRead(() => {
+          const store = capabilityReads.createSubagentSessionStore(storePath, "main");
+          expect(store.get(sessionKey)?.sessionId).toBe(sessionId);
+          return (async () => {
+            await patchSessionEntryCore(scope, () => ({ inheritedToolDeny: ["write"] }));
+            await expect(
+              submit(async (prepared) => {
+                const handle = createEmbeddedRunHandle({
+                  runId: "child-follow-up",
+                  toolAuthorityFingerprint: prepared.toolAuthorityFingerprint,
+                });
+                handle.messageInjectionV2 = createSteeredCliMessageInjection({
+                  context: {
+                    params: { runId: "run", workspaceDir: state.workspaceDir },
+                    backendResolved: { id: "claude-cli" },
+                  },
+                  signal: source.signal,
+                  getInjection: () => ({
+                    isAvailable: () => true,
+                    async queueMessage(text, withCurrent) {
+                      nativeQueueEntered = true;
+                      if (change !== "current") {
+                        await patchSessionEntryCore(scope, () =>
+                          change === "revoked policy"
+                            ? { inheritedToolDeny: ["exec"] }
+                            : {
+                                sessionId: "replacement-child",
+                                spawnedBy: "agent:main:other-parent",
+                              },
+                        );
+                      }
+                      await withCurrent(() => submitNative(text));
                     },
-                    signal: source.signal,
-                    getInjection: () => ({
-                      isAvailable: () => true,
-                      async queueMessage(text, withCurrent) {
-                        nativeQueueEntered = true;
-                        if (change !== "current") {
-                          await patchSessionEntryCore(scope, () =>
-                            change === "revoked policy"
-                              ? { inheritedToolDeny: ["exec"] }
-                              : {
-                                  sessionId: "replacement-child",
-                                  spawnedBy: "agent:main:other-parent",
-                                },
-                          );
-                        }
-                        await withCurrent(() => submitNative(text));
-                      },
-                    }),
+                  }),
+                });
+                const sessionFile = state.statePath("follow-up.jsonl");
+                const attachment = attachActiveEmbeddedRun(
+                  sessionId,
+                  handle,
+                  sessionKey,
+                  sessionFile,
+                  "main",
+                );
+                expect(attachment).toBeDefined();
+                try {
+                  const result = await queueCurrentReplyRunMessage(sessionId, "continue", {
+                    isInboundUserMessage: true,
+                    toolAuthorityOverlay: {
+                      messageProvider: "webchat",
+                      senderId: "child-requester",
+                      senderIsOwner: true,
+                      disableTools: false,
+                      traceAuthorized: false,
+                    },
                   });
-                  const sessionFile = state.statePath("follow-up.jsonl");
-                  const attachment = attachActiveEmbeddedRun(
+                  expect(result).toEqual(
+                    change === "current"
+                      ? { status: "accepted" }
+                      : { status: "failed", error: expect.any(MessageInjectionAuthorityError) },
+                  );
+                  expect(nativeQueueEntered).toBe(true);
+                  if (change === "current") {
+                    expect(submitNative).toHaveBeenCalledExactlyOnceWith("continue");
+                  } else {
+                    expect(submitNative).not.toHaveBeenCalled();
+                  }
+                  return "checked";
+                } finally {
+                  detachActiveEmbeddedRun(
                     sessionId,
                     handle,
                     sessionKey,
                     sessionFile,
-                    "main",
+                    "run_completed",
+                    attachment,
                   );
-                  expect(attachment).toBeDefined();
-                  try {
-                    const result = await queueCurrentReplyRunMessage(sessionId, "continue", {
-                      isInboundUserMessage: true,
-                      toolAuthorityOverlay: {
-                        messageProvider: "webchat",
-                        senderId: "child-requester",
-                        senderIsOwner: true,
-                        disableTools: false,
-                        traceAuthorized: false,
-                      },
-                    });
-                    expect(result).toEqual(
-                      change === "current"
-                        ? { status: "accepted" }
-                        : { status: "failed", error: expect.any(MessageInjectionAuthorityError) },
-                    );
-                    expect(nativeQueueEntered).toBe(true);
-                    if (change === "current") {
-                      expect(submitNative).toHaveBeenCalledExactlyOnceWith("continue");
-                    } else {
-                      expect(submitNative).not.toHaveBeenCalled();
-                    }
-                    return "checked";
-                  } finally {
-                    detachActiveEmbeddedRun(
-                      sessionId,
-                      handle,
-                      sessionKey,
-                      sessionFile,
-                      "run_completed",
-                      attachment,
-                    );
-                  }
-                }),
-              ).resolves.toBe("checked");
-            })();
-          },
-          { retain: true },
-        );
+                }
+              }),
+            ).resolves.toBe("checked");
+          })();
+        });
       } finally {
         admission.close();
       }

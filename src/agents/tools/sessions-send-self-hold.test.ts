@@ -45,7 +45,6 @@ import { captureRequesterOrigin } from "../requester-origin.js";
 import * as sandboxRuntime from "../sandbox/runtime-status.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
-import { adoptSubagentRunForRequesterTurnInRuns } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { settleUnreachableYieldedSubagentRun } from "../subagents/registry/subagent-registry-sweep-settle.js";
 import {
   bindSubagentRunRuntimeKey,
@@ -210,17 +209,7 @@ it.each([
         child.delivery = { status: "pending" };
         child.waitForMessage = true;
         subagentRuns.bindCompletionAuthority(child, completion);
-        expect(
-          await adoptSubagentRunForRequesterTurnInRuns({
-            expected: child,
-            requesterSessionKey: sourceKey,
-            requesterAgentId: "main",
-            requesterTurnRunId: "source-run",
-            requesterRunInstance: createOperationalRunInstanceRef("source-run"),
-            assertCurrent() {},
-            runs: subagentRuns,
-          }),
-        ).toMatchObject({ runId: "paused-resume" });
+        subagentRuns.bindRequesterRunInstance(child, createOperationalRunInstanceRef("source-run"));
       }
       const onYield = vi.fn();
       const cancellation = new AbortController();

@@ -6,8 +6,6 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
-import { normalizeAgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.js";
 import type { PreparedAgentCommandRuntimeContext } from "../../agents/command/prepare.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -17,10 +15,6 @@ import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/trans
 import { isTimeoutError } from "../../agents/failover-error.js";
 import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
 import { isAgentRunDeadlineError } from "../../agents/run-termination.js";
-import type {
-  FollowupCompletionOwner,
-  FollowupReply,
-} from "../../agents/subagents/completion/session-followup-completion.types.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
@@ -37,7 +31,6 @@ import {
   getRpcSourceLifecycleGeneration,
   getRpcSourceStartedAt,
   hasRpcSource,
-  isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { readSessionWatchdogStopMessage } from "../../sessions/session-controller.watchdog-error.js";
@@ -74,8 +67,6 @@ type AgentRunMediaCustody = Pick<
 
 export function dispatchAgentRunFromGateway(params: {
   assertCurrent?: () => void;
-  assertSettlementCurrent?: () => void;
-  followupCompletion?: FollowupCompletionOwner;
   admittedRunEntry: RpcSourceRef | undefined;
   ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
   turnSignal?: AbortSignal;
@@ -99,7 +90,6 @@ export function dispatchAgentRunFromGateway(params: {
     params.isIncognito,
     params.context.logGateway,
   );
-  const assertSettlementCurrent = params.assertSettlementCurrent;
   const registeredRunEntry = params.admittedRunEntry;
   const readWatchdogStop = () => {
     return readSessionWatchdogStopMessage(
@@ -162,29 +152,6 @@ export function dispatchAgentRunFromGateway(params: {
     params.assertCurrent?.();
     params.abortController.signal.throwIfAborted();
   };
-  const followupCompletion = params.followupCompletion;
-  const settleFollowup = async (reply: FollowupReply) => {
-    if (!followupCompletion?.ownsExecution(params.runId)) {
-      return;
-    }
-    try {
-      await followupCompletion.settle(params.runId, reply, () => {
-        assertSettlementCurrent?.();
-        const current = currentRunRegistration();
-        if (
-          !ownsRunRegistration() &&
-          (current === registeredRunEntry ||
-            (current && getRpcSourceIdentity(current).sessionKey === registeredSessionKey))
-        ) {
-          throw new Error("Followup physical execution lost its Gateway registration.");
-        }
-      });
-    } catch (error) {
-      followupCompletion.close(error);
-      throw error;
-    }
-  };
-
   const settle = async (outcome: {
     terminalOutcome: AgentRunTerminalOutcome;
     onRecovered?: () => void;
@@ -324,17 +291,6 @@ export function dispatchAgentRunFromGateway(params: {
         params.context.deps,
         params.commandRuntimeContext,
       );
-    if (followupCompletion) {
-      if (
-        !registeredRunEntry ||
-        !ownsRunRegistration() ||
-        !isRpcSourceRegistered(registeredRunEntry) ||
-        registeredRunEntry.input.retirementRequested
-      ) {
-        throw new Error("Followup no longer owns its Gateway run registration.");
-      }
-      followupCompletion.assertExecutionCurrent(params.runId);
-    }
     return media ? media.run(invoke) : invoke();
   };
   const runAgent = () => {
@@ -434,20 +390,6 @@ export function dispatchAgentRunFromGateway(params: {
         RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION[
           classifyAgentRunTerminalOutcome(terminalOutcome)
         ];
-      const terminalReply = normalizeAgentRunTerminalReplySnapshot(result?.meta?.terminalReply);
-      const receipt = normalizeAgentRunTerminalReceipt(result?.meta?.agentMeta?.terminalReceipt);
-      await settleFollowup({
-        ...terminalOutcome,
-        endedAt: terminalOutcome.endedAt ?? Date.now(),
-        yielded: result?.meta?.yielded === true,
-        terminalReply,
-        ...(terminalReply?.disposition === "visible"
-          ? { replyText: result?.meta?.finalAssistantVisibleText ?? terminalReply.text }
-          : {}),
-        ...(receipt?.runId === params.runId && receipt.sourceReplyDelivered
-          ? { sourceReplyDelivered: true as const }
-          : {}),
-      });
       const inputProcessingCompleted =
         recordedInputCompletion?.reason === "completed" && responseStatus === "ok";
       const payload = {
@@ -552,11 +494,6 @@ export function dispatchAgentRunFromGateway(params: {
         }
       }
       const responseStatus = projectRejectedGatewayStatus(terminalOutcome);
-      await settleFollowup({
-        ...terminalOutcome,
-        error: renderedErr,
-        endedAt: terminalOutcome.endedAt ?? Date.now(),
-      });
       Object.defineProperty(error, "cause", { value: cause });
       const payload = {
         runId: params.runId,
@@ -598,11 +535,7 @@ export function dispatchAgentRunFromGateway(params: {
     try {
       return await dispatchCompletion;
     } finally {
-      try {
-        await cleanupRunOwner();
-      } finally {
-        followupCompletion?.finishExecution(params.runId);
-      }
+      await cleanupRunOwner();
     }
   })();
 }

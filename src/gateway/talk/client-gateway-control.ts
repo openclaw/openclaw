@@ -259,13 +259,13 @@ export function createTalkClientGatewayControlOwner(
       consultControllers.set(consultId, { controller, closeDisposition: "detach" });
       const ownerBoundRequesterFinal: typeof requesterFinal = requesterFinal
         ? {
-            append: (...args) => {
+            append: (text) => {
               try {
                 assertActive();
               } catch {
                 return false;
               }
-              return requesterFinal.append(...args);
+              return requesterFinal.append(text);
             },
           }
         : undefined;

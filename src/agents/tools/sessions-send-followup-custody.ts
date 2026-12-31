@@ -4,23 +4,17 @@ import { captureOperatorToolGatewayContinuationContext } from "../../gateway/ser
 import { authorizePreparedSessionMutation } from "../../gateway/session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { assertionSucceeds } from "../../shared/assertion.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
-import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
-import { captureRequesterFollowupAuthority } from "../subagents/requester-cron-authority.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 class FollowupAccessChangedError extends Error {}
 
 export async function prepareSessionsSendFollowup(params: {
-  runId: string;
-  requesterTurnRunId?: string;
-  withRequesterAuthority?: <T>(run: () => T) => T;
   requesterAgentId: string;
   requesterSessionKey: string;
   targetAgentId: string;
   targetSessionKey: string;
-}): Promise<FollowupRequest | undefined> {
+}) {
   const caller = getGatewayToolCallerIdentity();
   if (!caller) {
     return undefined;
@@ -40,11 +34,8 @@ export async function prepareSessionsSendFollowup(params: {
   const facts: Awaited<ReturnType<typeof prepareSessionMutationFacts>>[] = [];
   const signal = captured.signal;
   let released = false;
-  let observationReleased = false;
-  let authorityReleased = true;
-  let requesterAuthority: ReturnType<typeof captureRequesterFollowupAuthority>;
-  const releaseResources = () => {
-    if (released || !observationReleased || !authorityReleased) {
+  const release = () => {
+    if (released) {
       return;
     }
     released = true;
@@ -52,14 +43,6 @@ export async function prepareSessionsSendFollowup(params: {
       read.release();
     }
     captured.release();
-  };
-  const release = () => {
-    if (observationReleased) {
-      return;
-    }
-    observationReleased = true;
-    requesterAuthority?.release();
-    releaseResources();
   };
   try {
     const cfg = getRuntimeConfig();
@@ -131,47 +114,14 @@ export async function prepareSessionsSendFollowup(params: {
     };
     admitTargets();
     assertCurrent();
-    const requesterSessionId = facts[0]!.readCurrent(getRuntimeConfig()).target.entry.sessionId;
-    if (params.requesterTurnRunId && params.withRequesterAuthority) {
-      const requesterTurnRunId = params.requesterTurnRunId;
-      requesterAuthority = params.withRequesterAuthority(() =>
-        captureRequesterFollowupAuthority({
-          requesterTurnRunId,
-          requesterAgentId: params.requesterAgentId,
-          requesterSessionKey: params.requesterSessionKey,
-          requesterSessionId,
-          sourceSessionKey: params.targetSessionKey,
-          release: () => {
-            authorityReleased = true;
-            releaseResources();
-          },
-          isCurrent: () => assertionSucceeds(assertCurrent),
-        }),
-      );
-      authorityReleased = requesterAuthority === undefined;
-    }
     return {
-      runId: params.runId,
-      requesterSessionKey: params.requesterSessionKey,
-      requesterSessionId,
-      requesterAuthority,
-      requesterAgentId: params.requesterAgentId,
-      targetSessionKey: params.targetSessionKey,
-      targetAgentId: params.targetAgentId,
-      custody: {
-        signal,
-        assertCurrent,
-        release,
-        run<T>(work: () => T): T {
-          assertCurrent();
-          return captured.run(work);
-        },
-        runWithRequester<T>(work: () => Promise<T>): Promise<T> {
-          assertCurrent();
-          return captured.requesterOrigin
-            ? captured.runWithRequester(work, params.requesterAgentId)
-            : captured.run(work);
-        },
+      assertCurrent,
+      release,
+      runWithRequester<T>(work: () => Promise<T>): Promise<T> {
+        assertCurrent();
+        return captured.requesterOrigin
+          ? captured.runWithRequester(work, params.requesterAgentId)
+          : captured.run(work);
       },
     };
   } catch (error) {

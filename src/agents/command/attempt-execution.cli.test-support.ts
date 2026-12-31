@@ -21,7 +21,6 @@ import { resolveRunEntryCandidateRoute } from "../embedded-agent-runner/run-entr
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import { createAgentAttemptLifecycleCallbacks } from "./attempt-callbacks.js";
-import { createCompletionHandoff } from "./attempt-execution.announce.test-support.js";
 import type { runAgentAttempt } from "./attempt-execution.js";
 
 export function resetCliAttemptFixtureDatabases(suiteRoot: string): void {
@@ -178,86 +177,6 @@ export function saveTestAuthProfiles(
 
 export function makeSessionEntry(sessionId: string, overrides: Partial<SessionEntry> = {}) {
   return { sessionId, updatedAt: Date.now(), ...overrides };
-}
-
-export async function runTrustedClaudeCompletionForTest({
-  storePath,
-  writeSessionStoreSeed,
-  runStoredAttempt,
-  runCliAgentMock,
-}: {
-  storePath: string;
-  writeSessionStoreSeed: (entries: Record<string, SessionEntry>) => Promise<void>;
-  runStoredAttempt: RunStoredAttempt;
-  runCliAgentMock: Mock;
-  runEmbeddedAgentMock: Mock;
-}) {
-  const trustedSessionKey = "agent:main:direct:claude-trusted-announce";
-  const trustedChildSessionKey = "agent:openclaw:subagent:child";
-  const trustedChildEntry: SessionEntry = {
-    sessionId: "child-session-id",
-    updatedAt: 1,
-    spawnedBy: trustedSessionKey,
-    spawnDepth: 1,
-    subagentRole: "orchestrator",
-    subagentControlScope: "children",
-    inheritedToolPolicyVersion: 1,
-    inheritedToolDeny: ["exec"],
-  };
-
-  const sessionEntry = makeSessionEntry("openclaw-session-cli-trusted-announce");
-  const sessionStore: Record<string, SessionEntry> = {
-    [trustedSessionKey]: sessionEntry,
-    [trustedChildSessionKey]: trustedChildEntry,
-  };
-  await writeSessionStoreSeed(sessionStore);
-  runCliAgentMock.mockResolvedValueOnce(makeCliResult("trusted announce"));
-
-  await runStoredAttempt({
-    providerOverride: "claude-cli",
-    modelOverride: "opus",
-    cfg: { session: { store: storePath } },
-    sessionEntry,
-    sessionKey: trustedSessionKey,
-    body: "A background task finished. Process the completion update now.",
-    runId: "run-cli-trusted-announce",
-    opts: {
-      ...createCompletionHandoff({
-        sourceSessionKey: trustedChildSessionKey,
-        sourceSessionId: trustedChildEntry.sessionId,
-        targetSessionKey: trustedSessionKey,
-        targetSessionId: sessionEntry.sessionId,
-        provider: "claude-cli",
-        model: "opus",
-      }),
-      runtimeContextFragments: [{ kind: "conversation-data", text: "supplemental context" }],
-    },
-    messageChannel: "telegram",
-    sessionStore,
-  });
-
-  const run = runCliAgentMock.mock.calls[0]?.[0] as RunCliAgentParams;
-  const fragment = (kind: string, text: unknown) => ({ kind, text });
-  expect(run.runtimeContextFragments).toEqual([
-    fragment(
-      "runtime-instruction",
-      "A background task completed. Keep internal details private and use its result to reply in your normal assistant voice.",
-    ),
-    fragment("conversation-data", expect.stringContaining("child output")),
-    fragment("runtime-instruction", "Relay this completion."),
-    fragment("conversation-data", "supplemental context"),
-  ]);
-  expect(run.trustedInternalHandoff?.sourceSessionKey).toBe(trustedChildSessionKey);
-  const context = buildCliMcpGrantContext({
-    run,
-    config: { session: { store: storePath } },
-    requireExplicitMessageTarget: false,
-    agentId: "main",
-    modelProvider: "claude-cli",
-    modelId: "opus",
-  });
-  context.toolsAllow = ["read", "exec"];
-  return { context, childSessionKey: trustedChildSessionKey, childEntry: trustedChildEntry };
 }
 
 export function registerCommandCliAdmissionTests({

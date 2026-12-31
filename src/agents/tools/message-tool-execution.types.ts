@@ -46,7 +46,6 @@ export type MessageToolOptions = {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   messageToolFinalByDefault?: boolean;
   inputProvenance?: import("../../sessions/input-provenance.js").InputProvenance;
-  sourceReplyOnly?: boolean;
   inboundEventKind?: InboundEventKind;
   requesterSenderId?: string;
   senderIsOwner?: boolean;

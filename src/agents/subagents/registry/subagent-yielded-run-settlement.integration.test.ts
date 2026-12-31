@@ -21,11 +21,8 @@ import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
-import { captureSubagentCompletionReply as readCompletionReply } from "../announce/subagent-announce-output.js";
-import {
-  captureSubagentCompletionReply,
-  runSubagentAnnounceFlow,
-} from "../announce/subagent-announce.js";
+import { captureSubagentCompletionReply } from "../announce/subagent-announce-output.js";
+import { deliverSubagentResult } from "../result.js";
 import { observeSubagentExecution } from "./subagent-execution-observation.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
@@ -42,6 +39,10 @@ import {
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentDisplayStatus } from "./subagent-session-metrics.js";
+
+const { captureSubagentCompletionReply: readCompletionReply } = await vi.importActual<
+  typeof import("../announce/subagent-announce-output.js")
+>("../announce/subagent-announce-output.js");
 
 type RunView = { runId: string; status: string };
 
@@ -205,7 +206,7 @@ describe("yielded run settlement", () => {
   };
   const expectSilentResult = async (runId: string, expected: Record<string, unknown>) => {
     expect((await waitSurface(runId)).completed).toMatchObject([expected]);
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(deliverSubagentResult).not.toHaveBeenCalled();
   };
 
   it.each(
@@ -431,7 +432,7 @@ describe("yielded run settlement", () => {
       });
       await sweep();
       expect(cleanupBrowserSessionsForLifecycleEnd).toHaveBeenCalledTimes(1);
-      expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(deliverSubagentResult).not.toHaveBeenCalled();
     },
   );
 

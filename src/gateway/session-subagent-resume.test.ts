@@ -29,7 +29,6 @@ import { appendTranscriptMessage } from "../config/sessions/session-accessor.js"
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { publishSystemEventStoreResolver } from "../infra/system-event-ownership.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { settleUnstartedGatewayParentResume } from "./agent-turn/agent-run-subagent.js";
 import {
   createContext,
@@ -46,6 +45,7 @@ import { projectGatewaySessionRunState } from "./session-utils-display.js";
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => {
+  fixture.announce.mockResolvedValue(undefined);
   setRuntimeConfigSnapshot({ agents: { defaults: { workspace: fixture.stateDir } } });
 });
 const parent = "agent:main:main";
@@ -122,18 +122,12 @@ async function arrangePausedChild(childSessionKey = childKey, lifecycleRevision?
 }
 
 it.each([childKey])(
-  "preserves the task and frozen completion batch for %s",
+  "preserves the task and its paused parent turn for %s",
   async (childSessionKey) => {
     const state = await arrangePausedChild(childSessionKey, "original-incarnation");
     state.entry = await updateRun(previousRunId, (draft) => {
-      draft.requesterSettleWake = {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        afterRequesterYield: true,
-        rearmGeneration: 1,
-        batchRunIds: [previousRunId],
-      };
+      draft.requesterTurnRunId = "parent-turn";
+      draft.requesterTurnYielded = true;
     });
     const adopt = await state.prepare();
     await expect(adopt()).resolves.toMatchObject({ taskRunId: previousRunId });
@@ -146,7 +140,7 @@ it.each([childKey])(
     });
     expect(next.generation).toBeGreaterThan(state.entry.generation!);
     expect(next.pauseReason).toBeUndefined();
-    expect(next.requesterSettleWake?.batchRunIds).toEqual([nextRunId]);
+    expect(next).toMatchObject({ requesterTurnRunId: "parent-turn", requesterTurnYielded: true });
     expect(subagentRuns.has(previousRunId)).toBe(false);
     const stored = loadSubagentRegistryFromSqlite();
     expect(stored.get(nextRunId)).toMatchObject({
@@ -202,7 +196,7 @@ it.each(["identity", "revision"] as const)(
       childSessionId: sessionId,
       childLifecycleRevision: "original-incarnation",
     });
-    const announce = fixture.announce.mockResolvedValue("delivered");
+    const announce = fixture.announce;
     const adopt = await state.prepare({ resume });
     const client = createOperatorClient({
       profileName: "paused-task-resumer",
@@ -249,11 +243,14 @@ it.each(["identity", "revision"] as const)(
       outcome: { status: "ok" },
     });
     expect(announce).toHaveBeenCalledTimes(1);
-    expectPartialCall(announce, {
-      childRunId: nextRunId,
-      requesterSessionKey: parent,
-      terminalReply,
-    });
+    expect(announce).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: nextRunId,
+        requesterSessionKey: parent,
+        completion: expect.objectContaining({ terminalReply }),
+      }),
+      undefined,
+    );
     const completed = subagentRuns.get(nextRunId)!;
     const prepared = await readSubagentRunAnnounceResult(completed);
     expect(prepared.text).toBe(text);
@@ -400,7 +397,7 @@ it("checks transcript incarnation even if the target key and task still match", 
 it("delivers a result once after the former synchronous wait window, through the task owner", async () => {
   const state = await arrangePausedChild();
   const completion = createDeferred<AgentWaitResult>();
-  const announce = fixture.announce.mockResolvedValue("delivered");
+  const announce = fixture.announce;
   fixture.gateway.mockReturnValue(completion.promise);
   const now = Date.now();
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -429,11 +426,14 @@ it("delivers a result once after the former synchronous wait window, through the
   });
   await fixture.settle();
   expect(announce).toHaveBeenCalledTimes(1);
-  expectPartialCall(announce, {
-    childRunId: nextRunId,
-    requesterSessionKey: parent,
-    terminalReply,
-  });
+  expect(announce).toHaveBeenCalledWith(
+    expect.objectContaining({
+      runId: nextRunId,
+      requesterSessionKey: parent,
+      completion: expect.objectContaining({ terminalReply }),
+    }),
+    undefined,
+  );
   const prepared = await readSubagentRunAnnounceResult(subagentRuns.get(nextRunId)!);
   expect(prepared.text).toBe(text);
   expect(prepared.isCurrent()).toBe(true);

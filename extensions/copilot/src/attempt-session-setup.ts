@@ -110,7 +110,7 @@ export async function createCopilotSessionSetup(params: {
           const isMinimal = input.promptMode === "minimal";
           const extraSystemPrompt = readNonEmptyString(input.extraSystemPrompt)?.trim();
           const delegationGuidance =
-            input.disableTools !== true && input.delegationCapability !== "report_only"
+            input.disableTools !== true
               ? buildDelegationGuidanceSection({
                   mode: resolveMainSessionDelegationMode({
                     config: input.config,

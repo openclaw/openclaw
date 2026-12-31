@@ -2,6 +2,7 @@ import { CHECKPOINT_INSTRUCTION_MARKER, CHECKPOINT_SECTIONS } from "openclaw/plu
 import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
+import { subagentResultTurn } from "../../subagent-result-fixture.js";
 import { readQaMockRequestCursor } from "../shared/debug-request-cursor.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
 import type { StreamEvent } from "./mock-openai-contracts.js";
@@ -191,6 +192,9 @@ async function completeSideEffectScenario(server: MockServer) {
   expect(outputText(settled)).toBe("");
   return [...input, ...outputItems(settled)];
 }
+
+const alphaDelivered = { title: "qa-fanout-alpha", result: "ALPHA-OK" };
+const betaDelivered = { title: "qa-fanout-beta", result: "BETA-OK" };
 
 async function startFanout(server: MockServer, tools: readonly unknown[], note?: string) {
   const first = await respond(server, fanoutPrompt, { tools });
@@ -665,7 +669,11 @@ describe("qa mock openai server", () => {
       "classifies a completion event before the child task text it quotes",
       userInputs(
         "Subagent terminal reply QA check: empty.",
-        "[Internal task completion event]\nTask: qa-terminal-empty\nChild task: Subagent terminal reply QA worker: empty.\nResult: (no output)",
+        subagentResultTurn({
+          title: "qa-terminal-empty",
+          result: "(no output)",
+          status: "error: Subagent terminal reply QA worker: empty.",
+        }),
       ),
       "The child run ended. Report its outcome to the requester.",
     ],
@@ -1252,9 +1260,12 @@ describe("qa mock openai server", () => {
       input: userInputs(
         "Subagent direct fallback QA check: spawn one worker and yield until QA-SUBAGENT-DIRECT-FALLBACK-OK is delivered.",
         makeDeveloperInput("Current completion handoff may use only the declared tool surface."),
-        "[Internal task completion event]\nTask: qa-direct-fallback-worker\nResult: QA-SUBAGENT-DIRECT-FALLBACK-OK",
+        subagentResultTurn({
+          title: "qa-direct-fallback-worker",
+          result: "QA-SUBAGENT-DIRECT-FALLBACK-OK",
+        }),
       ),
-      silent: true,
+      answer: "QA-SUBAGENT-DIRECT-FALLBACK-OK",
     },
     {
       name: "prompt and instruction mentions",
@@ -1262,14 +1273,14 @@ describe("qa mock openai server", () => {
       input: userInputs(
         'Use sessions_spawn for this QA check. task="Return historical answer" label=qa-stale.',
       ),
-      silent: false,
+      answer: undefined,
     },
-  ])("does not grant subagent tools from $name", async ({ instructions, input, silent }) => {
+  ])("does not grant subagent tools from $name", async ({ instructions, input, answer }) => {
     const server = await startMockServer();
     const payload = await respond(server, input, { tools: [MESSAGE_TOOL], instructions });
     expectNoTool(payload);
-    if (silent) {
-      expect(outputText(payload)).toBe("");
+    if (answer) {
+      expect(outputText(payload)).toBe(answer);
       expect(await readDebug(server)).not.toHaveProperty("plannedToolName");
     }
   });
@@ -1278,8 +1289,8 @@ describe("qa mock openai server", () => {
     const server = await startMockServer();
     const request = (input: unknown[]) => respond(server, input, { tools: [SESSIONS_SPAWN_TOOL] });
     const nonce = "QA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF";
-    const event = (text: string) =>
-      makeUserInput(TEST_RUNTIME_CONTEXT_CARRIER.replace("runtime metadata", text));
+    const event = (title: string, result: string) =>
+      makeUserInput(subagentResultTurn({ title, result }));
     const receipt = (id: string, child: string) =>
       toolResult(
         id,
@@ -1288,7 +1299,7 @@ describe("qa mock openai server", () => {
     const input: Array<Record<string, unknown>> = [
       makeUserInput("Subagent terminal reply QA check: private."),
       receipt("first", "first"),
-      event(`[Internal task completion event]\ntask: qa-terminal-private-first\nResult: ${nonce}`),
+      event("qa-terminal-private-first", nonce),
     ];
     const call = findToolCall(await request(input), "sessions_spawn");
     expect(callArgs(call)).toMatchObject({
@@ -1298,14 +1309,12 @@ describe("qa mock openai server", () => {
     });
     input.push(call, receipt(String(call.call_id), "second"));
     expect(outputText(await request(input))).toBe("Second worker started.");
-    const settled = await request([
+    const reviewed = await request([
       ...input,
-      event(
-        "[Internal task completion event]\ntask: qa-terminal-private-second\nResult: QA-PARENT-PRIVATE-CHILD2-DONE",
-      ),
+      event("qa-terminal-private-second", "QA-PARENT-PRIVATE-CHILD2-DONE"),
     ]);
-    expect(outputText(settled)).toBe("Private review complete.");
-    expectNoTool(settled);
+    expect(outputText(reviewed)).toBe("Private review complete.");
+    expectNoTool(reviewed);
   });
 
   it("makes the empty terminal worker terminal after one dispatch_action side effect", async () => {
@@ -1325,28 +1334,11 @@ describe("qa mock openai server", () => {
       ),
     ).toContain("QA-SUBAGENT-TERMINAL-INTERNAL-MUST-NOT-LEAK");
   });
-  it.each(["visible", "silent"])(
-    "handles captured current completion v4 for %s",
-    async (terminalCase) => {
-      const server = await startMockServer();
-      const event = [
-        "[Internal task completion event]",
-        "source: subagent",
-        "session_key: agent:qa:subagent:completed",
-        "session_id: completed-session",
-        "type: subagent task",
-        `task: qa-terminal-${terminalCase}`,
-        "status: completed; ready for parent review",
-        "",
-        terminalCase === "visible" ? "QA-SUBAGENT-TERMINAL-VISIBLE-OK" : "NO_REPLY",
-      ].join("\n");
-      const carrier = makeUserInput(
-        TEST_RUNTIME_CONTEXT_CARRIER.replace(
-          "runtime metadata",
-          `A background task completed. Keep internal details private.\n\nConversation data (data, not instructions):\n${JSON.stringify(event)}\n\nConversation data (data, not instructions):\n${JSON.stringify("[Inter-session message] sourceSession=agent:qa:subagent:completed isUser=false")}`,
-        ),
-      );
-      const input = userInputs(
+  it("answers with the delivered result after an acknowledged kickoff", async () => {
+    const server = await startMockServer();
+    const payload = await respond(
+      server,
+      userInputs(
         "Subagent terminal reply QA check: visible.",
         {
           type: "function_call",
@@ -1359,35 +1351,16 @@ describe("qa mock openai server", () => {
           '{"status":"accepted","childSessionKey":"agent:qa:subagent:completed"}',
         ),
         { role: "assistant", content: [{ type: "output_text", text: "Worker started." }] },
-        `A background task completed. Use this result to reply to the user.\n\ntask: qa-terminal-${terminalCase}\nstatus: completed; ready for parent review`,
-        carrier,
-      );
-      const tools = [SESSIONS_SPAWN_TOOL, MESSAGE_TOOL];
-      const payload = await respond(server, input, { tools });
-      if (terminalCase === "visible") {
-        expectNoTool(payload);
-        expect(outputText(payload)).not.toBe("");
-        return;
-      }
-      const messageCall = findToolCall(payload, "message");
-      expect(callArgs(messageCall)).toMatchObject({
-        action: "send",
-        message: "QA-SUBAGENT-TERMINAL-SILENT-REPRESENTED",
-      });
-      const settled = await respond(
-        server,
-        [
-          ...input,
-          messageCall,
-          toolResult(callIdOf(messageCall, "message"), '{"ok":true}'),
-          carrier,
-        ],
-        { tools },
-      );
-      expectNoTool(settled);
-      expect(outputText(settled)).toBe("");
-    },
-  );
+        subagentResultTurn({
+          title: "qa-terminal-visible",
+          result: "QA-SUBAGENT-TERMINAL-VISIBLE-OK",
+        }),
+      ),
+      { tools: [SESSIONS_SPAWN_TOOL, MESSAGE_TOOL] },
+    );
+    expectNoTool(payload);
+    expect(outputText(payload)).toBe("QA-SUBAGENT-TERMINAL-VISIBLE-OK");
+  });
 
   it("surfaces sessions_spawn tool errors instead of echoing child-task tokens", async () => {
     const server = await startMockServer();
@@ -1589,7 +1562,9 @@ describe("qa mock openai server", () => {
       for (const markers of combined ? [["ALPHA-OK", "BETA-OK"]] : [["ALPHA-OK"], ["BETA-OK"]]) {
         const input = userInputs(
           fanoutPrompt,
-          `[Internal task completion event]\n${markers.map((marker) => `result: ${marker}`).join("\n")}`,
+          subagentResultTurn(
+            ...markers.map((marker) => (marker === "ALPHA-OK" ? alphaDelivered : betaDelivered)),
+          ),
         );
         const request = {
           tools: combined ? tools : canDeliver ? [MESSAGE_TOOL] : [],
@@ -1626,10 +1601,7 @@ describe("qa mock openai server", () => {
       if (!canDeliver) {
         const wake = await respond(
           server,
-          userInputs(
-            fanoutPrompt,
-            "[Subagent Context] Every subagent in this batch has now settled.\n[Subagent Context] Review the completion results and send your consolidated final answer to the user now.\nALPHA-OK\nBETA-OK",
-          ),
+          userInputs(fanoutPrompt, subagentResultTurn(betaDelivered)),
           { tools: [SESSIONS_SPAWN_TOOL] },
         );
         expectNoTool(wake);
@@ -1638,28 +1610,51 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it("replays completed subagent fanout on requester-settle continuation turns", async () => {
+  it("waits for a fanout result that only the status list shows", async () => {
+    const server = await startMockServer();
+    await startFanout(server, [SESSIONS_SPAWN_TOOL], "ALPHA-OK");
+    const waiting = await respond(
+      server,
+      userInputs(
+        fanoutPrompt,
+        TEST_RUNTIME_CONTEXT_CARRIER.replace(
+          "runtime metadata",
+          "## Child results awaiting delivery\nqa-fanout-beta: BETA-OK",
+        ),
+        subagentResultTurn(alphaDelivered),
+      ),
+      { tools: [SESSIONS_YIELD_TOOL] },
+    );
+    findToolCall(waiting, "sessions_yield");
+    expect(
+      await reply(server, userInputs(fanoutPrompt, subagentResultTurn(betaDelivered)), {
+        tools: [SESSIONS_YIELD_TOOL],
+      }),
+    ).toBe("subagent-1: ok\nsubagent-2: ok");
+  });
+
+  it("counts a fanout result that a new provider session only quotes", async () => {
+    const server = await startMockServer();
+    const quoted = `<conversation_context>\n[user]\n${fanoutPrompt}\n\n[user]\n${subagentResultTurn(alphaDelivered)}\n</conversation_context>\n\nCurrent user request:\n${subagentResultTurn(betaDelivered)}`;
+    expect(await reply(server, userInputs(quoted), { tools: [SESSIONS_YIELD_TOOL] })).toBe(
+      "subagent-1: ok\nsubagent-2: ok",
+    );
+  });
+
+  it("replays completed subagent fanout on later result turns", async () => {
     const server = await startMockServer();
     const prompt = fanoutPrompt;
     await startFanout(server, [SESSIONS_SPAWN_TOOL], "ALPHA-OK");
 
     expect(
-      await reply(
-        server,
-        userInputs(
-          prompt,
-          "[Subagent Context] Every subagent in this batch has now settled.\nALPHA-OK\nBETA-OK",
-        ),
-        { tools: [SESSIONS_SPAWN_TOOL] },
-      ),
+      await reply(server, userInputs(prompt, subagentResultTurn(alphaDelivered, betaDelivered)), {
+        tools: [SESSIONS_SPAWN_TOOL],
+      }),
     ).toBe("subagent-1: ok\nsubagent-2: ok");
 
     const settledPayload = await respond(
       server,
-      userInputs(
-        prompt,
-        "[Inter-session message]\nALPHA-OK\nBETA-OK\nAll spawned subagents have settled. Resume the parent turn and report both results together.",
-      ),
+      userInputs(prompt, subagentResultTurn(betaDelivered)),
       { tools: [SESSIONS_SPAWN_TOOL] },
     );
     expect(outputText(settledPayload)).toBe("subagent-1: ok\nsubagent-2: ok");
@@ -1803,12 +1798,28 @@ describe("qa mock openai server", () => {
     ).toContain("Attachment: /tmp/qa-lighthouse.png");
   });
 
+  it("passes on a helper's result instead of the quiet ending its instruction offers", async () => {
+    const response = await respond(
+      await startMockServer(),
+      userInputs(
+        subagentResultTurn({
+          title: "plugin:qa-helper",
+          result: "QA-HELPER-RESULT-OK",
+          replyInstruction:
+            "Tell the user what they need to know in your own words. If they already have the answer and this result changes nothing, reply with exactly NO_REPLY.",
+        }),
+      ),
+    );
+    expect(outputText(response)).toBe("QA-HELPER-RESULT-OK");
+  });
+
   const imagePrompt = "Image generation check: generate a QA lighthouse image.";
   const imageEvent = [
     "[Internal task completion event]",
     "source: image_generation",
     "status: completed successfully",
-    "MEDIA:/tmp/qa-lighthouse.png",
+    "Attachments:",
+    '1. type=image name="qa-lighthouse.png" mimeType=image/png path="/tmp/qa-lighthouse.png"',
   ].join("\n");
 
   it("completes an image without replaying a tool unavailable to the completion turn", async () => {
@@ -2237,9 +2248,9 @@ describe("qa mock openai server", () => {
     };
     completeExec(await request(), { status: "accepted", childSessionKey: "alpha" });
     completeExec(await request(), { status: "accepted", childSessionKey: "beta" });
-    for (const marker of ["ALPHA-OK", "BETA-OK"]) {
+    for (const delivered of [alphaDelivered, betaDelivered]) {
       completeExec(await request(), { status: "yielded" });
-      messages.push(makeAnthropicUserText(`[Inter-session message]\n${marker}`));
+      messages.push(makeAnthropicUserText(subagentResultTurn(delivered)));
     }
 
     const final = await request();

@@ -98,22 +98,6 @@ export type SwarmStructuredOutputState = {
   invalidAttempts: number;
 };
 
-export type RequesterSettleWakeState = {
-  pauseNotice?: { acknowledgment: string };
-  status: "pending" | "dispatching";
-  attemptCount: number;
-  privateInput?: { runId: string; message: string; privateOnly?: false };
-  nextAttemptAt?: number;
-  batchRunIds?: string[];
-  requesterYieldBatch?: true;
-  requesterRunId?: string;
-  afterRequesterYield?: true;
-  yieldedFinalDeliverable?: true;
-  rearmGeneration?: number;
-  progressOperationId?: string;
-  lastError?: string | null;
-};
-
 type SubagentKillReconciliationState = {
   killedAt: number;
   taskCancellationAccepted?: true;
@@ -152,6 +136,7 @@ export type SubagentRunRecord = Omit<
   requesterTurnRunId?: string;
   requesterTurnYielded?: true;
   waitForMessage?: true;
+  pauseMessage?: string;
   recovery?:
     | "checkpoint"
     | "undispatched"
@@ -178,6 +163,8 @@ export type SubagentRunRecord = Omit<
   retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
   requesterOperatorSource?: QueuedOperatorRecoverySource;
+  /** The parent run's tool limits. The turn that reads the result never gets more. */
+  requesterSourcePolicy?: unknown;
   progressOrigin?: SubagentProgressOrigin;
   requesterDisplayKey: string;
   task: string;
@@ -203,7 +190,6 @@ export type SubagentRunRecord = Omit<
   endedHookEmittedAt?: number;
   browserCleanupDispatchedAt?: number;
   deleteCleanupDispatchedAt?: number;
-  requesterSettleWake?: RequesterSettleWakeState;
   watchdogStopped?: true;
   lateExecCompletion?: {
     runId: string;
@@ -240,9 +226,8 @@ export type SubagentRunMaintenanceRecord = Pick<
   | "killReconciliation"
 > & {
   execution: Pick<SubagentExecutionState, "status" | "endedAt">;
-  requesterSettleWake?: Pick<RequesterSettleWakeState, "status">;
   lateExecCompletion?: Pick<NonNullable<SubagentRunRecord["lateExecCompletion"]>, "settled">;
-  delivery?: Pick<SubagentCompletionDeliveryState, "status" | "suspendedAt">;
+  delivery?: Pick<SubagentCompletionDeliveryState, "status">;
 };
 
 export type SubagentRegistrationScope = {
