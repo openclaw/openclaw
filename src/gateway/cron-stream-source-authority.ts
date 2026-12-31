@@ -15,6 +15,11 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 export const CRON_STREAM_SOURCE_CHANGED =
   "This automation stopped because its owner can no longer run it. Restore the owner's access, then turn it off and on again. If they’ve left, an administrator can take it over on the Automations page.";
 
+export const OWNER_STOPS: readonly (string | undefined)[] = [
+  CRON_STREAM_SOURCE_CHANGED,
+  "The operator authority that authorized this stream is no longer current; re-enable it from an authenticated turn.",
+];
+
 export async function prepareCronStreamSourceAuthority(params: {
   job: CronStoredJob;
   scheduleKey: string;
@@ -27,7 +32,9 @@ export async function prepareCronStreamSourceAuthority(params: {
   if (job.streamSandbox) {
     return { isCurrent: () => true, release: () => {} };
   }
-  await assertCronOccurrenceHumanOwner(job);
+  if (!OWNER_STOPS.includes(job.state.streamError)) {
+    await assertCronOccurrenceHumanOwner(job);
+  }
   let active = true;
   const onRevoked = () => {
     try {

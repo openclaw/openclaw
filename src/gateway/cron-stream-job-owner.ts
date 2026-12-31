@@ -30,6 +30,7 @@ import {
 import type { CronStreamOwnerParams, CronStreamStopReason } from "./cron-stream-owner-types.js";
 import {
   CRON_STREAM_SOURCE_CHANGED,
+  OWNER_STOPS,
   prepareCronStreamSourceAuthority,
 } from "./cron-stream-source-authority.js";
 import { spawnCronStreamSource } from "./cron-stream-source-launch.js";
@@ -38,7 +39,7 @@ import {
   observeCronStreamRun,
   stopCronStreamRun,
 } from "./cron-stream-stop.js";
-import { isOwnerAccessMissing } from "./operator-refusal.js";
+import { isOwnerAccessMissing, readOperatorRefusalCause } from "./operator-refusal.js";
 
 const STABLE_RUN_MS = 60_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -718,6 +719,11 @@ export class CronStreamJobOwner {
   }
 
   private async persistFailure(error: string, patch: Partial<CronJobState>): Promise<void> {
+    const alerted = OWNER_STOPS.includes(this.params.getJob?.(this.id)?.state.streamError);
+    if (alerted && (OWNER_STOPS.includes(error) || readOperatorRefusalCause(error))) {
+      await this.persistState({ ...patch, lastError: error });
+      return;
+    }
     try {
       await this.params.recordFailure(
         this.job.id,
