@@ -90,10 +90,13 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       reason: "Incomplete or changing author inventory; no capacity decision was made.",
     };
   }
-  const readiness = snapshots.map((snapshot) => ({
-    snapshot,
-    readiness: quotaReadiness(snapshot, now),
-  }));
+  const readiness =
+    PROTECTED_PR_LIMIT > 0
+      ? snapshots.map((snapshot) => ({
+          snapshot,
+          readiness: quotaReadiness(snapshot, now),
+        }))
+      : [];
   if (readiness.some((item) => item.readiness.state === "unknown")) {
     return {
       status: "reconcile",
@@ -367,7 +370,7 @@ export async function readContributorCapacity({
         io,
         item.number,
         "pull-request",
-        true,
+        PROTECTED_PR_LIMIT > 0,
         "all-heads",
       );
       if (
@@ -377,14 +380,19 @@ export async function readContributorCapacity({
       ) {
         throw new Error("Author inventory changed while reading handoffs");
       }
-      if (labelsOf(snapshot.pr).includes("status: 👀 ready for maintainer look")) {
+      if (
+        PROTECTED_PR_LIMIT > 0 &&
+        labelsOf(snapshot.pr).includes("status: 👀 ready for maintainer look")
+      ) {
         const branch = snapshot.pr.base?.ref;
         if (!requirements.has(branch)) {
           requirements.set(branch, await requiredCapacityChecks(io, github, branch));
         }
         snapshot.requiredChecks = requirements.get(branch);
       }
-      await completeCapacityGates(snapshot, io, checksGithub);
+      if (PROTECTED_PR_LIMIT > 0) {
+        await completeCapacityGates(snapshot, io, checksGithub);
+      }
       snapshots.push(snapshot);
     }
     const current = snapshots.find((snapshot) => snapshot.pr.number === candidate.number);

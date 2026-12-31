@@ -395,26 +395,22 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     const check = checks
       .filter(
         (candidate) =>
-          requirement.integration_id == null || candidate.app?.id === requirement.integration_id,
+          (requirement.integration_id == null ||
+            candidate.app?.id === requirement.integration_id) &&
+          (candidate.check_suite?.id === gate.check_suite.id ||
+            (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
+              candidate.pull_requests?.some(
+                (item) =>
+                  item.number === snapshot.pr.number &&
+                  item.head?.sha === snapshot.pr.head.sha &&
+                  item.base?.ref === snapshot.pr.base.ref &&
+                  item.base?.repo?.id === snapshot.pr.base.repo.id,
+              ))),
       )
       .toSorted((a, b) => b.id - a.id)[0];
     const status = latestStatus(requirement.context);
     if (!check) {
       return unknown(`missing-required-check:${requirement.context}`);
-    }
-    if (
-      check.check_suite?.id !== gate.check_suite.id &&
-      (!time(check.started_at) ||
-        time(check.started_at) < Math.max(baseChangedAt, time(snapshot.pr.created_at)) ||
-        !check.pull_requests?.some(
-          (item) =>
-            item.number === snapshot.pr.number &&
-            item.head?.sha === snapshot.pr.head.sha &&
-            item.base?.ref === snapshot.pr.base.ref &&
-            item.base?.repo?.id === snapshot.pr.base.repo.id,
-        ))
-    ) {
-      return unknown(`unverified-required-check-context:${requirement.context}`);
     }
     if (
       !check.status ||
@@ -424,9 +420,8 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
       return unknown(`incomplete-required-check:${requirement.context}`);
     }
     if (
-      (check &&
-        (check.status !== "completed" ||
-          !["success", "neutral", "skipped"].includes(check.conclusion))) ||
+      check.status !== "completed" ||
+      !["success", "neutral", "skipped"].includes(check.conclusion) ||
       (status && status.state !== "success")
     ) {
       return pending(`required-check-not-passing:${requirement.context}`);

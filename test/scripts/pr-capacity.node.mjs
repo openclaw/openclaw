@@ -1084,6 +1084,36 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), []);
     });
   }
+  it("selects the newest applicable required check instead of another PR's newer result", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: {
+            required_status_checks: [{ context: "extra", integration_id: 15368 }],
+          },
+        },
+      ],
+    });
+    const own = {
+      ...structuredClone(s.runs[0]),
+      id: 902,
+      name: "extra",
+      check_suite: { id: 999 },
+      started_at: "2026-12-20T00:00:00Z",
+      pull_requests: structuredClone(s.workflowRuns[0].pull_requests),
+    };
+    const other = structuredClone(own);
+    other.id = 903;
+    other.pull_requests[0].number = 999;
+    other.conclusion = "failure";
+    s.runs.push(own, other);
+    assert.equal((await h.read()).status, "admit");
+    own.conclusion = "failure";
+    assert.equal((await h.read()).status, "restrict");
+  });
   it("reconciles an additional status without PR and base attribution", async () => {
     const h = harness(inventory(21, 1));
     h.github.request = async () => ({
