@@ -458,7 +458,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retryDelaysMs?: readonly number[];
       message?: string;
       code?: string;
-      errorType?: string;
       retryAfterMs?: number;
       maxRetryDelayMs?: number;
       idleTimedOut?: boolean;
@@ -501,10 +500,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
           { config: params.config },
         );
       const retryRejectedStep =
-        retry.rejectedWithoutOutput &&
+        params.allowRejectedStepRetry === true &&
+        retry.rejectedWithoutOutput === true &&
         retry.reason === "rate_limit" &&
-        !retry.retryDelaysMs &&
-        params.allowRejectedStepRetry?.(retry);
+        Number.isFinite(retry.retryAfterMs);
       if (
         params.retryTransientErrors === false &&
         retry.reason !== "output_limit" &&
@@ -552,7 +551,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         hasFallback &&
         retry.failoverEligible !== false &&
         (retries.sharedTpmFallback || hasOrganizationTpmRateLimitEvidence(retry.message));
-      if (rateLimit && !retryRejectedStep && hasLongWindowRateLimitEvidence(retry.message)) {
+      if (rateLimit && hasLongWindowRateLimitEvidence(retry.message)) {
         recordDecision("rejected", "long_window_rate_limit");
         return false;
       }

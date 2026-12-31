@@ -300,9 +300,12 @@ The schedule checks for missed work. Existing jobs keep their instructions and
 schedule until you choose **Keep caught up**. Review the replacement first.
 
 Each batch bills your model without a daily cap. The scribe estimates remaining
-work from recent runs. For short provider limits, the scribe retries that request
-within the current run. Existing retry settings apply. Other limits, exhausted
-retries, or three unsuccessful batches pause learning. Use **Disable** to pause it.
+work from recent runs. The built-in runner can retry a rejected rate-limited
+request with a timing hint within the current run. Existing retry settings apply.
+Learning still pauses on thrown provider-limit errors, limits returned by
+plugin-harness transports, limits without a timing hint, and limits that outlast
+the retries. Existing long-window checks remain in effect. Other failures can
+pause learning after three unsuccessful batches. Use **Disable** to pause it.
 Check the reason before **Enable**.
 
 <a id="example-prompt" />

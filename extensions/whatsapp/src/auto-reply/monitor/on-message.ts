@@ -485,6 +485,9 @@ export function createWebOnMessageHandler(params: {
               : {}),
           },
         });
+        if (params.groupHistoryLimit > 0) {
+          resolveWhatsAppIngressLifecycle(msg)?.acceptMedia?.();
+        }
         return { shouldProcess: false } as const;
       }
 

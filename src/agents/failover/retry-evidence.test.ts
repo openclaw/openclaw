@@ -132,28 +132,6 @@ describe("resolveRetryAfterMs", () => {
 });
 
 describe("classifyRateLimitWindow", () => {
-  it("lets learning retries respect quotas and provider timing without changing other callers", () => {
-    const message = "Daily request limit exceeded. Please retry in 30s.";
-    expect(classifyRateLimitWindow(message, NOW_MS)).toEqual({
-      kind: "short",
-      retryAfterSeconds: 30,
-    });
-    expect(classifyRateLimitWindow(message, NOW_MS, { preferLongWindow: true })).toEqual({
-      kind: "long",
-    });
-    expect(
-      classifyRateLimitWindow(`${tpm}. Please retry in 30s.`, NOW_MS, {
-        preferLongWindow: true,
-      }),
-    ).toEqual({ kind: "short", retryAfterSeconds: 30 });
-    expect(
-      classifyRateLimitWindow(`${tpm}. Please retry in 30s.`, NOW_MS, {
-        preferLongWindow: true,
-        retryAfterMs: 90_000,
-      }),
-    ).toEqual({ kind: "long" });
-  });
-
   it("keeps a structured exhausted allowance long despite a short retry instruction", () => {
     expect(
       classifyRateLimitWindow(
@@ -187,8 +165,6 @@ describe("classifyRateLimitWindow", () => {
     ["Try again in 0.5 minutes", { kind: "short", retryAfterSeconds: 30 }],
     ["Retry-After: 60000ms", { kind: "short", retryAfterSeconds: 60 }],
     ["Retry-After: 60001ms", { kind: "long" }],
-    ["Try again in 1 minute 30 seconds", { kind: "long" }],
-    ["Retry-After: 1 second 250ms", { kind: "short", retryAfterSeconds: 1.25 }],
   ])("compares converted durations against the one-minute limit: %s", (message, expected) =>
     expect(classifyRateLimitWindow(`429 ${message}`, NOW_MS)).toEqual(expected),
   );

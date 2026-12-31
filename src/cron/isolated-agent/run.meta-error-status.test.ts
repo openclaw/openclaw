@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
 import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
-import { createRetryController } from "../../agents/embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
   makeTerminalInput,
@@ -17,7 +16,6 @@ import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.j
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
-import * as backoff from "../../infra/backoff.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -73,67 +71,6 @@ async function useRealOutcome() {
 
 describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   setupRunCronIsolatedAgentTurnSuite();
-
-  it.each([
-    "Rate limit reached on tokens per min (TPM): Limit 100000, Used 95000, Requested 10000. Please try again in 118ms.",
-    "This request would exceed the rate limit for your organization of 30000 input tokens per minute. Please try again in 118ms.",
-    "429 RESOURCE_EXHAUSTED: You exceeded your current quota. Please retry in 0.118s.",
-    "429 requests per minute: Limit 30, Used 30, Requested 100. Try again in 118ms.",
-  ])("uses the controller budget for short learning refusals: %s", async (message) => {
-    harness.mockRunCronFallbackPassthrough();
-    await runTurn({
-      job: {
-        declarationKey: "knowledge:scribe:conversations",
-        payload: {
-          kind: "agentTurn",
-          message:
-            "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
-        },
-      },
-    });
-    using sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
-    const controller = createRetryController({
-      runParams: harness.runEmbeddedAgentMock.mock.lastCall?.[0],
-    });
-    const refusal = {
-      reason: "rate_limit",
-      message,
-      rejectedWithoutOutput: true,
-      retryAfterMs: 118,
-    } as const;
-    const retry = controller.maybeRetryTransient;
-    controller.observeAttempt({ hasSuccessfulModelResponse: false, providerRetryMaxRetries: 3 });
-    expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
-    expect(await retry({ ...refusal, reason: "server_error" })).toBe(false);
-    expect(
-      await retry({ ...refusal, code: "usage_limit_reached", errorType: "RESOURCE_EXHAUSTED" }),
-    ).toBe(false);
-    expect(await retry({ ...refusal, errorType: "usage_limit_reached" })).toBe(false);
-    expect(await retry({ ...refusal, retryAfterMs: 90_000 })).toBe(false);
-    expect(await retry({ ...refusal, maxRetryDelayMs: 50 })).toBe(false);
-    expect(
-      await retry({
-        ...refusal,
-        message: "Daily request limit exceeded. Please retry in 30s.",
-      }),
-    ).toBe(false);
-    expect(
-      await retry({
-        ...refusal,
-        message: "429 tokens per minute: Limit 1,000, Requested 2,000. Retry in 118ms.",
-      }),
-    ).toBe(false);
-    expect(sleep).not.toHaveBeenCalled();
-    expect(await retry(refusal)).toBe(true);
-    expect(await retry(refusal)).toBe(true);
-    expect(await retry(refusal)).toBe(true);
-    expect(await retry(refusal)).toBe(false);
-    controller.observeAttempt({ hasSuccessfulModelResponse: true, providerRetryMaxRetries: 0 });
-    expect(await retry(refusal)).toBe(false);
-    controller.observeAttempt({ hasSuccessfulModelResponse: true });
-    expect(await retry({ ...refusal, retryAfterMs: 10_000 })).toBe(true);
-    expect(sleep.mock.lastCall?.[0]).toBe(10_000);
-  });
 
   it.each([false, true])(
     "carries native-selected observations to the hook unless delivery replaces the failure (%s)",

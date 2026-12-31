@@ -744,7 +744,6 @@ export async function recoverEmbeddedRunAttempt(input: {
       sameModelRetry: retryPolicy?.sameModelRetry,
       retryDelaysMs: retryPolicy?.retryDelaysMs,
       code: retryCode,
-      errorType: assistantSignal?.errorType,
       message: retryMessage,
       retryAfterMs: promptError
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)

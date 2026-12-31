@@ -15,11 +15,6 @@ import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
-import {
-  isBillingErrorMessage,
-  isProviderRequestSizeCeilingError,
-} from "../../agents/failover/message-patterns.js";
-import { classifyRateLimitWindow } from "../../agents/failover/retry-evidence.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import {
@@ -87,21 +82,6 @@ type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
 const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
   () => import("./run-embedded.runtime.js"),
 );
-
-const allowLearningStepRetry: NonNullable<
-  Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0]["allowRejectedStepRetry"]
-> = ({ message, code, errorType, retryAfterMs }) =>
-  message !== undefined &&
-  !isBillingErrorMessage(message) &&
-  !isProviderRequestSizeCeilingError(message) &&
-  classifyRateLimitWindow(
-    { message, errorType: code === "usage_limit_reached" ? code : errorType },
-    Date.now(),
-    {
-      preferLongWindow: true,
-      retryAfterMs,
-    },
-  ).kind === "short";
 
 export function createCronPromptExecutor(
   params: Omit<
@@ -632,7 +612,7 @@ export function createCronPromptExecutor(
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
           ...(keepsLearning(job)
-            ? { retryTransientErrors: false, allowRejectedStepRetry: allowLearningStepRetry }
+            ? { retryTransientErrors: false, allowRejectedStepRetry: true }
             : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
