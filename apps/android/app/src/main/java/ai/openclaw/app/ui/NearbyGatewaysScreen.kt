@@ -93,9 +93,7 @@ internal fun NearbyGatewaysScreen(
             SettingsRow(
               title = name(endpoint),
               icon = ImageVector.vectorResource(R.drawable.ic_symbol_dns),
-              detail =
-                // Wide-area discovery can also list a tailnet address.
-                if (isTailscaleGatewayHost(endpoint.host)) nearbyAddress(endpoint) else nativeString("Local network · \$address", nearbyAddress(endpoint)),
+              detail = if (isTailscaleGatewayHost(endpoint.host)) nearbyAddress(endpoint) else nativeString("Local network · \$address", nearbyAddress(endpoint)),
               onClick = { reviewedStableId = endpoint.stableId },
               trailing = { Text(nativeString("Connect"), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text) },
             )
