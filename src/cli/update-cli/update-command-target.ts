@@ -321,6 +321,7 @@ export async function resolveUpdateCommandTarget(
       const previewPackage = opts.dryRun && !malformedConfig && installKind === "package";
       let previewFrontend: string | undefined;
       let installedUpdate: Awaited<ReturnType<typeof resolveInstalledPackageFrontend>>;
+      let callerFrontend: typeof installedUpdate | null;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -346,6 +347,9 @@ export async function resolveUpdateCommandTarget(
             channel: requestedChannel ?? undefined,
             sha: opts.sha,
           });
+          if (!serviceRoot) {
+            callerFrontend = installedUpdate ?? null;
+          }
           if (installedUpdate && serviceRoot && managedServicePlan.serviceRoot) {
             managedServicePlan = {
               ...managedServicePlan,
@@ -692,6 +696,7 @@ export async function resolveUpdateCommandTarget(
       return {
         root,
         ...(previewFrontend ? { previewFrontend } : {}),
+        ...(callerFrontend !== undefined ? { callerFrontend } : {}),
         ...(inspectionWarning ? { inspectionWarning } : {}),
         ...(preflightSteps.length ? { preflightSteps } : {}),
         mode: await resolveMode(),

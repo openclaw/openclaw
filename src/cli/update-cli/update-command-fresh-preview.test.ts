@@ -16,16 +16,19 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
+import { NEWER_DATABASE_SCHEMA_DOCS_URL } from "../../state/openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { writeStateSchemaContentVersion } from "../../state/openclaw-state-schema-publication.js";
 import { markForwarding } from "../../update/attach-launcher.js";
+import * as installation from "../../update/installation-identity.js";
 import { writeLauncher } from "../../update/launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
+import { captureTargetDatabaseSchemaContext } from "./schema-preflight.js";
 import * as shared from "./shared.js";
 import * as databaseContext from "./update-command-database-context.js";
 import {
@@ -315,7 +318,9 @@ describe("update command admission with fresh state", () => {
 
   it("previews a reinstalled CLI against the selected release without a Gateway service", async () => {
     const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+    const lookup = vi.spyOn(installation, "resolveInstalledPackageFrontend");
     fixture.root = frontend;
+    await writeLauncher(resolvePrefix());
 
     await updateCommand({ dryRun: true, json: true });
     expectJson({
@@ -328,6 +333,7 @@ describe("update command admission with fresh state", () => {
       downgradeRisk: false,
       actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
     });
+    expect(lookup).toHaveBeenCalledTimes(1);
     expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
     expectJson({
@@ -362,6 +368,8 @@ describe("update command admission with fresh state", () => {
   it.each([
     "incompatible",
     "compatible",
+    "incompatible service",
+    "compatible service",
     "readable floor",
     "missing metadata",
     "missing entrypoint",
@@ -400,22 +408,72 @@ describe("update command admission with fresh state", () => {
       });
     }
     const { db } = openOpenClawStateDatabase({ env: process.env });
-    if (reader === "readable floor") {
+    if (reader === "readable floor" || reader === "incompatible service") {
       writeStateSchemaContentVersion(db, state - 1);
     }
     closeOpenClawStateDatabaseForTest();
+    const caller = process.env.OPENCLAW_STATE_DIR;
+    if (reader === "incompatible service" || reader === "compatible service") {
+      const serviceDir = dirs.make("openclaw-reader-service-");
+      const serviceEnv = {
+        ...process.env,
+        OPENCLAW_STATE_DIR: serviceDir,
+        OPENCLAW_CONFIG_PATH: path.join(serviceDir, "openclaw.json"),
+      };
+      const servicePrefix = resolvePrefix(serviceEnv);
+      const release = path.join(servicePrefix, "releases", "service", "openclaw");
+      fs.mkdirSync(path.join(release, "dist"), { recursive: true });
+      fs.writeFileSync(path.join(release, "dist", "entry.js"), "");
+      writeFreshJson(path.join(release, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.2",
+        openclaw: { schemaVersions: { agent, state: state - 1 } },
+      });
+      fs.symlinkSync(release, path.join(servicePrefix, "openclaw"), "junction");
+      await writeLauncher(servicePrefix);
+      const serviceDb = openOpenClawStateDatabase({ env: serviceEnv });
+      if (reader === "compatible service") {
+        writeStateSchemaContentVersion(serviceDb.db, state - 1);
+      }
+      closeOpenClawStateDatabaseForTest();
+      const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
+      const inspectFresh = inspect.getMockImplementation()!;
+      const managed = await captureTargetDatabaseSchemaContext(serviceEnv);
+      inspect.mockImplementation(async (params) => {
+        const callerInspection = await inspectFresh(params);
+        return {
+          ...callerInspection,
+          contexts: [...callerInspection.contexts, managed],
+          service: {
+            ...fixture.servicePlan!.service!,
+            stopped: false,
+            inspected: true,
+            runtimeInspected: true,
+            serviceEnv,
+            serviceDefinitionEnv: serviceEnv,
+          },
+          managedEnv: managed.env,
+        };
+      });
+    }
 
     await updateCommand({ tag: "2026.9.5", dryRun: true, json: true });
+    expect(process.env.OPENCLAW_STATE_DIR).toBe(caller);
 
     expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.5" });
     const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
-    if (reader === "incompatible") {
+    if (reader === "incompatible" || reader === "incompatible service") {
+      const version = reader === "incompatible" ? "2026.9.3" : "2026.9.2";
       const message = expect.stringContaining(
-        `resident updater 2026.9.3 supports state schema ${state - 1}, but this database requires ${state}`,
+        `resident updater ${version} supports state schema ${state - 1}, but this database requires ${state}`,
       );
       preview.toMatchObject({
         failures: [{ reason: "database-schema-preflight", message }],
-        notes: expect.arrayContaining([message]),
+        notes: expect.arrayContaining([
+          message,
+          expect.stringContaining("Leave the Gateway running"),
+          expect.stringContaining(NEWER_DATABASE_SCHEMA_DOCS_URL),
+        ]),
       });
     } else {
       preview.not.toHaveProperty("failures");

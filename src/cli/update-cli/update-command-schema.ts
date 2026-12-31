@@ -11,6 +11,7 @@ import {
   withDatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import type { DatabaseEngineSelection } from "../../infra/database-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isRegularFile } from "../../infra/executable-path.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
@@ -45,6 +46,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { NEWER_DATABASE_SCHEMA_DOCS_URL } from "../../state/openclaw-state-db-contract.js";
 import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
@@ -81,7 +83,13 @@ import type {
   ManagedServiceRootRedirect,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
+import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
+
+type PreviewReaderContext = {
+  managedEnv?: NodeJS.ProcessEnv;
+  selection: DatabaseEngineSelection;
+};
 
 type UpdateDryRunFailure = {
   recoverySteps?: readonly UpdateRecoveryStep[];
@@ -104,12 +112,17 @@ function previewPackageRestart(service?: PreManagedServiceStop): string {
   return "Run Doctor checks; restart the local Gateway only if this installation can manage it";
 }
 
-async function previewDelegatedReader(root: string, env: NodeJS.ProcessEnv) {
-  const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
+async function previewDelegatedReader(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  callerFrontend?: Awaited<ReturnType<typeof resolveInstalledPackageFrontend>> | null,
+) {
+  const launcher = path.join(resolvePrefix(env), "openclaw-launcher.mjs");
   if (!(await isManagedReleaseLauncher(launcher, env))) {
     return undefined;
   }
-  const frontend = await resolveInstalledPackageFrontend(root);
+  const frontend =
+    callerFrontend === undefined ? await resolveInstalledPackageFrontend(root) : callerFrontend;
   if (!frontend || !isRegularFile(path.join(frontend.active.releaseRoot, "dist", "entry.js"))) {
     return undefined;
   }
@@ -139,7 +152,7 @@ async function previewDelegatedReader(root: string, env: NodeJS.ProcessEnv) {
   }
   return {
     reason: "database-schema-preflight",
-    message: `The resident updater ${frontend.selectedVersion} supports state schema ${mismatch.supportedVersion}, but this database requires ${mismatch.readerFloor ?? mismatch.foundVersion}. The launcher selects this updater before the requested update can run.`,
+    message: `The resident updater ${frontend.selectedVersion} supports state schema ${mismatch.supportedVersion}, but this database requires ${mismatch.readerFloor ?? mismatch.foundVersion}. The launcher selects this updater before the requested update can run. Leave the Gateway running. See ${NEWER_DATABASE_SCHEMA_DOCS_URL}.`,
   };
 }
 
@@ -233,12 +246,21 @@ export async function previewUpdateCommand(params: {
       );
     }
     if (
-      owned &&
+      preflight.readerContext &&
       prepared.preparesRelease &&
       prepared.installKind === "package" &&
       target.updateInstallKind === "package"
     ) {
-      const refusal = await previewDelegatedReader(prepared.discoveredRoot, env);
+      const { managedEnv, selection } = preflight.readerContext;
+      const refusal = await withOwnedManagedUpdateEnv(managedEnv, () =>
+        withDatabaseEngineSelection(selection, () =>
+          previewDelegatedReader(
+            prepared.discoveredRoot,
+            managedEnv ?? env,
+            managedEnv ? undefined : target.callerFrontend,
+          ),
+        ),
+      );
       if (refusal) {
         reportRefusal(refusal);
       }
@@ -500,6 +522,7 @@ export async function preflightUpdateCommandSchemas(params: {
       gitPin?: string;
       releaseVersion?: string;
       service?: PreManagedServiceStop;
+      readerContext?: PreviewReaderContext;
     }
   | undefined
 > {
@@ -542,6 +565,7 @@ export async function preflightUpdateCommandSchemas(params: {
   const preflightNotes: string[] = [];
   const preflightFailures: UpdateDryRunFailure[] = [];
   let service: PreManagedServiceStop | undefined;
+  let readerContext: PreviewReaderContext | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
       const { inspectUpdateDatabaseContexts, inspectUpdateManagedServices } =
@@ -592,13 +616,17 @@ export async function preflightUpdateCommandSchemas(params: {
           import("../../state/state-upgrade-databases.js"),
           import("../../infra/database-engine/config.js"),
         ]);
+        const readerEnv = admission.managedEnv ?? admission.contexts[0]?.env;
         for (const context of installedContexts) {
           await resolveDatabaseEngineSelection(context.config, context.env)
-            .then((selection) =>
-              withDatabaseEngineSelection(selection, () =>
+            .then((selection) => {
+              if (context.env === readerEnv) {
+                readerContext = { managedEnv: admission.managedEnv, selection };
+              }
+              return withDatabaseEngineSelection(selection, () =>
                 discoverDatabases(resolveStateDir(context.env), context.config, context.env),
-              ),
-            )
+              );
+            })
             .catch((error: unknown) =>
               preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
             );
@@ -753,6 +781,7 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightNotes,
     preflightFailures,
     service,
+    readerContext,
     gitPin,
     releaseVersion,
   };
