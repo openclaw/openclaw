@@ -13,6 +13,7 @@ import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -227,15 +228,18 @@ internal fun SetupCodeScreen(
     onBack = onBack,
     modifier = modifier,
     primary = { fill ->
-      when {
-        rejection != null -> ClawPrimaryButton(text = nativeString("Get new code"), onClick = onGetNewCode, modifier = fill)
-        code.isBlank() -> ClawSecondaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill, enabled = false)
-        else -> ClawPrimaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill)
+      if (code.isBlank() || rejection != null) {
+        ClawSecondaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill, enabled = false)
+      } else {
+        ClawPrimaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill)
       }
     },
   ) {
     ConnectField(label = nativeString("Text below the QR code"), value = code, onValueChange = onCodeChange, secret = true, modifier = Modifier.testTag("setup-code"))
-    Row { ClawTextButton(text = nativeString("Paste"), onClick = onPaste, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste)) }
+    FlowRow {
+      ClawTextButton(text = nativeString("Paste"), onClick = onPaste, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
+      if (rejection != null) ClawTextButton(text = nativeString("Get new code"), onClick = onGetNewCode)
+    }
     rejection?.let { ConnectError((it.text ?: setupCodeNotAccepted).resolveNativeText()) }
   }
 }
