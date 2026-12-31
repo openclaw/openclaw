@@ -205,16 +205,16 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-This covers a root-owned global npm package and a systemd system unit whose
-`User=` is a service account, with state in that account's `HOME` or in the
-unit's `OPENCLAW_STATE_DIR`. Run the update as root:
+Update a root-owned global npm package as root. The systemd service account
+keeps state in its `HOME` or `OPENCLAW_STATE_DIR`. For custom npm prefixes, use
+the [verified absolute paths](/gateway#supervision-and-service-lifecycle) for every update. Otherwise:
 
 ```bash
 sudo openclaw update --yes
 ```
 
-`--tag <version>` selects a version. If several units run this package, use
-`sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
+`--tag <version>` selects a version. If several units run this package, export
+`OPENCLAW_SYSTEMD_UNIT=<unit>` in the root shell or pass it with `sudo env`.
 
 Root replaces only the package and restarts the unit. The service then migrates its own
 state when it starts. Run plugin maintenance and Doctor as the service account with the
@@ -237,7 +237,7 @@ sudo journalctl -u openclaw-gateway.service
 ```
 
 `ExecStart=` must start with an absolute Node or compatible Bun path, not the
-`openclaw` launcher or a wrapper. See the [system service example and retry steps](/gateway#supervision-and-service-lifecycle).
+`openclaw` launcher or a wrapper. See [launcher recovery](/gateway#supervision-and-service-lifecycle).
 Move environment-only wrapper values to an operator-owned `EnvironmentFile=`
 drop-in; for other wrappers, follow the refused update's instructions.
 
