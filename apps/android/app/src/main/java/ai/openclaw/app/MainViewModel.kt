@@ -25,7 +25,6 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
-import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
@@ -749,8 +748,6 @@ class MainViewModel internal constructor(
   internal val chatMessageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = runtimeState(initial = emptyMap()) { it.chat.messageReactions }
   internal val chatCanReact: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canReact }
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
-  val chatTranscriptAnchor: StateFlow<ChatTranscriptAnchorState?> =
-    runtimeState(initial = null) { it.chat.transcriptAnchor }
   val chatHistoryLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.historyLoading }
   internal val chatHistoryAccess: StateFlow<ChatHistoryAccess> = runtimeState(initial = ChatHistoryAccess.Unknown) { it.chat.historyAccess }
   internal val chatHistoryPaging: StateFlow<ChatHistoryPaging> = runtimeState(initial = ChatHistoryPaging()) { it.chat.historyPaging }

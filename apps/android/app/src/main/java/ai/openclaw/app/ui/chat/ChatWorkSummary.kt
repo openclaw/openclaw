@@ -30,7 +30,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -72,82 +71,39 @@ internal fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
   waitingForApproval: Boolean,
+  thinking: Boolean,
 ) {
   val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
-  val summary = completedToolGroupSummary(tools)
-  val hasError = tools.any { it.hasFailedOutcome }
-  val hasBlocked = tools.any { it.activity?.status == "blocked" }
 
   fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
-  val running = item.liveTools.values.any { it.isRunning() }
-  val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
+  val running = item.tools.lastOrNull { item.liveTools[it.identity]?.isRunning() == true }?.activity
+  val label =
+    when {
+      item.live && !waitingForApproval -> running?.let(::runningToolLabel) ?: workingLabel(thinking)
+
+      // A command waiting for approval has not run, so it cannot be counted yet.
+      waitingForApproval -> toolGroupSummary(item.tools.filter { item.liveTools[it.identity]?.isComplete != false }.map { it.activity }) ?: return
+
+      else -> unansweredFailureLabel(toolGroupSummary(tools) ?: nativeString("Worked"), item)
+    }
   // Remeasure disclosures immediately: nested size springs leave blank space
   // while the reverse-layout transcript readjusts its bottom anchor.
   Column(
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Surface(
+    ChatActivityLine(
+      label = label,
+      expanded = expanded,
       onClick = {
         expanded = !expanded
         if (!expanded) showAll = false
       },
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .semantics(mergeDescendants = true) {
-            role = Role.Button
-            stateDescription = state
-          },
-      shape = RoundedCornerShape(4.dp),
-      color = Color.Transparent,
-      contentColor = ClawTheme.colors.textMuted,
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          imageVector = if (hasError) Icons.Default.Close else Icons.AutoMirrored.Filled.List,
-          contentDescription = null,
-          modifier = Modifier.size(16.dp),
-          tint = if (hasError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
-        )
-        Text(text = nativeString("Tool activity"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        if (hasError || hasBlocked || running) {
-          Text(
-            text =
-              if (hasError) {
-                nativeString("Tool error")
-              } else if (hasBlocked) {
-                nativeString("Blocked")
-              } else {
-                nativeString("OpenClaw is working")
-              },
-            style = ClawTheme.type.caption,
-            color = if (hasError || hasBlocked) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
-          )
-        }
-        Text(
-          text = summary,
-          modifier = Modifier.weight(1f, fill = false),
-          style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
-          color = ClawTheme.colors.textMuted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Icon(
-          imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-          contentDescription = null,
-          modifier = Modifier.size(16.dp),
-          tint = ClawTheme.colors.textMuted,
-        )
-      }
-    }
+      live = item.live && !waitingForApproval,
+    )
     if (expanded) {
       val guideColor = ClawTheme.colors.border
       Column(

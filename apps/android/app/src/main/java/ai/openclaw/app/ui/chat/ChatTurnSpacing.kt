@@ -23,7 +23,7 @@ private val ChatTimelineItem.rowRole: ChatRowRole
       is ChatTimelineItem.StreamingAssistant -> ChatRowRole.Answer
       is ChatTimelineItem.OutboxCommand, is ChatTimelineItem.RecoveryOutboxCommand -> ChatRowRole.Request
       is ChatTimelineItem.ToolActivity, is ChatTimelineItem.WorkedSummary -> ChatRowRole.Activity
-      is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice -> ChatRowRole.Event
+      is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice, is ChatTimelineItem.CatalogLimit -> ChatRowRole.Event
       else -> ChatRowRole.Other
     }
 

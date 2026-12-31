@@ -10,7 +10,6 @@ import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -140,41 +139,6 @@ private fun Modifier.spaceAboveContent(space: Dp): Modifier =
     val offset = if (placeable.height > 0) space.roundToPx() else 0
     layout(placeable.width, placeable.height + offset) { placeable.placeRelative(0, offset) }
   }
-
-/** Assistant placeholder shown while a run is active but no text has streamed yet. */
-@Composable
-fun ChatTypingIndicatorBubble(
-  runKey: String,
-  observedAtElapsedMs: Long,
-  outputTokens: Long? = null,
-) {
-  val elapsedMs = rememberWorkingElapsedMs(observedAtElapsedMs)
-  val phrase = workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
-  val tokens = outputTokens?.let { localizedChatOutputTokens(it) }
-  ChatBubbleContainer(
-    user = false,
-    speaker = nativeString("OpenClaw"),
-  ) {
-    Row(
-      modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = nativeString("Working") },
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      WorkingClawIcon(runKey = runKey, color = ClawTheme.colors.accent)
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Text(formatLocalizedChatDurationCompact(elapsedMs), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        tokens?.let {
-          Text(nativeStringResource("·"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          Text(it, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        }
-        phrase?.let { Text(nativeStringResource("· \$phrase", it), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
-      }
-    }
-  }
-}
 
 /** Queued/failed offline command with inline retry/delete controls; rendered as a user bubble. */
 @Composable

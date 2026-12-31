@@ -577,9 +577,6 @@ class ChatController internal constructor(
     val sessionId: String,
   )
 
-  private val _transcriptAnchor = MutableStateFlow<ChatTranscriptAnchorState?>(null)
-  val transcriptAnchor: StateFlow<ChatTranscriptAnchorState?> = _transcriptAnchor.asStateFlow()
-
   // True while the transcript shown came from the offline cache and no live history replaced it yet.
   private val _messagesFromCache = MutableStateFlow(false)
   val messagesFromCache: StateFlow<Boolean> = _messagesFromCache.asStateFlow()
@@ -702,6 +699,9 @@ class ChatController internal constructor(
   val pendingRunCount: StateFlow<Int> = _pendingRunCount.asStateFlow()
 
   private val selectedActiveRunPresentationState = MutableStateFlow(ChatActiveRunPresentation())
+
+  @Volatile
+  private var thinkingRunId: String? = null
   internal val selectedActiveRunPresentation: StateFlow<ChatActiveRunPresentation> =
     selectedActiveRunPresentationState.asStateFlow()
 
@@ -4013,6 +4013,7 @@ class ChatController internal constructor(
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
+          thinking = selectedRunId != null && selectedRunId == thinkingRunId,
         )
     }
   }
@@ -5089,7 +5090,6 @@ class ChatController internal constructor(
     generation: Long,
     purpose: HistoryRefreshPurpose,
     runIdsToReconcile: Set<String> = emptySet(),
-    markCompletedTranscript: Boolean = false,
     refreshBranches: Boolean = false,
     mutationReconciliationState: ChatOutboxBranchState? = null,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null,
@@ -5443,20 +5443,6 @@ class ChatController internal constructor(
                 val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
                 _messages.value = nextMessages
-                val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
-                val completionSettled =
-                  markCompletedTranscript &&
-                    runIdsToReconcile.none(unresolvedRepliesByRunId::containsKey) &&
-                    history.sessionInfo?.endedAt != null
-                _transcriptAnchor.value =
-                  ChatTranscriptAnchorState(
-                    sessionKey = sessionKey,
-                    newestItemId = nextMessages.lastOrNull()?.recapAnchorId,
-                    completedEndedAt =
-                      if (completionSettled) history.sessionInfo.endedAt else previousAnchor?.completedEndedAt,
-                    completedNewestItemId =
-                      if (completionSettled) history.messages.lastOrNull()?.recapAnchorId else previousAnchor?.completedNewestItemId,
-                  )
                 _sessionId.value = history.sessionId
                 history.sessionId?.let { sessionId ->
                   lastSelectedChatSessionByOwner[ChatAgentSessionSelectionOwner(requestCacheScope?.gatewayId, requestAgentId)]
@@ -7907,6 +7893,13 @@ class ChatController internal constructor(
     }
 
     if (runId != null && !isLocallyOwnedRun(runId)) return
+    if (stream == "thinking" || stream == "assistant" || stream == "tool") {
+      val thinking = runId.takeIf { stream == "thinking" }
+      if (thinkingRunId != thinking) {
+        thinkingRunId = thinking
+        publishRunPresentation()
+      }
+    }
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
@@ -8714,7 +8707,6 @@ class ChatController internal constructor(
         generation,
         purpose = HistoryRefreshPurpose.RestoreSession,
         runIdsToReconcile = runIdsToReconcile,
-        markCompletedTranscript = runIdsToReconcile.isNotEmpty(),
       )
     }.getOrDefault(HistoryRefreshResult.Failed)
 
@@ -8734,7 +8726,6 @@ class ChatController internal constructor(
             generation = generation,
             purpose = purpose,
             runIdsToReconcile = runIdsToReconcile,
-            markCompletedTranscript = runIdsToReconcile.isNotEmpty(),
             transcriptOwner = transcriptOwner,
           )
         } catch (err: Throwable) {
@@ -9132,6 +9123,7 @@ class ChatController internal constructor(
       turnBoundary = metadata?.get("turnBoundary") == JsonPrimitive(true),
       phase = if (role == "assistant") parseChatAssistantPhase(obj) else null,
       isError = isChatToolError(obj) || obj["stopReason"].asStringOrNull() in setOf("error", "aborted"),
+      catalogTruncated = metadata?.get("catalogSource") == JsonPrimitive(true) && metadata["catalogTruncated"] == JsonPrimitive(true),
       interrupted = role == "assistant" && obj["openclawAbort"].asObjectOrNull()?.get("aborted") == JsonPrimitive(true),
       isSyntheticDisplay = obj["openclawMessageToolMirror"].asObjectOrNull() != null || obj["openclawStreamFallback"].asObjectOrNull() != null,
       truncated =
@@ -10404,10 +10396,6 @@ internal fun parseChatCommands(root: JsonObject?): List<ChatCommandEntry> {
     )
   }
 }
-
-// Use the same entry across session switches. Optimistic and unkeyed messages only have a local ID.
-private val ChatMessage.recapAnchorId: String
-  get() = entryId ?: id
 
 /**
  * Keep Compose item identity stable across history refreshes by matching existing messages to incoming copies.
