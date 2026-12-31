@@ -1,5 +1,6 @@
 import { nativePluginBindings } from "./loader-runtime-load.js";
 export const {
+  withProviderAuthProfileReadScope,
   isProviderApiKeyConfiguredAsync,
   listUsableProviderAuthProfileIdsAsync,
   isProviderAuthProfileConfiguredAsync,

@@ -16,7 +16,9 @@ fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still
 
 API-key speech providers can use a key saved with `openclaw models auth paste-api-key`
 when selected or named by a supported `agents.defaults.voiceModel` reference.
-Existing usable provider credentials take precedence. Automatic fallbacks and
+Existing usable provider credentials take precedence. If speech needs a saved key,
+a Models connection's selected API-key account takes precedence over auth order
+when its endpoint matches the speech endpoint. Automatic fallbacks and
 transcription-only references do not gain saved-key access. The speaking agent's
 auth order and shared-profile inheritance apply; personal accounts and OAuth
 are not converted into API keys. Provider-specific setup, such as an Azure region,

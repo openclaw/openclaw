@@ -506,6 +506,14 @@ export async function prepareTtsProviderConfiguration(params: {
   context: SpeechProviderConfiguredContext;
   allowSavedKey: boolean;
 }): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
+  const { withProviderAuthProfileReadScope } =
+    await import("../plugins/provider-auth-availability.js");
+  return withProviderAuthProfileReadScope(() => prepareTtsProviderConfigurationScoped(params));
+}
+
+async function prepareTtsProviderConfigurationScoped(
+  params: Parameters<typeof prepareTtsProviderConfiguration>[0],
+): ReturnType<typeof prepareTtsProviderConfiguration> {
   const { provider, context } = params;
   const probe = (candidateConfig: SpeechProviderConfig) =>
     provider.isConfiguredAsync
@@ -547,33 +555,54 @@ export async function prepareTtsProviderConfiguration(params: {
     return { configured: false, providerConfig };
   }
   const modelProvider = resolveMergedModelProviderConfig(cfg, provider.id);
-  if (modelProvider?.auth === "none") {
-    const destination = (value: unknown) => {
-      const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
-      return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
-    };
-    const speechUrl = destination(providerConfig.baseUrl);
-    const modelUrl = destination(
-      normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl,
-    );
-    if (!speechUrl || !modelUrl || speechUrl === modelUrl) {
-      return { configured: false, providerConfig };
-    }
+  const destination = (value: unknown) => {
+    const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
+    return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
+  };
+  const speechUrl = destination(providerConfig.baseUrl);
+  const modelUrl = modelProvider
+    ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
+    : undefined;
+  if (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) {
+    return { configured: false, providerConfig };
   }
   const { resolveProviderAuthProfileApiKey } =
     await import("../plugins/provider-auth-availability.js");
   const { resolveModelProviderAuthConfig } = await import("../agents/model-auth-provider-route.js");
-  const apiKey = normalizeOptionalString(
-    await resolveProviderAuthProfileApiKey({
+  const authParams = {
+    provider: provider.id,
+    cfg: resolveModelProviderAuthConfig({
       provider: provider.id,
-      cfg: resolveModelProviderAuthConfig({
-        provider: provider.id,
-        config: cfg,
-        modelBaseUrl: providerConfig.baseUrl,
-      }),
-      agentDir,
-      profileTypes: ["api_key"],
+      config: cfg,
+      modelBaseUrl: providerConfig.baseUrl,
     }),
+    agentDir,
+  };
+  let boundApiKey: string | undefined;
+  if (speechUrl && speechUrl === modelUrl && normalizeOptionalString(modelProvider?.apiKey)) {
+    const { loadAuthProfileStoreForRuntimeAsync } =
+      await import("../agents/auth-profiles/store-runtime.js");
+    const { resolveProviderEntryApiKeyProfileReference } =
+      await import("../agents/model-auth-provider-config.js");
+    const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
+      readOnly: true,
+      allowKeychainPrompt: false,
+    });
+    const reference = resolveProviderEntryApiKeyProfileReference({ ...authParams, store });
+    if ("profileId" in reference) {
+      if (reference.kind !== "profile" || reference.credential.type !== "api_key") {
+        return { configured: false, providerConfig };
+      }
+      const { resolveProviderEntryApiKeyAuth } = await import("../agents/model-auth-provider.js");
+      boundApiKey = (await resolveProviderEntryApiKeyAuth({ ...authParams, store }))?.apiKey;
+      if (!boundApiKey) {
+        return { configured: false, providerConfig };
+      }
+    }
+  }
+  const apiKey = normalizeOptionalString(
+    boundApiKey ??
+      (await resolveProviderAuthProfileApiKey({ ...authParams, profileTypes: ["api_key"] })),
   );
   if (!apiKey) {
     return { configured: false, providerConfig };

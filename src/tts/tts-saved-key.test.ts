@@ -40,12 +40,14 @@ function withSpeech(
     configKey?: string;
     envKey?: string;
     refuse?: boolean;
+    reflectedError?: string;
     twoAgents?: boolean;
     workingOpenai?: boolean;
-    apiProvider?: "openai" | "elevenlabs";
+    apiProvider?: "openai" | "elevenlabs" | "azure-speech";
   },
   run: (context: {
     cfg: OpenClawConfig;
+    baseUrl: string;
     keys: unknown[];
     state: OpenClawTestState;
   }) => Promise<void>,
@@ -56,6 +58,9 @@ function withSpeech(
         ELEVENLABS_API_KEY: options.apiProvider === "openai" ? undefined : options.envKey,
         XI_API_KEY: undefined,
         OPENAI_API_KEY: options.apiProvider === "openai" ? options.envKey : undefined,
+        AZURE_SPEECH_KEY: undefined,
+        AZURE_SPEECH_API_KEY: undefined,
+        SPEECH_KEY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
     },
@@ -65,9 +70,13 @@ function withSpeech(
         (request, response) => {
           keys.push(
             request.headers["xi-api-key"] ??
+              request.headers["ocp-apim-subscription-key"] ??
               request.headers.authorization?.replace(/^Bearer /u, ""),
           );
-          if (options.refuse) {
+          if (options.reflectedError) {
+            response.writeHead(403, { "content-type": "application/json" });
+            response.end(JSON.stringify({ message: options.reflectedError }));
+          } else if (options.refuse) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ detail: { message: "Invalid API key" } }));
           } else if (request.method === "GET") {
@@ -82,8 +91,9 @@ function withSpeech(
           const cfg: OpenClawConfig = {
             agents: { entries: { main: {}, ...(options.twoAgents ? { work: {} } : {}) } },
             plugins: {
-              allow:
-                options.workingOpenai || options.apiProvider === "openai"
+              allow: options.apiProvider
+                ? ["elevenlabs", options.apiProvider]
+                : options.workingOpenai
                   ? ["elevenlabs", "openai"]
                   : ["elevenlabs"],
             },
@@ -102,7 +112,7 @@ function withSpeech(
           };
           await state.writeConfig(cfg);
           setRuntimeConfigSnapshot(cfg, cfg);
-          await run({ cfg, keys, state });
+          await run({ cfg, baseUrl, keys, state });
         },
       );
     },
@@ -111,6 +121,68 @@ function withSpeech(
 
 describe("speech with saved API keys", () => {
   afterEach(clearRuntimeConfigSnapshot);
+
+  it.each([
+    { endpoint: "matching", type: "api_key", key: "bound-key", expected: "bound-key" },
+    { endpoint: "different", type: "api_key", key: "bound-key", expected: "ordered-key" },
+    { endpoint: "matching", type: "token", key: "bound-token", expected: undefined },
+    { endpoint: "matching", type: "api_key", key: "", expected: undefined },
+  ] as const)(
+    "honors the $endpoint connection's bound $type account with key '$key'",
+    ({ endpoint, type, key, expected }) =>
+      withSpeech(
+        { provider: "unavailable", apiProvider: "openai" },
+        async ({ cfg, baseUrl, keys, state }) => {
+          cfg.agents = { defaults: { voiceModel: { fallbacks: ["openai/tts-1"] } } };
+          cfg.auth = { order: { openai: ["openai:ordered"] } };
+          cfg.models = {
+            providers: {
+              openai: {
+                baseUrl: endpoint === "matching" ? baseUrl : "https://other.example.test/v1",
+                apiKey: "openai:bound",
+                models: [],
+              },
+            },
+          };
+          await state.writeConfig(cfg);
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "openai:ordered": apiKey("ordered-key", "openai"),
+              "openai:bound":
+                type === "token" ? { type, provider: "openai", token: key } : apiKey(key, "openai"),
+            },
+          });
+          setRuntimeConfigSnapshot(cfg, cfg);
+          expect(await synthesizeSpeech({ text, cfg })).toMatchObject({
+            success: Boolean(expected),
+          });
+          expect(keys).toEqual(expected ? [expected] : []);
+        },
+      ),
+  );
+
+  it("redacts a recovered key from native errors and attempt records", () =>
+    withSpeech(
+      {
+        provider: "azure-speech",
+        apiProvider: "azure-speech",
+        reflectedError: "Request refused QZ719; check account access.",
+      },
+      async ({ cfg, keys, state }) => {
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: { "azure-speech:manual": apiKey("QZ719", "azure-speech") },
+        });
+        const result = await synthesizeSpeech({ text, cfg });
+        expect(result).toMatchObject({
+          success: false,
+          error: expect.stringMatching(/403.*check account access/u),
+        });
+        expect(JSON.stringify(result)).not.toContain("QZ719");
+        expect(keys).toEqual(["QZ719"]);
+      },
+    ));
 
   it("does not advertise Azure speech when only a saved key is present", async () => {
     await withOpenClawTestState(

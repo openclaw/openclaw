@@ -542,7 +542,12 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       }
     } catch (err) {
       params.signal?.throwIfAborted();
-      const errorMsg = formatTtsProviderError(provider, err);
+      let errorMsg = formatTtsProviderError(provider, err);
+      if (recoveredApiKey) {
+        const { createExactSecretValueRedactor } =
+          await import("../infra/request-header-secrets.js");
+        errorMsg = createExactSecretValueRedactor([recoveredApiKey])(errorMsg);
+      }
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;
       errors.push(errorMsg);

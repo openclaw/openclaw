@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveDefaultAgentDir } from "../agents/agent-scope-config.js";
 import { externalCliDiscoveryForProviderAuth } from "../agents/auth-profiles/external-cli-discovery.js";
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
@@ -85,6 +86,26 @@ export function createProviderAuthAvailability(
     loadAuthProfileStoreForSecretsRuntime,
     loadAuthProfileStoreWithoutExternalProfiles,
   } = authStore;
+  const unavailableApiKeys = new AsyncLocalStorage<{
+    active: boolean;
+    lookup?: ProviderAuthProfileLookup;
+  }>();
+
+  async function withProviderAuthProfileReadScope<T>(operation: () => Promise<T>): Promise<T> {
+    const scope: { active: boolean; lookup?: ProviderAuthProfileLookup } = { active: true };
+    return await unavailableApiKeys.run(scope, async () => {
+      try {
+        return await operation();
+      } finally {
+        scope.active = false;
+        scope.lookup = undefined;
+      }
+    });
+  }
+
+  function apiKeyOnly(params: ProviderAuthProfileLookup): boolean {
+    return params.profileTypes?.length === 1 && params.profileTypes[0] === "api_key";
+  }
 
   function isProviderApiKeyConfiguredFromStore(
     params: Pick<
@@ -352,7 +373,12 @@ export function createProviderAuthAvailability(
   }> {
     try {
       const { agentDir, profileIds, store } = await resolveUsableProviderAuthProfilesAsync(params);
-      return { agentDir, profileIds: filterAuthProfileIds(store, profileIds, params) };
+      const eligible = filterAuthProfileIds(store, profileIds, params);
+      const scope = unavailableApiKeys.getStore();
+      if (scope?.active && apiKeyOnly(params) && eligible.length === 0) {
+        scope.lookup = { ...params, agentDir };
+      }
+      return { agentDir, profileIds: eligible };
     } catch {
       return { agentDir: "", profileIds: [] };
     }
@@ -361,6 +387,21 @@ export function createProviderAuthAvailability(
   async function resolveProviderAuthProfileApiKey(
     params: ProviderAuthProfileLookup,
   ): Promise<string | undefined> {
+    const scope = unavailableApiKeys.getStore();
+    if (scope?.active && scope.lookup && apiKeyOnly(params)) {
+      const lookup = scope.lookup;
+      const agentDir = params.agentDir?.trim() || resolveDefaultAgentDir(params.cfg ?? {});
+      if (
+        lookup.provider === params.provider &&
+        lookup.cfg === params.cfg &&
+        lookup.agentDir === agentDir &&
+        lookup.capability === params.capability &&
+        Boolean(lookup.allowKeychainPrompt) === Boolean(params.allowKeychainPrompt) &&
+        Boolean(lookup.includeExternalCliAuth) === Boolean(params.includeExternalCliAuth)
+      ) {
+        return undefined;
+      }
+    }
     const { resolveApiKeyForProfile } = await import("../agents/auth-profiles/oauth.js");
     const { agentDir, profileIds, store } = await resolveUsableProviderAuthProfilesAsync({
       ...params,
@@ -463,6 +504,7 @@ export function createProviderAuthAvailability(
   }
 
   return {
+    withProviderAuthProfileReadScope,
     isProviderApiKeyConfigured,
     isProviderApiKeyConfiguredAsync,
     listUsableProviderAuthProfileIds,
