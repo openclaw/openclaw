@@ -30,7 +30,7 @@ export type WorkspaceFilesystemMutation =
       sourcePath: string;
       destination: string;
       prepareDirectory?: string;
-      reuse?: { key: string; fileName: string };
+      reuseKey?: string;
       maxBytes: number;
     }
   | { kind: "remove-empty-input"; dir: string; directory: string }

@@ -194,6 +194,17 @@ it.for(["edited", "truncated", "deleted", "linked", "unmarked", "unowned"] as co
   },
 );
 
+it("finds the intact copy after an earlier edited one is deleted", async ({ workspace }) => {
+  const original = await workspace.deliver();
+  await fs.writeFile(original, "edited");
+  const replacement = await workspace.deliver();
+  await fs.rm(original);
+  expect(await workspace.deliver()).toBe(replacement);
+  await fs.rm(path.dirname(original), { recursive: true });
+  expect(await workspace.deliver()).toBe(replacement);
+  expect(await workspace.copies()).toEqual([replacement]);
+});
+
 it("never hands out another file the agent keeps beside the copy", async ({ workspace }) => {
   const original = await workspace.deliver();
   const backup = path.join(path.dirname(original), "backup.mp4");

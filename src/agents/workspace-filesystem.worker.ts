@@ -57,6 +57,7 @@ async function readStagedInput(params: {
     if (staged.stat.size !== size) {
       return "unusable";
     }
+    await ensureStagedInputDirectory(root, path.posix.dirname(stagedPath), signal);
     for (const editable of [stagedPath, path.posix.dirname(stagedPath)]) {
       await fs.access(path.join(dir, editable), fs.constants.W_OK);
     }
@@ -321,7 +322,7 @@ export async function executeWorkspaceFilesystemOperation(
         break;
       }
       case "stage-input": {
-        const { sourcePath, destination, prepareDirectory, reuse, maxBytes } = operation;
+        const { sourcePath, destination, prepareDirectory, reuseKey, maxBytes } = operation;
         let size: number;
         {
           await using source = await openLocalFileSafely({ filePath: sourcePath });
@@ -345,28 +346,21 @@ export async function executeWorkspaceFilesystemOperation(
           created = true;
           stagedPath = target;
         };
-        if (reuse) {
+        if (reuseKey) {
           let digest: Promise<string> | undefined;
           const sourceDigest = () =>
             (digest ??= (async () => {
               await using source = await openLocalFileSafely({ filePath: sourcePath });
               return (await sha256File(source.handle, { maxBytes, signal })).digest;
             })());
+          const vacancies: string[] = [];
           for (let attempt = 0; attempt < REUSABLE_INPUT_DIRECTORIES && !stagedPath; attempt += 1) {
             const directory = stagedInputDirectory(
               createHash("sha256")
-                .update(JSON.stringify([reuse.key, attempt]))
+                .update(JSON.stringify([reuseKey, attempt]))
                 .digest("hex"),
             );
-            const owned = await ensureStagedInputDirectory(root, directory, signal).then(
-              () => true,
-              () => false,
-            );
-            signal?.throwIfAborted();
-            if (!owned) {
-              continue;
-            }
-            const candidate = `${directory}/${reuse.fileName}`;
+            const candidate = `${directory}/${path.posix.basename(destination)}`;
             const state = await readStagedInput({
               root,
               dir,
@@ -378,13 +372,31 @@ export async function executeWorkspaceFilesystemOperation(
             if (state === "intact") {
               stagedPath = candidate;
             } else if (state === "missing") {
-              try {
-                await copyTo(candidate);
-              } catch (error) {
-                signal?.throwIfAborted();
-                if (!isUnusableStagedInput(error)) {
-                  throw error;
-                }
+              vacancies.push(candidate);
+            }
+          }
+          for (const vacancy of vacancies) {
+            if (stagedPath) {
+              break;
+            }
+            const owned = await ensureStagedInputDirectory(
+              root,
+              path.posix.dirname(vacancy),
+              signal,
+            ).then(
+              () => true,
+              () => false,
+            );
+            signal?.throwIfAborted();
+            if (!owned) {
+              continue;
+            }
+            try {
+              await copyTo(vacancy);
+            } catch (error) {
+              signal?.throwIfAborted();
+              if (!isUnusableStagedInput(error)) {
+                throw error;
               }
             }
           }

@@ -46,8 +46,7 @@ import { CONFIG_DIR } from "../../utils.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../templating.js";
 
 const SCP_STDERR_TAIL_CHARS = 16_384;
-const DOWNLOAD_ID =
-  /(^input-|---)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?=(?:-\d+)?(?:\.[^.]*)?$)/iu;
+const DOWNLOAD_ID = /(^input-|---)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?=(?:\.[^.]*)?$)/iu;
 
 export type StageSandboxMediaResult = {
   staged: ReadonlyMap<number, string>;
@@ -214,7 +213,7 @@ async function stageSandboxMediaIntoWorkspace(
   const messageId =
     normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid);
   const reuseScope =
-    messageId && (sandbox || effectiveWorkspaceDir === workspaceDir)
+    messageId && !remoteBridge && (sandbox || effectiveWorkspaceDir === workspaceDir)
       ? [
           sessionKey,
           ctx.OriginatingChannel ?? channel,
@@ -272,8 +271,11 @@ async function stageSandboxMediaIntoWorkspace(
       console.warn(`Inbound media staging skipped for ${source}: source path is not allowed`);
       continue;
     }
-    const fileName = allocateStagedFileName(source, usedNames);
-    const relativeDest = path.posix.join(inputDirectory, fileName);
+    const fileName = reuseScope
+      ? reusableStagedFileName(source)
+      : allocateStagedFileName(source, usedNames);
+    const entryDirectory = reuseScope ? stagedInputDirectory(crypto.randomUUID()) : inputDirectory;
+    const relativeDest = path.posix.join(entryDirectory, fileName);
     let stagedDest = relativeDest;
     let downloadedMediaUri: string | undefined;
     const stageSource = async (sourcePath: string) => {
@@ -284,18 +286,15 @@ async function stageSandboxMediaIntoWorkspace(
             dir: effectiveWorkspaceDir,
             sourcePath,
             destination: relativeDest,
-            prepareDirectory: stagingReady ? undefined : inputDirectory,
-            reuse: reuseScope && {
-              key: JSON.stringify([...reuseScope, entry.index]),
-              fileName: reusableStagedFileName(fileName),
-            },
+            prepareDirectory: stagingReady ? undefined : entryDirectory,
+            reuseKey: reuseScope && JSON.stringify([...reuseScope, entry.index]),
             maxBytes: streamedStagingMaxBytes,
           },
           { filesystem, assertHost: assertCurrent },
           undefined,
           abortSignal,
         );
-        stagingReady ||= stagedDest === relativeDest;
+        stagingReady = !reuseScope;
         return;
       }
       {
@@ -617,8 +616,8 @@ async function isAllowedSourcePath(params: {
   }
 }
 
-function reusableStagedFileName(fileName: string): string {
-  return fileName.replace(DOWNLOAD_ID, (_, prefix: string) =>
+function reusableStagedFileName(source: string): string {
+  return stagedInputFileName(path.basename(source)).replace(DOWNLOAD_ID, (_, prefix: string) =>
     prefix === "---" ? "" : `${prefix}attachment`,
   );
 }

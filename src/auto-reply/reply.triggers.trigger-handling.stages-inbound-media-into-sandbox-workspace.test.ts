@@ -227,6 +227,26 @@ describe("stageSandboxMedia", () => {
     expect((await deliver()).staged).toEqual(staged);
   });
 
+  it("declines a handle that two attachments share", async ({ media: m }) => {
+    const copies = new Set<string>();
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const fileName = `file_upload---${randomUUID()}.jpg`;
+      await m.inbound(fileName, "jpeg-bytes");
+      const uri = `media://inbound/${fileName}`;
+      const { ctx, sessionCtx } = createSandboxMediaContexts(uri);
+      ctx.MessageSid = "100";
+      ctx.media = [uri, uri].map((file) => ({ path: file, contentType: "image/jpeg" }));
+      sessionCtx.media = structuredClone(ctx.media);
+      const { staged } = await m.run({ ctx, sessionCtx });
+      expect(new Set(staged.values()).size).toBe(2);
+      expect(resolveStagedInputMediaPaths(ctx.media)).toEqual(new Map());
+      // Edits use up the reusable directories of the second attachment.
+      copies.add(staged.get(1)!);
+      await fs.writeFile(join(ctx.media[1]!.workspaceDir!, staged.get(1)!), "edited");
+    }
+    expect(copies.size).toBe(6);
+  });
+
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);
     const fileName = "host-photo.png";
