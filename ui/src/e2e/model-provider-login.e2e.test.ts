@@ -563,6 +563,8 @@ suite.define(() => {
       await saved.waitFor();
       await captureProviderProof("login-after-saved-native.png", dialog);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await closeReturnedProviderCatalog(page, "");
+      await dialog.waitFor({ state: "detached" });
       const example = await expandProvider(page, "example");
       await example.getByText("signed-in@example.invalid", { exact: true }).waitFor();
       await expect
