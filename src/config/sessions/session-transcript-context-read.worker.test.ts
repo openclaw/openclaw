@@ -555,6 +555,46 @@ it("refuses a rewrite after final worker validation but before host consumption"
   });
 });
 
+it.each([1, 2])(
+  "loads the context when %i validating reads overlap a write to another session",
+  async (writes) => {
+    await withOpenClawTestState({ label: "context-other-session-write" }, async (state) => {
+      const scope = createTranscriptTarget("quiet-context", state.statePath("transcript.sqlite"));
+      const other = createTranscriptTarget("busy-neighbour", scope.storePath);
+      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      await upsertSessionEntryCore(other, { sessionId: other.sessionId, updatedAt: 1 });
+      SessionManager.open(scope).appendMessage({ role: "user", content: "kept", timestamp: 1 });
+      const neighbour = SessionManager.open(other);
+      let validations = 0;
+      const createReaders = transcriptReaders.createPreparedSessionTranscriptReads;
+      const spy = vi
+        .spyOn(transcriptReaders, "createPreparedSessionTranscriptReads")
+        .mockImplementation((params) => {
+          const readers = createReaders(params);
+          return {
+            ...readers,
+            readAnchors: async (input, signal) => {
+              const facts = await readers.readAnchors(input, signal);
+              if (input.selection.contextValidation && validations++ < writes) {
+                neighbour.appendMessage({ role: "user", content: "noise", timestamp: validations });
+              }
+              return facts;
+            },
+          };
+        });
+      try {
+        const context = await SessionManager.openModelContextAsync(scope);
+        expect(context.buildSessionContext().messages).toMatchObject([
+          { role: "user", content: "kept" },
+        ]);
+        expect(validations).toBe(writes + 1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  },
+);
+
 it.each(["projection", "full context"] as const)(
   "accepts a fenced %s through a store alias but rejects a copied store",
   async (route) => {
