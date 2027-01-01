@@ -281,11 +281,8 @@ export class GatewayBrowserClient {
         if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
           return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
         }
-        const parts = new SessionReplyParts((progress) => {
-          this.#lastInboundActivityAt = watchTime();
-          if (progress) {
-            this.#lastProgress = this.#lastInboundActivityAt;
-          }
+        const parts = new SessionReplyParts(() => {
+          this.#lastProgress = this.#lastInboundActivityAt = watchTime();
           this.#clearInboundSilenceProbe();
           this.#silentSendAt &&= this.#client.hasPendingRequests
             ? this.#lastInboundActivityAt
@@ -888,17 +885,13 @@ export class GatewayBrowserClient {
         this.#armFirstReplyTimer();
       }
     }
-    const idleBudget = chatTimeout(this.#opts.chatTimeouts?.idleMs) ?? CHAT_WAIT_MS;
-    if (!this.#firstReplyTimer) {
-      const quiet =
-        this.#replyParts && this.#lastProgress ? elapsedMs(this.#lastProgress, now) : Infinity;
+    const progress = this.#replyParts && this.#lastProgress;
+    if (!this.#firstReplyTimer && (!progress || elapsedMs(progress, now) >= CHAT_WAIT_MS)) {
       for (const [id, sent] of this.#awaitingReply) {
-        const age = elapsedMs(sent, now);
         if (
           (id !== this.#replyParts?.receivingId() ||
             (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
-          age >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2) &&
-          quiet >= Math.min(age, idleBudget)
+          elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {
           return this.forceReconnect("gateway first reply timeout");
         }
@@ -937,6 +930,7 @@ export class GatewayBrowserClient {
     const gapMs = elapsedMs(this.#lastInboundActivityAt, now);
     const idleMs = this.#replyParts ? Math.min(gapMs, elapsedMs((this.#shownAt ??= now), now)) : 0;
     const age = probe ? elapsedMs(probe.started, now) : 0;
+    const idleBudget = chatTimeout(this.#opts.chatTimeouts?.idleMs) ?? CHAT_WAIT_MS;
     const delay = Math.max(
       INBOUND_SILENCE_CHECK_INTERVAL_MS,
       Math.min(

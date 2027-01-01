@@ -1498,6 +1498,26 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("keeps the silence probe running when discarded subscription parts do not advance", async () => {
+    const client = createClient(webchat);
+    const ws = await openChat(client, 0);
+    const read = client
+      .request(subscribeMethod, { key: "main" }, { timeoutMs: 1_000 })
+      .catch(asError);
+    const { id } = JSON.parse(ws.sent.at(-1)!);
+    const text = JSON.stringify(gatewaySuccessFrame(id, "x".repeat(18_000)));
+    const first = [cap, id, 0, text.length, text.slice(0, 8192)];
+    ws.emitMessage(first);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await read).toMatchObject(sentTimeout);
+    expect(probes(ws)).toHaveLength(2);
+    ws.emitMessage(first);
+    ws.emitMessage([cap, id, 8192, text.length + 1, text.slice(8192, 16_384)]);
+    ws.emitMessage([cap, "untracked", 0, text.length, text.slice(0, 8192)]);
+    await vi.advanceTimersByTimeAsync(9_999);
+    await expectReplacement(ws);
+  });
+
   it("keeps an accepted operation open when an expired subscription sends a late part", async () => {
     const client = createClient(webchat);
     const ws = await connect(client, 30_000, [cap, "long-operation-receipts-v1"]);
@@ -1940,6 +1960,30 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         await expectReplacement(ws, "gateway first reply timeout");
       }
       expect(probes(ws)).toHaveLength(wake ? 2 : 1);
+    },
+  );
+
+  it.each([12_000, 120_000])(
+    "bounds an unanswered send after session progress independently of the %i ms idle timeout",
+    async (idleMs) => {
+      const client = createClient({ ...webchat, chatTimeouts: { idleMs, historyMs: 30_000 } });
+      const ws = await connect(client);
+      const send = client
+        .request(
+          "chat.send",
+          { sessionKey: "main", message: "Hello", idempotencyKey: "one" },
+          { timeoutMs: 300_000 },
+        )
+        .catch(asError);
+      await advanceWithTicks(ws, 45_000);
+      const status = client.request("sessions.describe", { key: "main" });
+      ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, { session: null }));
+      await status;
+      await advanceWithTicks(ws, 32_999);
+      await expectReplacement(ws, "gateway first reply timeout");
+      expect(await send).toMatchObject({
+        message: "gateway closed (4000): gateway first reply timeout",
+      });
     },
   );
 

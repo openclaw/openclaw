@@ -46,7 +46,12 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
-| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+| Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
+
+New assistant text, consecutive history fragments, or a successful session status
+reply can defer the 60-second check. If only ticks follow, an unanswered send
+triggers recovery at the later of 60 seconds after sending or 33 seconds after
+that progress. The idle-tab timeout does not change this grace period.
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping

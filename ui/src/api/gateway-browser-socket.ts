@@ -119,7 +119,7 @@ export class SessionReplyParts {
   readonly #late = new Map<string, { next: number; total?: number } | null>();
   #current?: { id: string; total: number; next: number; text: string };
 
-  constructor(private readonly onLatePart?: (progress: boolean) => void) {}
+  constructor(private readonly onLatePart?: () => void) {}
 
   receivingId() {
     return this.#current?.id;
@@ -196,15 +196,18 @@ export class SessionReplyParts {
         return undefined;
       }
       if (!active) {
-        if (next === total || size >= SESSION_REPLY_PART_BYTES - 3) {
-          const cursor = this.#late.get(id);
-          const progress = cursor?.next === start && (cursor.total ?? total) === total;
-          if (progress && next === total) {
+        const cursor = this.#late.get(id);
+        if (
+          cursor?.next === start &&
+          (cursor.total ?? total) === total &&
+          (next === total || size >= SESSION_REPLY_PART_BYTES - 3)
+        ) {
+          if (next === total) {
             this.#late.delete(id);
-          } else if (progress) {
+          } else {
             this.#late.set(id, { next, total });
           }
-          this.onLatePart?.(progress);
+          this.onLatePart?.();
         }
         return undefined;
       }
