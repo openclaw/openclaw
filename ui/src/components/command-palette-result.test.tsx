@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 /* @vitest-environment jsdom */
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
@@ -44,6 +44,23 @@ it("renders only passive inline markup in message descriptions", () => {
     expect(snippet.textContent).toContain(text);
   }
   expect(snippet.querySelector("a, img, script, table, pre, p")).toBeNull();
+});
+
+it.each([
+  [640, "Near needle"],
+  [1280, "Opening words"],
+])("picks the excerpt that fits a %i px window", (width, expected) => {
+  const matchMedia = window.matchMedia;
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    ...matchMedia(query),
+    matches: query === "(max-width: 640px)" && width <= 640,
+  }));
+  const container = renderResult(
+    { description: "Opening words", narrowDescription: "Near needle" },
+    "needle",
+  );
+  expect(container.querySelector(".cmd-palette__item-desc")?.textContent).toBe(expected);
 });
 
 it("keeps catalog descriptions literal", () => {

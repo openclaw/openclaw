@@ -6,6 +6,7 @@ import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/displ
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
 import { matchQuery } from "../lib/text-match.ts";
 import { PluginArtTile } from "../pages/plugins/presentation.tsx";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
@@ -107,13 +108,15 @@ export function CommandPaletteResult(props: {
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
-  const description = createMemo(() =>
-    props.item.description
+  const narrow = createMediaQuery("(max-width: 640px)", window.innerWidth <= 640);
+  const description = createMemo(() => {
+    const text = (narrow() && props.item.narrowDescription) || props.item.description;
+    return text
       ? session()
-        ? renderSnippet(props.item.description, props.query)
-        : highlightMatch(props.item.description, props.query)
-      : undefined,
-  );
+        ? renderSnippet(text, props.query)
+        : highlightMatch(text, props.query)
+      : undefined;
+  });
   return (
     <>
       <Switch

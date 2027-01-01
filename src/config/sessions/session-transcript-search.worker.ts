@@ -40,9 +40,7 @@ import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
   isTranscriptSearchSubstringTerm,
-  SESSION_SEARCH_APP_SNIPPET_LEAD,
   SESSION_SEARCH_COLD_FILTER_BATCH_SIZE,
-  SESSION_SEARCH_EXCERPT_MARKERS,
   SESSION_SEARCH_MATCH_MARKERS,
   SESSION_SEARCH_OTHER_FORKS_MAX,
   SESSION_SEARCH_SCAN_WINDOW,
@@ -50,9 +48,8 @@ import {
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchFtsQuery,
   sessionTranscriptSearchLimit,
-  stripMarkedSnippet,
   takeSessionSpreadSearchHits,
-  type LocatedSnippet,
+  transcriptLineAt,
   validateSessionTranscriptSearchQuery,
 } from "./session-transcript-search-policy.js";
 import type {
@@ -570,7 +567,6 @@ function* readSessionTranscriptSearch(
           .orderBy((eb) => eb("window.session_id", "=", eb.ref("mapped.session_id")), "desc")
           .orderBy("window.session_id"),
       );
-    const lead = params.match === "prefix" ? SESSION_SEARCH_APP_SNIPPET_LEAD : undefined;
     const nativeSnippet = (markers?: { start: string; end: string; omission?: string }) =>
       fullText.snippet(
         textIndex,
@@ -580,33 +576,20 @@ function* readSessionTranscriptSearch(
         undefined,
         markers,
       );
-    const readFtsExcerpt = useFts && (!substringTerms.length || params.includeMatchLines);
     const pgLocatedSnippet =
-      readFtsExcerpt && (params.includeMatchLines || (postgres && lead !== undefined))
+      params.includeMatchLines && useFts
         ? fullText.postgresLocatedSnippet?.(
             textIndex,
             nativeSnippet(),
             { kind: "any", clauses: literalQuery.clauses.flatMap(phraseSpellings) },
-            params.includeMatchLines ? SESSION_SEARCH_SNIPPET_TOKENS : 0,
+            SESSION_SEARCH_SNIPPET_TOKENS,
           )
         : undefined;
-    const text = expression.ref("text");
-    const singleMarkedSnippet = !postgres && readFtsExcerpt && lead !== undefined;
-    const markerPos = (marker: string) =>
-      engineStringPosition(database.db, text, expression.val(marker));
-    const markerFree = expression.and([
-      expression(markerPos(SESSION_SEARCH_EXCERPT_MARKERS.start), "=", 0),
-      expression(markerPos(SESSION_SEARCH_EXCERPT_MARKERS.end), "=", 0),
-    ]);
-    const markedOrPlain = /* kysely-allow-raw: Single conditional excerpt avoids calling SQLite snippet() twice per row. */ sql<string>`CASE WHEN ${markerFree} THEN ${sql.lit("M")} || ${nativeSnippet(SESSION_SEARCH_EXCERPT_MARKERS)} ELSE ${sql.lit("P")} || ${nativeSnippet()} END`;
-    const snippet = (
-      readFtsExcerpt
-        ? singleMarkedSnippet
-          ? markedOrPlain
-          : (pgLocatedSnippet ?? nativeSnippet())
-        : sql.lit("")
-    ).as("snippet");
-    let snippetFocus =
+    const readFtsExcerpt = useFts && (!substringTerms.length || params.includeMatchLines);
+    const snippet = (readFtsExcerpt ? (pgLocatedSnippet ?? nativeSnippet()) : sql.lit("")).as(
+      "snippet",
+    );
+    const snippetFocus =
       !readFtsExcerpt || postgres
         ? expression.lit(null).as("snippet_focus")
         : params.includeMatchLines
@@ -622,15 +605,7 @@ function* readSessionTranscriptSearch(
               .else(null)
               .end()
               .as("snippet_focus");
-    if (singleMarkedSnippet) {
-      snippetFocus = expression
-        .case()
-        .when(markerFree)
-        .then(null)
-        .else(nativeSnippet(SESSION_SEARCH_MATCH_MARKERS))
-        .end()
-        .as("snippet_focus");
-    }
+    const text = expression.ref("text");
     let snippetLine = sql.lit<number | null>(null);
     if (params.includeMatchLines && !postgres && useFts) {
       const excerpt = nativeSnippet({ start: "", end: "", omission: "" });
@@ -666,22 +641,23 @@ function* readSessionTranscriptSearch(
       }
       const timestamp = Number(row.timestamp);
       const focus = row.snippet_focus;
-      const located: LocatedSnippet | undefined = pgLocatedSnippet
-        ? JSON.parse(row.snippet)
-        : undefined;
-      const tagged = singleMarkedSnippet ? row.snippet : undefined;
-      const parsed = tagged?.startsWith("M") ? stripMarkedSnippet(tagged.slice(1)) : undefined;
+      const located: { snippet: string; firstLine: number | null; lines: number[] } | undefined =
+        pgLocatedSnippet ? JSON.parse(row.snippet) : undefined;
       let preview = boundSessionTranscriptSearchSnippet(
-        located?.snippet ?? parsed?.text ?? (tagged ? tagged.slice(1) : row.snippet),
-        parsed
-          ? { ranges: parsed.ranges }
-          : (located ?? (typeof focus === "string" ? { markedSnippet: focus } : undefined)),
-        params.includeMatchLines
-          ? (located?.firstLine ?? row.snippet_line ?? undefined)
-          : undefined,
-        undefined,
-        lead,
+        located?.snippet ?? row.snippet,
+        typeof focus === "string" ? { markedSnippet: focus } : undefined,
+        params.includeMatchLines ? (row.snippet_line ?? undefined) : undefined,
       );
+      if (located && located.firstLine !== null && located.lines.length) {
+        const cropped = located.snippet.length > SESSION_SEARCH_SNIPPET_MAX_CHARS;
+        const visibleLength = preview.snippet.length - (cropped ? 1 : 0);
+        const last = transcriptLineAt(located.snippet, visibleLength - 1);
+        const lines = located.lines.filter((line) => line <= last);
+        if (lines.length) {
+          const first = located.firstLine;
+          preview.matchLines = lines.map((line) => first + line);
+        }
+      }
       if (typeof row.substring_text === "string" && typeof row.substring_focus === "number") {
         const focusText = row.substring_text;
         const focusPosition = row.substring_focus;
@@ -692,21 +668,15 @@ function* readSessionTranscriptSearch(
             focusStart += focusText.codePointAt(focusStart)! > 0xffff ? 2 : 1;
           }
         }
-        const literal = boundSessionTranscriptSearchSnippet(
-          focusText,
-          {
-            scalarPosition: focusPosition,
-            term:
-              composed !== undefined &&
-              focusText.slice(focusStart, focusStart + composed.length).toLowerCase() ===
-                composed.toLowerCase()
-                ? composed
-                : typed!,
-          },
-          undefined,
-          undefined,
-          lead,
-        );
+        const literal = boundSessionTranscriptSearchSnippet(focusText, {
+          scalarPosition: focusPosition,
+          term:
+            composed !== undefined &&
+            focusText.slice(focusStart, focusStart + composed.length).toLowerCase() ===
+              composed.toLowerCase()
+              ? composed
+              : typed!,
+        });
         const lines = new Set(preview.matchLines);
         if (typeof row.folded_text === "string") {
           const folded = row.folded_text;

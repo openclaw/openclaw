@@ -302,8 +302,7 @@ export function bindPostgresSearch(
                 ) SELECT ARRAY[greatest(lower(spans[greatest(1, last_word - ${words} + 1)]),
                     -- Each source character can occupy two UTF-16 units in the displayed preview.
                     lower(spans[first_word]) - CASE WHEN upper(spans[last_word]) - lower(spans[first_word])
-                      + ${lead} <= ${Math.floor(chars / 2)} THEN ${lead} ELSE 0 END),
-                    upper(spans[last_word]), lower(spans[first_word]), upper(spans[last_word])] FROM doc
+                      + ${lead} <= ${Math.floor(chars / 2)} THEN ${lead} ELSE 0 END), upper(spans[last_word])] FROM doc
                   CROSS JOIN LATERAL (SELECT pattern, CASE WHEN strpos(pattern, '?') > 0
                     THEN regexp_instr(words COLLATE "C", replace(pattern, '?', '[^:]*')) ELSE strpos(words, pattern) END AS hit
                     FROM unnest(${phrasePatterns(clauses, searchText)}) AS p(pattern)
@@ -313,14 +312,6 @@ export function bindPostgresSearch(
                   WHERE hit > 0 ORDER BY hit LIMIT 1
               ) END`
               : sql`NULL::int[]`;
-            const posBounds = sql`(SELECT ARRAY[
-              pos + greatest(0, length(replace(split_part(marked, cover, 1), '@', '')) - ${lead}),
-              pos + length(fragment),
-              coalesce(pos + base + nullif(strpos(target, '@'), 0) - 1, 0),
-              coalesce(pos + base + nullif(strpos(target, '@'), 0) - 1 + length(split_part(target, '@', 2)), 0)
-            ] FROM (SELECT CASE WHEN cover IS NOT NULL AND strpos(marked, cover) > 0 THEN cover ELSE marked END AS target,
-              CASE WHEN cover IS NOT NULL AND strpos(marked, cover) > 0
-                THEN length(replace(split_part(marked, cover, 1), '@', '')) ELSE 0 END AS base) AS m)`;
             const located = sql`(
               WITH input AS MATERIALIZED (SELECT ${split} AS normalized, ${requireQuery(index, query)} AS q),
               headline AS MATERIALIZED (SELECT normalized, q, ts_headline(${sql.lit(config)}::regconfig,
@@ -337,7 +328,8 @@ export function bindPostgresSearch(
               focus AS MATERIALIZED (SELECT *, ${recovered} AS recovered, CASE WHEN pos = 0 OR length(fragment) > ${chars}
                 THEN ts_headline(${sql.lit(config)}::regconfig, CASE WHEN pos = 0 THEN normalized ELSE fragment END,
                   q, ${coverOptions}) END AS cover FROM located),
-              bounds AS MATERIALIZED (SELECT coalesce(recovered, CASE WHEN pos > 0 THEN ${posBounds}
+              bounds AS MATERIALIZED (SELECT coalesce(recovered, CASE WHEN pos > 0 THEN ARRAY[pos + greatest(0,
+                length(replace(split_part(marked, cover, 1), '@', '')) - ${lead}), pos + length(fragment)]
               ELSE (
                 -- A dropped token can join its neighbors in the headline. Align whole marked words,
                 -- including the native cover, before restoring positions in the original field.
@@ -351,15 +343,10 @@ export function bindPostgresSearch(
                   FROM tokens WINDOW w AS (ORDER BY n ROWS UNBOUNDED PRECEDING))
                 SELECT ARRAY[greatest(min(source_end - width + 1) FILTER (WHERE kept_end >= first),
                     min(source_end - width + 1) FILTER (WHERE kept_end >= first + strpos(section, cover) - 1) - ${lead})::int,
-                  (min(source_end) FILTER (WHERE kept_end >= first + length(section) - 1) + 1)::int,
-                  coalesce(min(source_end - width + 1) FILTER (WHERE kept_end >= first + strpos(section, cover) - 1 + nullif(strpos(cover, '@'), 0) - 1)::int, 0),
-                  coalesce((min(source_end - width + 1) FILTER (WHERE kept_end >= first + strpos(section, cover) - 1 + nullif(strpos(cover, '@'), 0) - 1) + length(split_part(cover, '@', 2)))::int, 0)]
+                  (min(source_end) FILTER (WHERE kept_end >= first + length(section) - 1) + 1)::int]
                 FROM span, offsets
               ) END) AS span FROM focus)
-              SELECT span[1] AS pos, substr(${column}, span[1], least(${chars}, span[2] - span[1])) AS snippet,
-                CASE WHEN span[3] >= span[1] THEN span[3] - span[1] END AS match_start,
-                CASE WHEN span[3] >= span[1] AND span[4] >= span[3] THEN span[4] - span[1] END AS match_end
-              FROM bounds
+              SELECT span[1] AS pos, substr(${column}, span[1], least(${chars}, span[2] - span[1])) AS snippet FROM bounds
             )`;
             const excerpt = /* kysely-allow-raw: The native range selects bounded text from the admitted field. */ sql<string>`(SELECT snippet FROM ${located} AS native_excerpt)`;
             if (field === index.fields[0]) {
@@ -377,19 +364,14 @@ export function bindPostgresSearch(
                 ? native.located
                 : sql`(
               WITH e AS MATERIALIZED (SELECT ${excerpt} AS snippet)
-              SELECT snippet, nullif(strpos(${column}, nullif(snippet, '')), 0) AS pos,
-                NULL::int AS match_start, NULL::int AS match_end FROM e)`;
-            if (maxLines <= 0) {
-              return /* kysely-allow-raw: One bounded native excerpt per selected hit with its first match offsets. */ sql<string>`(SELECT json_build_object('snippet', snippet, 'matchStart', match_start, 'matchEnd', match_end)::text FROM ${located} AS native_excerpt)`;
-            }
+              SELECT snippet, nullif(strpos(${column}, nullif(snippet, '')), 0) AS pos FROM e)`;
             return /* kysely-allow-raw: One bounded native excerpt per selected hit; only its matching line ordinals leave the database. */ sql<string>`(
               WITH located AS MATERIALIZED ${located}, passage AS MATERIALIZED (
-                SELECT snippet, match_start, match_end, left(${column}, pos - 1) AS preceding,
+                SELECT snippet, left(${column}, pos - 1) AS preceding,
                        split_part(substr(${column}, pos + length(snippet)), chr(10), 1) AS tail
                 FROM located
               )
               SELECT json_build_object('snippet', snippet,
-                'matchStart', match_start, 'matchEnd', match_end,
                 'firstLine', length(preceding) - length(replace(preceding, chr(10), '')),
                 'lines', ARRAY(SELECT line.n - 1 FROM string_to_table(
                   split_part(preceding, chr(10), -1) || snippet || tail, chr(10)
