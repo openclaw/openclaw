@@ -1,7 +1,8 @@
 import { Show, createMemo, createSignal, lazy } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
-import { isMonitoredAuthProvider } from "../../../lib/model-auth.ts";
+import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
+import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   getContextNoticeViewModel,
@@ -38,8 +39,47 @@ export function ContextNotice(props: ContextNoticeProps) {
         )
       : [];
   });
-  const available = createMemo(() =>
-    providers().filter((provider) => isMonitoredAuthProvider(provider) && provider.usage),
+  const quota = createMemo(
+    () => {
+      const available = providers().filter(
+        (provider) => isMonitoredAuthProvider(provider) && provider.usage,
+      );
+      if (available.length === 0) {
+        return null;
+      }
+      const profileId =
+        props.accountSelection?.kind === "automatic"
+          ? undefined
+          : props.accountSelection?.authProfileId;
+      const selected = available.filter((provider) => providerUsageForAccount(provider, profileId));
+      const provider = selected[0];
+      const usage = provider?.usage;
+      if (
+        !provider ||
+        !usage ||
+        selected.some((candidate) => candidate.usage?.providerId !== usage.providerId)
+      ) {
+        return "unknown" as const;
+      }
+      const windows = usage.windows ?? [];
+      const budgets: ProviderQuotaGroup["budgets"] = (usage.billing ?? []).flatMap((entry) => {
+        if (
+          entry.type !== "budget" ||
+          !Number.isFinite(entry.used) ||
+          !Number.isFinite(entry.limit) ||
+          entry.used < 0 ||
+          entry.limit <= 0
+        ) {
+          return [];
+        }
+        return [entry];
+      });
+      if (windows.length === 0 && budgets.length === 0) {
+        return null;
+      }
+      return { provider, usage, windows, budgets };
+    },
+    { lazy: true },
   );
   const summary = createMemo(() => {
     const context = model();
@@ -65,7 +105,7 @@ export function ContextNotice(props: ContextNoticeProps) {
   };
   const dashOffset = () => RING_CIRCUMFERENCE * (1 - (model()?.pct ?? 0) / 100);
   return (
-    <Show when={Boolean(model() || available().length)}>
+    <Show when={Boolean(model() || quota())}>
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const [visited, setVisited] = createSignal(false);
@@ -137,7 +177,7 @@ export function ContextNotice(props: ContextNoticeProps) {
                         {...props}
                         model={model()}
                         providers={providers()}
-                        available={available()}
+                        quota={quota()}
                         open={open()}
                         onOpenContext={props.onOpenContext ? openContext : undefined}
                       />
