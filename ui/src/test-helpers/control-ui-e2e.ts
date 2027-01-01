@@ -989,8 +989,6 @@ function installControlUiMockGateway(
     ) {
       const defaults = configDefaults();
       const source = mockConfigSource(saved);
-      // Learn changes to inherited settings only. A resolved expression belongs to
-      // this file and must disappear when the author removes the expression.
       const inherited = (value: unknown) => withFixtureDefaults(source, {}, value);
       const refresh = (oldValue: unknown, newValue: unknown, baseline: unknown) =>
         withFixtureDefaults(inherited(oldValue), inherited(newValue), baseline);
@@ -1088,15 +1086,13 @@ function installControlUiMockGateway(
     method: "config.set" | "config.apply" | "config.patch",
     config: Record<string, unknown>,
     raw: string | null,
-    parsed = config,
+    previous: unknown,
+    parsed: Record<string, unknown>,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
     const defaults = configDefaults();
-    const source = mockConfigSource(snapshot);
-    // Edit the latest effective values so untouched expressions stay resolved.
-    // Then restore defaults exposed by removing an override.
     const project = (effective: unknown, inherited: unknown) =>
-      withFixtureDefaults({}, withFixtureDefaults(source, config, effective), inherited);
+      withFixtureDefaults({}, withFixtureDefaults(previous, parsed, effective), inherited);
     const wasApplied =
       snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
     const appliesRevision = method === "config.apply" || (method === "config.patch" && wasApplied);
@@ -1642,10 +1638,10 @@ function installControlUiMockGateway(
       return { ...target, ui: { ...ui, prefs } };
     }
     const config = updatePreferences(source);
-    const authored = parseMockConfig(snapshot.raw, snapshot.parsed);
+    const authored = authoredConfig(snapshot);
     const parsed = updatePreferences(isRecord(authored) ? authored : {});
     const raw = snapshot.raw === null && snapshot.exists !== false ? null : JSON.stringify(parsed);
-    const { hash } = writeMockConfig(snapshot, "config.patch", config, raw, parsed);
+    const { hash } = writeMockConfig(snapshot, "config.patch", config, raw, authored, parsed);
     return { ok: true, config, hash };
   }
 
@@ -1681,13 +1677,13 @@ function installControlUiMockGateway(
             __mockError: { code: "INVALID_REQUEST", message: "Expected a config object in raw" },
           };
         }
-        const previous = parseMockConfig(snapshot.raw, snapshot.parsed);
+        const previous = authoredConfig(snapshot);
         const projected =
           snapshot.valid !== false && isRecord(previous)
             ? withFixtureDefaults(previous, parsed, mockConfigSource(snapshot))
             : parsed;
         const config = isRecord(projected) ? projected : parsed;
-        const saved = writeMockConfig(snapshot, method, config, raw, parsed);
+        const saved = writeMockConfig(snapshot, method, config, raw, previous, parsed);
         return {
           ...(isRecord(configured.value) ? configured.value : {}),
           ok: true,

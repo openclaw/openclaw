@@ -1794,7 +1794,8 @@ it.for(["absent", "null", "sourceConfig", "resolved", "both"] as const)(
     expect(latest).toEqual(read);
 
     const defaults = { models: { mode: "merge" } };
-    const refreshed = { ...effective, ...defaults };
+    const seamColor = explicit ? "#123456" : config.ui.seamColor;
+    const refreshed = { ui: { seamColor, prefs }, ...defaults };
     getGateway(gatewayPage.window).setMethodResponse("config.get", {
       ...latest,
       config: refreshed,
@@ -1807,12 +1808,20 @@ it.for(["absent", "null", "sourceConfig", "resolved", "both"] as const)(
     const light = { themeMode: "light" };
     const raw = JSON.stringify({ ui: { prefs: light } });
     const next = await client.request("edit", "config.patch", { raw });
-    const changed = { ...defaults, ui: { ...config.ui, prefs: light } };
+    const changed = { ...defaults, ui: { seamColor, prefs: light } };
     const after = await client.request("after", "config.get", {});
     expect(JSON.parse(String(after.raw))).toEqual({ ui: { ...authored.ui, prefs: light } });
     expect(after.config).toEqual(changed);
     expect(after.runtimeConfig).toEqual(changed);
-    await client.request("remove", "config.set", { baseHash: next.hash, raw: "{}" });
+    const literal = await client.request("literal", "config.apply", {
+      baseHash: next.hash,
+      raw: JSON.stringify(config),
+    });
+    const replaced = { ...defaults, ...config };
+    const applied = await client.request("applied", "config.get", {});
+    expect(applied.config).toEqual(replaced);
+    expect(applied.runtimeConfig).toEqual(replaced);
+    await client.request("remove", "config.set", { baseHash: literal.hash, raw: "{}" });
     expect(await client.request("reset", "config.get", {})).toMatchObject({
       raw: "{}",
       config: defaults,
