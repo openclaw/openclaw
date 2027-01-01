@@ -951,7 +951,7 @@ self.addEventListener("push", (event) => {
       }
       const clients = await self.clients.matchAll({ type: "window" });
       for (const client of clients) {
-        client.postMessage({ type: "openclaw:question-notification" });
+        client.postMessage({ type: "openclaw:question-notification" }, []);
       }
     }),
   );

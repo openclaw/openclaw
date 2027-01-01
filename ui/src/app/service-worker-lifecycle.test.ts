@@ -531,9 +531,10 @@ describe("notification avatars", () => {
       body: "Waiting",
       tag: "openclaw-question-backups",
     });
-    expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: "openclaw:question-notification",
-    });
+    expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledExactlyOnceWith(
+      { type: "openclaw:question-notification" },
+      [],
+    );
     await worker.dispatchPush({ title: "Agent finished", body: "Done" });
     expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledOnce();
   });

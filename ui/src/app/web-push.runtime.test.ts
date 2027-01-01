@@ -49,7 +49,7 @@ function existingSubscription(): PushSubscription {
 }
 
 function gatewayClient() {
-  const request = vi.fn(async (method: string) =>
+  const request = vi.fn(async (method: string): Promise<unknown> =>
     method === "push.web.vapidPublicKey"
       ? { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") }
       : {},
