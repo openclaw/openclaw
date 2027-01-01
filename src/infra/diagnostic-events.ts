@@ -966,7 +966,6 @@ function dispatchDiagnosticEvent(
     postgresReservation?: PostgresReservation;
     trustedListenersOnly?: boolean;
     otelListenersOnly?: boolean;
-    excludeOtelListeners?: boolean;
   } = {},
 ): void {
   if (state.dispatchDepth > 100) {
@@ -1004,7 +1003,7 @@ function dispatchDiagnosticEvent(
         continue;
       }
       const otel = isTrustedOtelDiagnosticListener(listener);
-      if ((options.otelListenersOnly && !otel) || (options.excludeOtelListeners && otel)) {
+      if (options.otelListenersOnly !== undefined && options.otelListenersOnly !== otel) {
         continue;
       }
       try {
@@ -1166,8 +1165,7 @@ type EmitDiagnosticEventOptions = {
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
-  otelListenersOnly?: true;
-  excludeOtelListeners?: true;
+  otelListenersOnly?: boolean;
 };
 
 const subagentDiagnosticRun = new AsyncContext<{
@@ -1339,7 +1337,7 @@ function emitDiagnosticEventWithTrust(
       workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
-      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+      otelListenersOnly: options.otelListenersOnly,
     };
     const postgres = options.hostPostgres;
     if (postgres) {
@@ -1385,7 +1383,6 @@ function emitDiagnosticEventWithTrust(
       hostPluginId,
       cronJob,
       otelListenersOnly: options.otelListenersOnly,
-      excludeOtelListeners: options.excludeOtelListeners,
     });
   }
 }
@@ -1488,7 +1485,7 @@ export function emitDiagnosticPhaseCompleted(
     emitDiagnosticEventWithTrust(
       event,
       false,
-      destination === "local" ? { excludeOtelListeners: true } : {},
+      destination === "local" ? { otelListenersOnly: false } : {},
     );
   } else {
     emitDiagnosticEventWithTrust({ ...event, trace: destination }, true, {
