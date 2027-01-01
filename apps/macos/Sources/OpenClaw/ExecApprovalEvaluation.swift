@@ -271,31 +271,33 @@ enum ExecLoginApproval {
         _ login: [String],
         cwd: String,
         env: [String: String],
-        depth: Int = 0) -> [ExecCommandResolution]?
+        depth: Int = 0,
+        directoryChanged: Bool = false) -> [ExecCommandResolution]?
     {
-        guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return nil }
+        guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth,
+              let commands = ExecCommandResolution.loginPayloadCommands(login) else { return nil }
         var payload: [ExecCommandResolution] = []
-        var changedDirectory = false
-        for words in ExecCommandResolution.loginPayloadCommands(login) {
+        var changedDirectory = directoryChanged
+        for words in commands {
             if let command = words.first, ["cd", "chdir", "popd", "pushd"].contains(command) {
                 changedDirectory = true
             }
             let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
             guard let target = executables.last?.argv else { return nil }
-            let start = payload.count
-            if self.applies(to: target, selected: executables.last) {
-                guard let inner = self.payloadLaunchers(target, cwd: cwd, env: env, depth: depth + 1)
+            if let shell = self.shell(target, selected: executables.last?.resolvedRealPath) {
+                guard let inner = self.payloadLaunchers(
+                    shell, cwd: cwd, env: env, depth: depth + 1, directoryChanged: changedDirectory)
                 else { return nil }
                 payload.append(contentsOf: inner)
             }
-            payload.append(contentsOf: executables.filter { $0.resolvedPath != nil })
-            if changedDirectory {
-                let step = Array(payload.dropFirst(start))
-                guard let scripts = self.localScripts(step) else { return nil }
-                for script in scripts {
-                    guard let argv = step[script.launcher].argv,
-                          (argv[script.argument] as NSString).isAbsolutePath else { return nil }
+            for var launcher in executables {
+                let raw = launcher.rawExecutable
+                if raw.contains("/"), launcher.resolvedPath == nil || (changedDirectory && !raw.hasPrefix("/")) {
+                    return nil
                 }
+                guard launcher.resolvedPath != nil else { continue }
+                launcher.loginDirectoryChanged = changedDirectory
+                payload.append(launcher)
             }
         }
         return payload
@@ -340,42 +342,120 @@ enum ExecLoginApproval {
         return nil
     }
 
-    private static func localScripts(_ launchers: [ExecCommandResolution]) -> [ExecHostLoginScript]? {
-        var scripts: [ExecHostLoginScript] = []
-        for (index, launcher) in launchers.enumerated() {
-            guard let argv = launcher.argv, let selected = launcher.resolvedRealPath else { return nil }
-            if let shell = self.shell(argv, selected: selected) {
-                if let script = ExecInlineCommandParser.posixLoginStartup(
-                    shell, flags: ExecShellWrapperParser.posixInlineFlags).script
-                {
-                    guard let argument = argv.dropFirst().firstIndex(of: script) else { return nil }
-                    scripts.append(ExecHostLoginScript(
-                        position: launchers.count + scripts.count, launcher: index, argument: argument))
-                }
+    private enum Program {
+        case absent
+        case file(Int, String)
+    }
+
+    private static func phpProgram(_ argv: [String]) -> Program? {
+        var selected = Program.absent
+        var index = 1
+        while index < argv.count {
+            let token = argv[index]
+            defer { index += 1 }
+            if token == "--" { break }
+            if !token.hasPrefix("-") {
+                if case .absent = selected { return .file(index, token) }
+                break
+            }
+            if token == "--no-php-ini" || token.range(of: #"^-[nq]+$"#, options: .regularExpression) != nil {
                 continue
             }
-            let name = ExecCommandToken.basenameLower(selected).replacingOccurrences(
-                of: #"-?\d+(?:\.\d+)*t?$"#, with: "", options: .regularExpression)
-            let python = name == "python" || name == "pypy"
-            guard python || ["node", "nodejs", "perl", "ruby", "php", "lua", "luajit", "julia", "jshell"]
-                .contains(name)
-            else {
-                if ExecCommandResolution.isInterpreterLikePersistentGrantTarget(launcher) { return nil }
-                continue
+            guard case .absent = selected else { return nil }
+            guard let prefix = token.range(of: #"^(?:--file(?==|$)|-[nq]*f)"#, options: .regularExpression)
+            else { return nil }
+            let file: String
+            if prefix.upperBound == token.endIndex {
+                index += 1
+                guard index < argv.count else { return nil }
+                file = argv[index]
+            } else {
+                file = String(token[prefix.upperBound...].dropFirst(token.hasPrefix("--") ? 1 : 0))
             }
-            var argument = 1
-            if python {
-                while argv.indices.contains(argument), argv[argument] == "-u" {
-                    argument += 1
-                }
-                if argv.indices.contains(argument), argv[argument] == "-c" { continue }
-            }
-            guard argv.indices.contains(argument), !argv[argument].hasPrefix("-"),
-                  name != "jshell" || argument + 1 == argv.count else { return nil }
-            scripts.append(ExecHostLoginScript(
-                position: launchers.count + scripts.count, launcher: index, argument: argument))
+            guard !file.isEmpty, file != "-" else { return nil }
+            selected = .file(index, file)
         }
-        return scripts
+        return selected
+    }
+
+    private static func debuggerProgram(_ argv: [String], lldb: Bool) -> Program? {
+        var selected = Program.absent
+        var firstCommand = Int.max
+        var relativeFile = -1
+        var index = 1
+        while index < argv.count {
+            let token = argv[index]
+            defer { index += 1 }
+            if token == "--" { break }
+            guard token.hasPrefix("-") else { continue }
+            let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let flag = String(parts[0].dropFirst(token.hasPrefix("--") ? 2 : 1))
+            if !lldb, flag == "args" { break }
+            let switches = lldb
+                ? ["b", "batch", "x", "Q", "no-lldbinit", "source-quietly"]
+                : ["batch", "batch-silent", "q", "quiet", "silent", "nx", "nh", "nowindows", "nw"]
+            if switches.contains(flag) || ["h", "v", "help", "version"].contains(flag) { continue }
+            let files = lldb
+                ? ["s", "S", "K", "source", "source-before-file", "source-on-crash"]
+                : ["x", "ix", "eix", "command", "init-command", "early-init-command"]
+            let commands = lldb
+                ? ["o", "O", "k", "one-line", "one-line-before-file", "one-line-on-crash"]
+                : ["ex", "iex", "eiex", "eval-command", "init-eval-command", "early-init-eval-command"]
+            let phase = self.debuggerPhase(flag)
+            if parts.count == 1 { index += 1 }
+            guard index < argv.count else { return nil }
+            if commands.contains(flag) {
+                guard phase >= relativeFile else { return nil }
+                firstCommand = min(firstCommand, phase)
+                continue
+            }
+            guard files.contains(flag), case .absent = selected else { return nil }
+            let file = parts.count == 2 ? String(parts[1]) : argv[index]
+            guard !file.isEmpty, file != "-" else { return nil }
+            if !file.hasPrefix("/") { relativeFile = phase }
+            guard firstCommand > relativeFile else { return nil }
+            selected = .file(index, file)
+        }
+        return selected
+    }
+
+    private static func debuggerPhase(_ flag: String) -> Int {
+        if flag.hasPrefix("ei") || flag.hasPrefix("early-init-") { return 0 }
+        if flag.hasPrefix("i") || flag == "O" || flag == "S" || flag.hasSuffix("-before-file") { return 1 }
+        if flag == "k" || flag == "K" || flag.hasSuffix("-on-crash") { return 3 }
+        return 2
+    }
+
+    private static func program(_ launcher: ExecCommandResolution, supplied: Int?) -> Program? {
+        guard let argv = launcher.argv, let selected = launcher.resolvedRealPath else { return nil }
+        if let shell = self.shell(argv, selected: selected) {
+            guard let script = ExecInlineCommandParser.posixLoginStartup(
+                shell, flags: ExecShellWrapperParser.posixInlineFlags).script else { return .absent }
+            guard let index = argv.dropFirst().firstIndex(of: script) else { return nil }
+            return .file(index, script)
+        }
+        let name = ExecCommandToken.basenameLower(selected).replacingOccurrences(
+            of: #"-?\d+(?:\.\d+)*t?$"#, with: "", options: .regularExpression)
+        if name == "php" { return self.phpProgram(argv) }
+        if ["gdb", "gdb-multiarch", "lldb"].contains(name) {
+            return self.debuggerProgram(argv, lldb: name == "lldb")
+        }
+        if let supplied, supplied > 0, argv.indices.contains(supplied) { return .file(supplied, argv[supplied]) }
+        let python = name == "python" || name == "pypy"
+        guard python || ["node", "nodejs", "perl", "ruby", "lua", "luajit", "julia", "jshell"].contains(name)
+        else {
+            return ExecCommandResolution.isInterpreterLikePersistentGrantTarget(launcher) ? nil : .absent
+        }
+        var argument = 1
+        if python {
+            while argv.indices.contains(argument), argv[argument] == "-u" {
+                argument += 1
+            }
+            if argv.indices.contains(argument), argv[argument] == "-c" { return .absent }
+        }
+        guard argv.indices.contains(argument), !argv[argument].hasPrefix("-"),
+              name != "jshell" || argument + 1 == argv.count else { return nil }
+        return .file(argument, argv[argument])
     }
 
     static func operation(
@@ -420,15 +500,22 @@ enum ExecLoginApproval {
         {
             supplied = nil
         }
-        guard let scripts = supplied?.isEmpty == false ? supplied : self.localScripts(launchers) else { return nil }
+        var scripts: [(position: Int, launcher: Int, file: String)] = []
+        for (index, launcher) in launchers.enumerated() {
+            let hint = supplied?.first { $0.launcher == index }
+            guard let program = self.program(launcher, supplied: hint?.argument) else { return nil }
+            guard case let .file(argument, file) = program else { continue }
+            guard hint == nil || hint?.argument == argument,
+                  !launcher.loginDirectoryChanged || file.hasPrefix("/") else { return nil }
+            scripts.append((hint?.position ?? launchers.count + scripts.count, index, file))
+        }
+        if let supplied, !supplied.isEmpty, supplied.count != scripts.count { return nil }
         var previous = 0
         for script in scripts {
-            guard launchers.indices.contains(script.launcher),
-                  let argv = launchers[script.launcher].argv,
-                  script.argument > 0, argv.indices.contains(script.argument),
-                  let identity = scriptIdentity(argv[script.argument]) else { return nil }
+            guard let identity = scriptIdentity(script.file) else { return nil }
             var position = script.position
             if scripts.count == 1, script.launcher == launchers.count - 1,
+               let argv = launchers[script.launcher].argv,
                self.shell(argv, selected: launchers[script.launcher].resolvedRealPath) != nil
             {
                 let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)

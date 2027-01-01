@@ -190,6 +190,7 @@ struct ExecCommandResolution {
     private var childIndex: Int?
     private(set) var sandboxProfile: SandboxProfile?
     var retainsInvocation = false
+    var loginDirectoryChanged = false
     var aliasPath: String? {
         self.retainsInvocation && self.resolvedPath != self.resolvedRealPath ? self.resolvedPath : nil
     }
@@ -514,10 +515,11 @@ struct ExecCommandResolution {
         return Array(words)
     }
 
-    static func loginPayloadCommands(_ command: [String]) -> [[String]] {
+    static func loginPayloadCommands(_ command: [String]) -> [[String]]? {
         let flags = ExecShellWrapperParser.posixInlineFlags
-        guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true),
-              let steps = self.splitShellCommandChain(text) else { return [] }
+        guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true)
+        else { return [] }
+        guard let steps = self.splitShellCommandChain(text) else { return nil }
         return steps.map { self.unwrappingShellDispatch(self.tokenizeShellWords($0)) }
     }
 

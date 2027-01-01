@@ -67,6 +67,8 @@ describe("command-analysis risks", () => {
     expectNoInlineEval(["python3", "script.py", "-c", "data"]);
     expectNoInlineEval(["python3.11", "-W", "default", "report.py", "-c", "data"]);
     expectInlineEval(["python3.11", "-W", "default", "-c", "print(42)"]);
+    expectInlineEval(["python3", "-X", "--", "-c", "pass"]);
+    expectNoInlineEval(["python3", "-X", "-c", "report.py"]);
   });
 
   it("keeps carrier inline eval detection command-boundary aware", () => {

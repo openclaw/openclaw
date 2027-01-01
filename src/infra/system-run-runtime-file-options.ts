@@ -16,23 +16,16 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
     );
 }
 
-function hasPhpUnbindableOption(token: string) {
-  const normalized = token.trim().toLowerCase();
-  return (
-    normalized === "-c" ||
-    normalized.startsWith("-c=") ||
-    normalized === "--php-ini" ||
-    normalized.startsWith("--php-ini=") ||
-    normalized.startsWith("-d")
-  );
-}
-
 function resolvePhpFile(argv: string[]) {
+  let inline = false;
   let program: { index: number; file: string } | null = null;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
-    if (!token.startsWith("-") || token === "--") {
+    if (token === "--") {
       break;
+    }
+    if (!token.startsWith("-")) {
+      return program ?? (index > 1 && !inline ? { index, file: token } : null);
     }
     const match = /^(?:--file(?:=(.*))?|-[nq]*f(.*))$/su.exec(token);
     if (match) {
@@ -43,15 +36,18 @@ function resolvePhpFile(argv: string[]) {
       program = { index, file };
       continue;
     }
-    if (!/^(?:-[nq]+|--no-php-ini)$/u.test(token)) {
-      const rest = argv.slice(index);
-      if (rest.some(hasPhpUnbindableOption)) {
-        return "unsafe" as const;
+    if (/^-[nq]*[rBER]/u.test(token)) {
+      inline = true;
+      if (/^-[nq]*[rBER]$/u.test(token)) {
+        index++;
       }
-      if (rest.some((arg) => /^(-[^-]*[fF]|--(?:file|process-file)(?:=|$))/u.test(arg))) {
-        return "ambiguous" as const;
-      }
-      break;
+      continue;
+    }
+    if (/^(?:-[nq]*[dc]|--(?:php-ini|define)(?:=|$))/u.test(token)) {
+      return "unsafe" as const;
+    }
+    if (!/^(?:-[nqhvimsw]+|--(?:no-php-ini|version|help|info|modules))$/u.test(token)) {
+      return "ambiguous" as const;
     }
   }
   return program;

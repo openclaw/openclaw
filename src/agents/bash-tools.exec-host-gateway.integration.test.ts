@@ -79,7 +79,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   function installConsoleFixtures() {
     fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
-    for (const interpreter of ["julia", "deno", "jshell", "gdb", "lldb"]) {
+    for (const interpreter of ["julia", "deno", "jshell", "gdb", "gdb-multiarch", "lldb"]) {
       fs.symlinkSync("/bin/echo", path.join(binDir, interpreter));
     }
   }
@@ -280,6 +280,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "tcsh -l",
     "/bin/sh -lc 'tcsh -l'",
     "/bin/sh -lc 'gdb -q'",
+    "/bin/sh -lc 'gdb-multiarch -q'",
     "/bin/sh -lc 'gdb -ex --batch'",
     "/bin/sh -lc lldb",
     "/bin/sh -lc 'lldb -b'",
@@ -357,6 +358,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
     { command: "/bin/sh -lc 'gdb -q'", pty: false },
     { command: "/bin/sh -lc 'gdb -q --batch'", pty: true },
+    { command: "/bin/sh -lc 'gdb-multiarch -q --batch'", pty: true },
     { command: "/bin/sh -lc 'gdb --version'", pty: true },
     { command: "/bin/sh -lc 'lldb --version'", pty: true },
     { command: "/bin/sh -lc 'lldb -b -o help'", pty: true },
@@ -428,7 +430,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ["php-run --file report.php input.txt", "report.php"],
         ["php-run -f report.php input.txt", "report.php"],
         ["php-run -f report.php -- -d input.txt", "report.php"],
+        ["php-run --file=report.php -- --define input.txt", "report.php"],
         ["gdb --batch -x commands.gdb", "commands.gdb"],
+        ['gdb --batch -x commands.gdb -ex "echo done"', "commands.gdb"],
         ["gdb --command=commands.gdb --batch", "commands.gdb"],
         ["lldb -b -s commands.lldb", "commands.lldb"],
         ["jshell -v hello.jsh", "hello.jsh"],
@@ -481,6 +485,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   it.each([
     ["node", "--unknown report.js input.txt"],
     ["gdb", "--batch -x first -x second"],
+    ["gdb", '--batch -ex "cd sub" -x first'],
+    ["gdb", '--batch -x first -iex "cd sub"'],
+    ["php", "--file=first --define auto_prepend_file=second"],
     ["php", "-f first -d precision=7"],
     ["php", "-r pass -d precision=7"],
   ])("stops unverified login options before consent for %s %s", async (runtime, args) => {

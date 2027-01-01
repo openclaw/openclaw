@@ -56,17 +56,6 @@ const VERSION_SUFFIX_PATTERN = /-?\d+(?:\.\d+)*$/;
 
 const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
   {
-    names: ["python", "python2", "python3", "pypy", "pypy3"],
-    exactFlags: new Set(["-c"]),
-    shortClusterFlags: [
-      {
-        label: "-c",
-        flag: "c",
-        prefixChars: "BEIOPRSbdiqsuvx",
-      },
-    ],
-  },
-  {
     names: ["node", "nodejs", "bun", "deno"],
     exactFlags: new Set(["-e", "--eval", "-p", "--print"]),
   },
@@ -163,7 +152,7 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     joinedExactFlags: new Set(),
   },
   {
-    names: ["gdb"],
+    names: ["gdb", "gdb-multiarch"],
     exactFlags: new Set([
       "-ex",
       "-iex",
@@ -281,6 +270,8 @@ const INTERPRETER_ALLOWLIST_NAMES = new Set(
   FLAG_INTERPRETER_INLINE_EVAL_SPECS.flatMap((entry) => entry.names).concat(
     POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.flatMap((entry) => entry.names),
     "julia",
+    "python",
+    "pypy",
   ),
 );
 
@@ -690,6 +681,7 @@ export function resolvePythonInvocation(argv: string[], pythonInspect = false) {
       const name = value || (index === null ? undefined : argv[index]);
       return {
         script: null,
+        inline: mode === "c",
         terminal:
           interactive ||
           inspect ||
@@ -747,11 +739,12 @@ export function detectInterpreterInlineEvalArgv(
     return null;
   }
   const normalized = normalizeExecutableToken(executable);
-  const names = PYTHON_EXECUTABLE.test(normalized)
-    ? ["python"]
-    : isLuaRuntime(normalized)
-      ? ["lua"]
-      : interpreterNameVariants(normalized);
+  const names = isLuaRuntime(normalized) ? ["lua"] : interpreterNameVariants(normalized);
+  if (names.some((name) => PYTHON_EXECUTABLE.test(name))) {
+    return resolvePythonInvocation(argv).inline
+      ? createInlineEvalHit(executable, argv, "-c")
+      : null;
+  }
   if (names.includes("julia")) {
     const { inline } = resolveJuliaInvocation(argv);
     return inline ? createInlineEvalHit(executable, argv, inline) : null;
@@ -760,11 +753,7 @@ export function detectInterpreterInlineEvalArgv(
     names.some((name) => entry.names.includes(name)),
   );
   if (spec) {
-    const script = isNodeRuntime(normalized)
-      ? resolveRuntimeScriptPosition(argv).position
-      : PYTHON_EXECUTABLE.test(normalized)
-        ? resolvePythonInvocation(argv).script
-        : null;
+    const script = isNodeRuntime(normalized) ? resolveRuntimeScriptPosition(argv).position : null;
     const end = typeof script === "number" ? script : argv.length;
     for (let idx = 1; idx < end; idx += 1) {
       const token = argv[idx]?.trim();

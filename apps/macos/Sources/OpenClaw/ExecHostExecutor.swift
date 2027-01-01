@@ -166,6 +166,24 @@ enum ExecHostExecutor {
         let timeoutSec = request.timeoutMs.flatMap { Double($0) / 1000.0 }
         let env = context.env
         let profiles = context.allowlistResolutions.compactMap(\.sandboxProfile)
+        let loginIsCurrent: @Sendable () -> Bool = {
+            guard let expected = context.loginOperation else { return true }
+            return ExecLoginApproval.operation(
+                command: executionCommand,
+                launchers: ExecLoginApproval.launchers(
+                    command: executionCommand, cwd: approvedCwdSnapshot.path, env: env) ?? [],
+                directory: approvedCwdSnapshot,
+                env: request.env,
+                agentId: context.agentId,
+                nodeId: request.nodeId,
+                loginScripts: loginScripts) == expected
+        }
+        if persistAllowlist || !executionCommit.uses.isEmpty, !loginIsCurrent() {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: approved executable changed before execution",
+                reason: "approval-required")
+        }
         if case let .failure(error) = await ExecApprovalsStore.commitExecution(executionCommit) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
@@ -185,18 +203,7 @@ enum ExecHostExecutor {
                 timeout: timeoutSec,
                 executableSnapshots: executableSnapshots,
                 profiles: profiles,
-                loginIsCurrent: {
-                    guard let expected = context.loginOperation else { return true }
-                    return ExecLoginApproval.operation(
-                        command: executionCommand,
-                        launchers: ExecLoginApproval.launchers(
-                            command: executionCommand, cwd: approvedCwdSnapshot.path, env: env) ?? [],
-                        directory: approvedCwdSnapshot,
-                        env: request.env,
-                        agentId: context.agentId,
-                        nodeId: request.nodeId,
-                        loginScripts: loginScripts) == expected
-                })
+                loginIsCurrent: loginIsCurrent)
         }
         return await self.commandResponse(execution: execution)
     }

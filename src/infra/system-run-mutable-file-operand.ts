@@ -404,13 +404,15 @@ function resolveCommandBinding(
 }
 
 function isDebugger(executable: string) {
-  return executable === "gdb" || executable === "lldb";
+  return executable === "gdb" || executable === "gdb-multiarch" || executable === "lldb";
 }
 
 function resolveDebuggerInvocation(argv: string[], executable: string) {
   const lldb = executable === "lldb";
   let batch = false;
   let hasCommand = !lldb;
+  let firstCommandPhase = Infinity;
+  let relativeFilePhase = -1;
   let informational = false;
   let program: { index: number; file: string } | "ambiguous" | null = null;
   let uncertain = false;
@@ -443,9 +445,27 @@ function resolveDebuggerInvocation(argv: string[], executable: string) {
       : /^--?(?:ex|eval-command|iex|init-eval-command|eiex|early-init-eval-command)$/u.test(name);
     if (fileOption || command) {
       const value = option.hasInlineValue ? option.inlineValue : argv[++index];
-      hasCommand ||= Boolean(value && !/^-(?:[kK]|-.*-on-crash)$/u.test(name));
+      const phase = /^--?e(?:i|arly-init-)/u.test(name)
+        ? 0
+        : /^-(?:[OS]|-.*-before-file|-?i)/u.test(name)
+          ? 1
+          : /^-(?:[kK]|-.*-on-crash)$/u.test(name)
+            ? 3
+            : 2;
+      hasCommand ||= Boolean(value && phase !== 3);
       if (fileOption) {
-        program = program || !value || value === "-" ? "ambiguous" : { index, file: value };
+        if (value && !path.isAbsolute(value)) {
+          relativeFilePhase = phase;
+        }
+        program =
+          program || !value || value === "-" || firstCommandPhase <= relativeFilePhase
+            ? "ambiguous"
+            : { index, file: value };
+      } else {
+        firstCommandPhase = Math.min(firstCommandPhase, phase);
+        if (phase < relativeFilePhase) {
+          program = "ambiguous";
+        }
       }
       continue;
     }

@@ -236,7 +236,7 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `local login approval checks each script in the reviewed directory`() throws {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
-        func operation(_ payload: String) -> String? {
+        func operation(_ payload: String, scripts: [ExecHostLoginScript]? = nil) -> String? {
             let command = ["/bin/sh", "-lc", payload]
             guard let chain = ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]) else { return nil }
             return ExecLoginApproval.operation(
@@ -245,7 +245,8 @@ struct ExecHostRequestEvaluatorTests {
                 directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
                 env: nil,
                 agentId: "main",
-                nodeId: "node-1")
+                nodeId: "node-1",
+                loginScripts: scripts)
         }
         let files = ["first.sh", "second.sh"].map { dir.appendingPathComponent($0) }
         let original = Data("echo original".utf8)
@@ -262,6 +263,33 @@ struct ExecHostRequestEvaluatorTests {
         }
         #expect(operation("/bin/sh first.sh && cd sub && /bin/sh second.sh") == nil)
         #expect(operation("cd sub && /bin/echo ok") != nil)
+        for name in ["report", "env", "php", "gdb", "lldb"] {
+            try FileManager.default.copyItem(atPath: "/bin/echo", toPath: dir.appendingPathComponent(name).path)
+        }
+        #expect(operation("cd sub && ./report") == nil)
+        #expect(operation("cd sub && /bin/sh -c './report'") == nil)
+        #expect(operation("cd sub && /bin/sh -c '/bin/sh first.sh'") == nil)
+        #expect(operation("./gdb -x first.sh -iex 'cd sub'") == nil)
+        #expect(operation("./gdb -x first.sh -ex 'echo done'") != nil)
+        #expect(operation("./php --file=first.sh --define precision=7") == nil)
+        #expect(operation("cd sub && ./env /bin/echo ok") == nil)
+        #expect(operation("cd sub && /usr/bin/env ./report") == nil)
+        for (payload, argument) in [
+            ("/bin/sh -c '/bin/sh first.sh'", 1),
+            ("./lldb -b -s first.sh", 3),
+            ("./gdb --batch --command=first.sh", 2),
+            ("./php --file=first.sh -- --define", 1),
+            ("./php -ffirst.sh", 1),
+        ] {
+            let local = try #require(operation(payload))
+            let scripts = [ExecHostLoginScript(position: 1, launcher: 1, argument: argument)]
+            let paired = try #require(operation(payload, scripts: scripts))
+            try Data("echo edited".utf8).write(to: files[0])
+            #expect(operation(payload) != local)
+            #expect(operation(payload, scripts: scripts) != paired)
+            try original.write(to: files[0])
+            #expect(operation(payload, scripts: scripts) == paired)
+        }
     }
 
     @Test func `login scripts named like options stay selected after a shell terminator`() throws {
