@@ -100,7 +100,10 @@ import {
   readManagedImageRecord,
   type ManagedImageRecord,
 } from "./managed-image-record-store.js";
-import { withManagedImageSessionRead } from "./managed-image-session-read.js";
+import {
+  prepareManagedImageRetentionRead,
+  withManagedImageSessionRead,
+} from "./managed-image-session-read.js";
 import { readImageThumbnailFromFile } from "./managed-image-thumbnail-cache.js";
 import { handleManagedImageThumbnailResponse } from "./managed-image-thumbnail-response.js";
 import {
@@ -334,6 +337,11 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
   const forceDeleteSessionRecords = params?.forceDeleteSessionRecords === true;
   const entries = await listManagedImageRecordEntries({ stateDir });
   let pendingPreparedAttachmentIds: Set<string> | null | undefined;
+  const retainedRead = prepareManagedImageRetentionRead({
+    propagateReadError: params?.scheduledSweep ? isWaitableMediaReadError : undefined,
+    stateDir,
+    assertCurrent: captureChannelReadScope()?.assertCurrent ?? (() => {}),
+  });
 
   const history = new Map<
     string,
@@ -433,9 +441,10 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
       }
       firstSession = false;
     }
-    let matches: Set<string> | false | null;
+    let matches: Set<string> | null;
+    let retained: Set<string> | null | undefined;
     try {
-      matches = await withManagedImageSessionRead<Set<string> | false>(
+      const selected = await withManagedImageSessionRead<Set<string> | false>(
         {
           cfg: getCleanupConfig(),
           agentId,
@@ -455,6 +464,26 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
           return index ?? false;
         },
       );
+      if (selected === false) {
+        continue;
+      }
+      matches = selected;
+      if (
+        !isIncognitoSessionKey(sessionKey) &&
+        Array.from(records.keys()).some((ref) => !selected?.has(ref))
+      ) {
+        retained = await retainedRead.read(
+          { agentId, sessionKey },
+          async (scope, assertCurrent) => {
+            const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
+            assertCurrent();
+            return index;
+          },
+        );
+        if (retained === null) {
+          continue;
+        }
+      }
     } catch (error) {
       if (!scheduled || !isWaitableMediaReadError(error)) {
         throw error;
@@ -468,11 +497,14 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
       );
       continue;
     }
-    if (matches === false) {
-      continue;
-    }
     for (const [ref, record] of records) {
-      if (!matches?.has(ref)) {
+      if (matches?.has(ref)) {
+        continue;
+      }
+      if (retained) {
+        retainedRead.assertCurrent();
+      }
+      if (!retained?.has(ref)) {
         await deleteManagedImageRecordArtifacts(record, stateDir, false);
       }
     }
@@ -1249,7 +1281,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
               type: "text",
               text:
                 `[Image warning] ${label} exceeded gateway dimension/pixel limits and was resized from ` +
-                `${metadata.width}×${metadata.height} to ${resized.width}×${resized.height}.`,
+                `${metadata.width}脳${metadata.height} to ${resized.width}脳${resized.height}.`,
             };
           }
         }
