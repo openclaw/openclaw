@@ -633,10 +633,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
     if (nativeSource) {
       const visible = visibleText();
-      const recorded = claudeVisibleText(nativeSource);
-      const at = Math.max(unrecordedFrom ?? 0, currentMessageStart, flushedMessageStart);
-      unrecordedFrom =
-        recorded && visible.startsWith(recorded, at) ? at + recorded.length : visible.length;
+      const text = claudeVisibleText(nativeSource);
+      const base = Math.max(currentMessageStart, flushedMessageStart);
+      const at = Math.max(unrecordedFrom ?? 0, base);
+      const pos = [at, base].find((i) => visible.startsWith(text, i));
+      unrecordedFrom = pos === undefined ? visible.length : Math.max(at, pos + text.length);
     }
     if (trackMissingText && nativeSource && currentClaudeMessageText) {
       const previousEnd = coveredThrough;
@@ -889,10 +890,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (restart && resolved && !output) {
         resolved.preToolText = notes.filter((p) => p.text && p.offset + p.text.length < from);
         if (!resolved.pendingNativeText) {
-          resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(
-            finalStreamedMessageText(),
-            resumeCheckpointId,
-          );
+          const text = finalStreamedMessageText();
+          resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(text, resumeCheckpointId);
         }
       }
       return resolved;

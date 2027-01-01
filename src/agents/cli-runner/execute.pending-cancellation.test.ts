@@ -302,6 +302,7 @@ describe("CLI execution cancellation", () => {
   const later = [firstFrame, delta("One."), secondFrame, delta("<think>private</think>Two.")];
   const answer = record("answer", { type: "text", text: "Done." }, "second");
   const short = delta("Checking the file.");
+  const longer = record("note", { type: "text", text: "Checking the" });
   const partial = [secondFrame, delta("Partial")];
   const done = { type: "result", result: "Done." };
   const saved = { ...interim, result: "Checking" };
@@ -343,7 +344,9 @@ describe("CLI execution cancellation", () => {
     ["rewrite after rejection", rewrite, ["Earlier.", ...restored]],
     ["interim with tail", [note, extension, delta("Next")], ["Checking", "the file.", "Next"]],
     ["later native prefix", partialNext, ["Checking", "the file.", "Ne", "xt"]],
+    ["cumulative native prefix", [short, note, longer], ["Checking the", "file."]],
     ["unrecorded after markup", [raw, tool, ...last], ["Looking.", "Done."]],
+    ["message after markup", [raw, ...last], ["Looking.", "Done."]],
     ["two clipped segments", [raw, tool, secondFrame, clipped], ["Looking.", "Done."]],
     ["narration before rejected markup", [raw, tool, ...finish], ["Looking.", "Done."]],
   ] as const)("keeps accepted rows on restart: %s", async (_, frames, texts) => {

@@ -553,12 +553,10 @@ async function runPreparedCliAgentOwned(
           params.privateCompletion ||
           isHostGeneratedInputProvenance(params.inputProvenance) ||
           hookRunner?.hasHooks("before_message_write");
+        const join = output.coveredNativeReplies && !preserveNativeWrites;
         const rows = resolveCliAssistantRows({
           preserveNativeWrites,
-          output:
-            output.coveredNativeReplies && !preserveNativeWrites
-              ? { ...output, terminalInterruption: undefined }
-              : output,
+          output: join ? { ...output, terminalInterruption: undefined } : output,
           finalMessageText: reply.nativeFinalText,
           cliSessionId: output.sessionId ?? cliSessionIdToUse,
           nativeReplies: nativeReplies.replies.values(),
