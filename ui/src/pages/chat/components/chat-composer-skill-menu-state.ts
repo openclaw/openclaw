@@ -1,7 +1,6 @@
 import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
-import { matchMarkdownWebLinks } from "../../../components/markdown.ts";
 import {
   getSkillCommandCompletions,
   getSkillDisplayName,
@@ -76,12 +75,13 @@ function findSkillMentionTarget(value: string, caret: number): SkillMentionTarge
       return null;
     }
   }
+  let tokenStart = dollar;
+  while (tokenStart > 0 && !/[\s<>"`]/u.test(value[tokenStart - 1]!)) {
+    tokenStart -= 1;
+  }
   if (
     isEscapedReference(value, dollar) ||
-    (value.includes("://") &&
-      matchMarkdownWebLinks(value).some(
-        ({ index, lastIndex }) => index <= dollar && dollar < lastIndex,
-      )) ||
+    /\bhttps?:\/\//iu.test(value.slice(tokenStart, dollar)) ||
     findMarkdownCodeRegions(value).some((region) => region.start <= dollar && dollar < region.end)
   ) {
     return null;

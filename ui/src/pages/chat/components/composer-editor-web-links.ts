@@ -24,7 +24,7 @@ class WebLinkChip extends WidgetType {
   toDOM(view: EditorView) {
     const chip = view.dom.ownerDocument.createElement("button");
     chip.type = "button";
-    chip.className = "chat-composer-web-link";
+    chip.className = "chat-composer-link chat-composer-web-link";
     chip.title = this.raw;
     chip.setAttribute("aria-label", this.raw);
     chip.append(createIconElement("globe", chip.ownerDocument), this.label);
