@@ -83,7 +83,10 @@ export function composerFixture(
   });
   const attachmentDraft = new NewSessionAttachmentDraft(renderCurrent, () => {});
   const modelControl = new NewSessionModelControl(renderCurrent);
-  onTestFinished(() => {
+  const dispose = () => {
+    if (retired) {
+      return;
+    }
     retired = true;
     attachmentDraft.reset();
     if (native) {
@@ -92,7 +95,8 @@ export function composerFixture(
       disposeComposer(container);
     }
     container.remove();
-  });
+  };
+  onTestFinished(dispose);
   let draft = initial;
   let mentions = initialMentions;
   let ownerKey = "sender-one";
@@ -202,6 +206,7 @@ export function composerFixture(
   };
   return {
     container,
+    dispose,
     disconnect: () => {
       props.connected = false;
       props.offline = true;

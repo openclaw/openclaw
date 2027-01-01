@@ -1,7 +1,6 @@
 import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
-import { t } from "../../../i18n/index.ts";
 import {
   getSkillCommandCompletions,
   getSkillDisplayName,
@@ -14,7 +13,6 @@ import {
   readComposerEditor,
   selectComposerInput,
 } from "../../../lib/composer-input.ts";
-import { showToast } from "../../../lib/toast.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 
 const SKILL_MENTION_CHAR = /[\p{L}\p{M}\p{N}_:-]/u;
@@ -51,11 +49,7 @@ function isEscapedReference(value: string, dollar: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function findSkillMentionTarget(
-  value: string,
-  caret: number,
-  refresh?: (loaded: boolean) => void,
-): SkillMentionTarget | null | undefined {
+function findSkillMentionTarget(value: string, caret: number): SkillMentionTarget | null {
   const safeCaret = Math.max(0, Math.min(caret, value.length));
   let start = safeCaret;
   while (start > 0 && SKILL_MENTION_CHAR.test(value[start - 1] ?? "")) {
@@ -88,11 +82,9 @@ function findSkillMentionTarget(
   ) {
     return null;
   }
-  const outside = hasSkillOutsideWebAddresses(value, [{ start: dollar }], refresh);
-  if (outside === undefined) {
-    return undefined;
-  }
-  return outside ? { start: dollar, end: referenceEnd, query } : null;
+  return hasSkillOutsideWebAddresses(value, [{ start: dollar }])
+    ? { start: dollar, end: referenceEnd, query }
+    : null;
 }
 
 export function skillOptionId(paneId: string, command: SlashCommandDef): string {
@@ -127,9 +119,6 @@ export function createSkillMenu() {
   let loadingMenuGeneration: number | undefined;
   let refreshTargetStart: number | null = null;
   let pendingEnter: { value: string; caret: number; choice: string } | undefined;
-  let classification:
-    | { value: string; caret: number; resume?: () => void; retried?: boolean }
-    | undefined;
   const [presentation, setState] = createStore<SkillMenuState>({
     skillMenuOpen: false,
     skillMenuItems: [],
@@ -140,7 +129,6 @@ export function createSkillMenu() {
 
   function resetSkillMenuState(state: SkillMenuState): void {
     generation += 1;
-    classification = undefined;
     pendingEnter = undefined;
     state.skillCommandRefreshPending = false;
     refreshTargetStart = null;
@@ -199,33 +187,7 @@ export function createSkillMenu() {
     if (pendingEnter && (pendingEnter.value !== value || pendingEnter.caret !== caret)) {
       pendingEnter = undefined;
     }
-    const pending =
-      classification?.value === value && classification.caret === caret
-        ? classification
-        : { value, caret, resume: undefined, retried: false };
-    classification = undefined;
-    let target = value.trimStart().startsWith("/")
-      ? null
-      : findSkillMentionTarget(value, caret, (loaded) => {
-          if (classification !== pending) {
-            return;
-          }
-          classification = undefined;
-          if (host.getDraft() !== value || host.getTextarea()?.selectionStart !== caret) {
-            return;
-          }
-          if (loaded) {
-            setState((draft) => updateSkillMenu(value, caret, draft, host, opts));
-            pending.resume?.();
-          } else if (pending.resume) {
-            if (pending.retried) {
-              showToast({ severity: "error", message: t("lazyView.staleSubtitle") });
-              return;
-            }
-            classification = { ...pending, retried: true };
-            setState((draft) => updateSkillMenu(value, caret, draft, host, opts));
-          }
-        });
+    let target = value.trimStart().startsWith("/") ? null : findSkillMentionTarget(value, caret);
     if (target) {
       const textarea = host.getTextarea();
       if (textarea && readComposerEditor(textarea)?.isAtomicRange(target.start, target.end)) {
@@ -235,9 +197,6 @@ export function createSkillMenu() {
     if (!target) {
       if (state.skillMenuTarget !== null) {
         resetSkillMenuState(state);
-      }
-      if (target === undefined) {
-        classification = pending;
       }
       return;
     }
@@ -298,21 +257,9 @@ export function createSkillMenu() {
     reset: () => setState(resetSkillMenuState),
     dispose: () => {
       generation += 1;
-      classification = undefined;
+      pendingEnter = undefined;
     },
-    handleKeydown(
-      event: KeyboardEvent,
-      host: SkillMenuHost,
-      resumeSubmit?: (event: KeyboardEvent) => void,
-    ) {
-      if (classification && resumeSubmit && event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        classification.resume ??= () => resumeSubmit(event);
-        return true;
-      }
-      if (event.key === "Escape") {
-        classification = undefined;
-      }
+    handleKeydown(event: KeyboardEvent, host: SkillMenuHost, submitShortcut: boolean) {
       let handled = false;
       setState((draft) => {
         if (!draft.skillMenuOpen) {
@@ -324,7 +271,7 @@ export function createSkillMenu() {
           index: draft.skillMenuIndex,
           consumeEmpty:
             event.key !== "Enter" ||
-            resumeSubmit !== undefined ||
+            submitShortcut ||
             draft.skillMenuItems.length > 0 ||
             loadingMenuGeneration === generation,
           close: () => {

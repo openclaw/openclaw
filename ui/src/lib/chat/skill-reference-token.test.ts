@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { hasSkillOutsideWebAddresses } from "./skill-reference-token.ts";
 
-it("only admits skills synchronously when they remain outside the loaded URL spans", async () => {
+it("classifies skills immediately and agrees with the loaded Markdown URL spans", async () => {
   const issue = "https://github.com/openclaw/openclaw/issues/123，";
   const adjacent = [
     "https://example.org",
@@ -102,12 +102,14 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
   for (const address of ["(https://a.co)", "https://github.com/a/b，"]) {
     expect(classify(`${address.repeat(16_000)}$cla`)).toBe(true);
   }
-  const loaded = new Promise<boolean>((resolve) => {
-    hasSkillOutsideWebAddresses(literal[0]!, [{ start: literal[0]!.indexOf("$cla") }], resolve);
-  });
-  expect(separate.map(classify)).toEqual(separate.map(() => true));
-  expect(literal.map(classify)).toEqual(literal.map(() => undefined));
-  expect(await loaded).toBe(true);
   expect(separate.map(classify)).toEqual(separate.map(() => true));
   expect(literal.map(classify)).toEqual(literal.map(() => false));
+  const { matchMarkdownWebLinks } = await import("../../components/markdown-web-links.ts");
+  for (const text of [...separate, ...literal]) {
+    const position = text.indexOf("$cla");
+    const inside = matchMarkdownWebLinks(text).matches.some(
+      ({ index, sourceEnd }) => index <= position && position < sourceEnd,
+    );
+    expect(classify(text), text).toBe(!inside);
+  }
 });

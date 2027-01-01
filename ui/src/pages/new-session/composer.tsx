@@ -147,11 +147,7 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     if (
       textarea.emojiMenu.handleKeydown(event, "new-session") ||
       textarea.mentionMenu.handleKeydown(event, mentionMenuHost) ||
-      skillMenu.handleKeydown(
-        event,
-        skillMenuHost,
-        submitShortcut ? handleComposerKeydown : undefined,
-      ) ||
+      skillMenu.handleKeydown(event, skillMenuHost, submitShortcut) ||
       slashMenu.handleKeydown(event, slashMenuHost)
     ) {
       return;
