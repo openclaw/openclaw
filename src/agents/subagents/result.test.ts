@@ -2,6 +2,9 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readSessionEventTargetProducingRunModel } from "../../auto-reply/reply/session-event-target.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -517,6 +520,34 @@ it.each([
     expect(found?.owed.originFacts?.subagent?.label).toBe(label);
     expect(found?.options?.deliveryContext).toEqual(label && telegram);
   },
+);
+
+it.each([
+  ["the question", false, "Weather check"],
+  ["a later message", true, undefined],
+])("goes on with a helper's question only if the cut-off turn read %s", (_name, later, label) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const chat = { agentId: "main", sessionKey: "agent:main:main", sessionId: "parent-session" };
+    replaceSessionEntrySync(chat, { sessionId: chat.sessionId, updatedAt: 100 });
+    for (const idempotencyKey of ["subagent:helper:paused", ...(later ? ["later:user"] : [])]) {
+      await appendTranscriptMessage(chat, {
+        message: { role: "user", content: "Which one?", timestamp: 90, idempotencyKey },
+      });
+    }
+    await appendTranscriptMessage(chat, {
+      message: { role: "assistant", content: [{ type: "text", text: "Hm" }], timestamp: 95 },
+    });
+    finishedRun({
+      outcome: undefined,
+      pauseReason: "sessions_yield",
+      waitForMessage: true,
+      pauseMessage: "Which one?",
+    });
+    const storePath = resolvePhysicalSessionStorePath(chat);
+    const found = await findInterruptedResult({ ...chat, storePath }, "cut-off", undefined);
+    expect(found?.owed.originFacts?.subagent?.label).toBe(label);
+  }),
 );
 
 it("gives an automation the result only while it is still at work", async () => {

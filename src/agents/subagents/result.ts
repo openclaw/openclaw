@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe, truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import {
   captureSessionEventTargetForHost,
@@ -7,6 +8,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.j
 import { getRuntimeConfig } from "../../config/config.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
 import { isRunAnswerCollected } from "../../infra/resumed-agent-run-replies.js";
 import {
@@ -389,10 +391,13 @@ export async function findInterruptedResult(
       continue;
     }
     const paused = isYieldedSubagentRun(run);
-    if (paused && !hasRequesterTurnYielded(run)) {
-      continue;
-    }
     const id = paused ? pauseNoticeId(run) : resultId(run);
+    if (paused && !hasRequesterTurnYielded(run)) {
+      const last = await findTranscriptEvent(chat, { kind: "latest-user" });
+      if (asOptionalRecord(asOptionalRecord(last?.event)?.message)?.idempotencyKey !== id) {
+        continue;
+      }
+    }
     const input = await readSessionSubmittedInput(chat, id, { includeSource: true });
     if (input?.source === "transcript" && (input.messageSeq ?? 0) >= (latest?.seq ?? 0)) {
       latest = { run, paused, id, seq: input.messageSeq ?? 0 };
