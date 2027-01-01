@@ -53,6 +53,7 @@ type UsageFilterContext = {
 };
 
 type UsageFilterField = Omit<UsageValuePickerConfig, "id" | "controls"> & {
+  onClear: () => void;
   key: FieldKey;
   label: () => string;
   selected: () => string[];

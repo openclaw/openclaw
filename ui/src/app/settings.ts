@@ -39,13 +39,13 @@ import {
   normalizeDashboardsDisplay,
   normalizeSessionFilesDisplay,
   normalizeTextScale,
+  normalizeTypefaceOverride,
   UI_APPEARANCE_DEFAULTS,
   type UiPreferences,
   type UiSettings,
 } from "./settings-contract.ts";
 import { normalizeTerminalFontFamily } from "./terminal-font.ts";
 import { parseThemeSelection } from "./theme.ts";
-import { normalizeTypefaceOverride } from "./typography.ts";
 
 export {
   normalizeCatalogOpenTarget,
@@ -131,7 +131,7 @@ type BooleanSettingKey = {
 }[keyof UiPreferences] &
   keyof PersistedUiSettings;
 
-function deriveDefaultGatewayUrl(): { pageUrl: string; effectiveUrl: string } {
+export function deriveDefaultGatewayUrl(): { pageUrl: string; effectiveUrl: string } {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const basePath = resolveControlUiPaths(location.pathname)[0];
   const pageUrl = `${proto}://${location.host}${basePath}`;

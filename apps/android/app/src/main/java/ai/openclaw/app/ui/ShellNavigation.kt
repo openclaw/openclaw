@@ -14,8 +14,10 @@ internal class ShellNavigation(
   activeTab: Tab = Tab.Overview,
   settingsRoute: SettingsRoute = SettingsRoute.Home,
   returnTab: Tab? = null,
-  settingsRouteFromHome: Boolean = false,
+  settingsParents: List<SettingsRoute> = emptyList(),
   dashboardSessionKey: String = "main",
+  dashboardPage: DashboardPage? = null,
+  dashboardPageFromIndex: Boolean = false,
   sessionFilter: SessionFilter = SessionFilter.Recent,
 ) {
   var activeTab by mutableStateOf(activeTab)
@@ -26,20 +28,26 @@ internal class ShellNavigation(
     private set
   var sessionFilter by mutableStateOf(sessionFilter)
 
+  /** The hosted page on [Tab.DashboardPages], or null for the list of pages. */
+  var dashboardPage by mutableStateOf(dashboardPage)
+    private set
+  private var dashboardPageFromIndex by mutableStateOf(dashboardPageFromIndex)
+
   // Single-slot origin: Back from a cross-tab detail (settings route, Sessions,
   // Providers) returns to the tab that opened it; deeper history intentionally
   // collapses to Overview so the shell never accumulates a navigation stack.
   private var returnTab by mutableStateOf(returnTab)
 
-  // Distinguishes a detail reached from the Settings Home list (Back unwinds to
-  // Home) from one opened cross-tab (Back leaves the Settings tab entirely).
-  private var settingsRouteFromHome by mutableStateOf(settingsRouteFromHome)
+  // Settings pages that led to the visible one, oldest first. Empty for a page opened
+  // cross-tab, so Back leaves Settings instead of showing a page the person never opened.
+  private var settingsParents by mutableStateOf(settingsParents)
 
   /** Tab-bar-style switch: Back from the selected tab returns to Overview. */
   fun selectTab(tab: Tab) {
     if (tab == Tab.Settings) settingsRoute = SettingsRoute.Home
     if (tab == Tab.Sessions) sessionFilter = SessionFilter.Recent
-    settingsRouteFromHome = false
+    settingsParents = emptyList()
+    dashboardPage = null
     returnTab = null
     activeTab = tab
   }
@@ -47,14 +55,16 @@ internal class ShellNavigation(
   /** Opens a settings route from another tab, remembering the origin for Back. */
   fun openSettingsRoute(route: SettingsRoute) {
     settingsRoute = route
-    settingsRouteFromHome = false
+    settingsParents = emptyList()
     openDetailTab(Tab.Settings)
   }
 
-  /** Opens a settings route from the Settings Home list; Back returns to Home. */
-  fun openSettingsRouteFromHome(route: SettingsRoute) {
+  /** Opens a settings route from the visible Settings page; Back returns to that page. A page already behind this one is returned to. */
+  fun openNestedSettingsRoute(route: SettingsRoute) {
+    if (route == settingsRoute) return
+    val opened = settingsParents.indexOf(route)
+    settingsParents = if (opened >= 0) settingsParents.take(opened) else settingsParents + settingsRoute
     settingsRoute = route
-    settingsRouteFromHome = true
   }
 
   /** Opens a detail tab (Sessions, Providers) from another tab, remembering the origin for Back. */
@@ -69,14 +79,31 @@ internal class ShellNavigation(
     openDetailTab(Tab.Dashboard)
   }
 
-  /** Unwinds one Back step: settings detail to Home or origin, otherwise tab to origin or Overview. */
+  fun openDashboardPages() {
+    dashboardPage = null
+    openDetailTab(Tab.DashboardPages)
+  }
+
+  /** Back returns to the list when the page was chosen there, otherwise to the tab that opened it. */
+  fun openDashboardPage(page: DashboardPage) {
+    dashboardPageFromIndex = activeTab == Tab.DashboardPages && (dashboardPage == null || dashboardPageFromIndex)
+    dashboardPage = page
+    openDetailTab(Tab.DashboardPages)
+  }
+
+  /** Unwinds one Back step: settings page to the page that opened it, otherwise tab to origin or Overview. */
   fun back() {
     if (activeTab == Tab.Settings && settingsRoute != SettingsRoute.Home) {
-      settingsRoute = SettingsRoute.Home
-      if (settingsRouteFromHome) {
-        settingsRouteFromHome = false
+      val parent = settingsParents.lastOrNull()
+      settingsRoute = parent ?: SettingsRoute.Home
+      if (parent != null) {
+        settingsParents = settingsParents.dropLast(1)
         return
       }
+    }
+    if (activeTab == Tab.DashboardPages && dashboardPage != null) {
+      dashboardPage = null
+      if (dashboardPageFromIndex) return
     }
     if (activeTab == Tab.Dashboard) dashboardSessionKey = "main"
     activeTab = returnTab ?: Tab.Overview
@@ -98,8 +125,11 @@ internal class ShellNavigation(
             nav.activeTab.name,
             nav.settingsRoute.name,
             nav.returnTab?.name.orEmpty(),
-            nav.settingsRouteFromHome.toString(),
+            nav.settingsParents.joinToString(",") { it.name },
             nav.dashboardSessionKey,
+            nav.dashboardPage?.let { "dashboardPage=${it.path}" },
+            nav.dashboardPage?.let { "dashboardPageTitle=${it.title}" },
+            "dashboardPageFromIndex".takeIf { nav.dashboardPageFromIndex },
             "sessions=${nav.sessionFilter.name}".takeIf { nav.sessionFilter != SessionFilter.Recent },
           )
         },
@@ -108,8 +138,11 @@ internal class ShellNavigation(
             activeTab = restoreTab(saved[0]),
             settingsRoute = SettingsRoute.valueOf(saved[1]),
             returnTab = saved[2].takeIf { it.isNotEmpty() }?.let(::restoreTab),
-            settingsRouteFromHome = saved[3].toBoolean(),
+            // Earlier versions saved only whether the page was opened from Settings Home.
+            settingsParents = if (saved[3] == "true") listOf(SettingsRoute.Home) else saved[3].split(",").mapNotNull { name -> SettingsRoute.entries.firstOrNull { it.name == name } },
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
+            dashboardPage = saved.named("dashboardPage")?.let { DashboardPage(it, saved.named("dashboardPageTitle").orEmpty()) },
+            dashboardPageFromIndex = "dashboardPageFromIndex" in saved.drop(5),
             sessionFilter = saved.named("sessions")?.let { name -> SessionFilter.entries.firstOrNull { it.name == name } } ?: SessionFilter.Recent,
           )
         },

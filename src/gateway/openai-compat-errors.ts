@@ -2,6 +2,7 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentStreamParams } from "../agents/command/shared-types.js";
 import { describeFailoverError, resolveFailoverStatus } from "../agents/failover-error.js";
+import { isPlainRequestAbort } from "../agents/failover/message-patterns.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import { TLS_CERTIFICATE_ERROR_USER_TEXT } from "../agents/failover/user-copy.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
@@ -90,6 +91,15 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   const type = ERROR_TYPE_BY_REASON[reason];
   if (!type) {
     return undefined;
+  }
+  if (
+    reason === "timeout" &&
+    described.status === undefined &&
+    !described.timeout &&
+    !described.cliTimeout &&
+    isPlainRequestAbort(described.rawError, described.code)
+  ) {
+    return { status: 502, error: { message: "upstream request interrupted", type } };
   }
   let status =
     described.status ??

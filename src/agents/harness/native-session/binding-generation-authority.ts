@@ -18,7 +18,7 @@ import type {
 } from "./binding-generation.js";
 
 /**
- * @deprecated Use resolvePreparedNativeSessionBinding and release its capture; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31.
+ * @deprecated Use resolvePreparedNativeSessionBinding and release its capture; removal is pending until published plugins have migrated.
  */
 export async function resolveNativeSessionBindingWithAuthority<TBinding>(
   params: NativeSessionBindingResolveOptions<TBinding> & {
@@ -296,7 +296,7 @@ export type RetainedNativeSessionGenerationAuthority = Awaited<
   ReturnType<typeof retainNativeSessionGenerationAuthority>
 >;
 
-/** @deprecated Use retainNativeSessionGenerationAuthority and release its capture; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+/** @deprecated Use retainNativeSessionGenerationAuthority and release its capture; removal is pending until published plugins have migrated. */
 export async function prepareNativeSessionGenerationAuthority(
   params: NativeSessionGenerationParams,
 ) {

@@ -459,14 +459,7 @@ it("explains an active-run capacity refusal in saved chat without moving the con
       );
       const target = { agentId: "main", sessionKey };
       const owner = { agentId: "main", sessionKey: ownerKey };
-      const ownerWorktreeId = await vi.waitFor(
-        () => {
-          const id = loadSessionEntryReadOnly(owner)?.worktree?.id;
-          expect(id).toBeTruthy();
-          return id!;
-        },
-        { timeout: 10_000 },
-      );
+      const ownerWorktreeId = loadSessionEntryReadOnly(owner)!.worktree!.id;
       const send = (scope: typeof target, message: string, idempotencyKey: string) =>
         sender.request("chat.send", { ...scope, message, idempotencyKey }, { signal });
       const readHistory = () =>

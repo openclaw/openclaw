@@ -289,6 +289,7 @@ export async function dispatchCronDelivery(
       return finish({ kind: "pending" });
     }
   }
+  params.onResultReady?.();
   if (sentByTool) {
     const visible = params.sourceDeliveryOutcome.visibleDeliveries
       .filter((item) => item.verifiedTarget)
