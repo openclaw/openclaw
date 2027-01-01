@@ -83,6 +83,7 @@ import { selectSystemRunShell } from "./invoke-system-run-allowlist.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import {
   handleSystemRunInvoke,
+  mergeLauncherPatterns,
   prepareLauncherAccess,
   resolveEffectiveSystemRunExecPolicy,
 } from "./invoke-system-run.js";
@@ -762,9 +763,10 @@ export async function handleInvoke(
             launcher === undefined
               ? coverage
               : {
+                  ...coverage,
                   complete:
                     !preferMacAppExecHost && coverage.complete && launcher?.reusable === true,
-                  patterns: [...coverage.patterns, ...(launcher?.patterns ?? [])],
+                  patterns: mergeLauncherPatterns(coverage.patterns, launcher?.patterns),
                 },
         });
       } catch (err) {

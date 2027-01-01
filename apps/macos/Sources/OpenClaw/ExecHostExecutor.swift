@@ -4,20 +4,25 @@ import Foundation
 enum ExecHostExecutor {
     static func handle(_ request: ExecHostRequest) async -> ExecHostResponse {
         guard !Task.isCancelled else { return self.cancelledResponse() }
-        let validatedRequest: ExecHostValidatedRequest
         switch ExecHostRequestEvaluator.validateRequest(request) {
-        case let .success(request):
-            validatedRequest = request
+        case let .success(validated):
+            return await self.execute(request, validatedRequest: validated)
         case let .failure(error):
             return self.errorResponse(error)
         }
+    }
+
+    private static func execute(
+        _ request: ExecHostRequest,
+        validatedRequest: ExecHostValidatedRequest) async -> ExecHostResponse
+    {
         guard let approvedCwdSnapshot = ExecCommandResolution.captureApprovalCwdSnapshot(request.cwd),
               request.reviewedFiles?.matches(approvedCwdSnapshot) != false
         else {
             return self.errorResponse(
                 code: "UNAVAILABLE",
                 message: request.reviewedFiles == nil
-                    ? Self.unavailableCwd
+                    ? self.unavailableCwd
                     : ExecCommandResolution.approvalCwdDriftDeniedMessage,
                 reason: "cwd-unavailable")
         }

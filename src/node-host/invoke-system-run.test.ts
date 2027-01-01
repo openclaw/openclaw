@@ -1127,13 +1127,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.runIf(fs.existsSync("/usr/bin/time"))(
-    "delegates the original directory and non-executable script for direct and timed approvals",
+    "delegates the original directory and non-executable script for direct and wrapped approvals",
     async () => {
       const cwd = fixtureDir("reviewed-");
       const script = path.join(cwd, "job.sh");
       fs.writeFileSync(script, "echo WORK", { mode: 0o600 });
       const stat = fs.statSync(cwd, { bigint: true });
-      for (const prefix of [[], ["/usr/bin/time", "-o", "/tmp/elapsed"]]) {
+      for (const prefix of [[], ["/usr/bin/time", "-o", "/tmp/elapsed"], ["/usr/bin/nice"]]) {
         const prepared = await prepareCwd([...prefix, "/bin/sh", script], cwd);
         requireApprovalPlan(prepared);
         const run = await runMac({
@@ -2146,12 +2146,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const twice = `${shell} -c true && ${shell} -c true`;
       const repeated = await invoke(twice, [{ pattern: shell, argPattern: "^-c true$" }]);
       expect(runArgv(repeated.runCommand)).toEqual(["/bin/sh", "-c", twice]);
-      const rendered = await invoke("env wc -l", []);
-      expect(runArgv(rendered.runCommand)).toEqual([
-        "/bin/sh",
-        "-c",
-        fs.realpathSync("/usr/bin/wc") + " -l",
-      ]);
+      expect((await invoke("env wc -l", [])).runCommand).not.toHaveBeenCalled();
+      const wc = fs.realpathSync("/usr/bin/wc");
+      const wrapped = (argv: string[]) =>
+        invoke("env wc -l", [
+          {
+            pattern: prefix,
+            argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+          },
+        ]);
+      expect((await wrapped(["env", "wc", "-l"])).runCommand).not.toHaveBeenCalled();
+      const rendered = await wrapped([prefix, wc, "-l"]);
+      expect(runArgv(rendered.runCommand)).toEqual(["/bin/sh", "-c", prefix + " " + wc + " -l"]);
     },
   );
 
@@ -3647,15 +3653,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         false,
       );
       const installed = `/usr/bin/nice /bin/sh '${pattern}' report`;
-      expectOk(
-        (
-          await runLocal({
-            ...request,
-            rawCommand: installed,
-            command: buildNodeShellCommand(installed, "linux"),
-          })
-        ).sendInvokeResult,
+      const withNice = {
+        ...request,
+        rawCommand: installed,
+        command: buildNodeShellCommand(installed, "linux"),
+      };
+      expect((await runLocal(withNice)).runCommand).not.toHaveBeenCalled();
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern, argPattern }, { pattern: "/usr/bin/nice" }] },
+        }),
       );
+      expectOk((await runLocal(withNice)).sendInvokeResult);
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", {
           main: { allowlist: [{ pattern }, { pattern: launcher }] },

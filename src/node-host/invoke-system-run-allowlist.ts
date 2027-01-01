@@ -68,6 +68,7 @@ export async function evaluateSystemRunAllowlist(params: {
   argv: string[];
   approvals: ExecApprovalsResolved;
   security: ExecSecurity;
+  delegated?: boolean;
   safeBins: Awaited<ReturnType<typeof resolveExecSafeBinRuntimePolicy>>["safeBins"];
   safeBinProfiles: Awaited<ReturnType<typeof resolveExecSafeBinRuntimePolicy>>["safeBinProfiles"];
   trustedSafeBinDirs: Awaited<
@@ -89,11 +90,21 @@ export async function evaluateSystemRunAllowlist(params: {
   };
   let evaluation: ExecAllowlistAnalysis;
   if (params.shellCommand) {
+    const shellCommand = params.shellCommand;
+    const shellArgv = selectSystemRunShell(params.argv)?.shell;
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
-      command: params.shellCommand,
-      shellArgv: selectSystemRunShell(params.argv)?.shell ?? params.argv,
+      command: shellCommand,
+      shellArgv: shellArgv ?? params.argv,
       transportArgv: params.argv,
+      enforcePlannedArgv: params.delegated,
+      renderTransport:
+        process.platform !== "win32" &&
+        params.security === "allowlist" &&
+        shellArgv &&
+        POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(shellArgv[0] ?? ""))
+          ? (analysis) => renderShellArgv(params.argv, shellCommand, analysis)
+          : undefined,
       env: params.env,
       platform: process.platform,
     });
@@ -156,21 +167,20 @@ export async function resolvePlannedAllowlistArgv(params: {
   if (!plannedAllowlistArgv?.length) {
     return null;
   }
-  if (segment.resolution?.dispatch) {
-    return plannedAllowlistArgv;
-  }
   const execution = segment.resolution?.execution;
+  const dispatch = segment.resolution?.dispatch;
+  const target = dispatch ? execution?.resolvedRealPath : plannedAllowlistArgv[0];
   if (
     execution?.resolvedPath &&
+    target &&
     process.platform !== "win32" &&
-    path.basename(execution.resolvedPath) !== path.basename(plannedAllowlistArgv[0] ?? "") &&
-    (isPosixScriptShell(execution.rawExecutable) ||
-      isPosixScriptShell(plannedAllowlistArgv[0] ?? ""))
+    path.basename(execution.resolvedPath) !== path.basename(target) &&
+    (isPosixScriptShell(execution.rawExecutable) || isPosixScriptShell(target))
   ) {
-    if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution, true))) {
+    if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution, !dispatch))) {
       return null;
     }
-    if (selectSystemRunShell(segment.resolution?.effectiveArgv ?? segment.argv)) {
+    if (!dispatch && selectSystemRunShell(segment.resolution?.effectiveArgv ?? segment.argv)) {
       plannedAllowlistArgv[0] = execution.resolvedPath;
     }
   }
@@ -229,11 +239,16 @@ export async function resolveSystemRunExecArgv(params: {
       ? resolvePlannedSegmentArgv(expectDefined(params.segments[0], "segments entry at 0"))
       : execArgv;
   }
-  if (
-    !parseableTransport ||
-    !params.segmentSatisfiedBy.some((entry) => entry === "safeBins" || entry === "inlineChain")
-  ) {
-    return execArgv;
+  return parseableTransport ? renderShellArgv(params.argv, params.shellCommand, params) : execArgv;
+}
+
+function renderShellArgv(
+  argv: string[],
+  command: string,
+  params: Pick<ExecAllowlistAnalysis, "authorizationPlan" | "segmentSatisfiedBy">,
+) {
+  if (!params.segmentSatisfiedBy.some((entry) => entry === "safeBins" || entry === "inlineChain")) {
+    return argv;
   }
   if (!params.authorizationPlan) {
     return null;
@@ -247,8 +262,8 @@ export async function resolveSystemRunExecArgv(params: {
     return null;
   }
   return replacePosixShellInlineCommand({
-    argv: params.argv,
-    oldCommand: params.shellCommand,
+    argv,
+    oldCommand: command,
     nextCommand: rebuilt.command,
   });
 }

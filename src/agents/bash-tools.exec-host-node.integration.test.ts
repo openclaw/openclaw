@@ -1864,6 +1864,16 @@ it.skipIf(process.platform === "win32")(
     });
     const policy = { security: "full", ask: "off" } as const;
     const launcher = { pattern: local };
+    const find = await fs.realpath("/usr/bin/find");
+    saveRules([launcher, { pattern: find }], policy);
+    await expect(
+      execute({
+        command: `/usr/bin/env ${quoteCliArg(local)} -n 1 /usr/bin/find nice`,
+        security: "allowlist",
+        ask: "off",
+      }),
+    ).rejects.toThrow("approved directory");
+    expect(invokeCount).toBe(0);
     for (const [payload, pattern, output] of [
       [`./nice -n 1 ${request.command}`, printfRealPath, "wrapped node-policy-proof"],
       [
@@ -1872,9 +1882,9 @@ it.skipIf(process.platform === "win32")(
         "wrapped node-policy-proof",
       ],
       [
-        `${quoteCliArg(local)} -n 1 /usr/bin/find nice`,
-        await fs.realpath("/usr/bin/find"),
-        "wrapped nice\n",
+        `${quoteCliArg(local)} -n 1 /usr/bin/find ${quoteCliArg(local)}`,
+        find,
+        `wrapped ${local}\n`,
       ],
     ] as const) {
       const run = () =>
@@ -1978,7 +1988,9 @@ it.skipIf(process.platform === "win32")(
       }
       return response;
     });
-    await expect(run(command)).rejects.toThrow("changed the requested wrapper command");
+    await expect(run(command)).rejects.toThrow(
+      "invalid system.run.prepare response: verify the command",
+    );
     expect(invokeCount).toBe(2);
   },
 );

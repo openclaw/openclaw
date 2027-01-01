@@ -371,7 +371,14 @@ function isPowerShellCommand(argv: string[]): boolean {
 export async function resolvePreparedFileOperandSnapshot(
   params: Parameters<typeof resolveMutableFileOperandSnapshot>[0],
   unwrapped = unwrapArgvForMutableOperand(params.argv),
-): ReturnType<typeof resolveMutableFileOperandSnapshot> {
+): Promise<
+  | {
+      ok: true;
+      snapshot: SystemRunApprovalFileOperand | null;
+      wrappedFile?: SystemRunApprovalFileOperand | null;
+    }
+  | SystemRunBindingFailure
+> {
   const command = params.argv[4];
   if (process.platform === "win32" && command && isNodeCmdTransport(params.argv, command)) {
     const analysis = await analyzeWindowsShellCommand({ ...params, command });
@@ -498,6 +505,7 @@ export async function resolvePreparedFileOperandSnapshot(
   }
   return {
     ok: true,
+    wrappedFile: script,
     snapshot: {
       argvIndex: script?.argvIndex ?? 0,
       path: script?.path ?? launcher,

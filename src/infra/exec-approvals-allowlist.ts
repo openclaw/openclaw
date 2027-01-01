@@ -25,6 +25,7 @@ import {
   resolveExecutionTargetResolution,
   resolveExecutionTargetTrustPath,
   resolveCommandResolutionFromArgv,
+  resolvePlannedSegmentArgv,
   resolvePolicyTargetCandidatePath,
   resolvePolicyTargetResolution,
   resolvePolicyTargetTrustPath,
@@ -203,6 +204,7 @@ type ExecAllowlistContext = {
   enforcePlannedArgv?: boolean;
   shellArgv?: readonly string[];
   transportArgv?: string[];
+  renderTransport?: (analysis: ExecAllowlistAnalysis) => string[] | null;
   transportDispatch?: ShellLauncher[];
   remoteAbsolutePaths?: boolean;
   preparedDispatch?: ReadonlyMap<string, ShellLauncher>;
@@ -391,14 +393,23 @@ async function matchDispatch(
     ExecAllowlistContext,
     "allowlist" | "cwd" | "platform" | "remoteAbsolutePaths" | "preparedDispatch"
   >,
+  rendered?: string[] | null,
 ) {
+  if (
+    rendered === null ||
+    (rendered && rendered.length !== resolution?.dispatch?.[0]?.argv.length)
+  ) {
+    return null;
+  }
   const matches = [];
   for (const selected of resolution?.dispatch ?? []) {
     const prepared = context.preparedDispatch?.get(JSON.stringify(selected.argv));
     if (context.preparedDispatch && !prepared && hasLauncherParent(selected.rawExecutable)) {
       return null;
     }
-    const launcher = prepared ?? selected;
+    const launcher =
+      prepared ??
+      (rendered ? { ...selected, argv: rendered.slice(-selected.argv.length) } : selected);
     const installed = prepared && installedNodeLauncherName(prepared);
     if (prepared ? installed === "env" : await isTransparentEnv(launcher)) {
       continue;
@@ -454,8 +465,11 @@ async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
   requireArguments?: boolean;
   context: ExecAllowlistContext;
+  deferDispatch?: boolean;
 }): Promise<SegmentMatchEvaluation | null> {
-  const dispatch = await matchDispatch(params.segment.resolution, params.context);
+  const dispatch = params.deferDispatch
+    ? []
+    : await matchDispatch(params.segment.resolution, params.context);
   if (!dispatch) {
     return null;
   }
@@ -962,20 +976,16 @@ async function evaluateAuthorizationPlan(params: {
       (index < trustedCount || hasIndependentLookup(segment, context))
     ) {
       const requiresArguments = candidate.sourceStep.dynamicShellPayload;
+      const deferDispatch = Boolean(context.renderTransport && resolution?.dispatch);
       const evaluation = await resolveSegmentAllowlistMatch({
         segment,
         context,
         requireArguments: requiresArguments,
+        deferDispatch,
       });
       match = evaluation?.match ?? null;
-      if (evaluation?.relativeScript) {
-        (result.relativeScriptSegments ??= new Set()).add(index);
-      }
-      if (evaluation?.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern)) {
-        (result.cwdBoundSegments ??= new Set()).add(index);
-      }
-      if (evaluation) {
-        result.allowlistMatches.push(...evaluation.matches);
+      if (match && !evaluation?.relativeScript && !isCwdBoundHashedArgPattern(match.argPattern)) {
+        (result.unscopedChildren ??= new Set()).add(index);
       }
       const assignment = candidate.sourceStep.assignment;
       if (
@@ -993,6 +1003,27 @@ async function evaluateAuthorizationPlan(params: {
           allowSkills,
           skillBinTrust,
         });
+      }
+      const dispatch = deferDispatch
+        ? await matchDispatch(
+            resolution,
+            context,
+            satisfiedBy === "safeBins" || context.enforcePlannedArgv
+              ? resolvePlannedSegmentArgv(segment, { safeBin: satisfiedBy === "safeBins" })
+              : undefined,
+          )
+        : [];
+      if (!dispatch) {
+        match = null;
+        satisfiedBy = null;
+      } else if (evaluation) {
+        if (evaluation.relativeScript) {
+          (result.relativeScriptSegments ??= new Set()).add(index);
+        }
+        if (evaluation.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern)) {
+          (result.cwdBoundSegments ??= new Set()).add(index);
+        }
+        result.allowlistMatches.push(...dispatch, ...evaluation.matches);
       }
     } else if (candidate.trustMode !== "prompt-only" && hasSafeBuiltin(segment, context)) {
       const explicit = await resolveSegmentAllowlistMatch({ segment, context });
@@ -1036,6 +1067,7 @@ export async function evaluateExecAllowlist(
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   uncertainCwd?: boolean;
+  unscopedChildren?: Set<number>;
   cwdBoundSegments?: Set<number>;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
@@ -1847,7 +1879,11 @@ export async function evaluateShellAllowlistWithAuthorization(
   } else {
     payload.inspection = [segment, ...(payload.inspection ?? [])];
   }
-  const matches = await matchDispatch(transport, params);
+  const rendered =
+    result.allowlistSatisfied && params.renderTransport
+      ? params.renderTransport(result)
+      : undefined;
+  const matches = await matchDispatch(transport, params, rendered === argv ? undefined : rendered);
   if (!matches) {
     return { ...result, ...emptyExecAllowlistEvaluation() };
   }

@@ -272,7 +272,6 @@ function resolveNodeDispatch(
 
 function preparedMacTarget(entry: NodePolicyCommandEval, prepared: PreparedNodeRun) {
   const coverage = prepared.allowAlwaysCoverage;
-  const target = coverage?.patterns[0];
   const plan = entry.allowlistEval.authorizationPlan;
   const candidate =
     plan?.ok && plan.groups.length === 1 ? plan.groups[0]?.candidates[0] : undefined;
@@ -282,21 +281,23 @@ function preparedMacTarget(entry: NodePolicyCommandEval, prepared: PreparedNodeR
     prepared.execHost !== "app" ||
     prepared.unverifiedCompanion ||
     !entry.cwd ||
-    !target ||
-    !path.posix.isAbsolute(target.pattern) ||
     candidate?.transport.kind !== "direct" ||
     entry.allowlistEval.segments.length !== 1 ||
     !segment ||
     !argv ||
     segment.resolution?.policyBlocked ||
-    !hasLiteralShellWords(segment) ||
-    (path.posix.basename(target.pattern) !== argv[0] &&
-      !(coverage?.complete && prepared.plan.mutableFileOperand?.path === target.pattern)) ||
-    target.argPattern !== buildCwdBoundHashedArgPattern(argv, entry.cwd, "darwin")
+    !hasLiteralShellWords(segment)
   ) {
     return undefined;
   }
-  return target;
+  const args = buildCwdBoundHashedArgPattern(argv, entry.cwd, "darwin");
+  return coverage?.patterns.find(
+    (target) =>
+      path.posix.isAbsolute(target.pattern) &&
+      target.argPattern === args &&
+      (path.posix.basename(target.pattern) === argv[0] ||
+        (coverage.complete && prepared.plan.mutableFileOperand?.path === target.pattern)),
+  );
 }
 
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {

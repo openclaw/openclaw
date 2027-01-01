@@ -35,6 +35,7 @@ import {
   resolveDurableExecApprovalRequirement,
   resolveExecApprovalsLocked,
   type ExecApprovalUsageAuthorization,
+  type AllowAlwaysPattern,
   type SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
 import { planExecAuthorization } from "../infra/exec-authorization-plan.js";
@@ -356,6 +357,7 @@ async function evaluateNodeCommand(
   { approvals, agentExec, globalExec }: NodeExecPolicy,
   skillBins: SkillBinsProvider,
   security: NodeExecPolicy["security"],
+  delegated: boolean,
 ) {
   const autoAllowSkills = approvals.agent.autoAllowSkills;
   const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await resolveExecSafeBinRuntimePolicy({
@@ -369,6 +371,7 @@ async function evaluateNodeCommand(
     argv: parsed.argv,
     approvals,
     security,
+    delegated,
     safeBins,
     safeBinProfiles,
     trustedSafeBinDirs,
@@ -429,6 +432,7 @@ async function evaluateSystemRunPolicyPhase(
     effectivePolicy,
     opts.skillBins,
     security,
+    opts.preferMacAppExecHost,
   );
   const {
     allowlistMatches,
@@ -728,6 +732,7 @@ async function evaluateSystemRunPolicyPhase(
     allowlistMatches,
     allowlistAuthorizationSatisfied,
     segmentAllowlistEntries: exactCommand ? [] : segmentAllowlistEntries,
+    unscopedChildren: allowlistEvaluation.unscopedChildren,
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
@@ -835,7 +840,11 @@ async function resolveLauncherAccess(
   command: NodeCommand &
     Pick<
       SystemRunPolicyPhase,
-      "cwdBoundSegments" | "relativeScriptSegments" | "segmentAllowlistEntries" | "exactCommand"
+      | "cwdBoundSegments"
+      | "relativeScriptSegments"
+      | "segmentAllowlistEntries"
+      | "unscopedChildren"
+      | "exactCommand"
     >,
   prepared: PreparedLaunchers,
   execArgv: string[],
@@ -895,11 +904,22 @@ async function resolveLauncherAccess(
           ? matchSystemRunLaunchers(
               files.receivers,
               allowlist,
-              command.segmentAllowlistEntries,
+              command.unscopedChildren,
               command.cwd,
             )
           : undefined,
   };
+}
+
+export function mergeLauncherPatterns(
+  patterns: readonly AllowAlwaysPattern[],
+  receivers: readonly AllowAlwaysPattern[] = [],
+) {
+  return Array.from(
+    new Map(
+      [...patterns, ...receivers].map((entry) => [buildAllowlistEntryMatchKey(entry), entry]),
+    ).values(),
+  );
 }
 
 export async function prepareLauncherAccess(
@@ -909,7 +929,13 @@ export async function prepareLauncherAccess(
   skillBins: SkillBinsProvider,
   delegated: boolean,
 ) {
-  const evaluation = await evaluateNodeCommand(command, policy, skillBins, policy.security);
+  const evaluation = await evaluateNodeCommand(
+    command,
+    policy,
+    skillBins,
+    policy.security,
+    delegated,
+  );
   const execArgv = await resolveSystemRunExecArgv({
     ...evaluation,
     argv: command.argv,
@@ -931,6 +957,7 @@ export async function prepareLauncherAccess(
           ? undefined
           : evaluation.relativeScriptSegments,
         segmentAllowlistEntries: evaluation.exactCommand ? [] : evaluation.segmentAllowlistEntries,
+        unscopedChildren: evaluation.unscopedChildren,
       },
       files,
       execArgv,
@@ -1167,8 +1194,8 @@ async function executeSystemRunPhase(
       const wrapperMiss =
         response.error.code === "UNAVAILABLE" &&
         response.error.reason === "allowlist-miss" &&
-        dispatch?.some((launcher) =>
-          phase.allowlistMatches.some((rule) => rule.resolvedPath === launcher.resolvedRealPath),
+        dispatch?.some((selected) =>
+          phase.allowlistMatches.some((rule) => rule.resolvedPath === selected.resolvedRealPath),
         );
       await phase.deny(
         wrapperMiss
@@ -1224,7 +1251,7 @@ async function executeSystemRunPhase(
       launcher.reusable && allowAlwaysDecision.kind === "patterns"
         ? {
             ...allowAlwaysDecision,
-            patterns: [...allowAlwaysDecision.patterns, ...launcher.patterns],
+            patterns: mergeLauncherPatterns(allowAlwaysDecision.patterns, launcher.patterns),
           }
         : { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }

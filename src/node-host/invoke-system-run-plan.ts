@@ -823,13 +823,14 @@ export async function resolveSystemRunFiles(params: {
     params.reviewed ||
     Boolean(params.cwdBoundSegments?.size || params.relativeScriptSegments?.size);
   const direct = !transport && !isPosixScriptShell(name);
+  const fileOperand = "wrappedFile" in operand ? operand.wrappedFile : operand.snapshot;
   const reviewedScript =
     params.delegated &&
     !transport &&
-    operand.snapshot &&
-    operand.snapshot.argvIndex > unwrapped.baseIndex &&
+    fileOperand &&
+    fileOperand.argvIndex > unwrapped.baseIndex &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(name))
-      ? operand.snapshot
+      ? fileOperand
       : undefined;
   const scriptStartup = !direct && !transport && bound && hasScriptStartup(shell);
   const lookup = { cwd: params.cwd, env: params.env, shellCommand: false };
@@ -1351,8 +1352,8 @@ export async function resolveSystemRunFiles(params: {
     params.plannedAllowlistArgv.length < params.argv.length;
   for (const { argvIndex: index, resolvedPath, reviewed } of files) {
     let identity =
-      direct && index === unwrapped.baseIndex && operand.snapshot?.argvIndex === index
-        ? operand.snapshot
+      direct && index === unwrapped.baseIndex && fileOperand?.argvIndex === index
+        ? fileOperand
         : undefined;
     if (!identity) {
       const file = await snapshotFileOperandAtPath({ argvIndex: index, filePath: resolvedPath });
@@ -1414,7 +1415,7 @@ export async function resolveSystemRunFiles(params: {
 export function matchSystemRunLaunchers(
   receivers: readonly SystemRunReceiver[],
   allowlist: readonly ExecAllowlistEntry[],
-  childMatches: readonly (ExecAllowlistEntry | null)[],
+  unscopedChildren: ReadonlySet<number> | undefined,
   cwd?: string,
 ) {
   const matches = [];
@@ -1430,10 +1431,7 @@ export function matchSystemRunLaunchers(
     children,
   } of receivers) {
     if (after === "unbound" && children) {
-      canSaveChildren &&= children.every((index) => {
-        const child = childMatches[index];
-        return child && !isCwdBoundHashedArgPattern(child.argPattern);
-      });
+      canSaveChildren &&= children.every((index) => unscopedChildren?.has(index));
     }
     const pattern = execution.resolvedRealPath;
     if (
