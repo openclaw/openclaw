@@ -100,9 +100,18 @@ export async function settleInterruptedSends(params: {
               : asOptionalRecord(recent[0])?.timestamp;
           const { items, total } = await listSessionPendingInputs(receiver);
           const stored = JSON.stringify([recent, items]);
+          const olderSend = [...recent, ...items.map((item) => item.message)].some((candidate) => {
+            const input = asOptionalRecord(candidate);
+            return (
+              asOptionalRecord(input?.provenance)?.sourceSessionKey === scope.sessionKey &&
+              Number(input?.timestamp) >= Number(message.timestamp) &&
+              !String(input?.idempotencyKey).startsWith("send-")
+            );
+          });
           if (
             !(Number(knownSince) <= Number(message.timestamp)) ||
             total > items.length ||
+            olderSend ||
             stored.includes(sendRunId.split(".")[0]!) ||
             stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))
           ) {
