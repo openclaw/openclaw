@@ -353,6 +353,7 @@ export async function admitScheduledOccurrence(
           profileId !== undefined &&
           profileId === job.ownerProfileId;
         if (
+          !run.beforePreparation &&
           result.status === "ready" &&
           (params.trigger === "cron" ||
             result.facts.placement !== "in-session" ||

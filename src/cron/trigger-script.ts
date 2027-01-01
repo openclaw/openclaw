@@ -552,6 +552,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       };
       const admitScript = async (
         run: Pick<PreparedTriggerRuntime["context"], "agentId" | "config" | "sessionKey">,
+        beforePreparation?: true,
       ) => {
         const scheduledExecution = await params.occurrence.mint({
           cfg: run.config,
@@ -559,6 +560,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           runId,
           runSessionKey: run.sessionKey,
           toolsAllow: request.toolsAllow,
+          ...(beforePreparation ? { beforePreparation } : {}),
         });
         if (
           scheduledExecution.result.status === "ready" &&
@@ -575,7 +577,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       };
       if (!request.agentId?.trim()) {
         await evaluationScope.wait(async () => {
-          const checked = await admitScript(resolveTriggerRun(request));
+          const checked = await admitScript(resolveTriggerRun(request), true);
           checked.release();
           if (checked.result.status !== "ready") {
             throw new Error(

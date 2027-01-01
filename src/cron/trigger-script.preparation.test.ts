@@ -261,7 +261,9 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
       denied,
       denied,
     ]);
-    const admittedAs = [{ agentId: "other", runSessionKey: ran.sessionKey }];
+    const admittedAs = [
+      { agentId: "other", runSessionKey: ran.sessionKey, beforePreparation: true },
+    ];
     expect(mint.mock.calls).toMatchObject([admittedAs, admittedAs]);
     expect(releaseRefused).toHaveBeenCalledTimes(2);
   }
@@ -324,6 +326,10 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
     }),
   ).toMatchObject(fired);
   expect(mint).toHaveBeenCalledTimes(2);
+  expect(mint.mock.calls).toMatchObject([
+    [{ beforePreparation: true }],
+    [expect.not.objectContaining({ beforePreparation: true })],
+  ]);
   expect(releaseRan).toHaveBeenCalledTimes(2);
   await expectConflictsRefused();
   expect(fs.existsSync(workspaces.main)).toBe(false);

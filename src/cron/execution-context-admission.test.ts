@@ -23,6 +23,13 @@ const prepareSessionGenerationFacts = vi.fn(async (_input: unknown) => ({
   release: generationRelease,
 }));
 
+const telegramCaptures = vi.fn();
+vi.mock("../channels/telegram-posting-restrictions.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../channels/telegram-posting-restrictions.js")>();
+  telegramCaptures.mockImplementation(actual.captureTelegramPostingRestrictions);
+  return { ...actual, captureTelegramPostingRestrictions: telegramCaptures };
+});
 vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-entry-read-runtime.js")>()),
   readSessionEntryInWorker: (params: { sessionKey: string }) => readSessionEntryInWorker(params),
@@ -87,6 +94,7 @@ async function mint(stored: CronStoredJob) {
 
 beforeEach(() => {
   readSessionEntryInWorker.mockReset();
+  telegramCaptures.mockClear();
   prepareSessionGenerationFacts.mockClear();
   generationRelease.mockReset();
   generationAssert.mockReset();
@@ -154,7 +162,12 @@ describe("admitScheduledOccurrence", () => {
         trigger,
         ingressBoundary: "gateway.hooks.agent",
       });
+      const early = await occurrence.mint({ ...RUN, cfg, beforePreparation: true });
+      early.release();
+      expect(early.result.status).toBe("ready");
+      expect(telegramCaptures).not.toHaveBeenCalled();
       const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      expect(telegramCaptures).toHaveBeenCalledTimes(blocked ? 1 : 0);
       if (sessionTarget === "current") {
         expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
       }
