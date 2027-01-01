@@ -28,7 +28,10 @@ import { findMissingSkillFiles } from "../discovery/missing-files.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
+import { mergeSkillRecords, type SkillCollision } from "./skill-precedence.js";
+import { loadWorkspaceSkillSourceEntries } from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
+import { resolveWorkspaceSkillSourcePlan } from "./workspace-skill-sources.js";
 
 const hoisted = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -556,7 +559,29 @@ describe("resolvePluginSkillRoots", () => {
           });
           await expect(readPluginSkill(plugin, "reviewer")).rejects.toThrow("ambiguous");
           const losingFlat = path.join(agents, "losing.md");
+          const options = { config: f.config, pluginSkillsDir: f.m };
+          const sourcePlan = resolveWorkspaceSkillSourcePlan(f.w, options);
+          const directoryFiles = loadWorkspaceSkillSourceEntries(sourcePlan, f.config)
+            .filter(({ skill }) => skill.name === "reviewer")
+            .map(({ skill }) => skill.filePath);
           await fs.writeFile(losingFlat, body);
+          bumpSkillsSnapshotVersion({ workspaceDir: f.w, reason: "watch" });
+          const records = loadWorkspaceSkillSourceEntries(sourcePlan, f.config).filter(
+            ({ skill }) => skill.name === "reviewer",
+          );
+          expect(records.map(({ skill }) => skill.filePath)).toEqual(directoryFiles);
+          const collisions: SkillCollision[] = [];
+          mergeSkillRecords(records, "directory-collision", collisions);
+          expect(
+            collisions.map(({ winner, loser }) => [winner.description, loser.description]),
+          ).toContainEqual(["Primary", "Secondary"]);
+          const savedPath = path.join(f.p, "custom", "a-reviewer", "SKILL.md");
+          expect(
+            loadWorkspaceSkills(f.w, {
+              ...options,
+              matchesSnapshotSkill: (skill) => skill.filePath === savedPath,
+            }).map(({ skill }) => skill.filePath),
+          ).toEqual([savedPath]);
           expect(inspectSkills(plugin).skillDetails).toContainEqual({
             name: "reviewer",
             description: "Secondary",

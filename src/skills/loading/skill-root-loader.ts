@@ -464,16 +464,10 @@ export function selectPluginEntries(
       }
     }
   }
-  const inlineNames = new Set(
-    entries.filter(({ skill }) => !skill.baseDir).map(({ skill }) => skill.name),
-  );
   const selected = new Set<string>();
   return entries
     .filter(({ skill }) => {
-      if (!inlineNames.has(skill.name)) {
-        return true;
-      }
-      if (selected.has(skill.name)) {
+      if (!skill.baseDir && selected.has(skill.name)) {
         return false;
       }
       selected.add(skill.name);
