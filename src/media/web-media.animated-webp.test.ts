@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ImageOptimizationLimitError } from "./image-optimization-error.js";
 import { loadWebMedia, optimizeImageBufferForWebMedia } from "./web-media.js";
 
 const ANIMATED_WEBP_BUFFER = Buffer.from(
@@ -56,7 +57,6 @@ const ANIMATED_GIF_BUFFER = Buffer.from(
   "47494638396102000100800000000000ffffff21f904000a0000002c0000000002000100000202440a0021f904000a0000002c00000000020001000002020c0a003b",
   "hex",
 );
-type OptimizerLimits = Omit<Parameters<typeof optimizeImageBufferForWebMedia>[0], "buffer">;
 
 describe("animated GIF delivery", () => {
   it.each([undefined, "IMAGE/GIF; charset=binary", "image/png", "application/octet-stream"])(
@@ -73,17 +73,28 @@ describe("animated GIF delivery", () => {
     },
   );
 
-  it.each<[OptimizerLimits, RegExp]>([
-    [{ maxBytes: ANIMATED_GIF_BUFFER.length - 1 }, /^GIF exceeds /],
-    [{ imageCompression: { models: [{ maxPixels: 1 }] } }, /dimensions exceed model image limits/i],
-  ])("applies GIF limits to a GIF declared as PNG", async (limits, error) => {
+  it("applies the GIF byte limit to a GIF declared as PNG", async () => {
+    const maxBytes = ANIMATED_GIF_BUFFER.length - 1;
+    const result = optimizeImageBufferForWebMedia({
+      buffer: ANIMATED_GIF_BUFFER,
+      contentType: "image/png",
+      maxBytes,
+    });
+    await expect(result).rejects.toBeInstanceOf(ImageOptimizationLimitError);
+    await expect(result).rejects.toMatchObject({
+      maxBytes,
+      message: expect.stringMatching(/^GIF exceeds /),
+    });
+  });
+
+  it("applies GIF dimension limits to a GIF declared as PNG", async () => {
     await expect(
       optimizeImageBufferForWebMedia({
         buffer: ANIMATED_GIF_BUFFER,
         contentType: "image/png",
-        ...limits,
+        imageCompression: { models: [{ maxPixels: 1 }] },
       }),
-    ).rejects.toThrow(error);
+    ).rejects.toThrow(/dimensions exceed model image limits/i);
   });
 
   it.each([0, 5])(

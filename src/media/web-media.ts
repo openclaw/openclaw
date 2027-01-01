@@ -7,6 +7,7 @@ import { basenameFromAnyPath, extnameFromAnyPath } from "@openclaw/media-core/fi
 import {
   detectMime,
   extensionForMime,
+  isGifSignature,
   kindFromMime,
   mimeTypeFromFilePath,
   normalizeMimeType,
@@ -54,7 +55,6 @@ import { MediaReferenceError, resolveInboundMediaReference } from "./media-refer
 import {
   createImageProcessor,
   isAnimatedWebpBuffer,
-  isGifBuffer,
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
@@ -441,7 +441,7 @@ export async function optimizeImageBufferForWebMedia(params: {
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
   const isAnimatedWebp = isAnimatedWebpBuffer(params.buffer);
   const isGif =
-    !isAnimatedWebp && (params.contentType === "image/gif" || isGifBuffer(params.buffer));
+    !isAnimatedWebp && (params.contentType === "image/gif" || isGifSignature(params.buffer));
   let originalContentType = isAnimatedWebp
     ? "image/webp"
     : isGif

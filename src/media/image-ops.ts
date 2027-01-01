@@ -68,13 +68,6 @@ export function isAnimatedWebpBuffer(buffer: Buffer): boolean {
   );
 }
 
-const GIF_SIGNATURES = [Buffer.from("GIF87a", "latin1"), Buffer.from("GIF89a", "latin1")];
-
-export function isGifBuffer(buffer: Buffer): boolean {
-  const signature = buffer.subarray(0, 6);
-  return GIF_SIGNATURES.some((gif) => signature.equals(gif));
-}
-
 export function isStillPngBuffer(buffer: Buffer): boolean {
   if (readImageProbeFromHeader(buffer)?.format !== "png") {
     return false;
