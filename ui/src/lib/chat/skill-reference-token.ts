@@ -13,7 +13,7 @@ let matchLinks:
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
-  const bare = /https?:\/\/[^ \t\r\n"]*/giu;
+  const bare = /https?:\/\/[^\s"]*/giu;
   const destinations = mayHaveMarkdownWebLinks(value)
     ? findMarkdownLinkDestinations(value)
     : undefined;

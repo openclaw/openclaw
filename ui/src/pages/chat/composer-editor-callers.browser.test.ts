@@ -1,4 +1,6 @@
+import { undoDepth } from "@codemirror/commands";
 import { Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -115,6 +117,7 @@ describe.each(["chat", "new-session"] as const)(
     }
 
     const separateSkillPrefixes = [
+      "https://example.org/\u00a0",
       "Review <https://example.org/guide ",
       "[docs](https://example.org/guide)",
       "https://example.org/ use (",
@@ -806,6 +809,88 @@ describe.each(["chat", "new-session"] as const)(
         }
       },
     );
+
+    it.each(["t", "tmp"])(
+      "does not replay a native line break undone with %s before a URL paste",
+      async (text) => {
+        const initial = "Review ";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        await userEvent.keyboard(`{End}{Shift>}{Enter}{/Shift}${text}`);
+        f.expectValue(`${initial}\n${text}`);
+        const undo = `{${historyModifier}>}z{/${historyModifier}}`;
+        await userEvent.keyboard(undo);
+        if (input.value !== initial) {
+          await userEvent.keyboard(undo);
+        }
+        f.expectValue(initial);
+        const url = "https://example.org/";
+        f.edit(initial + url, { inputType: "insertFromPaste", data: url });
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        await userEvent.keyboard(undo);
+        f.expectValue(initial);
+        await userEvent.keyboard(undo);
+        f.expectValue(initial);
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(initial + url);
+      },
+    );
+
+    it("preserves a committed IME replacement and selection as one edit before URL paste", async () => {
+      const initial = "Review draft";
+      const f = composerFixture(kind, initial, []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      input.setSelectionRange(7, 12);
+      input.dispatchEvent(new CompositionEvent("compositionstart"));
+      for (const data of ["に", "日本語"]) {
+        f.edit(`Review ${data}`, {
+          inputType: "insertCompositionText",
+          data,
+          start: 7,
+          end: input.value.length,
+        });
+      }
+      input.dispatchEvent(new CompositionEvent("compositionend", { data: "日本語" }));
+      const url = " https://example.org/notes";
+      f.edit(`Review 日本語${url}`, { inputType: "insertFromPaste", data: url });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of ["Review 日本語", initial]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      expect([input.selectionStart, input.selectionEnd]).toEqual([7, 12]);
+      for (const expected of ["Review 日本語", `Review 日本語${url}`]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
+
+    it("bounds native history replay while keeping the newest edit before the first URL paste", async () => {
+      const f = composerFixture(kind, "Review", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      for (let i = 0; i < 48; i++) {
+        f.edit(input.value + "\n", { inputType: "insertLineBreak", data: null });
+      }
+      const before = input.value;
+      const url = "https://example.org/notes";
+      f.edit(before + url, { inputType: "insertFromPaste", data: url });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      const view = expectDefined(
+        EditorView.findFromDOM(f.query(".cm-editor") as HTMLElement),
+        "rich editor",
+      );
+      expect(undoDepth(view.state)).toBeLessThanOrEqual(32);
+      for (const expected of [before, before.slice(0, -1)]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
 
     it("does not replay typing undone before a URL is entered", async () => {
       const f = composerFixture(kind, "draft", []);

@@ -19,6 +19,39 @@ function isStandaloneInsertion(inputType: string) {
   return inputType !== "insertText" && inputType?.startsWith("insert");
 }
 
+type NativeStep = NativeComposerHistory["applied"][number];
+const maxHistorySteps = 32;
+const maxHistoryCharacters = 512 * 1024;
+
+function retainStep(steps: NativeStep[], step: NativeStep) {
+  steps.push(step);
+  let characters = 0;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    characters += steps[i].before.value.length + steps[i].after.value.length;
+    if (steps.length - i > maxHistorySteps || characters > maxHistoryCharacters) {
+      steps.splice(0, Math.min(i + 1, steps.length - 1));
+      break;
+    }
+  }
+}
+
+function recordUndo({ applied, redo }: NativeComposerHistory, reverted: NativeStep) {
+  const last = applied.at(-1);
+  const restored = reverted.before.value;
+  const boundary = applied.findLastIndex(
+    ({ before, after }) => before.value === restored || after.value === restored,
+  );
+  if (boundary >= 0) {
+    applied.length = applied[boundary].after.value === restored ? boundary + 1 : boundary;
+  } else if (last?.after.value === reverted.after.value) {
+    applied.pop();
+  }
+  retainStep(
+    redo,
+    last?.before.value === restored && last.after.value === reverted.after.value ? last : reverted,
+  );
+}
+
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -103,99 +136,98 @@ export function createReferenceComposerBinding(
       },
       { signal: native.signal },
     );
+    function recordInput(event: Pick<InputEvent, "inputType">) {
+      editing =
+        event.inputType === "insertText"
+          ? { kind: "type", value: node.value }
+          : event.inputType?.startsWith("delete")
+            ? { kind: "delete", value: node.value }
+            : undefined;
+      previousInput = entryHistory;
+      const prior = group;
+      const continues = prior && prior.inputType === event.inputType && !startsGroup;
+      const origin = continues ? prior.origin : previousInput;
+      group =
+        editing && origin
+          ? { inputType: event.inputType, origin, end: node.selectionStart }
+          : undefined;
+      startsGroup = false;
+      const hasUrl = webScheme.test(node.value);
+      if (!skillProbe?.hasReferences()) {
+        entryHistory = snapshot();
+        if (previousInput && pasteOrigin && event.inputType === "historyUndo") {
+          recordUndo(pasteOrigin, {
+            inputType: prior?.inputType ?? event.inputType,
+            before: entryHistory,
+            after: previousInput,
+          });
+        } else {
+          const redo = event.inputType === "historyRedo" ? pasteOrigin?.redo.pop() : undefined;
+          if (
+            !redo &&
+            pasteOrigin &&
+            !pasteOrigin.hasUrl &&
+            hasUrl &&
+            event.inputType !== "insertFromPaste" &&
+            pasteOrigin.applied.some(({ after }) => webScheme.test(after.value))
+          ) {
+            pasteOrigin = undefined;
+          } else if (!redo && pasteOrigin) {
+            pasteOrigin.redo.length = 0;
+          }
+          if (
+            previousInput &&
+            !event.inputType?.startsWith("history") &&
+            !continues &&
+            prior &&
+            prior.origin.value !== previousInput.value
+          ) {
+            pasteOrigin ??= { applied: [], redo: [], hasUrl };
+            const last = pasteOrigin.applied.at(-1);
+            if (
+              prior.inputType.startsWith("delete") &&
+              last?.inputType === "insertText" &&
+              last.after.value === prior.origin.value &&
+              last.before.value === previousInput.value
+            ) {
+              pasteOrigin.applied.pop();
+            } else {
+              retainStep(pasteOrigin.applied, {
+                inputType: prior.inputType,
+                before: prior.origin,
+                after: previousInput,
+              });
+            }
+          }
+          if (
+            pasteOrigin &&
+            redo &&
+            redo.before.value === previousInput?.value &&
+            redo.after.value === entryHistory.value
+          ) {
+            retainStep(pasteOrigin.applied, redo);
+          } else if (previousInput && (isStandaloneInsertion(event.inputType) || redo)) {
+            pasteOrigin ??= { applied: [], redo: [], hasUrl };
+            retainStep(pasteOrigin.applied, {
+              inputType: event.inputType,
+              before: previousInput,
+              after: entryHistory,
+            });
+          }
+        }
+      }
+      if (pasteOrigin) {
+        pasteOrigin.hasUrl = hasUrl;
+      }
+      return hasUrl;
+    }
     listen(
       node,
       "input",
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          editing =
-            event.inputType === "insertText"
-              ? { kind: "type", value: node.value }
-              : event.inputType?.startsWith("delete")
-                ? { kind: "delete", value: node.value }
-                : undefined;
-          previousInput = entryHistory;
-          const prior = group;
-          const continues = prior && prior.inputType === event.inputType && !startsGroup;
-          const origin = continues ? prior.origin : previousInput;
-          group =
-            editing && origin
-              ? { inputType: event.inputType, origin, end: node.selectionStart }
-              : undefined;
-          startsGroup = false;
-          const hasUrl = webScheme.test(node.value);
-          if (!skillProbe?.hasReferences()) {
-            entryHistory = snapshot();
-            if (previousInput && pasteOrigin && event.inputType === "historyUndo") {
-              const last = pasteOrigin.applied.at(-1);
-              const undone =
-                last?.after.value === previousInput.value ? pasteOrigin.applied.pop() : undefined;
-              pasteOrigin.redo.push(
-                undone ?? {
-                  inputType: prior?.inputType ?? event.inputType,
-                  before: entryHistory,
-                  after: previousInput,
-                },
-              );
-            } else {
-              const redo = event.inputType === "historyRedo" ? pasteOrigin?.redo.pop() : undefined;
-              if (
-                !redo &&
-                pasteOrigin &&
-                !pasteOrigin.hasUrl &&
-                hasUrl &&
-                event.inputType !== "insertFromPaste" &&
-                pasteOrigin.applied.some(({ after }) => webScheme.test(after.value))
-              ) {
-                pasteOrigin = undefined;
-              } else if (!redo && pasteOrigin) {
-                pasteOrigin.redo.length = 0;
-              }
-              if (
-                previousInput &&
-                !event.inputType?.startsWith("history") &&
-                !continues &&
-                prior &&
-                prior.origin.value !== previousInput.value
-              ) {
-                pasteOrigin ??= { applied: [], redo: [], hasUrl };
-                const last = pasteOrigin.applied.at(-1);
-                if (
-                  prior.inputType.startsWith("delete") &&
-                  last?.inputType === "insertText" &&
-                  last.after.value === prior.origin.value &&
-                  last.before.value === previousInput.value
-                ) {
-                  pasteOrigin.applied.pop();
-                } else {
-                  pasteOrigin.applied.push({
-                    inputType: prior.inputType,
-                    before: prior.origin,
-                    after: previousInput,
-                  });
-                }
-              }
-              if (
-                redo &&
-                redo.before.value === previousInput?.value &&
-                redo.after.value === entryHistory.value
-              ) {
-                pasteOrigin?.applied.push(redo);
-              } else if (previousInput && (isStandaloneInsertion(event.inputType) || redo)) {
-                pasteOrigin ??= { applied: [], redo: [], hasUrl };
-                pasteOrigin.applied.push({
-                  inputType: event.inputType,
-                  before: previousInput,
-                  after: entryHistory,
-                });
-              }
-            }
-          }
-          if (pasteOrigin) {
-            pasteOrigin.hasUrl = hasUrl;
-          }
-          checkActivation(hasUrl);
+          checkActivation(recordInput(event));
         }
       },
       { capture: true, signal: native.signal },
@@ -306,6 +338,7 @@ export function createReferenceComposerBinding(
       node,
       "compositionstart",
       () => {
+        entryHistory = snapshot();
         composing = true;
       },
       { signal: native.signal },
@@ -315,7 +348,9 @@ export function createReferenceComposerBinding(
       "compositionend",
       () => {
         composing = false;
-        entryHistory = snapshot();
+        if (entryHistory?.value !== node.value) {
+          recordInput({ inputType: "insertCompositionText" });
+        }
         requestAnimationFrame(() => {
           if (!native.signal.aborted) {
             requestActivation();
