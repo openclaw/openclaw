@@ -43,7 +43,10 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
-import { LOGIN_APPROVAL_PREFIX } from "../infra/exec-command-resolution.js";
+import {
+  isCwdBoundHashedArgPattern,
+  LOGIN_APPROVAL_PREFIX,
+} from "../infra/exec-command-resolution.js";
 import {
   requestExecHostViaSocket,
   supportsExecHostApprovalFormat,
@@ -455,8 +458,12 @@ async function evaluateSystemRunPolicyPhase(
       ? matchLoginApproval(approvals.allowlist, login.operation)
       : undefined;
   const loginRule = login?.rule?.preview.active && !savedLogin ? login.rule : undefined;
+  const directLogin = login?.wrappedArgv && parsed.shellPayload === null;
   const wholeLogin =
-    login && !opts.preferMacAppExecHost && (!login.wrappedArgv || allowlistSatisfied)
+    login &&
+    !opts.preferMacAppExecHost &&
+    !directLogin &&
+    (!login.wrappedArgv || allowlistSatisfied)
       ? matchBoundLoginRule(
           approvals.allowlist,
           login.wrappedArgv ?? parsed.argv,
@@ -466,9 +473,20 @@ async function evaluateSystemRunPolicyPhase(
       : undefined;
   const loginMatch = savedLogin ?? loginRule?.entry;
   if (login) {
+    const retainedLogin =
+      directLogin &&
+      !opts.preferMacAppExecHost &&
+      Boolean(login.execution.resolvedRealPath) &&
+      segmentAllowlistEntries[0]?.pattern === login.execution.resolvedRealPath &&
+      allowlistMatches.every(
+        (entry) =>
+          !entry.source &&
+          isCwdBoundHashedArgPattern(entry.argPattern) &&
+          entry.pattern === (entry.resolvedPath ?? login.execution.resolvedRealPath),
+      );
     allowlistSatisfied =
       Boolean(loginRule || wholeLogin) ||
-      (allowlistSatisfied && hasWholeLoginRule(allowlistMatches, parsed.argv));
+      (allowlistSatisfied && (retainedLogin || hasWholeLoginRule(allowlistMatches, parsed.argv)));
   }
   const durableApprovalSatisfied = login
     ? Boolean(savedLogin)

@@ -1131,6 +1131,47 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "retains the matched launcher and shell alias for a direct login without raw text",
+    async () => {
+      const cwd = fixtureDir("login-pair-");
+      const alias = path.join(cwd, "sh");
+      fs.symlinkSync("/bin/sh", alias);
+      const shell = [alias, "-lc", "/usr/bin/id"];
+      const command = ["/usr/bin/nice", ...shell];
+      const bind = (argv: string[]) => {
+        const rawExecutable = argv[0] ?? "";
+        const pattern = fs.realpathSync(rawExecutable);
+        return {
+          pattern,
+          argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd, process.platform, {
+            kind: "executable",
+            rawExecutable,
+            executableName: path.basename(rawExecutable),
+            resolvedPath: rawExecutable,
+            resolvedRealPath: pattern,
+          }),
+        };
+      };
+      const launcher = bind(command);
+      const login = bind(shell);
+      const invoke = (argv: string[], allowlist: ExecAllowlistEntry[]) => {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        return runLocal({ command: argv, cwd, agentId: "main", security: "allowlist", ask: "off" });
+      };
+      const allowed = await invoke(command, [launcher, login]);
+      expect(runArgv(allowed.runCommand)).toEqual(command);
+      const changed = ["/usr/bin/nice", "/bin/sh", "-lc", "/usr/bin/id"];
+      expect((await invoke(changed, [bind(changed), login])).runCommand).not.toHaveBeenCalled();
+      expect((await invoke(command, [login])).runCommand).not.toHaveBeenCalled();
+      expect(
+        (await invoke(command, [launcher, { ...login, source: "allow-always" }])).runCommand,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "commits only the grants for the launchers and script that run",
     async () => {
       const cwd = fixtureDir("launcher-grants-");
