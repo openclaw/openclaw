@@ -154,6 +154,7 @@ export function collectRecoveryInventory(params: {
     artifacts.push({ path: filePath, runs: [], bytes, outcome: "protected", reason });
   };
   let supersededBefore = 0;
+  let startedSupersededBefore = 0;
   const latestOriginalAt = new Map<string, number>();
   let settledHistory = false;
   const manifestsDir = resolveSessionSqliteMigrationRunsDir(params.env);
@@ -254,6 +255,10 @@ export function collectRecoveryInventory(params: {
       history?.latestVerifiedFinishedAt ?? 0,
       params.committedTrialAt ?? 0,
     );
+    startedSupersededBefore = Math.max(
+      history?.latestCompletedStartedAt ?? 0,
+      params.committedTrialAt ?? 0,
+    );
     ownership = createUpdateRunArtifactOwnership(
       history,
       [...references.entries()].flatMap(([archivePath, refs]) => {
@@ -328,7 +333,11 @@ export function collectRecoveryInventory(params: {
     const ownerRunIds = [...new Set(refs.map(updateRunIdOf))];
     const runOutcome = ownerRunIds.some((runId) => runId !== undefined)
       ? ownerRunIds.length === 1
-        ? (ownership?.classify(ownerRunIds[0]!, refs[0]!.target.sqlitePath) ?? {
+        ? (ownership?.classify(
+            ownerRunIds[0]!,
+            refs[0]!.target.sqlitePath,
+            refs.every((ref) => ref.move.artifact?.reason === "pre-cron-repair-backup"),
+          ) ?? {
             outcome: "protected" as const,
             reason: "unreadable-update-history",
           })
@@ -374,11 +383,13 @@ export function collectRecoveryInventory(params: {
     } else if (
       !runOutcome &&
       refs.some(
-        ({ target, run }) =>
+        ({ target, run, move }) =>
           target.databaseIdentity &&
           !(
             Math.max(
-              supersededBefore,
+              move.artifact?.reason === "pre-cron-repair-backup"
+                ? startedSupersededBefore
+                : supersededBefore,
               settledHistory ? (latestOriginalAt.get(target.sqlitePath) ?? 0) : 0,
             ) > Date.parse(run.manifest.completedAt!)
           ),

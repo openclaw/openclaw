@@ -5,13 +5,18 @@ import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { saveCronJobsStore } from "../cron/store.js";
 import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-migration-manifest.js";
 import { runWithDoctorMigrationBackup } from "../infra/update-doctor-migration-attribution.js";
-import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
+import {
+  createUpdateRun,
+  finishUpdateRun,
+  recordUpdateRunVerification,
+} from "../infra/update-run-ledger.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withDoctorConfigMaintenance } from "./doctor-config-flow.test-support.js";
 import {
   backupDoctorMigrationDatabases,
+  backupDoctorSqliteDatabases,
   captureFreshDoctorMigrationTables,
 } from "./doctor-migration-backup.js";
 import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
@@ -19,7 +24,10 @@ import {
   applyLegacyCronStoreRepair,
   loadLegacyCronRepairState,
 } from "./doctor/cron/legacy-repair.js";
-import { repairLegacyCronJobOwnersForDoctor } from "./doctor/cron/store-repair.js";
+import {
+  completeCronRepairBackup,
+  repairLegacyCronJobOwnersForDoctor,
+} from "./doctor/cron/store-repair.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -263,6 +271,104 @@ it("does not complete a backup borrowed from another startup repair", async () =
         );
         expect(inventory.references.get(backups[0]!)![0]!.run.manifest.completedAt).toBeUndefined();
       });
+    });
+  });
+});
+
+it.each([false, true])(
+  "keeps the cron copy protected through the initiating update (attributed: %s)",
+  async (attributed) => {
+    await withOpenClawTestState({ label: "cron-recovery-initiating" }, async (state) => {
+      const cfg = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
+      const storePath = state.statePath("cron", "jobs.json");
+      const job = makeCronJob({ id: "repair-me", enabled: false });
+      await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
+      const { db, path: databasePath } = openOpenClawStateDatabase();
+      db.prepare(
+        "UPDATE cron_jobs SET job_json = json_set(job_json, '$.delivery.mode', ' NoNe ')",
+      ).run();
+      const initiating = createUpdateRun({ trigger: "cli" }, { env: state.env });
+      if (attributed) {
+        vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", initiating.runId);
+      }
+      try {
+        await withDoctorConfigMaintenance(async () => {
+          const inspected = await loadLegacyCronRepairState({
+            cfg,
+            storePath,
+            env: state.env,
+            readOnly: true,
+          });
+          expect(inspected).not.toBeNull();
+          const result = await applyLegacyCronStoreRepair({ cfg, state: inspected! });
+          expect(result.warnings).toEqual([]);
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      const backups = backupPaths(databasePath);
+      expect(backups).toHaveLength(1);
+      const verify = (runId: string) =>
+        recordUpdateRunVerification(
+          runId,
+          {
+            serviceRunning: true,
+            versionMatch: true,
+            settled: true,
+            readyz: true,
+            channelsReady: true,
+            coreReady: true,
+            pluginErrors: [],
+          },
+          { env: state.env },
+        );
+      verify(initiating.runId);
+      finishUpdateRun(initiating.runId, { status: "succeeded" }, { env: state.env });
+      const inventory = () => collectRecoveryInventory({ cfg, env: state.env });
+      expect(inventory().report.artifacts).toContainEqual(
+        expect.objectContaining({
+          path: backups[0],
+          outcome: "protected",
+          reason: "awaiting-later-completed-update",
+        }),
+      );
+      const completedAt = inventory().references.get(backups[0]!)![0]!.run.manifest.completedAt!;
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(Date.parse(completedAt) + 1_000);
+      const later = createUpdateRun({ trigger: "cli" }, { env: state.env });
+      verify(later.runId);
+      finishUpdateRun(later.runId, { status: "succeeded" }, { env: state.env });
+      expect(inventory().report.artifacts).toContainEqual(
+        expect.objectContaining({
+          path: backups[0],
+          outcome: "candidate",
+        }),
+      );
+    });
+  },
+);
+
+it("warns when the registered backup record cannot be read back for completion", async () => {
+  await withOpenClawTestState({ label: "cron-recovery-unreadable" }, async (state) => {
+    const { path: databasePath } = openOpenClawStateDatabase();
+    await withDoctorConfigMaintenance(async () => {
+      const maintenance = getOpenClawDatabaseMaintenanceScope()!;
+      const backup = await backupDoctorSqliteDatabases({
+        env: state.env,
+        databasePaths: [databasePath],
+        pendingDatabasePaths: [databasePath],
+        authority: { assertCurrent: () => maintenance.assertDatabaseAccess(databasePath) },
+        repair: { key: "unreadable-manifest-test" },
+        requireSnapshots: true,
+      });
+      expect(backup.manifestPath).toBeDefined();
+      fs.writeFileSync(backup.manifestPath!, "not json");
+      const warnings = await completeCronRepairBackup(
+        { env: state.env },
+        { backupPath: backup.snapshots![0]!.path, manifestPath: backup.manifestPath },
+      );
+      expect(warnings).toEqual([expect.stringContaining("completion registration failed")]);
+      expect(fs.existsSync(backup.snapshots![0]!.path)).toBe(true);
     });
   });
 });

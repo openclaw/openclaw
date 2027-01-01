@@ -456,6 +456,7 @@ export async function backupDoctorSqliteDatabases(params: {
   stateFamilyBackedUp?: true;
   requireSnapshots?: true;
   retainSharedImage?: boolean;
+  backupReason?: string;
 }): Promise<
   MigrationMessages & {
     snapshots?: readonly { sourcePath: string; path: string }[];
@@ -765,6 +766,7 @@ export async function backupDoctorSqliteDatabases(params: {
       inventory.map(({ path, identity }) => ({ path, identity, archivePath: targetFor(path) })),
       params.migrationTables !== undefined,
       verification,
+      params.backupReason,
     );
   } catch (error) {
     warnings.push(

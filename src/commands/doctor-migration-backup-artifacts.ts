@@ -26,6 +26,7 @@ export function recordDoctorMigrationBackups(
   inventory: readonly { path: string; identity: fs.BigIntStats; archivePath: string }[],
   versionPhase = false,
   verification?: MigrationArtifactVerification,
+  reason?: string,
 ): string {
   const runId = `startup-migration-${backupId}`;
   const manifestPath = path.join(resolveSessionSqliteMigrationRunsDir(env), `${runId}.json`);
@@ -47,7 +48,9 @@ export function recordDoctorMigrationBackups(
         artifact: {
           identity: readMigrationArtifactIdentity(archivePath, 1n, undefined, verification),
           classification: "repair-original" as const,
-          reason: versionPhase ? "pre-version-migration-backup" : "pre-startup-migration-backup",
+          reason:
+            reason ??
+            (versionPhase ? "pre-version-migration-backup" : "pre-startup-migration-backup"),
           dependencies: [],
           disposal: { state: "retained" as const },
         },
@@ -178,11 +181,14 @@ export function completeDoctorMigrationRepairBackup(
       canonicalMigrationFilePath(resolveSessionSqliteMigrationRunsDir(env)) ||
     !/^startup-migration-[a-f0-9-]{36}\.json$/.test(path.basename(manifestPath))
   ) {
-    return false;
+    throw new Error(`Unexpected migration backup manifest: ${registration.manifestPath}`);
   }
   const manifest = readSessionSqliteMigrationManifest(manifestPath);
-  if (!manifest || manifest.completedAt || manifest.targets.length !== 1) {
-    return false;
+  if (!manifest) {
+    throw new Error(`Cannot read migration backup manifest: ${manifestPath}`);
+  }
+  if (manifest.targets.length !== 1) {
+    throw new Error(`Migration backup manifest is not a single repair record: ${manifestPath}`);
   }
   const target = manifest.targets[0]!;
   const archivePath = canonicalMigrationFilePath(registration.archivePath);
@@ -194,7 +200,7 @@ export function completeDoctorMigrationRepairBackup(
     target.plannedMoves.length !== 1 ||
     target.completedMoves.length !== 1
   ) {
-    return false;
+    throw new Error(`Migration backup manifest does not match the repair: ${manifestPath}`);
   }
   const move = target.completedMoves[0]!;
   if (
@@ -202,10 +208,17 @@ export function completeDoctorMigrationRepairBackup(
     canonicalMigrationFilePath(move.archivePath) !== archivePath ||
     move.kind !== "database-backup" ||
     move.artifact?.classification !== "repair-original" ||
-    move.artifact.reason !== "pre-startup-migration-backup" ||
+    (move.artifact.reason !== "pre-startup-migration-backup" &&
+      move.artifact.reason !== "pre-cron-repair-backup") ||
     move.artifact.disposal.state !== "retained"
   ) {
-    return false;
+    throw new Error(`Migration backup manifest does not match the repair: ${manifestPath}`);
+  }
+  if (manifest.completedAt) {
+    if (target.validationBeforeArchive !== "passed") {
+      throw new Error(`Migration backup manifest completed without validation: ${manifestPath}`);
+    }
+    return true;
   }
   const current = fs.lstatSync(target.sqlitePath, { bigint: true, throwIfNoEntry: false });
   if (
@@ -214,7 +227,7 @@ export function completeDoctorMigrationRepairBackup(
     String(current.dev) !== target.databaseIdentity.dev ||
     String(current.ino) !== target.databaseIdentity.ino
   ) {
-    return false;
+    throw new Error(`Live database changed before backup completion: ${target.sqlitePath}`);
   }
   maintenance.assertAdmission();
   target.validationBeforeArchive = "passed";

@@ -324,6 +324,7 @@ export async function backupCronStoreForDoctor(
       validate: repair.assertRowsUnchanged,
     },
     requireSnapshots: true,
+    backupReason: "pre-cron-repair-backup",
   });
   const backupPath = backup.snapshots?.[0]?.path;
   if (!backupPath) {

@@ -20,7 +20,7 @@ export const NOT_PROVABLY_UPDATER_OWNED_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 export type UpdateRunArtifactOwnership = {
-  classify(runId: string, database: string): Classification;
+  classify(runId: string, database: string, requireLaterUpdate?: boolean): Classification;
 };
 
 export type IntactUpdateBackup = { runId: string; database: string; verify: () => boolean };
@@ -66,7 +66,7 @@ export function createUpdateRunArtifactOwnership(
       (successor) => supersededBy(run, successor.startedAt) && successor.verify(),
     );
   return {
-    classify(runId, database) {
+    classify(runId, database, requireLaterUpdate) {
       if (!history) {
         return { outcome: "protected", reason: "unreadable-update-history" };
       }
@@ -80,11 +80,14 @@ export function createUpdateRunArtifactOwnership(
       if (pending(run)) {
         return { outcome: "protected", reason: "pending-update-recovery" };
       }
-      if (isVerifiedSuccessfulUpdate(run)) {
+      if (isVerifiedSuccessfulUpdate(run) && !requireLaterUpdate) {
         return { outcome: "candidate", reason: "verified-update-backup" };
       }
       if (supersededBy(run, verifiedAfter)) {
         return { outcome: "candidate", reason: "superseded-by-verified-update" };
+      }
+      if (requireLaterUpdate && isVerifiedSuccessfulUpdate(run)) {
+        return { outcome: "protected", reason: "awaiting-later-completed-update" };
       }
       if (history.hasPendingRecovery || history.hasUnfinishedRun) {
         return { outcome: "protected", reason: "awaiting-settled-update-history" };
