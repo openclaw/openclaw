@@ -948,8 +948,9 @@ function installControlUiMockGateway(
       return false;
     }
     const fields = structuredConfigFields(view);
-    if (current !== configState && !status) {
-      if (hasOwn(view, "raw")) {
+    const confirmed = current === configState && (hasRawConfig(view) || fields.length > 0);
+    if (!confirmed && !status) {
+      if (current !== configState && hasOwn(view, "raw")) {
         return false;
       }
       if (hasRawConfig(current) && fields.length === 0) {

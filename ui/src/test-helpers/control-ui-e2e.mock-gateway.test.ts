@@ -824,6 +824,16 @@ it.for(["direct", "cases", "sequence"] as const)(
     expect(after).toMatchObject({ hash: edited.hash, raw: null, appliedConfigHash: null });
     expect(after.parsed).toEqual(prefs("light"));
     expect(after.config).toEqual(effective("light"));
+
+    const replacement = { hash: edited.hash, config: { logging: { level: "warn" } } };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+    expect(await client.request("replace", "config.get", {})).toEqual(replacement);
+    gatewayPage.execute(script);
+    const restored = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await restored.request("reopen", "config.get", {})).toEqual(replacement);
+    const next = await restored.request("next", "config.patch", patch("dark"));
+    expect(next.config).toEqual({ ...replacement.config, ...prefs("dark") });
   },
 );
 
