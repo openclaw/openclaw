@@ -844,7 +844,6 @@ function installControlUiMockGateway(
     configState = snapshot;
     if (!snapshot) {
       refreshedDefaults = undefined;
-      configReadbackIndexes.clear();
     }
     try {
       window.sessionStorage.setItem(
@@ -922,6 +921,13 @@ function installControlUiMockGateway(
     );
   }
 
+  function hasConfigStatus(view: Record<string, unknown>) {
+    return (
+      isRecord(view.config) &&
+      (hasOwn(view, "configRevisionHash") || hasOwn(view, "appliedConfigHash"))
+    );
+  }
+
   function projectsConfigFile(view: unknown, file: unknown) {
     if (isLimitedView(view, file)) {
       return true;
@@ -931,23 +937,27 @@ function installControlUiMockGateway(
       return false;
     }
     const current = hash === configState?.hash ? configState : file;
-    if (!isRecord(current) || hash !== configHash(current) || !hasFileContents(current)) {
+    if (!isRecord(current) || hash !== configHash(current)) {
       return false;
     }
-    if (hasOwn(view, "raw") && (current !== configState || view.raw !== current.raw)) {
+    const status = hasConfigStatus(view) && isRecord(current.config);
+    if (!hasFileContents(current) && !status) {
+      return false;
+    }
+    if (hasOwn(view, "raw") && view.raw !== current.raw) {
       return false;
     }
     const fields = structuredConfigFields(view);
-    if (!hasOwn(view, "raw") && hasRawConfig(current) && fields.length === 0) {
-      return true;
-    }
-    const confirmed = current === configState && (hasRawConfig(view) || fields.length > 0);
-    if (
-      !confirmed &&
-      hasOwn(view, "config") &&
-      !preferenceFixtures.sameValue(view.config, current.config)
-    ) {
-      return false;
+    if (current !== configState && !status) {
+      if (hasOwn(view, "raw")) {
+        return false;
+      }
+      if (hasRawConfig(current) && fields.length === 0) {
+        return true;
+      }
+      if (hasOwn(view, "config") && !preferenceFixtures.sameValue(view.config, current.config)) {
+        return false;
+      }
     }
     const authored = authoredConfig(current);
     const source = current.sourceConfig ?? current.resolved ?? authored;
@@ -972,8 +982,11 @@ function installControlUiMockGateway(
     };
   }
 
-  function refreshSavedConfig(saved: MockConfigSnapshot, view: Record<string, unknown>) {
-    const updated: MockConfigSnapshot = { ...saved, ...view };
+  function refreshConfigView(saved: Record<string, unknown>, view: Record<string, unknown>) {
+    const updated = { ...saved, ...view };
+    if (!hasFileContents(saved) && !preferenceFixtures.sameValue(saved.config, updated.config)) {
+      updated.sourceConfig = authoredConfig(saved);
+    }
     if (!hasOwn(view, "runtimeConfig") && isRecord(saved.runtimeConfig)) {
       updated.runtimeConfig = withFixtureDefaults(
         saved.config,
@@ -981,6 +994,11 @@ function installControlUiMockGateway(
         saved.runtimeConfig,
       );
     }
+    return updated;
+  }
+
+  function refreshSavedConfig(saved: MockConfigSnapshot, view: Record<string, unknown>) {
+    const updated = refreshConfigView(saved, view);
     const before = saved.runtimeConfig ?? saved.config;
     const after = updated.runtimeConfig ?? updated.config;
     if (
@@ -1006,7 +1024,7 @@ function installControlUiMockGateway(
       responseFixtures.sequence(reads) ??
       responseFixtures.cases(reads)?.map((entry) => entry.response);
     const index = replies?.findIndex((reply) => preferenceFixtures.sameValue(reply, next)) ?? -1;
-    if (configState && configHash(next) !== configState.hash && configReadbackIndexes.has(index)) {
+    if (configReadbackIndexes.has(index) && configHash(next) !== configState?.hash) {
       return false;
     }
     if (projectsConfigFile(next, configFixture)) {
@@ -1029,9 +1047,13 @@ function installControlUiMockGateway(
           delete current.applyFailed;
         }
         if (!configState) {
-          configFixture = current;
+          configFixture = hasConfigStatus(next) ? refreshConfigView(current, next) : current;
         } else {
-          if (hasOwn(next, "raw") || structuredConfigFields(next).length > 0) {
+          if (
+            hasOwn(next, "raw") ||
+            structuredConfigFields(next).length > 0 ||
+            hasConfigStatus(next)
+          ) {
             configState = refreshSavedConfig(configState, next);
           }
           if (index >= 0) {
@@ -2658,11 +2680,17 @@ function installControlUiMockGateway(
     },
     setMethodDelay: methodDelays.set,
     setMethodResponse(method, payload) {
+      if (
+        method === "config.get" &&
+        configReadbackIndexes.size > 0 &&
+        !preferenceFixtures.sameValue(scenario.methodResponses[method], payload)
+      ) {
+        configReadbackIndexes.clear();
+      }
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
       if (method === "config.get") {
-        configReadbackIndexes.clear();
         if (isConfigScript(payload) || fixtureRejected(payload)) {
           persistMockConfig();
         } else {

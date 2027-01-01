@@ -605,6 +605,8 @@ it.for(["config.set", "config.apply", "config.patch"] as const)(
     const refresh = { ...seed, appliedConfigHash: "earlier", applyFailed: true };
     gateway.setMethodResponse("config.get", refresh);
     expect(await request("refresh", "config.get", {})).toMatchObject(expected);
+    gateway.setMethodResponse("config.get", { ...refresh, config: { models: { mode: "merge" } } });
+    expect(await request("defaults", "config.get", {})).toMatchObject(expected);
     gatewayPage.execute(script);
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
@@ -779,6 +781,49 @@ it.for(["initial", "saved", "stale"] as const)(
     const restored = gatewayPage.connect();
     await flushMockTimers();
     expect(await restored.request("reload", "config.get", {})).toEqual(latest);
+  },
+);
+
+it.for(["direct", "cases", "sequence"] as const)(
+  "refreshes defaults without exposing withheld text through a %s status",
+  async (mode, { gatewayPage }) => {
+    const file = { hash: "start", raw: null, parsed: {}, config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": file },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const prefs = (themeMode: string) => ({ ui: { prefs: { themeMode } } });
+    const patch = (themeMode: string) => ({ raw: JSON.stringify(prefs(themeMode)) });
+    const saved = await request("save", "config.patch", patch("dark"));
+    const effective = (themeMode: string) => ({
+      ui: { prefs: { themeMode, chatShowThinking: true } },
+    });
+    const status = {
+      hash: saved.hash,
+      configRevisionHash: "resolved",
+      appliedConfigHash: null,
+      config: effective("dark"),
+    };
+    const replies = {
+      direct: status,
+      cases: { cases: [{ match: { probe: true }, response: status }] },
+      sequence: { sequence: [status] },
+    };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replies[mode]);
+    const expected = { ...status, raw: null, parsed: prefs("dark") };
+    expect(await request("refresh", "config.get", { probe: true })).toMatchObject(expected);
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await client.request("again", "config.get", {})).toMatchObject(expected);
+    const edited = await client.request("edit", "config.patch", patch("light"));
+    expect(edited.config).toEqual(prefs("light"));
+    const after = await client.request("read", "config.get", { probe: true });
+    expect(after).toMatchObject({ hash: edited.hash, raw: null, appliedConfigHash: null });
+    expect(after.parsed).toEqual(prefs("light"));
+    expect(after.config).toEqual(effective("light"));
   },
 );
 
@@ -1088,13 +1133,14 @@ it.for(
       echo: committed,
       file: { hash: saved.hash, raw },
     };
-    getGateway(gatewayPage.window).setMethodResponse("config.get", {
+    const reads = {
       cases: [
         { match: { probe: true }, response: responses[read] },
         { match: { info: true }, response: { hash: saved.hash, config } },
         { match: { replace: true }, response: replacement },
       ],
-    });
+    };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", reads);
     const params = read === "miss" ? {} : { probe: true };
     expect(await client.request("match", "config.get", params)).toEqual(committed);
     expect(await client.request("ordinary", "config.get", {})).toEqual(committed);
@@ -1115,12 +1161,21 @@ it.for(
     expect(await restored.request("again", "config.get", params)).toEqual(latest);
     expect(await restored.request("status", "config.get", { info: true })).toEqual(latest);
     expect(await restored.request("next", "config.get", { replace: true })).toEqual(replacement);
-    expect(
-      await restored.request("write", "config.set", { baseHash: replacement.hash, raw }),
-    ).toMatchObject({
-      hash: "mock-config-hash-3",
-      config,
+    expect(await restored.request("old", "config.get", { info: true })).toEqual(replacement);
+    const changed = { logging: { level: "warn" } };
+    const write = await restored.request("write", "config.set", {
+      baseHash: replacement.hash,
+      raw: JSON.stringify(changed),
     });
+    expect(write).toMatchObject({ hash: "mock-config-hash-3", config: changed });
+    gatewayPage.execute(script);
+    const latestClient = gatewayPage.connect();
+    await flushMockTimers();
+    const current = { hash: write.hash, config: changed };
+    expect(await latestClient.request("info", "config.get", { info: true })).toMatchObject(current);
+    expect(await latestClient.request("confirm", "config.get", params)).toMatchObject(current);
+    getGateway(gatewayPage.window).setMethodResponse("config.get", reads);
+    expect(await latestClient.request("same", "config.get", { info: true })).toMatchObject(current);
   },
 );
 
