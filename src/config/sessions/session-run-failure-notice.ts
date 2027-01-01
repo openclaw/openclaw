@@ -1,5 +1,15 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  projectSessionRunFailurePresentation,
+  rewriteSessionRunFailurePresentation,
+} from "../../sessions/session-run-error-presentation.js";
 import { readSessionTranscriptFailureRunId } from "../../sessions/transcript-events.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../../shared/provider-run-failure-presentation.js";
+import { readRunFailurePresentation } from "../../shared/run-failure-notice.js";
+import { getRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { patchSessionEntryTarget } from "./session-accessor.sqlite-entry.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
@@ -15,6 +25,12 @@ export async function amendSessionFailureNotice(
   readSource?: CapturedSessionEntryReadSource,
 ): Promise<string | undefined> {
   const { runId, notice } = rewrite;
+  const storedNotice = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "history",
+  )
+    ? notice
+    : stripProviderErrorDetails(notice);
   if (runId !== terminal.runId || (terminal.sessionId && terminal.sessionId !== input.sessionId)) {
     return undefined;
   }
@@ -39,11 +55,26 @@ export async function amendSessionFailureNotice(
           return undefined;
         }
         const { desktopNotice: _old, ...details } = saved.details;
+        const original = projectSessionRunFailurePresentation({
+          summary: typeof saved.content === "string" ? saved.content : undefined,
+          summaryAsTitle: details.summaryAsTitle === true,
+          storedPresentation: readRunFailurePresentation(details.presentation),
+          errorKind: details.errorKind,
+          observation: details.cause,
+        });
         await transcript.replaceEvents(
           events.with(index, {
             ...saved,
-            content: notice,
-            details: { ...details, summaryAsTitle: true },
+            content: storedNotice,
+            details: {
+              ...details,
+              summaryAsTitle: true,
+              presentation: rewriteSessionRunFailurePresentation(
+                storedNotice,
+                original,
+                details.cause,
+              ),
+            },
           }),
         );
         return transcript.generation && saved.id;
@@ -63,7 +94,7 @@ export async function amendSessionFailureNotice(
         row.sessionId === input.sessionId &&
         row.lastRunId === runId &&
         (!row.activeWriterRunId || row.activeWriterRunId === runId)
-          ? { lastRunError: notice }
+          ? { lastRunError: storedNotice }
           : null,
       { preserveActivity: true, skipMaintenance: true, workerGuard: { source: assertCurrent } },
     );

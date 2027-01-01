@@ -8,6 +8,7 @@ import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
@@ -44,6 +45,17 @@ vi.mock("../../components/board/board-view.tsx", () => {
 
 const defaultAction = '[data-value="dashboard-default"]';
 const defaultStatus = '[data-menu-status="dashboard-default"]';
+
+function expandDashboard(
+  h: ReturnType<typeof createDashboardHarness>,
+  options: Parameters<typeof h.state.updateSidebarLayout>[1],
+) {
+  h.sync();
+  h.state.updateSidebarLayout(
+    openDashboardPresentation(h.state.sidebarLayout, "expanded"),
+    options,
+  );
+}
 
 function pendingSave(h: ReturnType<typeof createDashboardHarness>) {
   const reply = createDeferred<SessionsPatchResult>();
@@ -240,7 +252,6 @@ describe("dashboard default activation and personal layout persistence", () => {
         presentationId: "cross-tab-dashboard",
         presented: true,
         gatewaySnapshot: h.pane.context.gateway.snapshot,
-        setObserverVisibility: vi.fn(),
         updateSidebarLayout: h.state.updateSidebarLayout,
       });
       if (next !== undefined) {
@@ -549,10 +560,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       h.state.sessionsResult = next.result;
     });
     onTestFinished(stop);
-    h.sync();
-    h.state.updateSidebarLayout(openDashboardPresentation(h.state.sidebarLayout, "expanded"), {
-      dashboardPresentation: "personal",
-    });
+    expandDashboard(h, { dashboardPresentation: "personal" });
     const layout = structuredClone(h.state.sidebarLayout);
     const persisted = structuredClone(h.saved());
     const reply = pendingSave(h);
@@ -606,34 +614,97 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     });
   });
 
-  it("shows a rejected save and releases the pending menu without changing either preference", async () => {
+  it.each([
+    { revisited: false, unrelated: false },
+    { revisited: false, unrelated: true },
+    { revisited: true, unrelated: false },
+    { revisited: true, unrelated: true },
+  ])(
+    "clears only the matching rejected save on successful retry (revisited=$revisited, unrelated=$unrelated)",
+    async ({ revisited, unrelated }) => {
+      const h = createDashboardHarness();
+      expandDashboard(h, { dashboardPresentation: "personal" });
+      const before = structuredClone(h.saved());
+      const reply = pendingSave(h);
+      const save = vi.spyOn(h.pane, "saveDashboardDefault");
+      const patch = vi.spyOn(h.sessions, "patch");
+      await select(await h.header(), "dashboard-default");
+      const operation = save.mock.results[0]?.value;
+      expect(operation).toBeDefined();
+      expect((await h.header()).querySelector(defaultAction)?.getAttribute("aria-disabled")).toBe(
+        "true",
+      );
+      const error = gatewayRequestError("UNAVAILABLE", "Dashboard default denied", {
+        details: { reference: "synthetic-reference" },
+      });
+      reply.reject(error);
+      await operation;
+      expect(h.state.lastError).toBe(error.message);
+      expect(h.state.lastErrorDetail).toBe(error);
+      expect(h.state.pausedError).toBe(error.message);
+      expect(h.state.chatError).toBe(error.message);
+      expect(showToast).not.toHaveBeenCalled();
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
+
+      if (revisited) {
+        const previousOwner = h.pane.headerOutcomeOwner;
+        h.revisit();
+        expect(h.pane.headerOutcomeOwner).not.toBe(previousOwner);
+        expect(h.state.lastErrorDetail).toBe(error);
+      }
+      const next = pendingSave(h);
+      const retry = await h.header();
+      expect(retry.querySelector(defaultAction)?.getAttribute("aria-disabled")).not.toBe("true");
+      await select(retry, "dashboard-default");
+      expect(h.state.lastErrorDetail).toBe(error);
+      const other = new Error(error.message);
+      if (unrelated) {
+        h.state.setRecoverableChatError(other.message, other);
+        expect(h.state.pausedError).toBeNull();
+      }
+      next.resolve({
+        ok: true,
+        key,
+        path: "(multiple)",
+        entry: { sessionId: "dashboard-session", updatedAt: 20, boardPresentation: "expanded" },
+      });
+      await save.mock.results[1]?.value;
+      expect(h.state.lastError).toBe(unrelated ? other.message : null);
+      expect(h.state.lastErrorDetail).toBe(unrelated ? other : undefined);
+      expect(h.state.pausedError).toBeNull();
+      expect(h.state.chatError).toBe(unrelated ? other.message : null);
+      expect(patch.mock.calls).toEqual([
+        [
+          key,
+          { boardFace: "dashboard", boardPresentation: "expanded" },
+          { agentId: "main", expectedSessionId: "dashboard-session" },
+        ],
+        [
+          key,
+          { boardFace: "dashboard", boardPresentation: "expanded" },
+          { agentId: "main", expectedSessionId: "dashboard-session" },
+        ],
+      ]);
+      expect(h.saved()).toEqual(before);
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({
+        severity: "success",
+        message: t("chat.sidePanel.defaultSaved"),
+        anchor: h.pane.element,
+      });
+    },
+  );
+
+  it("reports the defensive null result without inventing a cause", async () => {
     const h = createDashboardHarness();
-    h.sync();
-    h.state.updateSidebarLayout(openDashboardPresentation(h.state.sidebarLayout, "expanded"), {
-      dashboardPresentation: "personal",
-    });
-    const before = structuredClone(h.saved());
-    const reply = pendingSave(h);
-    const save = vi.spyOn(h.pane, "saveDashboardDefault");
-    await select(await h.header(), "dashboard-default");
-    const operation = save.mock.results[0]?.value;
-    expect(operation).toBeDefined();
-    expect((await h.header()).querySelector(defaultAction)?.getAttribute("aria-disabled")).toBe(
-      "true",
-    );
-    reply.reject(new Error("Dashboard default denied"));
-    await operation;
-    expect(h.state.chatError).toContain("Dashboard default denied");
-    expect(showToast).toHaveBeenCalledWith({
-      severity: "error",
-      message: "OpenClaw couldn’t confirm the dashboard default was saved.",
-      anchor: h.pane.element,
-    });
+    expandDashboard(h, { persist: false });
+    vi.spyOn(h.sessions, "patch").mockResolvedValueOnce(null);
+    await h.pane.saveDashboardDefault(session(), "main");
+    expect(h.state.lastError).toBe(t("chat.sidePanel.defaultSaveError"));
     const retry = (await h.header()).querySelector<HTMLButtonElement>(defaultAction);
-    expect(retry).not.toBeNull();
-    expect(retry!.disabled).toBe(false);
-    expect(h.saved()).toEqual(before);
-    expect(h.state.sessionsResult?.sessions[0]?.boardPresentation).toBe("split");
+    expect(retry?.textContent).toContain(t("chat.sidePanel.useViewAsDefault"));
+    expect(retry?.disabled).toBe(false);
+    expect(showToast).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -647,10 +718,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     "does not publish a late save outcome after $changed changes (success=$success)",
     async ({ changed, success }) => {
       const h = createDashboardHarness();
-      h.sync();
-      h.state.updateSidebarLayout(openDashboardPresentation(h.state.sidebarLayout, "expanded"), {
-        persist: false,
-      });
+      expandDashboard(h, { persist: false });
       const reply = pendingSave(h);
       const operation = h.pane.saveDashboardDefault(session(), "main");
       expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
@@ -688,10 +756,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     async (changed) => {
       const original = session(changed === "agent owner" ? { key: "global" } : {});
       const h = createDashboardHarness({ row: original });
-      h.sync();
-      h.state.updateSidebarLayout(openDashboardPresentation(h.state.sidebarLayout, "expanded"), {
-        persist: false,
-      });
+      expandDashboard(h, { persist: false });
       const menu = await h.header();
       if (changed === "agent owner") {
         h.state.assistantAgentId = "work";

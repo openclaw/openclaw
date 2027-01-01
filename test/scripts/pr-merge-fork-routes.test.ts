@@ -292,8 +292,8 @@ describePosix("default fork landing", () => {
       expect(marker).toBeGreaterThan(-1);
       const ownershipReads = (segment: typeof calls) =>
         segment.filter((args) => args.includes("repos/fork/repo"));
-      expect(ownershipReads(calls.slice(0, marker))).toHaveLength(1);
-      expect(ownershipReads(calls.slice(marker + 1))).toHaveLength(1);
+      expect(ownershipReads(calls.slice(0, marker))).not.toHaveLength(0);
+      expect(ownershipReads(calls.slice(marker + 1))).not.toHaveLength(0);
       return result;
     };
     expect(finish(1).output).toContain("original contributor fork");

@@ -108,23 +108,26 @@ export function normalizeAgentRuntimeTools<
     params.tools,
   );
   const normalizableTools = normalizableToolProjection.tools;
+  // Normalizers adapt admitted schemas. An empty projection must stay empty
+  // even when the caller has a prepared provider plan.
+  if (!normalizableTools.length) {
+    return [];
+  }
   const planNormalized = params.runtimePlan?.tools.normalize(normalizableTools, planContext);
   const normalized =
     planNormalized ??
-    (normalizableTools.length === 0
-      ? normalizableTools
-      : normalizeProviderToolSchemas({
-          tools: normalizableTools,
-          provider: params.provider,
-          config: params.config,
-          workspaceDir: params.workspaceDir,
-          env: params.env ?? process.env,
-          modelId: params.modelId,
-          modelApi: params.modelApi,
-          model: params.model,
-          runtimeHandle: params.runtimeHandle,
-          allowRuntimePluginLoad: params.allowProviderRuntimePluginLoad,
-        }));
+    normalizeProviderToolSchemas({
+      tools: normalizableTools,
+      provider: params.provider,
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+      env: params.env ?? process.env,
+      modelId: params.modelId,
+      modelApi: params.modelApi,
+      model: params.model,
+      runtimeHandle: params.runtimeHandle,
+      allowRuntimePluginLoad: params.allowProviderRuntimePluginLoad,
+    });
   const normalizedTools = Array.from(normalized);
   return preserveRuntimeToolMetadata(normalizableTools, normalizedTools);
 }

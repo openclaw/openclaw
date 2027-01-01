@@ -8,8 +8,15 @@ vi.mock("./gateway.js", () => ({
   callGatewayTool: (...args: unknown[]) => gatewayMocks.callGatewayTool(...args),
 }));
 
+import { sshNodeId } from "../../shared/ssh-nodes.js";
+import { loadNodeExecAvailability } from "../node-exec-availability.js";
 import type { NodeListNode } from "./nodes-utils.js";
-import { listNodes, resolveNodeIdFromList, selectDefaultNodeFromList } from "./nodes-utils.js";
+import {
+  listNodes,
+  resolveAgentNodeId,
+  resolveNodeIdFromList,
+  selectDefaultNodeFromList,
+} from "./nodes-utils.js";
 
 function node({ nodeId, ...overrides }: Partial<NodeListNode> & { nodeId: string }): NodeListNode {
   return {
@@ -117,6 +124,88 @@ describe("resolveNodeIdFromList defaults", () => {
 });
 
 describe("listNodes", () => {
+  it("offers saved SSH machines only to agents that allow them", async () => {
+    const lab = node({
+      nodeId: "ssh:Lab",
+      displayName: "Lab",
+      connected: false,
+      commands: ["system.run"],
+    });
+    gatewayMocks.callGatewayTool.mockResolvedValueOnce({ nodes: [lab] });
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "dev", port: 22 } } } },
+      agents: {
+        entries: {
+          main: { tools: { exec: { allowMachines: ["*"] } } },
+          listed: { tools: { exec: { allowMachines: ["Lab"] } } },
+          other: { tools: { exec: { allowMachines: ["Office"] } } },
+          empty: { tools: { exec: { allowMachines: [] } } },
+          unset: {},
+        },
+      },
+    };
+    const availability = await loadNodeExecAvailability();
+    for (const agentId of ["main", "listed"]) {
+      expect(availability.isAvailable(undefined, { config, agentId })).toBe(true);
+      expect(availability.isAvailable("Lab", { config, agentId })).toBe(true);
+    }
+    for (const agentId of ["other", "empty", "unset", "unknown"]) {
+      expect(availability.isAvailable("ssh:Lab", { config, agentId })).toBe(false);
+      expect(availability.isAvailable(undefined, { config, agentId })).toBe(false);
+    }
+    const inherited = (allowMachines: string[]) => ({
+      ...config,
+      tools: { exec: { allowMachines } },
+    });
+    const allows = (agentId: string, allowMachines: string[]) =>
+      availability.isAvailable("Lab", { config: inherited(allowMachines), agentId });
+    expect(allows("unset", ["*"])).toBe(true);
+    expect(allows("unset", ["Lab"])).toBe(true);
+    expect(allows("unset", ["Office"])).toBe(false);
+    expect(allows("listed", [])).toBe(true);
+    expect(allows("other", ["*"])).toBe(false);
+    expect(allows("empty", ["*"])).toBe(false);
+
+    const { agents: _agents, ...withoutRoster } = config;
+    const main = { config: withoutRoster, agentId: "main" };
+    expect(availability.isAvailable("Lab", main)).toBe(false);
+    const { agents: _inheritedAgents, ...globalOnly } = inherited(["*"]);
+    expect(availability.isAvailable("Lab", { config: globalOnly, agentId: "main" })).toBe(true);
+  });
+
+  it("does not replace a denied SSH machine with a similarly named device", async () => {
+    const desk = node({ nodeId: "Office-desk", displayName: "Desk", connected: true });
+    const office = node({ nodeId: "ssh:Office", displayName: "Office", connected: false });
+    const paired = node({ nodeId: "paired", displayName: "Lab", connected: true });
+    const lab = node({ nodeId: "ssh:Lab", displayName: "Lab", connected: false });
+    const saved = { host: "office.example", user: "dev", port: 22 };
+    gatewayMocks.callGatewayTool.mockResolvedValue({ nodes: [desk, office, paired, lab] });
+    await expect(resolveAgentNodeId({}, "Office", {})).rejects.toThrow("unknown node");
+    await expect(resolveAgentNodeId({}, "Office")).resolves.toBe("Office-desk");
+    await expect(resolveAgentNodeId({}, "Office", { Office: saved })).resolves.toBe("ssh:Office");
+    await expect(resolveAgentNodeId({}, "Office-desk", {})).resolves.toBe("Office-desk");
+    await expect(resolveAgentNodeId({}, "Lab", {})).resolves.toBe("paired");
+  });
+
+  it("does not replace a denied SSH machine with an allowed one of the same normalized name", async () => {
+    const nodes = ["Lab East", "Lab-East"].map((name) =>
+      node({ nodeId: sshNodeId(name), displayName: name, connected: false }),
+    );
+    const allowed = { "Lab-East": { host: "lab.example", user: "dev", port: 22 } };
+    gatewayMocks.callGatewayTool.mockResolvedValue({ nodes });
+    await expect(resolveAgentNodeId({}, "Lab East", allowed)).rejects.toThrow("unknown node");
+    await expect(resolveAgentNodeId({}, "ssh:Lab-East", allowed)).resolves.toBe("ssh:Lab-East");
+  });
+
+  it("requires an ID when a connected device and SSH machine share a name", () => {
+    const paired = node({ nodeId: "paired", displayName: "Lab", connected: true });
+    const ssh = node({ nodeId: "ssh:Lab", displayName: "Lab", connected: false });
+    const nodes = [paired, ssh];
+    expect(() => resolveNodeIdFromList(nodes, "Lab")).toThrow(/ambiguous node.*paired.*ssh:Lab/);
+    expect(resolveNodeIdFromList(nodes, "ssh:Lab")).toBe("ssh:Lab");
+    expect(resolveNodeIdFromList([paired, { ...ssh, nodeId: "retired" }], "Lab")).toBe("paired");
+  });
+
   it("strips node context support when the active Gateway does not advertise it", async () => {
     gatewayMocks.callGatewayTool.mockImplementation(
       async (_method, _opts, _params, extra: Pick<CallGatewayOptions, "onHelloOk">) => {

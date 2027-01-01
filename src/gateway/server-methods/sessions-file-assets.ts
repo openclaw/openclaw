@@ -11,7 +11,7 @@ import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
 import { resolveRepositoryArtifactPath } from "./session-repository-artifacts.js";
 import { streamSessionFileWindows } from "./sessions-file-download.js";
-import { decodeUtf8Strict, readWorkspaceFile, statWorkspacePath } from "./workspace-fs.js";
+import { isWorkspaceTextBuffer, readWorkspaceFile, statWorkspacePath } from "./workspace-fs.js";
 
 type SessionWorkspaceAssetsParams = SessionFileReadBoundary & {
   path: string;
@@ -91,7 +91,7 @@ function relativeAssetPath(ref: string): string | undefined {
 async function assetMime(buffer: Buffer, filePath: string): Promise<string | undefined> {
   const extension = path.extname(filePath).toLowerCase();
   if (extension === ".css" || extension === ".js" || extension === ".mjs" || extension === ".cjs") {
-    return decodeUtf8Strict(buffer) === undefined
+    return !isWorkspaceTextBuffer(buffer)
       ? undefined
       : extension === ".css"
         ? "text/css"

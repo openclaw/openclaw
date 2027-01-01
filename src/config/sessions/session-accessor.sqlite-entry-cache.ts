@@ -14,6 +14,7 @@ import { SessionMetadataUnavailableError } from "../../state/session-metadata-un
 import type { ExactSessionEntry } from "./session-accessor.sqlite-contract.js";
 import {
   loadSessionEntrySnapshot,
+  projectFullSessionEntryCacheUpdate,
   projectSessionEntryCacheMetadata,
   projectSessionEntryCacheUpdate,
   readSessionEntrySideMetadata,
@@ -358,13 +359,8 @@ export function publishSessionEntryCacheInvalidation(
     ? (cached?.entry ?? projectSessionEntryCacheUpdate(update.entryJson, update.sideMetadata))
     : undefined;
   const fullEntry =
-    update.entry && update.snapshotEntry
-      ? projectSessionEntryCacheUpdate(
-          update.entryJson,
-          cached?.sideMetadata ?? update.sideMetadata,
-          update.snapshotEntry,
-          update.snapshots,
-        )
+    entry && update.entry && update.snapshotEntry
+      ? projectFullSessionEntryCacheUpdate(entry, update.snapshotEntry, update.snapshots)
       : undefined;
   publishSessionSharingEntryChange(database, {
     ...update,
@@ -401,7 +397,7 @@ export function publishSessionEntryCacheInvalidation(
         }
       : { kind: "marker", sharingChange },
   );
-  return fullEntry;
+  return fullEntry ?? entry;
 }
 
 export function publishSessionEntryCacheParticipantUpdate(

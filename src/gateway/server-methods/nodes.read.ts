@@ -18,7 +18,7 @@ import {
 import { resolveLocalNodeId } from "../../node-host/local-id.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtime/remote.js";
-import { readKnownNodeCatalog } from "../node-catalog-read.js";
+import { readKnownNodeCatalog, withSshNodes } from "../node-catalog-read.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
 import {
@@ -36,7 +36,7 @@ function safeNodeReadProjection(
   node: NodeListNode,
   ownDeviceId: string | undefined,
 ): NodeListNode | null {
-  if (!node.paired && !node.connected) {
+  if (!node.paired && !node.connected && !node.nodeId.startsWith("ssh:")) {
     return null;
   }
   const {
@@ -69,9 +69,10 @@ async function listNodesForClient(params: {
   const { nodes: preparedNodes, connectedNodes } = await readKnownNodeCatalog(
     params.context.nodeRegistry,
   );
+  const inventory = withSshNodes(preparedNodes, params.context.getRuntimeConfig());
   const catalogNodes = params.nodeId
-    ? preparedNodes.filter((node) => node.nodeId === params.nodeId)
-    : preparedNodes;
+    ? inventory.filter((node) => node.nodeId === params.nodeId)
+    : inventory;
   const nodes = catalogNodes.map((node) =>
     node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
   );

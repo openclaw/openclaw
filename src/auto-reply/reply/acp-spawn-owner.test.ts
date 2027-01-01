@@ -35,6 +35,7 @@ import { createReplyDispatcher, dispatchInboundMessage } from "../../plugin-sdk/
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { waitForSessionParticipantRecording } from "../../sessions/session-participant-recording.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { handleAcpSpawnAction } from "./commands-acp/lifecycle.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
@@ -61,6 +62,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
             allowedAgents: ["free-harness"],
           },
           plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
+          skills: { allowBundled: [], load: { watch: false } },
         });
         await state.writeConfig(cfg);
         const registry = createPluginRegistry({
@@ -192,6 +194,28 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
             message: { rawBody: "hello owner" },
           });
           const rejectBinding = kind === "removed" || kind === "reassigned";
+          if (!rejectBinding) {
+            publishedRuntime.mockClear();
+            await expect(
+              withPluginRuntimeRegistryScope(registry.registry, () =>
+                hasExecutableCommand("/tmp", cfg, {
+                  channel: channelAccount.channel,
+                  agentId: storeAgentId,
+                  skillContext: {
+                    sessionKey,
+                    storePath: resolveSessionStorePathCore(undefined, {
+                      agentId: storeAgentId,
+                    }),
+                    route,
+                  },
+                }),
+              ),
+            ).resolves.toBe(false);
+            expect(publishedRuntime).toHaveBeenCalledWith({
+              agentId: kind === "configured" ? "work" : "main",
+            });
+            publishedRuntime.mockClear();
+          }
           if (rejectBinding) {
             const preparedBinding = binding;
             afterRuntimePrepared = () => {

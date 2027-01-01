@@ -271,13 +271,13 @@ export function createMessageMediaOptions(
   return options;
 }
 
-export function messageMarkdownRenderOptions(
+function messageMarkdownRenderOptions(
   role: string,
   preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
-    "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
+    "onOpenImage" | "linkFavicons" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
   >,
 ): MarkdownRenderOptions {
   return {
@@ -294,7 +294,7 @@ export function messageMarkdownRenderOptions(
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",
-    linkFavicons: Boolean(opts.fetchLinkFavicon) && !opts.isStreaming,
+    linkFavicons: opts.linkFavicons ?? Boolean(opts.fetchLinkFavicon),
   };
 }
 
@@ -490,7 +490,9 @@ export function prepareGroupedMessage(
     omittedMedia,
     assistantViewBlocks,
     inlineViewBlocks,
-    clawHubCards,
+    clawHubCards: renderInOrder
+      ? clawHubCards.filter((card) => !orderedContent.includes(card))
+      : clawHubCards,
     templatePluginCards,
     automationPlan,
     reasoningMarkdown,

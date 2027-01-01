@@ -51,6 +51,7 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
     participantLabel?: string;
     sessionKey: string;
   }>;
+  participantSessionGrant?: Readonly<{ participant: string; tool: string }>;
   resolvedAtMs?: number;
   decision?: ExecApprovalDecision;
   consumedDecision?: ExecApprovalDecision;
@@ -68,6 +69,7 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   approvalAuthority?: () => boolean | void;
   approvalSignals?: readonly AbortSignal[];
   mcpToolApprovalActive?: () => boolean;
+  persistAllowAlways?: (guard: { assertCurrent(): void }) => Promise<void>;
   pluginReviewEvidence?: string;
 };
 

@@ -3,9 +3,11 @@ import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import {
   findPlatformMessageRejectedError,
   isProvenDeliveryNotSentError,
+  hasDeliverySendEvidence,
   resolveDeliveryNotSentRetryability,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
@@ -23,7 +25,9 @@ import {
   failDelivery,
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
+  failDeliveryAfterPartialSend,
   finalizeDeliveryFailureSettlement,
+  findDeliveryIntentOwner,
   loadPendingDelivery,
   markDeliveryPlatformOutcomeUnknown,
   markDeliveryPlatformSendAttemptStarted,
@@ -91,7 +95,18 @@ export function createQueuedDeliveryOwner(
         },
         context,
         terminalOutcome,
-      );
+      ).catch(async (error: unknown) => {
+        if (
+          terminalOutcome ||
+          !hasSqliteWorkerOutcomeUnknown(error) ||
+          (await findDeliveryIntentOwner(owner.queueId, owner.stateDir, context))
+        ) {
+          throw error;
+        }
+        owner.signal?.throwIfAborted();
+        custody = "released";
+        return undefined;
+      });
       if (release) {
         custody = "released";
       }
@@ -130,6 +145,7 @@ export function createQueuedDeliveryOwner(
         failDelivery,
         failDeliveryAfterPlatformSend,
         failDeliveryBeforePlatformSend,
+        failDeliveryAfterPartialSend,
       ].find((candidate) => candidate === record);
       return recordInState
         ? recordInState(
@@ -171,15 +187,22 @@ export function findTerminalBatchRejection(errors: readonly unknown[]) {
   );
 }
 
+export function resolveNotSentFailureRecorder(...errors: unknown[]) {
+  return errors.some(hasDeliverySendEvidence)
+    ? failDeliveryAfterPartialSend
+    : failDeliveryBeforePlatformSend;
+}
+
 export function isProvenBatchNotSent(
   error: unknown,
   outcomes: readonly OutboundPayloadDeliveryOutcome[],
+  provesNoSend = isProvenDeliveryNotSentError,
 ): boolean {
   return (
-    isProvenDeliveryNotSentError(error) &&
+    provesNoSend(error) &&
     outcomes.every((outcome) =>
       outcome.status === "failed"
-        ? !outcome.sentBeforeError && isProvenDeliveryNotSentError(outcome.error)
+        ? !outcome.sentBeforeError && provesNoSend(outcome.error)
         : outcome.status === "suppressed" && outcome.reason !== "adapter_returned_no_identity",
     )
   );

@@ -4,8 +4,11 @@ import {
   readNonBlankString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import type { StreamApprovalProposal } from "../../../packages/gateway-protocol/src/schema/approvals.js";
-import type { ApprovalScope } from "../../../src/infra/approval-scope.ts";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type {
+  PluginApprovalPresentationScope,
+  StreamApprovalProposal,
+} from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
 
 export type ExecApprovalRequestPayload = {
@@ -13,8 +16,9 @@ export type ExecApprovalRequestPayload = {
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
-  scope?: ApprovalScope | null;
+  scope?: PluginApprovalPresentationScope | null;
   cwd?: string | null;
+  envKeys?: readonly string[];
   host?: string | null;
   nodeId?: string | null;
   security?: string | null;
@@ -49,6 +53,7 @@ export type ExecApprovalRequest = {
   pluginTitle?: string;
   pluginDescription?: string | null;
   pluginDetail?: string | null;
+  pluginHasReviewEvidence?: boolean;
   pluginSeverity?: string | null;
   pluginId?: string | null;
   pluginActions?: unknown;
@@ -62,9 +67,14 @@ export function canDecideApproval(approval: ExecApprovalRequest, canGrantApprova
   return approval.canDecide ?? canGrantApprovals;
 }
 
+export function compactApprovalCommand(command: string): string {
+  const singleLine = command.replace(/\s+/g, " ").trim();
+  return singleLine.length > 64 ? `${truncateUtf16Safe(singleLine, 61)}…` : singleLine;
+}
+
 export type ExecApprovalPromptState = {
   client: {
-    request(method: string, params?: unknown): Promise<unknown>;
+    request(method: string, params?: unknown, options?: { timeoutMs: number }): Promise<unknown>;
   } | null;
   execApprovalQueue: ExecApprovalRequest[];
   execApprovalBusy: boolean;
@@ -73,9 +83,6 @@ export type ExecApprovalPromptState = {
   execApprovalExpiryTimers?: Map<string, ReturnType<typeof globalThis.setTimeout>>;
   execApprovalChanged?: () => void;
 };
-
-const APPROVAL_ALREADY_RESOLVED = "APPROVAL_ALREADY_RESOLVED";
-const APPROVAL_NOT_FOUND = "APPROVAL_NOT_FOUND";
 
 function parseCommandSpans(
   value: unknown,
@@ -115,11 +122,15 @@ function parseAllowedDecisions(value: unknown): ExecApprovalDecision[] | undefin
   return decisions.length > 0 ? decisions : undefined;
 }
 
-function parseApprovalScope(value: unknown): ApprovalScope | null {
+function parseApprovalScope(value: unknown): PluginApprovalPresentationScope | null {
   if (!isRecord(value)) {
     return null;
   }
   switch (value.kind) {
+    case "participant-session-grant":
+      return typeof value.participant === "string" && typeof value.tool === "string"
+        ? { kind: "participant-session-grant", participant: value.participant, tool: value.tool }
+        : null;
     case "standing-grant":
       return typeof value.automation === "string" && typeof value.command === "string"
         ? {
@@ -206,6 +217,7 @@ function parseApprovalRequested(
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
+            envKeys: isStringArray(request.envKeys) ? request.envKeys : undefined,
             host: readStringValue(request.host) ?? null,
             nodeId: readStringValue(request.nodeId) ?? null,
             security: readStringValue(request.security) ?? null,
@@ -230,10 +242,12 @@ function parseApprovalRequested(
         ...source,
         command: title,
         allowedDecisions: parseAllowedDecisions(request.allowedDecisions),
+        scope: parseApprovalScope(request.scope),
       },
       pluginTitle: title,
       pluginDescription: readStringValue(request.description) ?? null,
       pluginDetail: readStringValue(request.detail) ?? null,
+      pluginHasReviewEvidence: request.hasReviewEvidence === true,
       pluginSeverity: readStringValue(request.severity) ?? null,
       pluginId: readStringValue(request.pluginId) ?? null,
       pluginActions: request.actions,
@@ -282,18 +296,6 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
-export async function resolveApprovalRequest(
-  client: NonNullable<ExecApprovalPromptState["client"]>,
-  approval: ExecApprovalRequest,
-  decision: ExecApprovalDecision,
-): Promise<void> {
-  await client.request("approval.resolve", {
-    id: approval.id,
-    kind: approval.kind,
-    decision,
-  });
-}
-
 export async function loadSystemAgentApprovalEvidence(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   id: string,
@@ -321,22 +323,6 @@ export async function loadSystemAgentApprovalEvidence(
 function pruneExecApprovalQueue(queue: ExecApprovalRequest[]): ExecApprovalRequest[] {
   const now = Date.now();
   return queue.filter((entry) => entry.expiresAtMs > now);
-}
-
-export function isStaleApprovalResolutionError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  const record = isRecord(err) ? err : null;
-  const reason = isRecord(record?.details)
-    ? normalizeOptionalString(record.details.reason)
-    : undefined;
-  return (
-    reason === APPROVAL_ALREADY_RESOLVED ||
-    reason === APPROVAL_NOT_FOUND ||
-    normalizeOptionalString(record?.gatewayCode) === APPROVAL_NOT_FOUND ||
-    /unknown or expired approval id/i.test(err.message)
-  );
 }
 
 function readRefreshedApprovals(

@@ -76,6 +76,8 @@ export function fixture(world: {
               ? (world.history?.[params.sessionKey] ?? [])
               : [],
         };
+      case "cron.history":
+        return { messages: world.history?.[String(params?.runId)] ?? [] };
       case "cron.runs":
         return {
           entries: world.runs ?? [
@@ -165,6 +167,7 @@ export function fixture(world: {
 export const reviewSession = {
   "Scribe · Knowledge Consolidation": {
     key: "s-review",
+    sessionId: "sid",
     displayName: "Scribe · Knowledge Consolidation",
   },
 };

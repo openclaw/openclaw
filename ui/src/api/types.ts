@@ -8,13 +8,13 @@ import type {
   CronRunsParams,
   ErrorShape,
   SessionsFilesListResult as ProtocolSessionsFilesListResult,
+  SessionsPatchResult as ProtocolSessionsPatchResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   SessionEntryArchiveReason,
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { projectCronRunHistoryPage } from "../../../src/cron/run-history.js";
-import type { CronScriptOffer } from "../../../src/cron/script-offer.js";
 import type { CronListPageResult } from "../../../src/cron/service/list-page-types.js";
 import type { CronStatusSummary } from "../../../src/cron/service/state.js";
 import type { ModelAuthStatusResult } from "../../../src/gateway/server-methods/models-auth-status.types.js";
@@ -100,6 +100,7 @@ export type ConfigSnapshot = {
   hash?: string | null;
   configRevisionHash?: string | null;
   appliedConfigHash?: string | null;
+  applyFailed?: boolean;
   parsed?: unknown;
   valid?: boolean | null;
   sourceConfig?: Record<string, unknown> | null;
@@ -134,7 +135,7 @@ export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "upda
 export type SessionsListResult = SessionsListResultBase<
   GatewayWireSessionsDefaults,
   GatewaySessionRow
->;
+> & { activityExclusions?: ReadonlyMap<string, "hidden" | "removed"> };
 
 export type SessionsPatchResult = SessionsPatchResultBase<{
   sessionId: string;
@@ -143,6 +144,7 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
   sidebarRoot?: GatewaySessionRow["sidebarRoot"];
+  $sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
   snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;
@@ -169,7 +171,8 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   reasoningLevel?: string;
   elevatedLevel?: string;
 }> &
-  Pick<GatewayWireSessionsPatchResult, "resolved">;
+  Pick<GatewayWireSessionsPatchResult, "resolved"> &
+  Pick<ProtocolSessionsPatchResult, "automationPause">;
 
 export type { SessionsUsageResult } from "../pages/usage/data-types.ts";
 
@@ -193,9 +196,7 @@ export type CronJobsListResult<Row = ProtocolCronJob> = Omit<CronListPageResult,
   jobs: Row[];
 };
 
-export type CronRunsResult = ReturnType<typeof projectCronRunHistoryPage> & {
-  scriptOffer?: CronScriptOffer;
-};
+export type CronRunsResult = ReturnType<typeof projectCronRunHistoryPage>;
 
 export type {
   SkillStatusEntry,

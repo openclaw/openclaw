@@ -1,6 +1,7 @@
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isQueueStatusNotice,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { isToolResultPrompt } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
@@ -39,6 +40,7 @@ export function createChatSendLateFollowupDisposition(params: {
   }) => Promise<{ kind: "delivered" } | { kind: "dropped"; reason: "no-visible-content" }>;
 }): {
   recordQueued: () => void;
+  settleStopped: () => void;
   deliver: QueuedFollowupReplyDelivery & {
     ownsCompletion: (originatingChannel: string | undefined) => boolean;
     createSourceRetry: () => QueuedFollowupReplyDelivery;
@@ -61,6 +63,10 @@ export function createChatSendLateFollowupDisposition(params: {
     });
   };
   return {
+    settleStopped: () => {
+      terminal = "settled";
+      progressPayloads.length = 0;
+    },
     recordQueued: () => {
       if (terminal === "pending") {
         terminal = isInternalMessageChannel(params.originatingChannel) ? "deliver" : "drop";
@@ -99,7 +105,8 @@ export function createChatSendLateFollowupDisposition(params: {
           }
           progressPayloads.push(
             ...payloads.filter(
-              (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+              (payload) =>
+                !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
             ),
           );
           await params.deliver({

@@ -162,7 +162,10 @@ export class OpClient {
     return contents;
   }
 
-  async getItem(params: { item: string; vault: string; field: string }): Promise<ResolvedSecret> {
+  async getItem(
+    params: { item: string; vault: string; field: string },
+    signal?: AbortSignal,
+  ): Promise<ResolvedSecret> {
     if (!this.opBin) {
       throw new OnePasswordError("OP_NOT_FOUND", "1Password CLI executable was not found");
     }
@@ -206,6 +209,7 @@ export class OpClient {
         timeoutMs: this.timeoutMs,
         maxBuffer: MAX_STDOUT_BYTES,
         logOutput: false,
+        signal,
       });
       return parseField(result.stdout, params.field, params.item);
     } catch (error) {

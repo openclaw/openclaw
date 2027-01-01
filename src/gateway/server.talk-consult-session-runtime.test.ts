@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { addSession, deleteSession } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as cliRunner from "../agents/cli-runner.js";
 import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
@@ -19,18 +21,22 @@ import {
 } from "../agents/subagents/requester-final-attachment.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { resolveReplyOperationRunState } from "../auto-reply/reply/reply-operation-run-state.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   captureSessionControllerSettlement,
   getCurrentSessionControllerOwner,
 } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { controlTalkAgentRun } from "../talk/agent-run-control.js";
 import { createOrResumeClientVoiceSession } from "../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../talk/client-voice-session.test-support.js";
+import type { RealtimeVoiceBridgeCreateRequest } from "../talk/provider-contexts.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -39,6 +45,14 @@ import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-su
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
 import { retainTalkClientRunAuthority } from "./talk/client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "./talk/client-tool-authority.js";
+import { createIdleRelayProvider, makeRelayTransport } from "./talk/relay/index.test-support.js";
+import {
+  flushTalkRealtimeRelayVoiceWrites,
+  stopTalkRealtimeRelaySession,
+} from "./talk/relay/operations.js";
+import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
+import { relaySessions } from "./talk/relay/state.js";
+import { rememberUnifiedTalkSession } from "./talk/session-registry.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 import {
   createGatewaySuiteHarness,
@@ -174,7 +188,6 @@ afterEach(async () => {
     clientVoiceSessionTesting.reset();
     testState.sessionStorePath = undefined;
     gatewayReplyMock.mockReset();
-    clearConfigCache();
   }
 });
 
@@ -501,6 +514,7 @@ it.each([
           agentId: "main",
           workspaceDir: params.workspaceDir!,
           cwd: params.cwd ?? params.workspaceDir!,
+          agentDir: params.agentDir ?? "/agent",
         });
         const { fingerprint } = await policy.bindQuestions(
           { provider: "anthropic", model: params.model! },
@@ -527,6 +541,7 @@ it.each([
               }
             : undefined,
         );
+        params.onExecutionPhase?.({ phase: "process_spawned", backend: "claude-cli" });
         activeRunId = params.runId;
         started.resolve();
         try {
@@ -577,6 +592,210 @@ it.each([
       await first;
       expect(runner.runPrompt.claimAppend()).toBe(true);
       runAuthority.release();
+    }
+  },
+);
+
+it.each([
+  "spoken",
+  "spoken with a command pending",
+  "stopped after an update",
+  "refused",
+  "failed",
+  "failed after an update",
+  "failed with two questions",
+] as const)(
+  "settles a steered follow-up with the outcome of the running task (%s)",
+  async (mode) => {
+    const failed = mode.startsWith("failed");
+    const command = createProcessSessionFixture({ id: "storage-command", backgrounded: true });
+    await prepare({});
+    const started = createDeferredCore<string>();
+    const finish = createDeferredCore();
+    runCliAgent.mockImplementation(async (params) => {
+      started.resolve(params.runId);
+      await finish.promise;
+      if (failed) {
+        throw new Error("storage check crashed");
+      }
+      return answer("Storage check done.", "claude-cli");
+    });
+    const bridge = makeRelayTransport({
+      supportsToolResultContinuation: true,
+      supportsToolResultSuppression: mode === "failed",
+      sendUserMessage: vi.fn((_text: string) => {}),
+      submitToolResult: vi.fn(
+        (_callId: string, _result: unknown, options?: { willContinue?: boolean }) => {
+          if (mode === "refused" && options?.willContinue) {
+            throw new Error("provider refused the update");
+          }
+        },
+      ),
+    });
+    let request: RealtimeVoiceBridgeCreateRequest | undefined;
+    const target = await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey);
+    const { relaySessionId } = createTalkRealtimeRelaySession({
+      context,
+      connId: connectionId,
+      provider: createIdleRelayProvider((params) => {
+        request = params;
+        return bridge;
+      }),
+      providerConfig: {},
+      controlSource: "transcript",
+      forceAgentConsultOnFinalTranscript: true,
+      sessionTarget: target,
+      instructions: "Test relay",
+      tools: [],
+    });
+    const relay = { relaySessionId, connId: connectionId };
+    rememberUnifiedTalkSession(relaySessionId, {
+      kind: "realtime-relay",
+      ...relay,
+      sessionTarget: target,
+    });
+    const ask = async (callId: string, question: string) => {
+      request?.onTranscript?.("user", question, true);
+      request?.onToolCall?.({
+        itemId: callId,
+        callId,
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question },
+      });
+      await flushTalkRealtimeRelayVoiceWrites(relay);
+      return await rpc("talk.client.toolCall", {
+        sessionKey,
+        relaySessionId,
+        voiceSessionId: relaySessionId,
+        callId,
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question },
+      });
+    };
+    const submit = (callId: string, result: string) =>
+      rpc("talk.session.submitToolResult", {
+        sessionId: relaySessionId,
+        callId,
+        result: { result },
+      });
+    const sent = () =>
+      bridge.submitToolResult.mock.calls
+        .map(([callId, result, options]) => ({
+          callId,
+          text: asOptionalRecord(result)?.result ?? asOptionalRecord(result)?.status,
+          continues: options?.willContinue === true,
+        }))
+        .filter(({ text }) => text !== "working");
+    try {
+      await ask("storage", "Run the storage check");
+      const runId = await started.promise;
+      if (mode === "spoken with a command pending") {
+        addSession(Object.assign(command, { startedByRunId: runId, notifyOnExit: true }));
+      }
+      const followUp = async (callId: string, question: string) => {
+        gatewayReplyMock.mockImplementationOnce(async (_ctx, options) => {
+          expectDefined(resolveReplyOperationRunState(options), "steered run state").admission = {
+            status: "accepted",
+            mode: "steer",
+          };
+          return undefined;
+        });
+        await ask(callId, question);
+        await vi.waitFor(() =>
+          expect(
+            relaySessions.get(relaySessionId)?.activeAgentToolCalls.get(callId)
+              ?.awaitingSteeredAnswer,
+          ).toBe(true),
+        );
+        await submit(callId, "OpenClaw finished with no text.");
+      };
+      await followUp("wifi", "What is the guest network called?");
+      expect(sent()).toEqual([]);
+      if (mode !== "failed") {
+        emitAgentEvent({
+          runId,
+          stream: "item",
+          data: {
+            kind: "preamble",
+            phase: "end",
+            itemId: "answer",
+            progressText: "Checking the disks.",
+          },
+        });
+        await vi.waitFor(() =>
+          expect(sent().filter(({ callId }) => callId === "storage")).toHaveLength(1),
+        );
+      }
+      const updated = mode !== "failed" && mode !== "refused";
+      await vi.waitFor(() =>
+        expect(
+          sent()
+            .filter(({ callId }) => callId === "wifi")
+            .map(({ text }) => text),
+        ).toEqual(updated ? ["already_delivered"] : []),
+      );
+      const twoQuestions = mode === "failed with two questions";
+      if (twoQuestions) {
+        await followUp("printer", "Which printer is online?");
+      }
+      if (mode === "stopped after an update") {
+        await rpc("chat.abort", { sessionKey });
+      }
+      finish.resolve();
+      await vi.waitFor(() =>
+        expect(
+          bridge.submitToolResult.mock.calls
+            .filter(([id, , options]) => id !== "storage" && !options?.willContinue)
+            .map(([id, result]) => [
+              id,
+              asOptionalRecord(result)?.status,
+              asOptionalRecord(result)?.reason,
+            ]),
+        ).toEqual([
+          [
+            "wifi",
+            mode === "failed" ? "cancelled" : "already_delivered",
+            updated || failed ? "steered_follow_up" : undefined,
+          ],
+          ...(twoQuestions ? [["printer", "cancelled", "steered_follow_up"]] : []),
+        ]),
+      );
+      const notices = () =>
+        bridge.sendUserMessage.mock.calls.filter(([text]) =>
+          text.includes("OpenClaw stopped before finishing."),
+        );
+      request?.onResponseDone?.({ status: "completed" });
+      if (mode === "failed") {
+        await vi.waitFor(() =>
+          expect(
+            relaySessions.get(relaySessionId)?.activeAgentToolCalls.get("storage")?.isRunning(),
+          ).toBe(false),
+        );
+        await rpc("talk.session.submitToolResult", {
+          sessionId: relaySessionId,
+          callId: "storage",
+          result: { error: "The storage check crashed." },
+        });
+        await vi.waitFor(() =>
+          expect(bridge.sendUserMessage.mock.calls).toEqual([
+            [expect.stringContaining("The storage check crashed.")],
+          ]),
+        );
+      } else {
+        await vi.waitFor(() => expect(notices()).toHaveLength(failed ? 1 : 0));
+      }
+      if (mode === "spoken with a command pending") {
+        await submit("storage", "OpenClaw finished with no text.");
+        expect(sent().at(-1)).toEqual({
+          callId: "storage",
+          text: expect.stringContaining("still working"),
+          continues: false,
+        });
+      }
+    } finally {
+      deleteSession(command.id);
+      finish.resolve();
+      await stopTalkRealtimeRelaySession(relay);
     }
   },
 );

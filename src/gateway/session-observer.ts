@@ -20,7 +20,6 @@ import {
 import { createSessionObserverCompanionSnapshotReader } from "./session-observer-companion.js";
 import {
   createSessionObserverCompletion,
-  reportSessionObserverDegradation,
   SessionObserverOwnerRefusal,
 } from "./session-observer-completion.js";
 import type { SessionObserverEvent, SessionObserverService } from "./session-observer-contract.js";
@@ -311,7 +310,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     if (final) {
       state.finalPending = false;
     }
-    state.inFlight = true;
+    state.inFlight = "running";
     state.lastRunAt = Date.now();
     const lastSelectedSequence = selectedNotes.at(-1)?.sequence ?? state.lastDigestNoteSequence;
     const retireSelectedNotes = () => {
@@ -320,6 +319,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const digestIsStale = () =>
       !modelStateIsCurrent(state) || (!final && state.terminalHealth !== undefined);
     const acceptDigestPublication = (session: ReturnType<typeof readSession>) => {
+      if (state.inFlight === "superseded") {
+        return false;
+      }
       if (digestIsStale()) {
         retireSelectedNotes();
         if (final && lifecycle.isTracked(state)) {
@@ -389,7 +391,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           state.consecutiveFailures += 1;
           if (refused || state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
             if (!refused) {
-              reportSessionObserverDegradation(state, error, deps.getConfig());
+              observerLog.warn("session observer disabled after consecutive failures", {
+                sessionKey: state.sessionKey,
+                runId: state.runId,
+                consecutiveFailures: state.consecutiveFailures,
+                error: formatErrorMessage(error),
+              });
             }
             if (final || state.finalPending || state.terminalHealth) {
               retireTerminalState(state);
@@ -638,6 +645,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     }
     revisionFloors.delete(scopeKey);
     if (state.utilityModelRef !== utilityModelRef) {
+      if (state.inFlight) {
+        state.inFlight = "superseded";
+      }
       state.activeController?.abort();
       state.preparedPromise = undefined;
       state.utilityModelRef = utilityModelRef;

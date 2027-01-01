@@ -4,8 +4,9 @@ import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 
+export { isImmutableGitCommitRef } from "../infra/git-commit-ref.js";
+
 const GIT_SPEC_PREFIX = "git:";
-const FULL_GIT_COMMIT_PATTERN = /^[0-9a-f]{40}$/i;
 
 type ParsedGitPluginSpec = {
   input: string;
@@ -14,10 +15,6 @@ type ParsedGitPluginSpec = {
   label: string;
   normalizedSpec: string;
 };
-
-export function isImmutableGitCommitRef(ref: string | undefined): boolean {
-  return FULL_GIT_COMMIT_PATTERN.test(ref ?? "");
-}
 
 function splitGitSpecRef(input: string): { base: string; ref?: string } {
   const hashIndex = input.lastIndexOf("#");

@@ -8,6 +8,7 @@ import {
 } from "./chat-history-state.ts";
 import { createState } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { projectTranscriptAttachments } from "./components/chat-transcript-attachments.ts";
 
 it.each(["empty", "populated", "partial"] as const)(
@@ -18,15 +19,11 @@ it.each(["empty", "populated", "partial"] as const)(
       messages:
         kind === "populated"
           ? [
-              {
-                role: "user",
-                content: "",
-                __openclaw: {
-                  media: [
-                    { url: "media://inbound/report.pdf", kind: "document", fileName: "report.pdf" },
-                  ],
-                },
-              },
+              untimedMessage("user", "", {
+                media: [
+                  { url: "media://inbound/report.pdf", kind: "document", fileName: "report.pdf" },
+                ],
+              }),
             ]
           : [],
       hasMore: kind === "partial",

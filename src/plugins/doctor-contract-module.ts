@@ -41,6 +41,10 @@ export type PluginDoctorCronChange = {
 };
 
 export type PluginDoctorStateMigrationContext = {
+  runAgentWorker?: (
+    agentId: string,
+    operation: (assertCurrent: () => void) => Promise<void>,
+  ) => Promise<void>;
   inspectCronJobs?: () => Promise<PluginDoctorCronInventory>;
   repairCronJobs?: (
     inventory: PluginDoctorCronInventory,
@@ -117,6 +121,7 @@ export type PluginDoctorChannelIngressQueueAccess = {
 };
 
 type PluginDoctorStateMigrationInput = {
+  invocationPurpose?: "startup" | "doctor";
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   stateDir: string;

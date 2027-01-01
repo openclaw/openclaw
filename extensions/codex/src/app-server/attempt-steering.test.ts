@@ -52,11 +52,12 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
   buildInput: () =>
-    buildCodexUserInput(options.currentInboundContext?.text ?? text, options.images),
+    buildCodexUserInput(options.currentInboundContext?.text || text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
     timestamp: 1,
+    ...(await options.userTurnTranscriptRecorder?.resolveMessage?.()),
   },
 });
 
@@ -114,19 +115,41 @@ describe("Codex app-server steering queue", () => {
       };
       const rejectedAcceptance = vi.fn();
       const survivorAcceptance = vi.fn();
+      const recorder = (idempotencyKey: string) =>
+        ({ message: {}, resolveMessage: async () => ({ idempotencyKey }) }) as NonNullable<
+          Parameters<Queue["queue"]>[1]
+        >["userTurnTranscriptRecorder"];
       const revoked = queue
-        .queue("revoked", { debounceMs: 5, onQueueAccepted: rejectedAcceptance }, noop, {
-          assertCurrent: kind === "owner" ? assertCurrent : noop,
-          prepareCurrent: gate.wait,
-          compatAssertCurrent: kind === "compat" ? assertCurrent : noop,
-        })
+        .queue(
+          "revoked",
+          {
+            debounceMs: 5,
+            onQueueAccepted: rejectedAcceptance,
+            userTurnTranscriptRecorder: recorder("revoked-key"),
+          },
+          noop,
+          {
+            assertCurrent: kind === "owner" ? assertCurrent : noop,
+            prepareCurrent: gate.wait,
+            compatAssertCurrent: kind === "compat" ? assertCurrent : noop,
+          },
+        )
         .catch(captureError);
       const survivor = queue
-        .queue("survivor", { debounceMs: 5, onQueueAccepted: survivorAcceptance }, noop, {
-          assertCurrent: noop,
-          prepareCurrent: resolved,
-          compatAssertCurrent: noop,
-        })
+        .queue(
+          "survivor",
+          {
+            debounceMs: 5,
+            onQueueAccepted: survivorAcceptance,
+            userTurnTranscriptRecorder: recorder("survivor-key"),
+          },
+          noop,
+          {
+            assertCurrent: noop,
+            prepareCurrent: resolved,
+            compatAssertCurrent: noop,
+          },
+        )
         .catch(captureError);
       try {
         await vi.advanceTimersByTimeAsync(5);
@@ -146,7 +169,10 @@ describe("Codex app-server steering queue", () => {
         }
         expect(harness.writes).toHaveLength(1);
         const request = JSON.parse(harness.writes[0]!);
-        expect(request.params).toMatchObject({ expectedTurnId: "turn-1" });
+        expect(request.params).toMatchObject({
+          expectedTurnId: "turn-1",
+          clientUserMessageId: 'openclaw:turn-1:steer:1\n"survivor-key"',
+        });
         confirm(queue, harness.writes[0]!, "survivor");
         await survivor;
         expect(survivorAcceptance).toHaveBeenCalledExactlyOnceWith(true);
@@ -434,8 +460,13 @@ describe("Codex app-server steering queue", () => {
     const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };
+    let caption = "second";
     const first = queue.queue("first", options);
-    const second = queue.queue("second", options);
+    const second = queue.queue(caption, {
+      ...options,
+      currentInboundContext: { text: "", refreshQueuedMessage: async () => ({ prompt: caption }) },
+    });
+    caption = "updated second";
     const settled = vi.fn();
     const delivery = Promise.all([first, second]).then(settled);
     await vi.advanceTimersByTimeAsync(5);
@@ -452,7 +483,7 @@ describe("Codex app-server steering queue", () => {
         input: [
           { type: "text", text: "first", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
-          { type: "text", text: "second", text_elements: [] },
+          { type: "text", text: "updated second", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
         ],
         clientUserMessageId: "openclaw:turn-1:steer:1",

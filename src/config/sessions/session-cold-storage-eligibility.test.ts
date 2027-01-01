@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import * as entryStatus from "./session-accessor.sqlite-status.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
@@ -200,6 +201,7 @@ it("checks selected windows against their owners and all cross-generation refere
 it("uses admitted reference facts while retaining invalid and trimmed current IDs", () => {
   addNode("current");
   addNode(" padded ");
+  addNode("\ttabbed\t");
   for (let i = 0; i < 100; i++) {
     addNode(`unrelated-${i}`);
   }
@@ -207,20 +209,76 @@ it("uses admitted reference facts while retaining invalid and trimmed current ID
   addNode("reference-owner", { previousSessionId: "historical" });
   addNode("invalid", {}, "not-json");
   const parse = vi.spyOn(entryStatus, "parseSessionEntryJson");
-  expect(
-    readSessionAdmissionProtectionKeys({ db: database }, [
-      "current",
-      "padded",
-      "historical",
-      "invalid",
-    ]),
-  ).toEqual(
-    new Set([
-      "agent:main:current",
-      "agent:main: padded",
-      "agent:main:reference-owner",
-      "agent:main:invalid",
-    ]),
+  const work = trackSqliteStatementExecutions(database, ["nodes"], (sql) =>
+    sql.includes('from "session_nodes"') ? "nodes" : null,
   );
-  expect(parse).toHaveBeenCalledTimes(2);
+  try {
+    expect(readSessionAdmissionProtectionKeys({ db: database }, [])).toEqual(new Set());
+    expect(work.counts.nodes).toBe(0);
+    expect(
+      readSessionAdmissionProtectionKeys({ db: database }, [
+        "current",
+        "padded",
+        "tabbed",
+        "historical",
+        "invalid",
+      ]),
+    ).toEqual(
+      new Set([
+        "agent:main:current",
+        "agent:main: padded",
+        "agent:main:\ttabbed",
+        "agent:main:reference-owner",
+        "agent:main:invalid",
+      ]),
+    );
+    expect(work.rowCounts.nodes).toBe(5);
+    expect(parse).toHaveBeenCalledTimes(2);
+  } finally {
+    work.restore();
+  }
+});
+
+it("filters valid unreferenced nodes in SQL and skips JSON parsing when entry_json is unneeded", () => {
+  for (let i = 0; i < 100; i++) {
+    addNode(`unrelated-old-${i}`);
+  }
+  const recent = addNode("recent-valid");
+  const marked = addNode("marked-valid", { resumeAfterRestart: {} });
+  addWindow(marked.key, "marked-history");
+  const escaped = addNode(
+    "escaped-marked",
+    {},
+    '{"sessionId":"escaped-marked","updatedAt":1,"resum\\u0065AfterRestart":{}}',
+  );
+  addWindow(escaped.key, "escaped-history");
+  database.exec("UPDATE session_nodes SET entry_valid = 1");
+  database
+    .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE session_key = ?")
+    .run(cutoff, recent.key);
+  addNode("reference-owner", { previousSessionId: "referenced-old" });
+  const invalid = addNode("invalid-node", {}, "not-json");
+  addWindow(invalid.key, "invalid-history");
+
+  const parse = vi.spyOn(entryCodec, "parseCanonicalSqliteSessionEntry");
+  const work = trackSqliteStatementExecutions(database, ["nodes"], (sql) =>
+    sql.includes('from "session_nodes"') ? "nodes" : null,
+  );
+  try {
+    expectProtection([
+      "recent-valid",
+      "marked-valid",
+      "marked-history",
+      "escaped-marked",
+      "escaped-history",
+      "referenced-old",
+      "invalid-node",
+      "invalid-history",
+    ]);
+    // 100 old valid rows are skipped by SQL; recent-valid skips JSON parsing.
+    expect(work.rowCounts.nodes).toBe(5);
+    expect(parse).toHaveBeenCalledTimes(4);
+  } finally {
+    work.restore();
+  }
 });

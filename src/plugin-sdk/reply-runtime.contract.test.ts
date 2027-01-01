@@ -41,6 +41,9 @@ it("accepts optional text in the public silent-reply helper", () => {
   expectTypeOf(isSilentReplyText).parameters.toEqualTypeOf<[text?: string]>();
 });
 it("retains released lifecycle callback arguments and synchronous completion acknowledgment", () => {
+  expectTypeOf<"releaseInputLane">().not.toExtend<
+    keyof Present<Options["turnAdoptionLifecycle"]>
+  >();
   type Deferral = Present<Present<Options["turnAdoptionLifecycle"]>["onDeferred"]>;
   expectTypeOf<Deferral>().toEqualTypeOf<() => boolean | void>();
   type AgentRunStart = NonNullable<Options["onAgentRunStart"]>;
@@ -120,7 +123,9 @@ it("keeps internal event authority out of the public reply option types", () => 
 
 it("rejects plugin-supplied event custody while retaining public reply options", async () => {
   const callback = vi.fn();
+  const adoptContinuationProgressDraft = vi.fn(() => false);
   const options = {
+    adoptContinuationProgressDraft,
     disableTools: true,
     replyExpectation: "optional" as const,
     onReplyStart: callback,
@@ -141,6 +146,7 @@ it("rejects plugin-supplied event custody while retaining public reply options",
     dispatcher,
     replyOptions: options,
     dispatchReplyFromConfig: async ({ replyOptions }) => {
+      expect(replyOptions?.adoptContinuationProgressDraft).toBe(adoptContinuationProgressDraft);
       expect(replyOptions).not.toHaveProperty("replyExpectation");
       expect(replyOptions).not.toHaveProperty("internalEventExecution");
       expect(replyOptions).not.toHaveProperty("onReplyOperationAdmitted");

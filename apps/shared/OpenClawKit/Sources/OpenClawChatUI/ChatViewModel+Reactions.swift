@@ -82,8 +82,11 @@ extension OpenClawChatViewModel {
     }
 
     public func canReact(to message: OpenClawChatMessage) -> Bool {
-        guard self.savedReactionMessageID(message) != nil,
-              self.hasCurrentSessionMetadata,
+        self.savedReactionMessageID(message) != nil && self.canOfferMessageReactions
+    }
+
+    var canOfferMessageReactions: Bool {
+        guard self.hasCurrentSessionMetadata,
               let target = self.reactionState.target,
               self.isCurrentReactionTarget(target)
         else { return false }
@@ -153,7 +156,11 @@ extension OpenClawChatViewModel {
                 guard await lease.isCurrent(), self.reactionState === state,
                       self.isCurrentReactionTarget(target), self.savedReactionMessageID(message) != nil
                 else { return }
-                reactions.error = error.localizedDescription
+                if let toasts = self.statusStrip.toasts {
+                    toasts.post(.failure(String(localized: "Couldn’t save reaction")))
+                } else {
+                    reactions.error = error.localizedDescription
+                }
             }
         }
         reactions.writeTail = task
@@ -252,7 +259,15 @@ extension OpenClawChatViewModel {
         else { return }
         self.reactionState.lease = lease
         if refreshMetadata, !self.hasCurrentSessionMetadata {
+            #if os(iOS)
+            await self.fetchSessions(limit: 50, sessionSnapshot: target.session, openChatOnly: true)
+            if self.currentSessionEntry() == nil {
+                await self.fetchSessions(
+                    limit: Self.sessionListFetchLimit, sessionSnapshot: target.session, openChatOnly: true)
+            }
+            #else
             await self.fetchSessions(limit: Self.sessionListFetchLimit, sessionSnapshot: target.session)
+            #endif
         }
         guard self.isCurrentReactionTarget(target), lease.access.canList else { return }
         do {

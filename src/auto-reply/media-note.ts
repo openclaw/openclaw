@@ -4,7 +4,7 @@ import { isAudioFileName } from "@openclaw/media-core/mime";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
-import { getMediaDir } from "../media/store.js";
+import { getMediaDir } from "../media/store-path.js";
 import type { RuntimeMsgContext as MsgContext } from "./templating.js";
 
 function stripDarwinPrivatePrefix(value: string): string {
@@ -124,6 +124,9 @@ export function buildInboundMediaNoteProjection(
     Boolean(ctx.Transcript?.trim()) && facts.length === 1;
 
   const visibleEntries = entries.filter((entry) => {
+    if (entry.fact.nativeAudio) {
+      return true;
+    }
     const normalizedType = normalizeLowercaseStringOrEmpty(
       entry.fact.contentType ?? entry.fact.kind,
     );
@@ -153,12 +156,13 @@ export function buildInboundMediaNoteProjection(
       : entry.fact,
   );
   const mediaIndexes = visibleEntries.map((entry) => entry.index);
-  const count = visibleEntries.length;
-  const lines = visibleEntries.map((entry, index) =>
+  const described = visibleEntries.filter((entry) => !entry.fact.nativeAudio);
+  const count = described.length;
+  const lines = described.map((entry, index) =>
     formatMediaAttachedLine(entry.fact, index + 1, count),
   );
   if (count > 1) {
     lines.unshift(`[media attached: ${count} files]`);
   }
-  return { text: lines.join("\n"), media, mediaIndexes };
+  return { text: lines.join("\n") || undefined, media, mediaIndexes };
 }

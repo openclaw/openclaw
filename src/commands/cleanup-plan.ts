@@ -8,7 +8,7 @@ import {
   resolveStateDir,
 } from "../config/config.js";
 import { formatConfigIssueSummary } from "../config/issue-format.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { loadDotEnv } from "../infra/dotenv.js";
 import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -17,7 +17,7 @@ import { buildCleanupPlan } from "./cleanup-utils.js";
 
 function buildCleanupPlanForConfig(
   cfg: OpenClawConfig,
-  configInputPaths?: readonly string[],
+  snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv = process.env,
   configPath = resolveConfigPath(env),
 ) {
@@ -29,7 +29,10 @@ function buildCleanupPlanForConfig(
     stateDir,
     configPath,
     oauthDir,
-    configInputPaths,
+    configInputPaths: snapshot.includedPaths,
+    includedPaths: snapshot.includedPaths ?? [],
+    configIssues: snapshot.issues,
+    authoredConfig: snapshot.authoredConfig,
     ...plan,
     // Preview consumers must share the snapshot's private path context.
     ...(env === process.env ? {} : { env }),
@@ -65,7 +68,7 @@ export async function resolveCleanupPlanForDryRun(runtime: RuntimeEnv) {
     // must not discard its authored workspace paths or activate plugins.
     return buildCleanupPlanForConfig(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-      snapshot.includedPaths,
+      snapshot,
       effectiveEnv,
       snapshot.path,
     );
@@ -89,5 +92,5 @@ export async function resolveCleanupPlanForRemoval(runtime: RuntimeEnv) {
     );
     return undefined;
   }
-  return buildCleanupPlanForConfig(snapshot.runtimeConfig, snapshot.includedPaths);
+  return buildCleanupPlanForConfig(snapshot.runtimeConfig, snapshot);
 }

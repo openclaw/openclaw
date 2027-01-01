@@ -71,6 +71,7 @@ type WorkspaceSkillLoadOptions = {
 };
 
 type LocalWorkspaceSkillLoadOptions = WorkspaceSkillLoadOptions & {
+  libraryOnly?: boolean;
   gatewayOnly?: boolean;
 };
 
@@ -227,6 +228,9 @@ async function prepareCapturedWorkspaceSkillEntries(
       )
     : [];
   assertCurrent();
+  if (opts?.libraryOnly) {
+    return { entries: libraryEntries };
+  }
   if (!access?.loadSkills) {
     const preparedPlan = await prepareSkillSourcePlan(workspaceDir, opts);
     const sourcePlan = preparedPlan.plan;
@@ -423,7 +427,7 @@ async function prepareWorkspaceSkillSelection(
   const probe = await prepareSkillBinaryProbe(
     entries,
     { ...opts, skillFilter },
-    preparation.assertCurrent,
+    assertCurrent,
     getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills ? sources.runtime : undefined,
   );
   const eligible = filterSkillEntries(entries, {
@@ -490,7 +494,9 @@ export function loadVisibleSkills(
     "bundledSkillName" | "pluginSkillsDir" | "workspaceOnly"
   >,
 ): SkillEntry[] {
-  const entries = mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);
+  const entries = opts?.libraryOnly
+    ? loadSkillLibrarySelection(opts.librarySelections ?? [])
+    : mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);
   const effectiveSkillFilter = resolveEffectiveWorkspaceSkillFilter(opts);
   return filterSkillEntries(entries, { ...opts, skillFilter: effectiveSkillFilter });
 }

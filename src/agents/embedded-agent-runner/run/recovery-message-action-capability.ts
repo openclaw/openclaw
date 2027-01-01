@@ -70,6 +70,5 @@ export function createRecoveryMessageActionTurnCapability(
       hasRepliedRef: params.hasRepliedRef,
       sameChannelThreadRequired: readChannelSourceTurnSameThreadRequired(params),
     },
-    expiresWithRun: true,
   });
 }

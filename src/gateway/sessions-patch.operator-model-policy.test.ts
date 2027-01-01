@@ -8,6 +8,7 @@ import {
 } from "../agents/operator-model-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 
 // mock-isolation: Model-policy fixtures intentionally have no ACP metadata and must not open real session stores.
@@ -110,10 +111,7 @@ describe("session model patches under operator policy", () => {
         isLabelInUse: () => false,
         patch: { key, cyberAccessProgram },
       });
-    expect(await project("daybreak_red")).toMatchObject({
-      ok: false,
-      error: { code: "FORBIDDEN" },
-    });
+    expectRpcFailure(await project("daybreak_red"), { code: "FORBIDDEN" });
     const blue = await project("daybreak_blue");
     assert(blue.ok);
     expect(blue.validateModelSelection?.()).toBeUndefined();
@@ -147,10 +145,7 @@ describe("session model patches under operator policy", () => {
       expect(result.validateModelSelection?.()).toBeUndefined();
       expect(await value.project(model)).toMatchObject({ ok: false, error: denied });
     } else {
-      expect(result).toMatchObject({
-        ok: false,
-        error: denied,
-      });
+      expectRpcFailure(result, denied);
     }
   });
 
@@ -188,10 +183,7 @@ describe("session model patches under operator policy", () => {
           loadGatewayModelCatalogSnapshot: async () => ({ entries, routeVariants: entries }),
         });
       expect(await project("fixture/restricted-v1")).toMatchObject({ ok: false, error: denied });
-      expect(await project("fixture/restricted-v1-mini")).toMatchObject({
-        ok: false,
-        error: denied,
-      });
+      expectRpcFailure(await project("fixture/restricted-v1-mini"), denied);
       const allowed = await project("fixture/allowed");
       assert(allowed.ok);
       expect(allowed.validateModelSelection?.()).toBeUndefined();

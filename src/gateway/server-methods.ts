@@ -31,7 +31,7 @@ import {
 import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
-import type { GatewayMethodRegistryView } from "./methods/descriptor.js";
+import type { GatewayMethodRegistryView, GatewayMethodServices } from "./methods/descriptor.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodDescriptorsFromHandlers,
@@ -85,6 +85,7 @@ export { coreGatewayHandlers };
 
 export function createRequestGatewayMethodRegistry(
   extraHandlers?: GatewayRequestHandlers,
+  methodServices?: GatewayMethodServices,
 ): GatewayMethodRegistry {
   const gatewayPluginRegistry = getActivePluginRegistry();
   const gatewayPluginHandlers = gatewayPluginRegistry?.gatewayHandlers ?? {};
@@ -112,6 +113,7 @@ export function createRequestGatewayMethodRegistry(
       }),
     ],
     gatewayPluginRegistry ?? undefined,
+    methodServices,
   );
 }
 
@@ -135,6 +137,24 @@ export async function runWithGatewayRequestEnvelope<T>(
 ): Promise<T> {
   const rejectRateLimitedControlPlaneWrite = (): ReturnType<typeof errorShape> | undefined => {
     if (!options.methodRegistry.isControlPlaneWrite(method)) {
+      return undefined;
+    }
+    const params = options.requestParams;
+    if (
+      method === "openclawId.formerPeople" &&
+      !(params && typeof params === "object" && "dismiss" in params && params.dismiss === true)
+    ) {
+      return undefined;
+    }
+    if (
+      params &&
+      typeof params === "object" &&
+      "action" in params &&
+      ((method === "openclawId.reset" &&
+        (params.action === "status" || params.action === "preview")) ||
+        (method === "openclawId.membership" &&
+          (params.action === "list" || params.action === "prepare")))
+    ) {
       return undefined;
     }
     const budget = consumeControlPlaneWriteBudget({ client, method });
@@ -272,7 +292,9 @@ export async function handleGatewayRequest(
     extraHandlers?: GatewayRequestHandlers;
     admission?: "continuation";
     requestEntry?: GatewayRequestEntry;
+    preparationSignal?: AbortSignal;
     onHandlerStart?: () => void;
+    responseTransport?: "in-process";
   },
   diagnostics?: GatewayRpcDiagnostics,
 ): Promise<void> {
@@ -301,13 +323,19 @@ export async function handleGatewayRequest(
   const methodRegistry =
     opts.methodRegistry?.getHandler(req.method) !== undefined
       ? opts.methodRegistry
-      : createRequestGatewayMethodRegistry(opts.extraHandlers);
+      : createRequestGatewayMethodRegistry(
+          opts.extraHandlers,
+          opts.methodRegistry?.methodServices ??
+            context.getGatewayMethodRegistry?.()?.methodServices,
+        );
   using diffTiming =
     req.method === "sessions.diff"
       ? startDiffReadTiming("sessions.diff", diagnostics?.startedAt)
       : undefined;
   const diffAdmissionStarted = diffTiming ? (diagnostics?.startedAt ?? performance.now()) : 0;
   const observation = methodRegistry.isObservation(req.method);
+  const observationConnectionSignal =
+    opts.responseTransport === "in-process" ? undefined : client?.connectionSignal;
   let observationResponded = false;
   let respondCancelled = opts.respond;
   const dispatch = async (retainRoot?: () => void) => {
@@ -363,6 +391,7 @@ export async function handleGatewayRequest(
         client,
         context,
         signal,
+        preparationSignal: opts.preparationSignal,
       };
       const authorization = await authorizeGatewayRequestPreDispatch({
         ...requestFacts,
@@ -370,6 +399,7 @@ export async function handleGatewayRequest(
         expectedProfileBinding: profileBinding,
         hasCurrentClientAuthority,
         markSessionSubscribePhase: subscribeDiagnostics?.mark ?? workboardDiagnostics?.mark,
+        traceSessionAccess: () => chatSendDiagnostics?.scope("detail.authority.session_access"),
         assertInvocationCurrent: () => {
           profileBinding?.assertCurrent();
           requestMutationAuthority.assertCurrent();
@@ -473,6 +503,10 @@ export async function handleGatewayRequest(
               respond: respondAuthorized,
               acceptsSerializedJson: opts.acceptsSerializedJson,
               acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
+              onSessionQueueClearApplied: opts.onSessionQueueClearApplied,
+              onSessionLabelCommitted: opts.onSessionLabelCommitted,
+              onSessionMessageSubscriptionApplied: opts.onSessionMessageSubscriptionApplied,
+              takeSessionInterventionDecision: opts.takeSessionInterventionDecision,
               context,
               signal,
               ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),
@@ -612,9 +646,9 @@ export async function handleGatewayRequest(
     req.method === "sessions.github.readiness"
       ? (retainRoot) => withArtifactPreservingStateReads(() => dispatchObserved(retainRoot))
       : dispatchObserved,
-    [signal, client?.connectionSignal],
+    [signal, observationConnectionSignal],
     (error) => {
-      if (!observationResponded && !client?.connectionSignal?.aborted) {
+      if (!observationResponded && !observationConnectionSignal?.aborted) {
         respondCancelled(false, undefined, error);
       }
     },

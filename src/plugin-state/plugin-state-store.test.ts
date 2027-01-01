@@ -12,6 +12,7 @@ import { clearOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-st
 import { seedOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.test-support.js";
 import {
   closeOpenClawStateDatabaseByPath,
+  closeOpenClawStateDatabaseByPathAsync,
   openClawStateDatabaseCache,
   recordOpenClawStateDatabaseOpenFailure,
 } from "../state/openclaw-state-db-cache.js";
@@ -666,7 +667,7 @@ describe("plugin-state-store.errors", () => {
     const store = openAsyncStore({ namespace: "quarantine" });
     await store.register("k", true);
     const path = resolveOpenClawStateSqlitePath();
-    closePluginStateDatabase();
+    await closeOpenClawStateDatabaseByPathAsync(path);
     const expected = {
       code: "PLUGIN_STATE_OPEN_FAILED",
       path,
@@ -714,7 +715,7 @@ describe("plugin-state-store.errors", () => {
     await withOpenClawTestState({ label: "plugin-state-explicit-read-path" }, async (state) => {
       const explicitPath = join(state.stateDir, "explicit.sqlite");
       const database = new DatabaseSync(explicitPath);
-      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       database.close();
       const read = vi.fn(() => undefined);
       expect(explicitPath).not.toBe(resolveOpenClawStateSqlitePath(state.env));

@@ -1,4 +1,7 @@
+import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
+import { accountSessionGoalUsage } from "../../../config/sessions/goals-transitions.js";
+import { hasSessionActiveAutoModelFallback } from "../../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { isExplicitChatFork } from "../../../config/sessions/session-entry-lineage.js";
@@ -17,32 +20,60 @@ import {
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
+import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
-import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
+import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
+import { listProfilesForProvider } from "../../auth-profiles/profile-list.js";
+import { ensureAuthProfileStoreAsync } from "../../auth-profiles/store-runtime.js";
+import { waitForHeldSummary } from "../../context-pressure.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
-  handoffMaxBytes,
+  type ContextHandoffRecord,
+  type ModelSwitch,
   mayUseSwitchView,
+  hasConfiguredHandoffCap,
+  readModelSwitch,
+  resolveHandoffMaxBytes,
   selectSwitchView,
+  sendsWholeHistoryOnSwitch,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
+  appliesOwnIdleSummary,
+  IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
   readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
+import {
+  readOwedNotesSource,
+  restoreHeldIdleSummary,
+} from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
+import { resolveSessionModelRef } from "../../session-model-ref.js";
+import {
+  readCompactionOutputLimit,
+  requiredReplyTokens,
+} from "../../sessions/compaction/request-budget.js";
+import {
+  SAFETY_MARGIN,
+  createFreshLlmBoundaryTokenEstimator,
+  estimateVariableRequestTokens,
+} from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import { resolveUtilityCheckpointRoute } from "../../utility-checkpoint.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
+import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
   bindToolResultPromptProjectionKeys,
@@ -52,8 +83,100 @@ import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-typ
 import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
-import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import type { CompactedTurnRetry, EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { requestImagePressure } from "./request-image-pressure.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+async function shrinkCompactedTurn(
+  turn: AgentMessage[],
+  origins: Map<unknown, AgentMessage>,
+  input: EmbeddedAttemptExecutionPhaseInput,
+  retry: CompactedTurnRetry,
+) {
+  const { attempt } = input;
+  const { contextTokenBudget, toolMetas } = retry;
+  const { agentSession, state, transport } = input.prepared.sessionRuntime;
+  const reserveTokens = resolveEffectiveCompactionReserveTokens({
+    contextTokenBudget,
+    reserveTokens: agentSession.settingsManager.getCompactionReserveTokens(),
+  });
+  const estimateMessage = requestImagePressure(attempt.model).message;
+  const estimate = createFreshLlmBoundaryTokenEstimator({
+    systemPrompt: state.systemPromptText,
+    tools: agentSession.activeSession.agent.state.tools,
+    retainCompletionUsage: true,
+    safetyMargin: 1,
+    estimateMessage,
+  });
+  let tokens = estimate({
+    messages: turn.map((message) => projectRecordedModelPrompt(message)),
+    prompt: "",
+  });
+  const budget = contextTokenBudget - reserveTokens;
+  const historyBudget = (limit: number) => ({
+    contextTokens: contextTokenBudget,
+    reserveTokens,
+    tokenBudget: Math.max(1, limit - tokens),
+  });
+  if (tokens <= budget) {
+    return historyBudget(budget);
+  }
+  const maxTokens = resolveMaxTokensParam(transport.effectiveExtraParams);
+  const limit = readCompactionOutputLimit(
+    await transport.resolveOutputTokens?.(attempt.model, {
+      maxTokens,
+      hasTools: Boolean(agentSession.activeSession.agent.state.tools?.length),
+    }),
+  );
+  const window = Math.min(contextTokenBudget, limit.contextWindow ?? contextTokenBudget);
+  const reply =
+    requiredReplyTokens(window, limit) ?? maxTokens ?? attempt.model.maxTokens ?? reserveTokens;
+  const capacity = window - limit.additionalInputTokens - Math.min(reserveTokens, reply);
+  if (tokens <= capacity) {
+    return historyBudget(budget);
+  }
+  const target = Math.floor(capacity / SAFETY_MARGIN);
+  const safe = new Map<string, string | undefined>();
+  for (const tool of toolMetas) {
+    const id = tool.toolCallId;
+    if (id) {
+      const eligible =
+        tool.replaySafe === true && !tool.isError && !tool.asyncStarted && !tool.codeModeSuspended;
+      safe.set(id, eligible && !safe.has(id) ? tool.toolName : undefined);
+    }
+  }
+  const results = new Map<string, number | undefined>();
+  for (const [index, message] of turn.entries()) {
+    if (message.role !== "toolResult" || message.isError) {
+      continue;
+    }
+    const original = origins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY));
+    if (original?.role === "toolResult" && safe.get(original.toolCallId) === original.toolName) {
+      const id = original.toolCallId;
+      results.set(id, results.has(id) ? undefined : index);
+    }
+  }
+  const latest = turn.findLastIndex((message) => message.role === "toolResult");
+  for (const index of results.values()) {
+    if (index === undefined || index === latest || turn[index]?.role !== "toolResult") {
+      continue;
+    }
+    const message = turn[index];
+    const omitted: AgentMessage = {
+      ...message,
+      content: [{ type: "text", text: "[Tool result body omitted. You can re-run this read.]" }],
+    };
+    const saved = estimateMessage(message) - estimateMessage(omitted);
+    if (saved > 0) {
+      turn[index] = omitted;
+      tokens -= saved;
+      if (tokens <= target) {
+        break;
+      }
+    }
+  }
+  return historyBudget(Math.min(budget, target));
+}
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
   const timestamp = new Date(0).toISOString();
@@ -106,7 +229,12 @@ export async function prepareEmbeddedAttemptHistory(
 ) {
   const { attempt, activeContextEngine, isRawModelRun } = input;
   const {
-    agentSession: { activeSession, settingsManager, setActiveSessionSystemPrompt },
+    agentSession: {
+      activeSession,
+      compactionEnabled,
+      settingsManager,
+      setActiveSessionSystemPrompt,
+    },
     boundary: { orphanRepair },
     cacheTrace,
     isOpenAIResponsesApi,
@@ -120,10 +248,18 @@ export async function prepareEmbeddedAttemptHistory(
   const sandboxed = input.setup.sandbox?.enabled === true;
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
   const admission = attempt.userTurnTranscriptRecorder?.getAdmissionReceipt();
+  const projectsTools =
+    activeContextEngine?.info.ownsCompaction &&
+    activeContextEngine.info.activeTurnProjection === "tool-results";
+  let retryBudget: Awaited<ReturnType<typeof shrinkCompactedTurn>> | undefined;
   let activeTurn: typeof activeSession.messages | undefined;
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
+  let windowedHistory = false;
+  // The switch view this request opens its route's run with, which its replies record.
+  let handoffRecord: ContextHandoffRecord | undefined;
+  let modelSwitch: (ModelSwitch & { previousAvailable: boolean }) | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -149,9 +285,11 @@ export async function prepareEmbeddedAttemptHistory(
       sessionId: attempt.sessionId,
       policy: transcriptPolicy,
     });
-    const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
-      agentId: sessionAgentId,
-    });
+    const storePath =
+      attempt.sessionTarget?.storePath ??
+      resolveSessionStorePathCore(attempt.config?.session?.store, {
+        agentId: sessionAgentId,
+      });
     const sessionEntry =
       attempt.sessionKey && attempt.sessionPersistence !== "detached" && !isSettledTurnFinalization
         ? await loadAttemptSessionEntryAfterQuotaMaintenance(
@@ -159,6 +297,17 @@ export async function prepareEmbeddedAttemptHistory(
             assertActive,
           )
         : undefined;
+    // A summary keep-warm stored before a Gateway restart is held again, for the request boundary
+    // to apply on a cold return or discard on a warm one.
+    if (attempt.sessionKey && sessionEntry?.idleSummary) {
+      restoreHeldIdleSummary({
+        key: promptCacheKeepWarmCandidateKey(sessionAgentId, attempt.sessionKey),
+        target: sessionManager.getSessionTarget(),
+        entry: sessionEntry,
+        row: { agentId: sessionAgentId, sessionKey: attempt.sessionKey, storePath },
+        config: attempt.config,
+      });
+    }
     const inherited =
       attempt.sessionKey &&
       sessionEntry?.forkSource &&
@@ -167,11 +316,19 @@ export async function prepareEmbeddedAttemptHistory(
         ? sessionManager[sessionManagerInheritedMessages]?.()
         : undefined;
     explicitChatFork = inherited !== undefined;
+    let copiedHistory = inherited;
+    if (attempt.sessionForkRequest?.recentHistory) {
+      const messages = activeSession.messages;
+      const lastUser = messages.findLastIndex(
+        (message) => message.role === "user" && !message.operatorMessage,
+      );
+      copiedHistory = new WeakSet(messages.slice(0, Math.max(0, lastUser)));
+    }
     const replaySource =
       isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
         ? boundSettledFinalizationMessages(attempt)
-        : inherited
-          ? projectCopiedForkMessages(activeSession.messages, inherited)
+        : copiedHistory
+          ? projectCopiedForkMessages(activeSession.messages, copiedHistory)
           : activeSession.messages;
     const replayBound = bindToolResultPromptProjectionKeys(
       replaySource,
@@ -189,6 +346,7 @@ export async function prepareEmbeddedAttemptHistory(
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
+      currentTurn: input.prepared.sessionRuntime.preparedUserTurnMessage,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });
@@ -219,12 +377,12 @@ export async function prepareEmbeddedAttemptHistory(
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,
           storePath,
-          spawnedBy: sessionEntry.sessionId,
+          spawnedBy: attempt.sessionKey,
           fields: ["spawnedBy", "subagentRole"],
         });
         assertActive();
         const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === sessionEntry.sessionId
+          entry.spawnedBy === attempt.sessionKey
             ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
             : [],
         );
@@ -288,9 +446,11 @@ export async function prepareEmbeddedAttemptHistory(
 
     // After a model switch (explicit or fallback), a large history becomes a bounded,
     // deterministic view; the transcript is unchanged. Context engines own their assembly.
-    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
-    // session's own turns cached. Other forks, including an idle summary, read the history whole.
-    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
+    // A prewarm or an idle summary rebuilds the same view under its source session, so it sends
+    // the prefix the session's own turns and pings cached. Other forks read the history whole.
+    const cacheReadFork =
+      attempt.sessionForkRequest?.cachePrewarm === true ||
+      attempt.sessionForkRequest?.cachedReply === true;
     const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
     // A copied chat fork's own turns bypass the view, so its prewarm does too.
     const sourceEntry =
@@ -305,7 +465,16 @@ export async function prepareEmbeddedAttemptHistory(
       sourceEntry?.forkSource !== undefined &&
       sourceEntry.forkSource.entryId === undefined &&
       isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
+    const historyGuardRequiresCompaction =
+      !cacheReadFork &&
+      !isSettledTurnFinalization &&
+      compactionEnabled &&
+      attempt.trigger !== "memory" &&
+      !activeContextEngine?.info.ownsCompaction &&
+      sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
+        ?.shouldCompact;
     const switchViewEligible =
+      !historyGuardRequiresCompaction &&
       !isSettledTurnFinalization &&
       viewSessionKey !== undefined &&
       (cacheReadFork || attempt.sessionPersistence !== "detached") &&
@@ -322,16 +491,26 @@ export async function prepareEmbeddedAttemptHistory(
       const start = historyLengthBeforeUser(
         heartbeatFiltered,
         activeContextEngine &&
-          (attempt.resumeAfterEngineCompaction ||
+          (attempt.preserveActiveTurn ||
             (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route, replaySource)))
           ? admission?.idempotencyKey
           : undefined,
       );
       if (start < heartbeatFiltered.length) {
         activeTurn = heartbeatFiltered.slice(start);
+        const retry = attempt.preserveActiveTurn;
+        if (
+          typeof retry === "object" &&
+          activeContextEngine?.info.ownsCompaction &&
+          !projectsTools
+        ) {
+          retryBudget = await shrinkCompactedTurn(activeTurn, replayOrigins, input, retry);
+          assertActive();
+        }
       }
+      const beforeLimit = activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered;
       limited = limitHistoryTurns(
-        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
+        beforeLimit,
         getHistoryLimitFromSessionKey(
           attempt.sandboxSessionKey ?? attempt.sessionKey,
           attempt.config,
@@ -347,6 +526,7 @@ export async function prepareEmbeddedAttemptHistory(
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
+      windowedHistory = limited.length < beforeLimit.length;
     }
     if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
@@ -374,6 +554,42 @@ export async function prepareEmbeddedAttemptHistory(
           attempt.abortSignal,
           viewTarget,
         ));
+      // A cold return of a large session that its own idle summary cannot compact gets a view.
+      const ownHeld =
+        held &&
+        !held.pendingAppend &&
+        held.route.provider === attempt.provider &&
+        held.route.model === attempt.modelId
+          ? held
+          : undefined;
+      const awaitsSummary =
+        !cacheReadFork &&
+        waitForHeldSummary(
+          attempt.runId,
+          ownHeld !== undefined &&
+            Date.now() > ownHeld.expiresAt &&
+            (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget)),
+        );
+      const compaction = attempt.config?.agents?.defaults?.compaction;
+      const readsHistory = () => capabilityToolNames.has("sessions_history");
+      const automation = attempt.trigger === "cron" || attempt.bootstrapContextRunKind === "cron";
+      const idleReturn =
+        !cacheReadFork &&
+        sessionEntry &&
+        // Automations, in a chat's session too, and other sessions only when they can read back
+        // what a view omits (leaf subagents cannot); a forked child's history starts with its
+        // parent's, so its own request is not the first one.
+        (isPromptCacheKeepWarmSessionKey(sessionKey)
+          ? !automation || readsHistory()
+          : readsHistory() && !sessionEntry.forkSource) &&
+        compaction?.idle !== false &&
+        compaction?.enabled !== false &&
+        !awaitsSummary
+          ? {
+              minPromptTokens: IDLE_COMPACTION_MIN_PROMPT_TOKENS,
+              cacheExpiresAt: sessionEntry.promptCacheExpiresAt,
+            }
+          : undefined;
       assertActive();
       const checkpoint = () =>
         readable && foreignHeld?.result.firstKeptEntryId
@@ -384,6 +600,42 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
+      const wholeOnSwitch =
+        compactionEnabled &&
+        attempt.trigger !== "memory" &&
+        sendsWholeHistoryOnSwitch(attempt.config);
+      const switching =
+        wholeOnSwitch && !cacheReadFork ? readModelSwitch(replaySource, route) : undefined;
+      if (switching) {
+        const selected = resolveSessionModelRef(attempt.config ?? {}, sessionEntry, sessionAgentId);
+        const served =
+          sessionKey &&
+          promptCacheKeepWarmState.served.get(
+            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
+          );
+        const previous =
+          served &&
+          served.at >= switching.answeredAt &&
+          served.route.provider === switching.previous.provider &&
+          served.route.model === switching.previous.model
+            ? served.route
+            : undefined;
+        modelSwitch = {
+          ...switching,
+          ...(previous ? { previous } : {}),
+          previousAvailable:
+            previous !== undefined &&
+            (previous.authProfileId !== undefined ||
+              listProfilesForProvider(
+                await ensureAuthProfileStoreAsync(attempt.agentDir, { config: attempt.config }),
+                previous.provider,
+              ).length === 0) &&
+            !hasSessionActiveAutoModelFallback(sessionEntry) &&
+            selected?.provider === attempt.provider &&
+            selected.model === attempt.modelId,
+        };
+      }
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
@@ -400,22 +652,39 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: handoffMaxBytes(
-          attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-          resolveMaxActiveTranscriptBytes(attempt.config),
-        ),
+        wholeOnSwitch,
+        maxBytes: (bytesPerToken) =>
+          resolveHandoffMaxBytes({
+            contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
+            config: attempt.config,
+            maxActiveTranscriptBytes: transcriptMaxBytes,
+            bytesPerToken,
+          }),
+        transcriptMaxBytes,
+        strictMaxBytes: hasConfiguredHandoffCap(attempt.config),
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
           // source's policy builds (deferred ones included), as its source's turns rendered it.
           const lookupTools = cacheReadFork ? replayAllowedToolNames : capabilityToolNames;
+          const owner = cacheReadFork
+            ? viewTarget?.sessionKey === sessionKey && viewTarget.agentId === sessionAgentId
+              ? sourceEntry
+              : undefined
+            : sessionEntry;
+          const goal =
+            owner && !automation && attempt.trigger !== "memory"
+              ? accountSessionGoalUsage(owner, Date.now())
+              : undefined;
           return {
             sessionKey,
+            activeGoal: goal?.status === "active" ? goal.objective : undefined,
             historyTool: lookupTools.has("sessions_history"),
             searchTool: lookupTools.has("sessions_search"),
           };
         },
         checkpoint,
+        ...(idleReturn ? { idleReturn } : {}),
         entryId: (message) => {
           if (!entryIds) {
             entryIds = new Map();
@@ -431,13 +700,40 @@ export async function prepareEmbeddedAttemptHistory(
           return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
       });
-      if (view) {
+      const summarizesReturn =
+        view?.opensIdle === true &&
+        !cacheReadFork &&
+        compactionEnabled &&
+        !isIdleSummaryDisabled(attempt.config) &&
+        readOwedNotesSource(sessionEntry) === undefined &&
+        attempt.operation !== "settled-tool-finalization" &&
+        attempt.trigger !== "memory" &&
+        !activeContextEngine?.info.ownsCompaction &&
+        resolveUtilityCheckpointRoute({
+          config: attempt.config,
+          agentId: sessionAgentId,
+          route: {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            authProfileId: attempt.authProfileId,
+          },
+        }) !== undefined &&
+        waitForHeldSummary(attempt.runId, true);
+      if (view && !summarizesReturn) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
+        handoffRecord = cacheReadFork ? undefined : view.record;
         // No user notice: the view's pointer lets the model read omitted turns itself.
         if (view.switched) {
           log.info(
             `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
+          );
+        } else if (view.idle) {
+          if (!cacheReadFork) {
+            declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+          }
+          log.info(
+            `idle return view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
           );
         }
       }
@@ -451,7 +747,9 @@ export async function prepareEmbeddedAttemptHistory(
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
+    registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
+    beforePrompt: scheduledNoticePrompt(attempt.runId),
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: activeSession.messages,
@@ -460,17 +758,17 @@ export async function prepareEmbeddedAttemptHistory(
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
     memoryProjectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
+    tokenBudget: retryBudget?.tokenBudget,
     promptBudget: {
       contextTokens:
-        attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
-      reserveTokens: settingsManager.getCompactionReserveTokens(),
+        retryBudget?.contextTokens ??
+        attempt.contextTokenBudget ??
+        attempt.model.contextWindow ??
+        attempt.model.maxTokens,
+      reserveTokens: retryBudget?.reserveTokens ?? settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
       inputTokens:
-        activeTurn &&
-        !(
-          activeContextEngine?.info.ownsCompaction &&
-          activeContextEngine.info.activeTurnProjection === "tool-results"
-        )
+        activeTurn && !projectsTools && !retryBudget
           ? estimateVariableRequestTokens(activeTurn, "")
           : undefined,
       prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
@@ -513,5 +811,8 @@ export async function prepareEmbeddedAttemptHistory(
     ...prepared,
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
+    ...(windowedHistory ? { windowedHistory: true as const } : {}),
+    ...(handoffRecord ? { handoffRecord } : {}),
+    ...(modelSwitch ? { modelSwitch } : {}),
   };
 }

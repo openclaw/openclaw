@@ -56,7 +56,6 @@ describe("describeProviderAuthFailureProvenance", () => {
     });
 
     expect(provenance).toBe("auth source: env: OPENROUTER_API_KEY");
-    expect(provenance).not.toContain("sk-or-env-secret");
   });
 
   it("prefers the observed profile over general auth order when a provider entry binds a non-first profile", async () => {
@@ -134,6 +133,5 @@ describe("describeProviderAuthFailureProvenance", () => {
     });
 
     expect(provenance).toBe("auth source: profile google:default");
-    expect(provenance).not.toContain("gm-override-secret");
   });
 });

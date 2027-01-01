@@ -95,6 +95,7 @@ export async function mutateSessionSharing(
     visibility?: SessionVisibility;
     identityId?: string;
     access?: SessionMemberPermissionLevel;
+    tool?: string;
   },
   callbacks: {
     agentId: string | undefined;

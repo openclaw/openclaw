@@ -2,7 +2,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { ExecAllowlistAnalysis } from "../infra/exec-approvals-allowlist.js";
 import { resolveKnownPackageManagerExecInvocation } from "../infra/package-manager-exec-wrapper.js";
-import { APPROVAL_CWD_CHANGE_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
+import {
+  APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
+  formatSystemRunBindingRecovery,
+} from "../infra/system-run-approval-binding.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
 import type {
@@ -167,10 +170,13 @@ export function buildGatewayExecApprovalDeniedToolResult(params: {
   const denialContext = params.approvalId
     ? `gateway id=${params.approvalId}, ${params.deniedReason}`
     : params.deniedReason;
-  const recovery =
+  const bindingRecovery =
     params.deniedReason === APPROVAL_CWD_CHANGE_DENIED_MESSAGE
-      ? "\nNo approval request was created for this attempt; this is not a user denial. If all steps should run in the same directory, retry without `cd` or `pushd` and pass that directory as `workdir`. If steps need different directories, split them into separate exec calls and set `workdir` for each."
-      : "";
+      ? "If all steps should run in the same directory, retry without `cd` or `pushd` and pass that directory as `workdir`. If steps need different directories, split them into separate exec calls and set `workdir` for each."
+      : formatSystemRunBindingRecovery(params.deniedReason);
+  const recovery = bindingRecovery
+    ? `\nNo approval request was created for this attempt; this is not a user denial. ${bindingRecovery}`
+    : "";
   const text = `Exec denied (${denialContext}): ${params.command}\n${formatExecDeniedReasonMessage(params.deniedReason)}${recovery}`;
   return {
     content: [{ type: "text", text }],

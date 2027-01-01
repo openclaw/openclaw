@@ -3,7 +3,7 @@ import type { AssistantMessage } from "@openclaw/llm-core";
 import type { AgentToolCall } from "./types.js";
 
 export type AgentToolPendingInput = {
-  hasPending: () => boolean;
+  hasPending: (kind?: "wait") => boolean;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -12,6 +12,7 @@ export interface AgentToolExecutionContext {
   toolCall: AgentToolCall;
   pendingInput?: AgentToolPendingInput;
   hasUnobservedAsyncToolResults?: boolean;
+  settleEarlierCalls?: () => Promise<boolean>;
 }
 
 const activeToolExecution = new AsyncLocalStorage<AgentToolExecutionContext>();

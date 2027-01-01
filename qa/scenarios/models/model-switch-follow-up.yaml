@@ -14,7 +14,7 @@ scenario:
     - Follow-up answer remains coherent with prior context.
     - Final report notes whether the switch actually happened.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/web/dashboard.md
   codeRefs:
     - extensions/qa-lab/src/report.ts

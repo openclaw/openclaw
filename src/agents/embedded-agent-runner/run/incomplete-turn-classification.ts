@@ -156,7 +156,9 @@ export function countSettledTurnDeliveryPayloads(params: {
         (key) =>
           key !== "assistantMessageIndex" &&
           key !== "assistantTranscriptOwned" &&
-          key !== "assistantTranscriptIdempotencyKey",
+          key !== "assistantTranscriptIdempotencyKey" &&
+          key !== "precedingInputSends" &&
+          key !== "carriedMediaSends",
       );
     if (hasComposedVisibleAnswer || hasDeliveryMetadata) {
       return true;
@@ -261,7 +263,8 @@ export function classifyAssistantTurn(params: {
     : assistant
       ? extractAssistantVisibleText(assistant, (_text, final) => (final ? prepared.text : ""))
       : sanitizeAssistantVisibleStreamText(prepared.text);
-  const visibleText = parseReplyDirectives(renderedText).text.trim();
+  const directives = parseReplyDirectives(renderedText);
+  const visibleText = directives.text.trim();
   const reasoningOnly = Boolean(
     assistant && assessLastAssistantMessage(assistant) === "incomplete-text",
   );
@@ -278,6 +281,7 @@ export function classifyAssistantTurn(params: {
   return {
     assistant,
     visibleText,
+    hasMedia: Boolean(directives.mediaUrls?.length),
     silent:
       !params.attempt.textToolCallAttempt &&
       prepared.terminalReply.disposition === "silent" &&

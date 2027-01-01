@@ -1,6 +1,13 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { VERSION } from "../version.js";
+import { createClackPrompter } from "../wizard/clack-prompter.js";
+import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
 
@@ -9,6 +16,7 @@ vi.mock("../tui/tui-launch.js", () => ({ launchTuiCli }));
 
 describe("runGuidedOnboarding", () => {
   const {
+    acceptGatewayService,
     candidate,
     detection,
     existingModelCandidate,
@@ -21,6 +29,7 @@ describe("runGuidedOnboarding", () => {
     setupApplyResult,
     setupDeps,
     withConfigMutationExclusive,
+    welcomeRpc,
   } = setupGuidedCustodianTestSuite();
   beforeAll(() => {
     vi.doMock("./auth-choice-prompt.js", async () => ({
@@ -35,7 +44,7 @@ describe("runGuidedOnboarding", () => {
   });
 
   it("uses --skip-ui to skip both browser and terminal handoffs", async () => {
-    const prompter = createWizardPrompter();
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const deps = setupDeps({ prompter });
 
     await runGuidedOnboarding(
@@ -46,11 +55,51 @@ describe("runGuidedOnboarding", () => {
 
     expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
+    expect(welcomeRpc).not.toHaveBeenCalled();
     expect(prompter.outro).toHaveBeenCalledWith("OpenClaw is ready.");
   });
 
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.each([true, false])(
+    "opens the saved welcome without a bootstrap send (direct TUI: %s)",
+    async (tui) => {
+      const workspace = tempDirs.make("openclaw-onboard-welcome-");
+      await fs.writeFile(path.join(workspace, "BOOTSTRAP.md"), "fixture");
+      const sessionKey = "agent:ada:dashboard:saved-welcome";
+      welcomeRpc.mockResolvedValueOnce({ sessionKey, agentId: "ada" });
+      const deps = setupDeps({
+        prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
+      });
+      await runGuidedOnboarding(
+        { acceptRisk: true, workspace, agentName: "ada", tui },
+        makeRuntime(),
+        deps,
+      );
+      expect(welcomeRpc).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          method: "openclaw.setup.welcome",
+          params: {},
+          scopes: ["operator.admin"],
+        }),
+      );
+      expect(deps.applySetup).toHaveBeenCalledBefore(welcomeRpc);
+      if (tui) {
+        expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+      } else {
+        expect(deps.runBrowserHandoff).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionKey, continuesInTerminal: true }),
+        );
+      }
+      expect(deps.launchHatchTui).toHaveBeenCalledExactlyOnceWith({
+        session: sessionKey,
+        deliver: false,
+      });
+    },
+  );
+
   it("launches the guided terminal hatch through the running Gateway", async () => {
-    const prompter = createWizardPrompter();
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const deps: GuidedOnboardingDeps = setupDeps({ prompter });
     delete deps.launchHatchTui;
 
@@ -65,6 +114,122 @@ describe("runGuidedOnboarding", () => {
     expect(options).toMatchObject({ deliver: false });
     expect(options).not.toHaveProperty("local");
   });
+
+  it.each([
+    ["skip-ui", "skipUi", "durable", undefined, "openclaw gateway install"],
+    ["skip-ui", "skipUi", "durable", "default", "openclaw --profile default gateway install"],
+    [
+      "skip-ui",
+      "skipUi",
+      "durable",
+      "customer-production-observability-eu-west",
+      "openclaw --profile customer-production-observability-eu-west gateway install",
+    ],
+    [
+      "skip-ui",
+      "skipUi",
+      "npx",
+      "default",
+      `npx openclaw@${VERSION} --profile default gateway install`,
+    ],
+    [
+      "skip-ui",
+      "skipUi",
+      "npx",
+      "customer-production-observability-eu-west",
+      `npx openclaw@${VERSION} --profile customer-production-observability-eu-west gateway install`,
+    ],
+    ["tui", "tui", "durable", undefined, "openclaw gateway install"],
+  ] as const)(
+    "keeps --%s after declining the background service (%s, profile=%s)",
+    async (_flag, option, entrypointKind, profile, expectedInstallCommand) => {
+      const chunks: string[] = [];
+      const output = {
+        columns: 80,
+        isTTY: false,
+        write: vi.fn((chunk: string) => {
+          chunks.push(chunk);
+          return true;
+        }),
+      } as unknown as NodeJS.WriteStream;
+      const rendered = createClackPrompter(output);
+      const plain = vi.fn(rendered.plain!);
+      const prompter = createWizardPrompter({
+        note: vi.fn(rendered.note),
+        plain,
+      });
+      const deps: GuidedOnboardingDeps = setupDeps({
+        prompter,
+        applySetup: vi.fn(async () => ({
+          ...setupApplyResult(),
+          gateway: { status: "skipped" as const, reason: "explicit" as const },
+        })),
+      });
+      delete deps.launchHatchTui;
+
+      await withEnvAsync(
+        {
+          OPENCLAW_PROFILE: profile,
+          OPENCLAW_CONTAINER_HINT: undefined,
+          OPENCLAW_LOCALE: "en",
+        },
+        async () => {
+          await setEntrypoint(tempDirs.make("openclaw-guided-no-fg-"), entrypointKind);
+          await runGuidedOnboarding(
+            { acceptRisk: true, workspace: "/tmp/work", [option]: true },
+            makeRuntime(),
+            deps,
+          );
+        },
+      );
+
+      const noteCalls = vi.mocked(prompter.note).mock.calls;
+      const backgroundServiceNoteIndex = noteCalls.findIndex(
+        ([, title]) => title === "Background service",
+      );
+      expect(backgroundServiceNoteIndex).toBeGreaterThanOrEqual(0);
+      const backgroundServiceNote = noteCalls[backgroundServiceNoteIndex]?.[0] ?? "";
+      expect(backgroundServiceNote).toContain(
+        "Yes: Installs and starts the Gateway as a background service",
+      );
+      expect(backgroundServiceNote).toContain(
+        "No: Skips installing the background service. Install it later with the command below.",
+      );
+      expect(backgroundServiceNote).not.toContain("gateway install");
+      expect(backgroundServiceNote).not.toContain("until you press Ctrl+C");
+      expect(plain).toHaveBeenCalledExactlyOnceWith(expectedInstallCommand);
+      const confirmIndex = vi
+        .mocked(prompter.confirm)
+        .mock.calls.findIndex(
+          ([{ message }]) => message === "Keep OpenClaw running in the background?",
+        );
+      expect(confirmIndex).toBeGreaterThanOrEqual(0);
+      expect(
+        vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
+      ).toBeLessThan(plain.mock.invocationCallOrder[0]!);
+      expect(plain.mock.invocationCallOrder[0]!).toBeLessThan(
+        vi.mocked(prompter.confirm).mock.invocationCallOrder[confirmIndex]!,
+      );
+      expect(chunks.join("").replaceAll("\r\n", "\n").split("\n")).toContain(
+        expectedInstallCommand,
+      );
+      expect(prompter.confirm).toHaveBeenCalledWith({
+        message: "Keep OpenClaw running in the background?",
+        initialValue: true,
+      });
+      expect(deps.applySetup).toHaveBeenCalledWith(
+        expect.objectContaining({ installDaemon: false }),
+        { beforePersistentApply: expect.any(Function) },
+      );
+      expect(deps.runForegroundGateway).not.toHaveBeenCalled();
+      expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+      if (option === "tui") {
+        expect(launchTuiCli).toHaveBeenCalledWith(expect.objectContaining({ local: true }));
+      } else {
+        expect(launchTuiCli).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("keeps the local terminal hatch for configured reruns", async () => {
     localOnboarding.persisted.config = { gateway: {} };
@@ -101,14 +266,57 @@ describe("runGuidedOnboarding", () => {
     expect(localOnboarding.begin).not.toHaveBeenCalled();
   });
 
+  it("offers a sign-in saved during remote setup for another try", async () => {
+    const saved = {
+      ...existingModelCandidate(),
+      kind: "saved-auth:acme:setup-new" as const,
+      label: "Acme sign-in",
+    };
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("acme")
+      .mockResolvedValueOnce(`candidate:${saved.kind}`);
+    const prompter = createWizardPrompter({ text: vi.fn(async () => "workspace-model") });
+    const activate = vi
+      .fn<NonNullable<GuidedOnboardingDeps["activate"]>>()
+      .mockResolvedValueOnce({ ok: false, status: "format", error: "model not found" })
+      .mockResolvedValueOnce({
+        ok: true,
+        modelRef: saved.modelRef,
+        latencyMs: 400,
+        lines: ["Connected"],
+      });
+    const deps = {
+      ...setupDeps({
+        prompter,
+        handoffMode: "chat",
+        detect: async () =>
+          detection({
+            candidates: [],
+            prepareOptions: [
+              { id: "acme", brandId: "acme", label: "Acme", actionLabel: "Sign in" },
+            ],
+          }),
+        activate,
+      }),
+      listSavedCandidates: async () => [saved],
+    };
+
+    await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
+
+    expect(activate.mock.calls.map(([call]) => call.kind)).toEqual(["provider-auth", saved.kind]);
+    expect(promptAuthChoiceGrouped.mock.calls[1]?.[0].additionalGroups).toEqual([
+      expect.objectContaining({
+        options: [expect.objectContaining({ value: `candidate:${saved.kind}` })],
+      }),
+    ]);
+  });
+
   it("never replaces a configured model by fallthrough when its check fails", async () => {
     const existingModel = existingModelCandidate();
     promptAuthChoiceGrouped
       .mockResolvedValueOnce("candidate:existing-model")
       .mockResolvedValueOnce("candidate:existing-model");
-    const prompter = createWizardPrompter({
-      confirm: vi.fn(async () => false),
-    });
+    const prompter = createWizardPrompter({ confirm: acceptGatewayService() });
     const activate = vi
       .fn<NonNullable<GuidedOnboardingDeps["activate"]>>()
       .mockResolvedValueOnce({
@@ -185,7 +393,9 @@ describe("runGuidedOnboarding", () => {
       workspace: "/tmp/work",
       surface: "cli",
       runtime,
-      prompter,
+      // Provider setup gets a step prompter that can go back to the provider picker.
+      prompter: expect.objectContaining({ disableBackNavigation: expect.any(Function) }),
+      beforePersistentEffect: expect.any(Function),
       onCommitStarted: expect.any(Function),
     });
     expect(prompter.text).not.toHaveBeenCalled();
@@ -296,7 +506,7 @@ describe("runGuidedOnboarding", () => {
       },
     });
     const retry = setupDeps({
-      prompter: createWizardPrompter(),
+      prompter: createWizardPrompter({ confirm: acceptGatewayService() }),
       detect: vi.fn(async () =>
         detection({
           candidates: [existingModelCandidate()],
@@ -591,29 +801,43 @@ describe("runGuidedOnboarding", () => {
     expect(deps.applySetup).not.toHaveBeenCalled();
   });
 
-  it("identifies workspace failures and keeps the setup-chat recovery", async () => {
-    const title = "Workspace setup failed";
-    const detail = "workspace could not be prepared";
-    const stop = vi.fn();
-    const prompter = createWizardPrompter({ progress: () => ({ update: vi.fn(), stop }) });
-    const applySetup = vi.fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>(async () => ({
-      ...setupApplyResult(),
-      workspaceReady: false,
-    }));
-    const deps = setupDeps({ prompter, applySetup });
-    const runtime = makeRuntime();
+  it.each([false, true])(
+    "handles workspace failure without ignoring --skip-ui (%s)",
+    async (skipUi) => {
+      const title = "Workspace setup failed";
+      const detail = "workspace could not be prepared";
+      const stop = vi.fn();
+      const prompter = createWizardPrompter({ progress: () => ({ update: vi.fn(), stop }) });
+      const applySetup = vi.fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>(async () => ({
+        ...setupApplyResult(),
+        workspaceReady: false,
+      }));
+      const deps = setupDeps({ prompter, applySetup });
+      const runtime = makeRuntime();
 
-    await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, runtime, deps);
+      const setup = runGuidedOnboarding(
+        { acceptRisk: true, workspace: "/tmp/work", skipUi },
+        runtime,
+        deps,
+      );
+      if (skipUi) {
+        await expect(setup).rejects.toThrow(detail);
+        expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+        expect(welcomeRpc).not.toHaveBeenCalled();
+        return;
+      }
+      await setup;
 
-    expect(deps.launchHatchTui).not.toHaveBeenCalled();
-    expect(deps.runSystemAgentChat).toHaveBeenCalledWith("/tmp/work", runtime, true, "main");
-    const notes = JSON.stringify((prompter.note as ReturnType<typeof vi.fn>).mock.calls);
-    expect(notes).toContain(detail);
-    expect(notes).toContain("Let's finish together in chat instead.");
-    expect(stop).toHaveBeenLastCalledWith(title);
-    expect(stop).not.toHaveBeenCalledWith("AI check failed.");
-    expect(prompter.note).toHaveBeenCalledWith(expect.stringContaining(detail), title);
-  });
+      expect(deps.launchHatchTui).not.toHaveBeenCalled();
+      expect(deps.runSystemAgentChat).toHaveBeenCalledWith("/tmp/work", runtime, true, "main");
+      const notes = JSON.stringify((prompter.note as ReturnType<typeof vi.fn>).mock.calls);
+      expect(notes).toContain(detail);
+      expect(notes).toContain("Let's finish together in chat instead.");
+      expect(stop).toHaveBeenLastCalledWith(title);
+      expect(stop).not.toHaveBeenCalledWith("AI check failed.");
+      expect(prompter.note).toHaveBeenCalledWith(expect.stringContaining(detail), title);
+    },
+  );
 
   it("returns a utility-only installation to the setup assistant instead of regular agent hatch", async () => {
     const config: OpenClawConfig = {

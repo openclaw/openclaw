@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   AgentHarnessPreflightError,
   resolveDefaultAgentDir,
@@ -5,7 +7,9 @@ import {
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
+import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
+import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { codexBuildSymbol } from "../build-state.js";
 import { observeCodexCatalogClient } from "../session-catalog-events.js";
 import {
@@ -48,7 +52,7 @@ import {
 import type { CodexDesktopGeneration } from "./desktop-generation-owner.js";
 import { waitForCodexDesktopGeneration } from "./desktop-generation.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { isCodexAppServerProxyLaunch, resolveCodexPrivateLauncher } from "./launch-args.js";
 import {
   isManagedCodexDesktopCommand,
   assertInstalledCodexAppServerVersion,
@@ -89,6 +93,10 @@ import {
   type CodexAppServerClientProcessIdentity,
 } from "./spawn-identity.js";
 import { CodexAdoptedThreadActiveError } from "./thread-lifecycle-errors.js";
+import {
+  resolveCodexAppServerSpawnEnv,
+  resolveCodexAppServerSpawnInvocation,
+} from "./transport-stdio.js";
 
 export {
   clearSharedCodexAppServerClientIfCurrentAndUnclaimed,
@@ -107,6 +115,7 @@ type CodexAppServerClientStartupOptions = Omit<
     | "timeoutMs"
     | "abandonSignal"
     | "onStartedClient"
+    | "requireConfirmedStartupCleanup"
     | "assertCurrent"
     | "assertCurrentAsync"
   > & {
@@ -179,10 +188,17 @@ export type CodexAppServerClientOptions = {
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
   onStartedClient?: (client: CodexAppServerClient) => void;
+  requireConfirmedStartupCleanup?: boolean;
   abandonSignal?: AbortSignal;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
+  privateWorkspaceScope?: readonly (string | undefined)[];
 };
+
+export function readCodexAppServerClientHome(client: CodexAppServerClient): string | undefined {
+  return getSharedCodexAppServerClientState().startMetadata.get(client)?.startOptions.env
+    ?.CODEX_HOME;
+}
 
 export type CodexAppServerClientFactory = (
   options?: CodexAppServerClientOptions,
@@ -314,6 +330,7 @@ async function resolveCodexAppServerClientStartContext(
       : {}),
     authRequirement,
     config: options?.config,
+    privateWorkspace: options?.privateWorkspaceScope !== undefined,
     ...(authProfileStore ? { authProfileStore } : {}),
   });
   return {
@@ -457,8 +474,55 @@ async function acquireSharedCodexAppServerClient(
     runtimeArtifactMode,
     expectedRuntimeArtifact: options?.expectedRuntimeArtifact,
   });
-  const key = keyFor(startOptions);
+  const privateWorkspaceScope = options?.privateWorkspaceScope;
+  const assertPrivateAcquire = privateWorkspaceScope
+    ? () => {
+        assertCurrent();
+        resolveRemainingAcquireTimeout(timeoutMs, startedAt);
+        options?.assertCurrent?.();
+      }
+    : undefined;
+  assertPrivateAcquire?.();
+  const keyForContext = privateWorkspaceScope
+    ? (start: CodexAppServerStartOptions) => {
+        const env = Object.fromEntries(
+          Object.entries(resolveCodexAppServerSpawnEnv(start)).filter(
+            (entry): entry is [string, string] =>
+              entry[0].toUpperCase() !== "CODEX_HOME" && entry[1] !== undefined,
+          ),
+        );
+        const invocation = resolveCodexAppServerSpawnInvocation(start, env);
+        const executablePath = path.isAbsolute(invocation.command)
+          ? invocation.command
+          : resolveNodeHostExecutable(invocation.command, {
+              env,
+              strategy: "direct",
+              useCache: false,
+            })?.executable;
+        const { launcherFiles } = resolveCodexPrivateLauncher({
+          command: invocation.resolution === "node-entrypoint" ? "node" : invocation.command,
+          args: invocation.argv,
+          cwd: start.cwd ?? process.cwd(),
+        });
+        const nativePath = resolveManagedCodexNativeCommand(start.command);
+        const launchFiles = [executablePath, nativePath, ...launcherFiles].map((file) => {
+          const stat = file ? fs.statSync(file, { throwIfNoEntry: false }) : undefined;
+          return [file, stat?.dev, stat?.ino, stat?.mtimeMs, stat?.size];
+        });
+        return JSON.stringify([
+          "bounded-turn",
+          privateWorkspaceScope,
+          launchFiles,
+          agentDir,
+          keyFor({ ...start, cwd: undefined, env, codexHome: undefined }),
+        ]);
+      }
+    : keyFor;
+  const key = keyForContext(startOptions);
   const entry = getOrCreateSharedClientEntry(state, key);
+  if (assertPrivateAcquire) {
+    (entry.privateAcquireGuards ??= new Set()).add(assertPrivateAcquire);
+  }
   entry.closeWhenIdle = false;
   const releasePendingAcquire = retainSharedClientEntry(entry, "pendingAcquires");
   const startedCallback = options?.onStartedClient;
@@ -474,7 +538,7 @@ async function acquireSharedCodexAppServerClient(
       ...startContext,
       lifetime,
       entry,
-      onManagedFallback: rekeySharedClientEntry.bind(undefined, entry, keyFor),
+      onManagedFallback: rekeySharedClientEntry.bind(undefined, entry, keyForContext),
       authProfileId: usesNativeAuth || preparedAuth?.kind === "api-key" ? null : authProfileId,
       runtimeArtifactMode,
       expectedRuntimeArtifact: options?.expectedRuntimeArtifact,
@@ -482,6 +546,7 @@ async function acquireSharedCodexAppServerClient(
         requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(options?.pluginConfig),
       }),
       config: options?.config,
+      privateWorkspace: privateWorkspaceScope !== undefined,
     }));
   try {
     await withCodexAppServerAcquireDeadline(
@@ -497,6 +562,7 @@ async function acquireSharedCodexAppServerClient(
       abandonSignal,
       "codex app-server authentication timed out",
     );
+    assertPrivateAcquire?.();
     ensureCodexAppServerClientRuntime(client, {
       agentDir,
       authProfileId: usesNativeAuth ? undefined : authProfileId,
@@ -521,6 +587,9 @@ async function acquireSharedCodexAppServerClient(
     }
     throw error;
   } finally {
+    if (assertPrivateAcquire) {
+      entry.privateAcquireGuards?.delete(assertPrivateAcquire);
+    }
     if (startedCallback) {
       entry.onStartedClientCallbacks.delete(startedCallback);
     }
@@ -531,13 +600,29 @@ async function acquireSharedCodexAppServerClient(
 function createSharedCodexAppServerClientStartup(
   params: CodexAppServerClientStartupOptions & {
     entry: SharedCodexAppServerClientEntry;
+    privateWorkspace: boolean;
   },
 ): SharedCodexAppServerClientStartup {
   const initialized = createDeferred<void>();
+  const start = params.privateWorkspace
+    ? startPrivateWorkspaceCodexAppServerClient
+    : startInitializedCodexAppServerClient;
+  const assertPrivateStartup = () => {
+    for (const assertAcquire of params.entry.privateAcquireGuards ?? []) {
+      try {
+        assertAcquire();
+        return;
+      } catch {
+        continue;
+      }
+    }
+    throw new CodexAppServerStartupError("aborted", "codex app-server initialize aborted");
+  };
   const ready = ownCodexStartup(
     params.lifetime,
-    startInitializedCodexAppServerClient({
+    start({
       ...params,
+      assertCurrent: params.privateWorkspace ? assertPrivateStartup : params.assertCurrent,
       onStartedClient: (startedClient) => {
         const state = getSharedCodexAppServerClientState();
         if (params.entry.client) {
@@ -586,6 +671,40 @@ function createSharedCodexAppServerClientStartup(
   return { initialized: initialized.promise, ready };
 }
 
+async function startPrivateWorkspaceCodexAppServerClient(
+  params: CodexAppServerClientStartupOptions,
+) {
+  params.assertCurrent?.();
+  const workspace = await tempWorkspace({
+    rootDir: resolvePreferredOpenClawTmpDir(),
+    prefix: "codex-bounded-server-",
+  });
+  try {
+    const codexHome = path.join(workspace.dir, "codex-home");
+    await fs.promises.mkdir(codexHome);
+    const client = await startInitializedCodexAppServerClient({
+      ...params,
+      requestedStartOptions: {
+        ...params.requestedStartOptions,
+        env: { ...params.requestedStartOptions.env, CODEX_HOME: codexHome },
+      },
+      startOptions: {
+        ...params.startOptions,
+        cwd: workspace.dir,
+        codexHome,
+        env: { ...params.startOptions.env, CODEX_HOME: codexHome },
+      },
+    });
+    client.addTransportExitHandler(() => {
+      void ownCodexStartup(params.lifetime, workspace.cleanup()).catch(() => undefined);
+    });
+    return client;
+  } catch (error) {
+    await workspace.cleanup();
+    throw error;
+  }
+}
+
 export async function createIsolatedCodexAppServerClient(
   options?: CodexAppServerClientOptions,
 ): Promise<CodexAppServerClient> {
@@ -611,6 +730,7 @@ export async function createIsolatedCodexAppServerClient(
       abandonSignal,
       assertCurrent: options?.assertCurrent,
       assertCurrentAsync: options?.assertCurrentAsync,
+      requireConfirmedStartupCleanup: options?.requireConfirmedStartupCleanup,
       onStartedClient: (client) => {
         trackIsolatedCodexAppServerClient(client);
         options?.onStartedClient?.(client);
@@ -631,6 +751,13 @@ async function startInitializedCodexAppServerClientOnce(
   params: CodexAppServerClientStartupOptions,
 ): Promise<CodexAppServerClient> {
   const acquireStartedAt = performance.now();
+  const closeFailedClient = async (client: CodexAppServerClient) => {
+    if (params.requireConfirmedStartupCleanup) {
+      await client.closeForCatalogRecovery();
+    } else {
+      await client.closeAndWait();
+    }
+  };
   const timeoutMs = params.timeoutMs ?? 0;
   const abandonSignal = params.abandonSignal ?? params.lifetime.controller.signal;
   const waitForStartup = <T>(
@@ -670,7 +797,13 @@ async function startInitializedCodexAppServerClientOnce(
       return false;
     }
     const ownsFallback = params.onManagedFallback?.(startOptionsCandidates[index + 1]!) ?? true;
-    rejectInstalledCodexAppServer(command, error);
+    rejectInstalledCodexAppServer(
+      command,
+      error,
+      error instanceof CodexAppServerStartupError && error.reason === "timed_out"
+        ? "timed-out"
+        : "unknown",
+    );
     if (!ownsFallback) {
       throw new SharedCodexFallbackJoinError();
     }
@@ -743,13 +876,28 @@ async function startInitializedCodexAppServerClientOnce(
     }
     assertStartupCurrent();
     let starting: Promise<CodexAppServerClient> | undefined;
+    let startupSuperseded = false;
     let client: CodexAppServerClient;
     try {
       client = await waitForStartup(() => {
-        starting = CodexAppServerClient.start(startOptions, async () => {
-          await params.assertCurrentAsync?.();
-          assertStartupCurrent();
-        });
+        const launchReason =
+          startOptions.launchReason ??
+          (params.onManagedFallback ? "shared-client" : "isolated-client");
+        starting = CodexAppServerClient.start(
+          {
+            ...startOptions,
+            launchReason: index === 0 ? launchReason : `${launchReason}/managed-fallback`,
+          },
+          async () => {
+            try {
+              await params.assertCurrentAsync?.();
+              assertStartupCurrent();
+            } catch (error) {
+              startupSuperseded = true;
+              throw error;
+            }
+          },
+        );
         return starting;
       });
     } catch (initialError) {
@@ -757,15 +905,12 @@ async function startInitializedCodexAppServerClientOnce(
       if (starting) {
         await ownCodexStartup(
           params.lifetime,
-          starting.then(
-            (lateClient) => lateClient.closeAndWait(),
-            (startupError: unknown) => {
-              error = startupError;
-            },
-          ),
+          starting.then(closeFailedClient, (startupError: unknown) => {
+            error = startupError;
+          }),
         );
       }
-      if (yieldInstalledCodex(index, startOptions.command, error)) {
+      if (!startupSuperseded && yieldInstalledCodex(index, startOptions.command, error)) {
         continue;
       }
       throw error;
@@ -908,7 +1053,7 @@ async function startInitializedCodexAppServerClientOnce(
       return client;
     } finally {
       if (!ready) {
-        await ownCodexStartup(params.lifetime, client.closeAndWait());
+        await ownCodexStartup(params.lifetime, closeFailedClient(client));
       }
     }
   }

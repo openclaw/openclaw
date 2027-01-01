@@ -272,6 +272,7 @@ function buildAgentPrompt(
   activeTurnContext: Pick<ActiveTurnContext, "activeUserMessageIndex" | "imageUrls">,
 ): {
   message: string;
+  clientConversation?: ConversationEntry[];
   extraSystemPrompt?: string;
 } {
   const hasActiveTurnImage =
@@ -353,6 +354,11 @@ function buildAgentPrompt(
 
   return {
     message,
+    clientConversation:
+      conversationEntries.at(-1)?.role === "user" &&
+      conversationEntries.at(-2)?.role === "assistant"
+        ? conversationEntries
+        : undefined,
     extraSystemPrompt: systemParts.length > 0 ? systemParts.join("\n\n") : undefined,
   };
 }
@@ -528,11 +534,13 @@ export async function handleOpenAiHttpRequest(
   const runAgentCommand = () =>
     runOpenAiCompatibleAgentCommand({
       message: prompt.message,
+      clientConversation: prompt.clientConversation,
       extraSystemPrompt: mergedExtraSystemPrompt,
       images,
       clientTools: toolChoice.tools,
       modelOverride,
-      sessionKey,
+      agentId,
+      sessionKey: sessionAuth.sessionKey,
       runId,
       messageChannel,
       requestAuth: handled.requestAuth,

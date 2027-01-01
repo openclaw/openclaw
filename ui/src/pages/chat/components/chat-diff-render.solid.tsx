@@ -23,6 +23,8 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
+export const DIFF_SKIP_MARKER = "⋯";
+
 export function createDiffPresentation(props: {
   active?: boolean;
   lines: readonly DiffLine[];
@@ -214,26 +216,26 @@ export type DiffPresentation = ReturnType<typeof createDiffPresentation>;
 export function DiffFoldToggle(props: { line: DiffLine; presentation: DiffPresentation }) {
   const fold = () => props.presentation.visibility().starts.get(props.line);
   return (
-    <>
-      {fold() && (
+    <Show when={fold()}>
+      {(current) => (
         <button
           type="button"
           class="session-diff__code-toggle"
           aria-label={t(
-            props.presentation.closed().has(fold()!.key)
+            props.presentation.closed().has(current().key)
               ? "chat.sessionDiff.expandCodeRegion"
               : "chat.sessionDiff.collapseCodeRegion",
             { line: String(props.line.lineNo ?? "") },
           )}
-          aria-expanded={props.presentation.closed().has(fold()!.key) ? "false" : "true"}
-          onClick={() => props.presentation.toggle(fold()!)}
+          aria-expanded={props.presentation.closed().has(current().key) ? "false" : "true"}
+          onClick={() => props.presentation.toggle(current())}
         >
           <Icon
-            name={props.presentation.closed().has(fold()!.key) ? "chevronRight" : "chevronDown"}
+            name={props.presentation.closed().has(current().key) ? "chevronRight" : "chevronDown"}
           />
         </button>
       )}
-    </>
+    </Show>
   );
 }
 export function DiffFoldPlaceholder(props: { fold: DiffCodeFold; presentation: DiffPresentation }) {
@@ -301,16 +303,13 @@ export function DiffBlock(props: {
                 </span>
                 <span class="chat-diff__text">
                   {line.kind === "skip"
-                    ? (props.renderSkip?.(line) ?? line.text) || "⋯"
+                    ? (props.renderSkip?.(line) ?? line.text) || DIFF_SKIP_MARKER
                     : renderLine(line)}
                 </span>
               </div>
-              {presentation.visibility().placeholders.get(line) && (
-                <DiffFoldPlaceholder
-                  fold={presentation.visibility().placeholders.get(line)!}
-                  presentation={presentation}
-                />
-              )}
+              <Show when={presentation.visibility().placeholders.get(line)}>
+                {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={presentation} />}
+              </Show>
             </>
           )}
         </For>

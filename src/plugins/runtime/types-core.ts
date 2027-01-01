@@ -30,6 +30,7 @@ type RuntimeProviderListParams = {
   config?: import("../../config/types.openclaw.js").OpenClawConfig;
 };
 type RuntimeSessionEntry = import("../../config/sessions/types.js").SessionEntry;
+type RuntimeSessionEntryWrite = Omit<RuntimeSessionEntry, "$creatorSession">;
 type RuntimeSessionPluginExtensions =
   | Record<string, Record<string, SessionPluginJsonValue>>
   | undefined;
@@ -139,20 +140,26 @@ export type PluginRuntimeCore = {
     ) => PluginRuntimeThinkingPolicy;
     runCommandFromIngress: (
       opts: import("../../agents/command/types.js").AgentCommandIngressOpts &
-        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings">,
+        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings"> & {
+          /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+          toolPolicyCeilingSessionKey?: string;
+        },
       runtime: import("../../runtime.js").RuntimeEnv,
     ) => ReturnType<typeof import("../../agents/agent-command.js").agentCommandFromIngress>;
     runEmbeddedAgent: (
       params: Omit<
         import("../../agents/embedded-agent-runner/run/params.js").RunEmbeddedAgentParams,
-        "admittedRunContext" | "preparedRunAdmission"
+        "admittedRunContext" | "preparedRunAdmission" | "toolsAllow" | "toolPolicyCeilingOrigin"
       > & {
+        toolsAllow?: string[];
         /** @deprecated Ignored; the host derives availability. Retained until the next Plugin SDK major. */
         githubPublicationAvailable?: boolean;
+        /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+        toolPolicyCeilingSessionKey?: string;
       },
     ) => Promise<import("../../agents/embedded-agent-runner/types.js").EmbeddedAgentRunResult>;
     resolveAgentTimeoutMs: typeof import("../../agents/timeout.js").resolveAgentTimeoutMs;
-    /** @deprecated Use resolveCliBackendDispatchEligibilityAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use resolveCliBackendDispatchEligibilityAsync. Removal is pending until published plugins have migrated. */
     resolveCliBackendDispatchEligibility: typeof import("../../agents/embedded-agent-runner/cli-backend-dispatch-eligibility.js").resolveEmbeddedCliBackendDispatchEligibility;
     resolveCliBackendDispatchEligibilityAsync: typeof import("../../agents/embedded-agent-runner/cli-backend-dispatch-eligibility.js").resolveEmbeddedCliBackendDispatchEligibilityAsync;
     ensureAgentWorkspace: typeof import("./runtime-agent-workspace.js").ensurePluginAgentWorkspace;
@@ -218,7 +225,7 @@ export type PluginRuntimeCore = {
             }
         ),
       ) => Promise<RuntimeCreateSessionEntryResult>;
-      /** @deprecated Use getSessionEntryAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+      /** @deprecated Use getSessionEntryAsync. Removal is pending until published plugins have migrated. */
       getSessionEntry: (params: RuntimeSessionStoreReadParams) => RuntimeSessionEntry | undefined;
       getSessionEntryAsync: (
         params: RuntimeSessionStoreReadParams,
@@ -229,7 +236,7 @@ export type PluginRuntimeCore = {
           orderBy?: "updatedAt";
         },
       ) => Promise<RuntimeSessionStoreEntrySummary | undefined>;
-      /** @deprecated Use listSessionEntriesAsync for metadata reads. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+      /** @deprecated Use listSessionEntriesAsync for metadata reads. Removal is pending until published plugins have migrated. */
       listSessionEntries: (
         params?: Partial<Omit<RuntimeSessionStoreReadParams, "sessionKey">> & {
           readOnly?: boolean;
@@ -252,24 +259,27 @@ export type PluginRuntimeCore = {
           assertCurrent: () => void;
         }>
       >;
-      /** @deprecated Use prepareSessionEntryPatch; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+      /** @deprecated Use prepareSessionEntryPatch; removal is pending until published plugins have migrated. */
       patchSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
           assertCommitAllowed?: () => void;
-          fallbackEntry?: RuntimeSessionEntry;
+          fallbackEntry?: RuntimeSessionEntryWrite;
           maintenanceConfig?: import("../../config/sessions/store-maintenance.js").ResolvedSessionMaintenanceConfigInput;
           preserveActivity?: boolean;
           replaceEntry?: boolean;
           update: (
             entry: RuntimeSessionEntry,
             context: { existingEntry?: RuntimeSessionEntry },
-          ) => Promise<Partial<RuntimeSessionEntry> | null> | Partial<RuntimeSessionEntry> | null;
+          ) =>
+            | Promise<Partial<RuntimeSessionEntryWrite> | null>
+            | Partial<RuntimeSessionEntryWrite>
+            | null;
         },
       ) => Promise<RuntimeSessionEntry | null>;
       prepareSessionEntryPatch: typeof import("../../plugin-sdk/session-store-runtime.js").prepareSessionEntryPatch;
       upsertSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
-          entry: RuntimeSessionEntry;
+          entry: RuntimeSessionEntryWrite;
         },
       ) => Promise<void>;
       runWithWorkAdmission: <T>(
@@ -280,13 +290,16 @@ export type PluginRuntimeCore = {
         },
         run: (signal: AbortSignal) => Promise<T>,
       ) => Promise<T>;
-      /** @deprecated Use prepareSessionEntryPatch; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+      /** @deprecated Use prepareSessionEntryPatch; removal is pending until published plugins have migrated. */
       updateSessionStoreEntry: (params: {
         storePath: string;
         sessionKey: string;
         update: (
           entry: RuntimeSessionEntry,
-        ) => Promise<Partial<RuntimeSessionEntry> | null> | Partial<RuntimeSessionEntry> | null;
+        ) =>
+          | Promise<Partial<RuntimeSessionEntryWrite> | null>
+          | Partial<RuntimeSessionEntryWrite>
+          | null;
         skipMaintenance?: boolean;
         takeCacheOwnership?: boolean;
         requireWriteSuccess?: boolean;
@@ -368,7 +381,7 @@ export type PluginRuntimeCore = {
     ) => import("../../music-generation/provider-types.js").MusicGenerationProvider[];
   };
   webSearch: {
-    /** @deprecated Await listProvidersAsync so discovery policy is prepared off-thread. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Await listProvidersAsync so discovery policy is prepared off-thread. Removal is pending until published plugins have migrated. */
     listProviders: (
       params?: RuntimeProviderListParams,
     ) => import("../web-provider-types.js").PluginWebSearchProviderEntry[];
@@ -405,7 +418,7 @@ export type PluginRuntimeCore = {
     ) => import("../../plugin-state/plugin-state-store.types.js").PluginStateKeyedStore<T, 2>;
     /**
      * @deprecated Use openKeyedStoreV2 and await its operations. This synchronous
-     * compatibility adapter is supported through 2026-12-31, then removed in the first January 2027 stable release.
+     * compatibility adapter is supported; removal is pending until published plugins have migrated.
      */
     openSyncKeyedStore: <T>(
       options: import("../../plugin-state/plugin-state-store.types.js").OpenKeyedStoreOptions,
@@ -443,12 +456,12 @@ export type PluginRuntimeCore = {
   };
   modelAuth: {
     resolveProviderIdForAuth: typeof import("../../agents/provider-auth-aliases.js").resolveProviderIdForAuth;
-    /** @deprecated Use ensureAuthProfileStoreAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use ensureAuthProfileStoreAsync. Removal is pending until published plugins have migrated. */
     ensureAuthProfileStore: typeof import("../../agents/auth-profiles/store-runtime.js").ensureAuthProfileStore;
     ensureAuthProfileStoreAsync: typeof import("../../agents/auth-profiles/store-runtime.js").ensureAuthProfileStoreAsync;
     resolveAuthProfileOrder: typeof import("../../agents/auth-profiles/order.js").resolveAuthProfileOrder;
     listProfilesForProvider: typeof import("../../agents/auth-profiles/profile-list.js").listProfilesForProvider;
-    /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use isProviderApiKeyConfiguredAsync. Removal is pending until published plugins have migrated. */
     isProviderApiKeyConfigured: typeof import("../provider-auth-availability.js").isProviderApiKeyConfigured;
     isProviderApiKeyConfiguredAsync: typeof import("../provider-auth-availability.js").isProviderApiKeyConfiguredAsync;
     getApiKeyForModel: (params: {

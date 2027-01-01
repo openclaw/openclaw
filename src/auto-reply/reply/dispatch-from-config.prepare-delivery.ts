@@ -19,8 +19,10 @@ import {
   loadReplyMediaPathsRuntime,
   loadRouteReplyRuntime,
 } from "./dispatch-from-config.runtime-loaders.js";
+import { resolveRoutedReplyDeliveryOutcome } from "./reply-dispatch-outcome.js";
 import type { ReplyDispatchKind, ReplyDispatchOperation } from "./reply-dispatcher.types.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
+import { selectStoredSession } from "./reply-session-selection.js";
 import {
   createReplyDeliveryContext,
   resolveReplyDeliveryAccountId,
@@ -42,6 +44,7 @@ function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState
 
 export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyState) {
   const {
+    boundAcpDispatchSessionKey,
     cfg,
     ctx,
     groupId,
@@ -51,27 +54,28 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     turnLedger,
   } = state;
   const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
-  const suppressAcpChildUserDelivery = sessionStoreEntry.sessionKey
-    ? await withAcpSessionEntryRead(
-        {
-          cfg,
-          agentId: sessionStoreEntry.agentId,
-          sessionKey: sessionStoreEntry.sessionKey,
-          assertCurrent: assertPreparationCurrent,
-        },
-        (session) =>
-          isParentOwnedBackgroundAcpSession(
-            session?.entry ? { ...session.entry, acp: session.acp } : undefined,
-          ),
-        {
-          includeMetadata: (entry) =>
-            Boolean(
-              normalizeOptionalString(entry?.spawnedBy) ||
-              normalizeOptionalString(entry?.parentSessionKey),
+  const suppressAcpChildUserDelivery =
+    sessionStoreEntry.sessionKey && sessionStoreEntry.sessionKey !== boundAcpDispatchSessionKey
+      ? await withAcpSessionEntryRead(
+          {
+            cfg,
+            agentId: sessionStoreEntry.agentId,
+            sessionKey: sessionStoreEntry.sessionKey,
+            assertCurrent: assertPreparationCurrent,
+          },
+          (session) =>
+            isParentOwnedBackgroundAcpSession(
+              session?.entry ? { ...session.entry, acp: session.acp } : undefined,
             ),
-        },
-      )
-    : false;
+          {
+            includeMetadata: (entry) =>
+              Boolean(
+                normalizeOptionalString(entry?.spawnedBy) ||
+                normalizeOptionalString(entry?.parentSessionKey),
+              ),
+          },
+        )
+      : false;
   assertPreparationCurrent();
   const effectiveExplicitDeliverRoute =
     ctx.ExplicitDeliverRoute === true || replyRoute.inheritedExternalRoute === true;
@@ -215,11 +219,13 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       return null;
     }
     markInboundDedupeReplayUnsafe();
+    const routedSessionKey =
+      ctx.CommandSource === "native"
+        ? (resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey)
+        : ctx.SessionKey;
     const agentRuntimeSessionKey =
       options?.sessionKey ??
-      (ctx.CommandSource === "native"
-        ? (resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey)
-        : ctx.SessionKey);
+      (routedSessionKey && selectStoredSession(cfg, ctx, routedSessionKey).sessionKey);
     const routeParams: Omit<Parameters<typeof runtime.routeReply>[0], "payload"> = {
       channel: routeReplyChannel,
       to: routeReplyTo,
@@ -264,8 +270,9 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     options?: Parameters<typeof routeReplyOperationToOriginating>[1],
   ) => routeReplyOperationToOriginating({ kind: "raw", payload }, options);
 
-  const isRoutedReplyDelivered = (result: { delivered: boolean; ambiguous?: boolean }) =>
-    result.delivered && result.ambiguous !== true;
+  const isRoutedReplyDelivered = (
+    result: Parameters<typeof resolveRoutedReplyDeliveryOutcome>[0],
+  ) => resolveRoutedReplyDeliveryOutcome(result) === "delivered";
 
   const sendReplyOperationAsync = async (
     operation: ReplyDispatchOperation,

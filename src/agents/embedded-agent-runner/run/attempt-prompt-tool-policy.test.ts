@@ -138,6 +138,29 @@ it.each([
   },
 );
 
+it("reports the prompt hook's allowlist only when applied", () => {
+  const seen: Array<string[] | undefined> = [];
+  const names = ["exec", "read"];
+  const policy = createPromptBuildToolPolicy({
+    session: {
+      getActiveToolNames: () => [...names],
+      getToolDefinition: (name: string) => createStubTool(name),
+      setActiveToolsByName: () => {},
+    },
+    effectiveTools: named(...names),
+    uncompactedEffectiveTools: named(...names),
+    tools: named(...names),
+    codeModeControlsEnabled: false,
+    onToolsAllow: (toolsAllow) => seen.push(toolsAllow),
+  });
+
+  policy.apply(undefined);
+  policy.refresh();
+  policy.apply(["exec"]);
+
+  expect(seen).toEqual([undefined, ["exec"]]);
+});
+
 it("leaves a listed tool the turn refuses out of the callable guidance", () => {
   const { session, policy } = createPolicyFixture(["message", "read"]);
   const refused = markAgentToolExecutionUnavailable(createStubTool("message"));

@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { GroupMetadata } from "baileys";
-import { describe, expect, it, vi } from "vitest";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   EXPECTED_WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES,
   nextMessageId,
@@ -20,6 +23,7 @@ import {
   type InboxMonitorOptions,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { getWhatsAppRuntime } from "./runtime.js";
 
 describe("web monitor inbox metadata cache", () => {
   installStreamsInboundMessageHooks();
@@ -318,13 +322,28 @@ describe("web monitor inbox metadata cache", () => {
       recentMessageKeys: baileysCache.recentMessageKeys,
       baileysGroupMetaCache: baileysCache.baileysGroupMetaCache,
     });
+    const peerMessageId = nextMessageId("baileys-peer");
     const messageId = nextMessageId("baileys-expiry");
+    const peerKey = { id: peerMessageId, remoteJid: "999@s.whatsapp.net" };
     const key = { id: messageId, remoteJid: "999@s.whatsapp.net" };
     try {
-      emitText(sock, messageId, false, "retry me");
+      emitText(sock, peerMessageId, false, "someone else wrote this");
       sock.ev.emit("groups.update", [groupMetadata({ subject: "Expiring Group" })]);
       await waitForMessageCalls(onMessage, 1);
+      const ownUpsert = buildNotifyMessageUpsert({
+        id: messageId,
+        remoteJid: "999@s.whatsapp.net",
+        text: "retry me",
+        timestamp: 1_700_000_000,
+      });
+      for (const msg of ownUpsert.messages) {
+        msg.key.fromMe = true;
+      }
+      sock.ev.emit("messages.upsert", ownUpsert);
+      await waitForInboundWorkDrained();
 
+      // Retry receipts resend only this account's own messages, never another sender's.
+      await expect(baileysCache.socketOptions.getMessage(peerKey)).resolves.toBeUndefined();
       await expect(baileysCache.socketOptions.getMessage(key)).resolves.toEqual({
         conversation: "retry me",
       });
@@ -374,5 +393,113 @@ describe("web monitor inbox metadata cache", () => {
 
     hydration.resolve({});
     await listener.close();
+  });
+});
+
+describe("web monitor inbox state lifecycle", () => {
+  installStreamsInboundMessageHooks();
+
+  const observations: {
+    root: string;
+    databasePath: string;
+    closedDatabasePaths: string[];
+    databaseCreated: boolean;
+    listenerClosed: boolean;
+    deliberateFailure: boolean;
+    removals: { databaseClosed: boolean; rootAbsent: boolean }[];
+  }[] = [];
+  const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
+  const remove = fs.rmSync;
+  let restoreObservers: () => void;
+
+  beforeAll(() => {
+    // Record this path's fulfilled close; seeing only the call would miss a
+    // teardown that removes the root without awaiting its database resources.
+    const closeObserver = vi
+      .spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync")
+      .mockImplementation(async (...args) => {
+        const result = await closeDatabase(...args);
+        const [databasePath] = args;
+        observations
+          .find((observation) => observation.databasePath === databasePath)
+          ?.closedDatabasePaths.push(databasePath);
+        return result;
+      });
+    const removalObserver = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      const observation = observations.find(({ root }) => root === target);
+      const databaseClosed = observation
+        ? observation.closedDatabasePaths.includes(observation.databasePath)
+        : false;
+      remove(target, options);
+      observation?.removals.push({ databaseClosed, rootAbsent: !fs.existsSync(observation.root) });
+    });
+    restoreObservers = () => {
+      closeObserver.mockRestore();
+      removalObserver.mockRestore();
+    };
+  });
+
+  async function receiveMessage(fail: boolean) {
+    const root = getWhatsAppRuntime().state.resolveStateDir();
+    const observation = {
+      root,
+      databasePath: path.join(root, "state", "openclaw.sqlite"),
+      closedDatabasePaths: [] as string[],
+      databaseCreated: false,
+      listenerClosed: false,
+      deliberateFailure: false,
+      removals: [] as { databaseClosed: boolean; rootAbsent: boolean }[],
+    };
+    observations.push(observation);
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: nextMessageId("state-lifecycle"),
+          remoteJid: "999@s.whatsapp.net",
+          text: "ping",
+          timestamp: 1_700_000_000,
+        }),
+      );
+      await waitForMessageCalls(onMessage, 1);
+      observation.databaseCreated = fs.existsSync(observation.databasePath);
+    } finally {
+      await listener.close();
+      observation.listenerClosed = true;
+    }
+    if (fail) {
+      observation.deliberateFailure = true;
+      throw new Error("deliberate inbox test body failure");
+    }
+  }
+
+  it("receives a message before successful test teardown", () => receiveMessage(false));
+  it.fails("receives a message before failed test teardown", () => receiveMessage(true));
+
+  afterAll(async () => {
+    try {
+      // Vitest applies it.fails after teardown. Assert here so a cleanup error
+      // cannot satisfy the expected body failure or hide a missed interception.
+      await settleInboundWork();
+      expect(observations).toHaveLength(2);
+      expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
+      expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
+      for (const observation of observations) {
+        expect(observation.databaseCreated).toBe(true);
+        expect(observation.listenerClosed).toBe(true);
+        expect(observation.removals).toEqual([{ databaseClosed: true, rootAbsent: true }]);
+        expect(observation.closedDatabasePaths).toEqual([observation.databasePath]);
+        expect(fs.existsSync(observation.root)).toBe(false);
+      }
+    } finally {
+      restoreObservers();
+      // Keep negative-control runs bounded without changing the teardown verdict.
+      for (const { root, databasePath } of observations) {
+        await closeDatabase(databasePath);
+        remove(root, { recursive: true, force: true });
+      }
+    }
   });
 });

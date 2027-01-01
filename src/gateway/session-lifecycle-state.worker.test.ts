@@ -81,6 +81,33 @@ it("commits lifecycle in one request while preserving a queued goal update", () 
     );
   }));
 
+it("does not finish a replacement session while the terminal write is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const f = createSessionCompoundWorkerFixture();
+    const entry = { ...f.read()!, lifecycleRunId: "original-run", startedAt: 100 };
+    replaceSessionEntrySync(f.scope, entry);
+    routing.load.mockReturnValue({ ...f.scope, ...f.target, entry });
+    const replacement = { sessionId: "replacement", updatedAt: 300, lifecycleRunId: "next-run" };
+    const delivery = getSessionEntryPatchDelivery();
+    delivery.beforeCommit = () => {
+      delivery.beforeCommit = undefined;
+      replaceSessionEntrySync(f.scope, replacement);
+    };
+    await persistGatewaySessionLifecycleEvent({
+      sessionKey: f.scope.sessionKey,
+      event: {
+        ts: 200,
+        sessionId: entry.sessionId,
+        runId: entry.lifecycleRunId,
+        data: { phase: "end", startedAt: 100, endedAt: 200, stopReason: "stop" },
+      },
+    });
+    expect(f.read()).toMatchObject(replacement);
+    expect(f.read()?.status).toBeUndefined();
+    expect(f.read()?.lastRunId).toBeUndefined();
+  }));
+
 it("retains missed shutdown markers in terminal writes without marking resets or other owners", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
@@ -129,6 +156,52 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       },
       { name: "reset" },
       { name: "stop", shutdown: true, stopReason: "aborted" },
+      {
+        name: "cancelled-after-direct-close-marker",
+        stopReason: "aborted",
+        entry: { resumeAfterRestart: sameRun },
+      },
+      {
+        name: "direct-close-restart",
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
+      },
+      {
+        name: "cancelled-after-marker-save",
+        shutdown: true,
+        stopReason: "aborted",
+        entry: { resumeAfterRestart: sameRun },
+      },
+      {
+        name: "cancelled-with-another-marker",
+        shutdown: true,
+        stopReason: "aborted",
+        entry: { resumeAfterRestart: retained },
+        marker: retained,
+      },
+      {
+        name: "cancelled-staged-writer",
+        unstarted: true,
+        unstartedRunId: "running",
+        stopReason: "aborted",
+        entry: {
+          lifecycleRunId: undefined,
+          activeWriterRunId: "running",
+          resumeAfterRestart: sameRun,
+        },
+      },
+      {
+        name: "cancelled-staged-other-writer",
+        unstarted: true,
+        unstartedRunId: "running",
+        stopReason: "aborted",
+        entry: {
+          lifecycleRunId: undefined,
+          activeWriterRunId: "another",
+          resumeAfterRestart: sameRun,
+        },
+        marker: sameRun,
+      },
       { name: "stale", shutdown: true, stale: true },
       { name: "unstarted", shutdown: true, unstarted: true },
       {

@@ -69,7 +69,12 @@ import {
   planPluginUninstall,
 } from "./uninstall.js";
 
-type UninstallRequest = { pluginId: string; env?: NodeJS.ProcessEnv; keepFiles?: boolean };
+type UninstallRequest = {
+  pluginId: string;
+  exactOnly?: boolean;
+  env?: NodeJS.ProcessEnv;
+  keepFiles?: boolean;
+};
 type UninstallPolicy = UninstallRequest & { caller: "cli" | "management" };
 export type PreparedPluginUninstall = {
   snapshot: ConfigSnapshotForInstallPersist;
@@ -297,6 +302,16 @@ export async function uninstallPluginWithPolicy(
         return preparation;
       }
       const prepared = preparation.value;
+      if (
+        params.exactOnly &&
+        (prepared.requestedPluginId !== params.pluginId ||
+          prepared.pluginId !== params.pluginId ||
+          prepared.plan.runtimePluginIds.some((id) => id !== params.pluginId))
+      ) {
+        throw new ManagedPluginLifecycleError(
+          `Uninstall would remove plugins outside the approved target. Review the package with openclaw plugins uninstall ${prepared.pluginId} --dry-run.`,
+        );
+      }
       await params.onPreview?.(prepared);
       const uninstall = async (): Promise<Result<PluginUninstallOutcome, string>> => {
         const {
@@ -536,15 +551,14 @@ export async function uninstallPluginWithPolicy(
   );
 }
 
-export async function uninstallManagedPlugin(params: {
-  pluginId: string;
-  env?: NodeJS.ProcessEnv;
-  keepFiles?: boolean;
-  signal?: AbortSignal;
-  beforePersistentApply?: () => void;
-  beforePersistentEffect?: () => void | Promise<void>;
-  applyRuntime?: PluginLifecycleRuntimeApply;
-}): Promise<{
+export async function uninstallManagedPlugin(
+  params: UninstallRequest & {
+    signal?: AbortSignal;
+    beforePersistentApply?: () => void;
+    beforePersistentEffect?: () => void | Promise<void>;
+    applyRuntime?: PluginLifecycleRuntimeApply;
+  },
+): Promise<{
   pluginId: string;
   removed: string[];
   warnings?: string[];

@@ -11,14 +11,16 @@ const POST_READY_JOB_ID = "startup:post-ready-work";
 
 export function schedulePostReadyWorkRelease(params: {
   scheduler: Pick<GatewayScheduler, "now" | "schedule">;
+  id?: string;
   profile: ResourceProfile;
   release: () => void;
   isClosing: () => boolean;
   isBusy?: () => boolean;
 }): void {
+  const id = params.id ?? POST_READY_JOB_ID;
   if (params.profile !== "lean") {
     params.scheduler.schedule({
-      id: POST_READY_JOB_ID,
+      id,
       delayMs: POST_READY_WORK_START_DELAY_MS,
       run: params.release,
     });
@@ -29,7 +31,7 @@ export function schedulePostReadyWorkRelease(params: {
   const deadlineMs = params.scheduler.now() + LEAN_POST_READY_MAX_DEFER_MS;
   const check = (delayMs: number) => {
     params.scheduler.schedule({
-      id: POST_READY_JOB_ID,
+      id,
       delayMs,
       run: () => {
         if (params.isClosing()) {

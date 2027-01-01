@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hashInputFiles, listCacheFiles, type BuildCacheEntry } from "./build-artifact-cache.mts";
+import { hasBundledPluginBuildSelection } from "./bundled-plugin-build-entries.mjs";
+import { controlUiPluginBuildInputs } from "./prepare-control-ui-settings.mts";
 import { isRecord, trimString } from "./record-shared.mjs";
 
 export async function createControlUiBuildInputs(
@@ -8,21 +10,16 @@ export async function createControlUiBuildInputs(
   env: NodeJS.ProcessEnv,
   args: string[],
 ) {
-  const sourcePluginInventory =
-    env.OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS === "1"
-      ? (await import("./bundled-plugin-build-entries.mjs"))
-          .collectSourceCheckoutPluginBuildEntries({
-            cwd: repoRoot,
-            env: { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1" },
-          })
-          .map(({ id, isolated, packageJson }) => {
-            const openclaw =
-              isRecord(packageJson) && isRecord(packageJson.openclaw)
-                ? packageJson.openclaw
-                : undefined;
-            return [id, isolated, openclaw?.controlUi];
-          })
-      : undefined;
+  const limited = hasBundledPluginBuildSelection(env);
+  const { sources, directories } = controlUiPluginBuildInputs(
+    repoRoot,
+    limited ? env : { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1" },
+  );
+  const sourcePluginInventory = sources?.map(({ id, isolated, packageJson }) => {
+    const openclaw =
+      isRecord(packageJson) && isRecord(packageJson.openclaw) ? packageJson.openclaw : undefined;
+    return [id, isolated, openclaw?.controlUi];
+  });
   const paths: BuildCacheEntry[] = [
     { path: "ui", excludeDirectories: ["node_modules"] },
     { path: "packages", excludeDirectories: ["node_modules", "dist", ".artifacts"] },
@@ -36,6 +33,7 @@ export async function createControlUiBuildInputs(
     "scripts/run-node-package-bin.mts",
     "scripts/lib/build-artifact-cache.mts",
     "scripts/lib/control-ui-build-inputs.mts",
+    "scripts/lib/prepare-control-ui-settings.mts",
     "scripts/lib/output-root-guard.mjs",
     "scripts/lib/build-identity.mts",
     "package.json",
@@ -46,36 +44,25 @@ export async function createControlUiBuildInputs(
     "tsconfig.json",
     "src/gateway/assets/session-card/Lato-Regular.ttf",
     "src/gateway/assets/session-card/InstrumentSerif-Regular.ttf",
-    ...(() => {
-      const root = path.join(repoRoot, "dist/extensions");
-      if (!fs.existsSync(root)) {
+    ...directories.flatMap((id) => {
+      const relative = `dist/extensions/${id}`;
+      const manifestPath = path.join(repoRoot, relative, "openclaw.plugin.json");
+      if (!fs.existsSync(manifestPath)) {
         return [];
       }
-      return fs
-        .readdirSync(root, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .flatMap((entry) => {
-          const relative = `dist/extensions/${entry.name}`;
-          const manifestPath = path.join(repoRoot, relative, "openclaw.plugin.json");
-          if (!fs.existsSync(manifestPath)) {
-            return [];
-          }
-          const manifest: unknown = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-          if (!isRecord(manifest) || !trimString(manifest.id)) {
-            throw new Error(
-              `Invalid packaged plugin manifest for ${entry.name}: missing plugin id`,
-            );
-          }
-          if (manifest.controlUi === undefined) {
-            return [];
-          }
-          return [
-            `${relative}/package.json`,
-            `${relative}/openclaw.plugin.json`,
-            `${relative}/dist/control-ui`,
-          ];
-        });
-    })(),
+      const manifest: unknown = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (!isRecord(manifest) || !trimString(manifest.id)) {
+        throw new Error(`Invalid packaged plugin manifest for ${id}: missing plugin id`);
+      }
+      if (manifest.controlUi === undefined) {
+        return [];
+      }
+      return [
+        `${relative}/package.json`,
+        `${relative}/openclaw.plugin.json`,
+        `${relative}/dist/control-ui`,
+      ];
+    }),
   ];
   const staticInputs = listCacheFiles(repoRoot, paths, fs);
   const testInputs = new Set(
@@ -105,6 +92,7 @@ export async function createControlUiBuildInputs(
         platform: process.platform,
         arch: process.arch,
         sourcePluginInventory,
+        limited,
         testInputPaths: [...testInputs].map((file) => path.relative(repoRoot, file)),
       }),
     );

@@ -146,9 +146,14 @@ export function prepareFactsRead(
       if (!prEligible) {
         prFacts?.delete(record.key);
       }
-      const target = prEligible
-        ? resolveProjectedControlUiSessionPrTarget(read.state.cfg, record)
-        : undefined;
+      const unavailableCheckout =
+        !row.repositoryWorkspaceId &&
+        row.worktreeState !== undefined &&
+        row.worktreeState !== "ready";
+      const target =
+        prEligible && !unavailableCheckout
+          ? resolveProjectedControlUiSessionPrTarget(read.state.cfg, record)
+          : undefined;
       const cachedPrs = target ? prOwner?.readPrepared(target, () => false) : undefined;
       const retained = prFacts?.get(record.key);
       const previous =
@@ -257,13 +262,14 @@ export function prepareFactsRead(
         const delayMs = previous?.retry?.delayMs
           ? Math.min(previous.retry.delayMs * 2, PR_RETRY_MAX_MS)
           : PR_RETRY_MS;
-        const retry = prUnavailable
-          ? prLoadDeferred
-            ? { at: now + PR_DEFERRED_RETRY_MS, delayMs: previous?.retry?.delayMs ?? 0 }
-            : previous?.retry && previous.retry.at > now
-              ? previous.retry
-              : { at: now + delayMs, delayMs }
-          : undefined;
+        const retry =
+          prUnavailable && !unavailableCheckout
+            ? prLoadDeferred
+              ? { at: now + PR_DEFERRED_RETRY_MS, delayMs: previous?.retry?.delayMs ?? 0 }
+              : previous?.retry && previous.retry.at > now
+                ? previous.retry
+                : { at: now + delayMs, delayMs }
+            : undefined;
         const selected = !stale
           ? result.selected
           : previous.facts === facts && previous.selected.pullRequestsStale

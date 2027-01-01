@@ -69,8 +69,8 @@ afterEach(() => {
 });
 
 async function fixture(
-  levels: Array<string | { id: string; label: string }>,
-  value: string,
+  levels: Array<string | { id: string; label: string; fallback?: boolean }>,
+  value: string | { thinkingLevel: string; effectiveThinkingLevel: string },
   inherited = false,
   fastMode?: ChatFastModeSelectState,
   open = true,
@@ -89,8 +89,8 @@ async function fixture(
       sessionKey: "effort-preview",
       sessionsResult: null,
       session: {
-        thinkingLevel: inherited ? undefined : value,
-        thinkingDefault: inherited ? value : "low",
+        thinkingDefault: inherited && typeof value === "string" ? value : "low",
+        ...(typeof value === "string" ? { thinkingLevel: inherited ? undefined : value } : value),
         thinkingLevels: levels.map((level) =>
           typeof level === "string" ? { id: level, label: level } : level,
         ),
@@ -134,7 +134,7 @@ async function fixture(
     .poll(
       () => host?.querySelector<HTMLInputElement>("input[type=range]")?.checkVisibility() ?? false,
     )
-    .toBe(open && levels.length > 1);
+    .toBe(open && next.thinking.options.length > 1);
   return {
     input: host.querySelector<HTMLInputElement>("input[type=range]")!,
     onThinkingSelect,
@@ -384,6 +384,46 @@ it("maps actual supported stops and handles a single available effort", async ()
   expect(
     host!.querySelector('[data-chat-thinking-option="medium"]')?.getAttribute("aria-pressed"),
   ).toBe("true");
+  for (const levels of [["high"], ["high", "ultra"]]) {
+    const picker = await fixture(levels, { thinkingLevel: "off", effectiveThinkingLevel: "high" });
+    host!
+      .querySelector<HTMLElement>(
+        '[data-chat-thinking-option="high"], [data-chat-thinking-slider]',
+      )!
+      .click();
+    expect(picker.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("high", "effort-preview");
+  }
+});
+
+it("keeps Default and Ultra on one slider without inventing native levels", async () => {
+  const unknown = [
+    ...["off", "minimal", "low", "medium", "high"].map((id) => ({ id, label: id, fallback: true })),
+    "ultra",
+  ];
+  const saved = await fixture(unknown, "high");
+  expect(saved.input.getAttribute("data-chat-thinking-values")).toBe("default,ultra");
+  expect(summary().textContent?.trim()).toBe("High");
+  expect(saved.onThinkingSelect).not.toHaveBeenCalled();
+  const inherited = await fixture(unknown, "medium", true);
+  expect(summary().getAttribute("aria-label")).toBe("Effort: Default");
+  expect(inherited.input.value).toBe("0");
+  inherited.input.focus();
+  await userEvent.keyboard("{End}");
+  expect(inherited.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "effort-preview");
+  const ultra = await fixture(unknown, "ultra");
+  expect(ultra.input.value).toBe("1");
+  ultra.input.focus();
+  await userEvent.keyboard("{Home}");
+  expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
+  const inheritedUltra = await fixture(["medium", "high", "ultra"], "ultra", true);
+  expect(inheritedUltra.input.value).toBe("2");
+  expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
+  const gauge = () =>
+    host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
+  expect(gauge()).toMatch(/^url\(/);
+  const unavailable = await fixture(["low", "high"], "ultra");
+  expect(unavailable.input.getAttribute("data-chat-thinking-values")).toBe("low,high");
+  expect(gauge()).toBe("var(--muted)");
 });
 
 it("plays Ultra feedback only when entering Ultra, including an uncommitted drag", async () => {
