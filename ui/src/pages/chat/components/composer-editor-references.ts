@@ -15,7 +15,7 @@ import {
 
 export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
 export type NativeComposerPaste = {
-  applied: { before: ComposerMentionSnapshot; after: ComposerMentionSnapshot }[];
+  applied: { inputType: string; before: ComposerMentionSnapshot; after: ComposerMentionSnapshot }[];
   redo: ComposerMentionSnapshot[];
 };
 
@@ -23,6 +23,7 @@ function pastedLinkHistory(
   paste: NativeComposerPaste,
   value: string,
   links: ReturnType<typeof webLinkDecorations>,
+  typingOrigin: ComposerMentionSnapshot | undefined,
   previousInput: ComposerMentionSnapshot | undefined,
 ) {
   const origin = paste.applied[0];
@@ -53,13 +54,12 @@ function pastedLinkHistory(
     }
     steps.push(next.before, next.after);
   }
-  if (
-    !pastedLink &&
-    previousInput &&
-    !paste.redo.length &&
-    steps.at(-1)?.value !== previousInput.value
-  ) {
-    steps.push(previousInput);
+  if (!pastedLink && !paste.redo.length) {
+    for (const snapshot of [typingOrigin, previousInput]) {
+      if (snapshot && snapshot.value !== steps.at(-1)?.value) {
+        steps.push(snapshot);
+      }
+    }
   }
   return { ...origin.before, steps, redo: paste.redo.toReversed() };
 }
@@ -95,7 +95,8 @@ export function mountReferenceComposerEditor(
   ) {
     return undefined;
   }
-  const pasteHistory = paste && pastedLinkHistory(paste, input.value, links, previousInput);
+  const pasteHistory =
+    paste && pastedLinkHistory(paste, input.value, links, typingOrigin, previousInput);
   const typingHistory =
     links?.ranges.size &&
     typingOrigin &&

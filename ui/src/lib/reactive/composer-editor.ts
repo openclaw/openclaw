@@ -28,9 +28,10 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
-    let typingOrigin: typeof entryHistory;
-    let typingStart: typeof entryHistory;
-    let typingEnd: number | undefined;
+    let group:
+      | { inputType: string; origin: NonNullable<typeof entryHistory>; end: number }
+      | undefined;
+    let startsGroup = false;
     let pasteOrigin: (NativeComposerPaste & { hasUrl: boolean }) | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
@@ -59,10 +60,10 @@ export function createReferenceComposerBinding(
           editing,
           previousInput,
           pasteOrigin?.hasUrl ? pasteOrigin : undefined,
-          typingOrigin,
+          group?.inputType === "insertText" ? group.origin : undefined,
         );
         if (editor) {
-          entryHistory = previousInput = typingOrigin = undefined;
+          entryHistory = previousInput = group = undefined;
           pasteOrigin = undefined;
           editing = undefined;
           native.abort();
@@ -111,14 +112,14 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
-          const precedingTyping = typingOrigin;
-          const startsTyping = event.inputType === "insertText" && typingStart !== undefined;
-          typingOrigin =
-            event.inputType === "insertText"
-              ? (typingStart ?? typingOrigin ?? previousInput)
+          const prior = group;
+          const continues = prior && prior.inputType === event.inputType && !startsGroup;
+          const origin = continues ? prior.origin : previousInput;
+          group =
+            editing && origin
+              ? { inputType: event.inputType, origin, end: node.selectionStart }
               : undefined;
-          typingStart = undefined;
-          typingEnd = event.inputType === "insertText" ? node.selectionStart : undefined;
+          startsGroup = false;
           const hasUrl = webScheme.test(node.value);
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -145,16 +146,35 @@ export function createReferenceComposerBinding(
               const paste = event.inputType === "insertFromPaste";
               if (
                 previousInput &&
-                (startsTyping || paste) &&
-                precedingTyping &&
-                precedingTyping.value !== previousInput.value
+                !event.inputType?.startsWith("history") &&
+                !continues &&
+                prior &&
+                prior.origin.value !== previousInput.value
               ) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
-                pasteOrigin.applied.push({ before: precedingTyping, after: previousInput });
+                const last = pasteOrigin.applied.at(-1);
+                if (
+                  prior.inputType.startsWith("delete") &&
+                  last?.inputType === "insertText" &&
+                  last.after.value === prior.origin.value &&
+                  last.before.value === previousInput.value
+                ) {
+                  pasteOrigin.applied.pop();
+                } else {
+                  pasteOrigin.applied.push({
+                    inputType: prior.inputType,
+                    before: prior.origin,
+                    after: previousInput,
+                  });
+                }
               }
               if (previousInput && (paste || redo)) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
-                pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
+                pasteOrigin.applied.push({
+                  inputType: event.inputType,
+                  before: previousInput,
+                  after: entryHistory,
+                });
               }
             }
           }
@@ -191,7 +211,8 @@ export function createReferenceComposerBinding(
     const stopActivation = registerComposerActivation(node, {
       request: () => {
         if (entryHistory?.value !== node.value) {
-          typingOrigin = typingStart = undefined;
+          group = undefined;
+          startsGroup = false;
           if (pasteOrigin) {
             entryHistory = previousInput = pasteOrigin = undefined;
             editing = undefined;
@@ -250,17 +271,14 @@ export function createReferenceComposerBinding(
       "beforeinput",
       (event) => {
         skillProbe?.beforeInput(event);
-        if (!composing && event.inputType === "insertFromPaste") {
-          entryHistory = snapshot();
-        } else if (
+        startsGroup =
           !composing &&
-          event.inputType === "insertText" &&
-          (!typingOrigin ||
-            node.selectionStart !== typingEnd ||
-            node.selectionStart !== node.selectionEnd)
-        ) {
-          typingStart = snapshot();
-          entryHistory = typingStart;
+          (event.inputType === "insertText" || event.inputType?.startsWith("delete")) &&
+          (group?.inputType !== event.inputType ||
+            node.selectionStart !== group.end ||
+            node.selectionStart !== node.selectionEnd);
+        if (startsGroup || (!composing && event.inputType === "insertFromPaste")) {
+          entryHistory = snapshot();
         }
         const copied = dropped;
         dropped = undefined;
