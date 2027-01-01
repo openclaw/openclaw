@@ -255,6 +255,24 @@ describe("applyPatch", () => {
     expect(result.details.summary.modified).toEqual(["dest.txt"]);
   });
 
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "preserves executable permissions when moving a host script (workspaceOnly=%s)",
+    async (workspaceOnly) => {
+      const { dir, file } = await makeFile("#!/bin/sh\necho old\n", "old.sh");
+      await fs.chmod(file, 0o751);
+
+      await applyPatch(buildUpdatePatch("old.sh", "-echo old\n+echo new", "nested/new.sh"), {
+        cwd: dir,
+        workspaceOnly,
+      });
+
+      const moved = path.join(dir, "nested/new.sh");
+      expect((await fs.stat(moved)).mode & 0o777).toBe(0o751);
+      await expect(fs.readFile(moved, "utf8")).resolves.toBe("#!/bin/sh\necho new\n");
+      await expectMissingPath(fs.stat(file));
+    },
+  );
+
   it.each(["./source.txt", "/sandbox/./source.txt", "/sandbox//source.txt"])(
     "updates in place when legacy bridge move target %s names the source file",
     async (movePath) => {
