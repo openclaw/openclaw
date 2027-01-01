@@ -465,46 +465,62 @@ describe("Synology channel wiring integration", () => {
       expect(outcome).toMatchObject({ deliveryResult: { visibleReplySent: true, content: "" } });
     });
 
-    it.each([
-      { name: "the text", payload: { text: "Hi.", mediaUrls: ["chart"] }, sent: ["Hi.", notice] },
-      {
-        name: "another file",
-        payload: { mediaUrls: ["chart", "map"] },
-        sent: [file("map"), notice],
-      },
-    ])(
-      "reports a reply partial when $name arrives but the notice fails",
-      async ({ payload, sent }) => {
-        for (const failNotice of [
-          () => false as const,
-          () => Promise.reject(new Error("offline")),
-        ]) {
-          const { posts, outcome } = await deliverReply(payload, {
-            sendText: (text) => (text === "Hi." ? undefined : failNotice()),
-            load: (name) => {
-              if (name === "chart") {
-                throw new Error("unavailable");
-              }
-            },
-          });
-          expect(posts).toEqual(sent);
-          expect(isChannelPartialDeliveryError(outcome)).toBe(true);
-          expect(outcome).toMatchObject({
-            deliveryResult: { visibleReplySent: true, content: "text" in payload ? "Hi." : "" },
-          });
-        }
+    const noticeFailures = [
+      { failure: "is refused", sendNotice: () => false as const },
+      { failure: "cannot be sent", sendNotice: () => Promise.reject(new Error("offline")) },
+    ];
+    const loadWithoutChart = (name: string) => {
+      if (name === "chart") {
+        throw new Error("unavailable");
+      }
+    };
+
+    it.each(
+      noticeFailures.flatMap((entry) => [
+        { ...entry, arrived: "the text", text: "Hi.", mediaUrls: ["chart"], sent: ["Hi.", notice] },
+        {
+          ...entry,
+          arrived: "another file",
+          text: undefined,
+          mediaUrls: ["chart", "map"],
+          sent: [file("map"), notice],
+        },
+      ]),
+    )(
+      "reports a reply partial when $arrived arrives but the notice $failure",
+      async ({ text, mediaUrls, sent, sendNotice }) => {
+        const { posts, outcome } = await deliverReply(
+          { text, mediaUrls },
+          {
+            sendText: (sentText) => (sentText === text ? undefined : sendNotice()),
+            load: loadWithoutChart,
+          },
+        );
+        expect(posts).toEqual(sent);
+        expect(isChannelPartialDeliveryError(outcome)).toBe(true);
+        expect(outcome).toMatchObject({
+          deliveryResult: { visibleReplySent: true, content: text ?? "" },
+        });
       },
     );
 
-    it("reports nothing sent when the only file fails and the notice is refused", async () => {
+    it.each(noticeFailures)(
+      "fails a final reply when its only file fails and the notice $failure",
+      async ({ sendNotice }) => {
+        const { posts, outcome } = await deliverReply(
+          { mediaUrls: ["chart"] },
+          { sendText: sendNotice, load: loadWithoutChart },
+        );
+        expect(posts).toEqual([notice]);
+        expect(outcome).toBeInstanceOf(Error);
+        expect(isChannelPartialDeliveryError(outcome)).toBe(false);
+      },
+    );
+
+    it("leaves a streamed file to the final reply when the file and the notice are refused", async () => {
       const { posts, outcome } = await deliverReply(
         { mediaUrls: ["chart"] },
-        {
-          sendText: () => false,
-          load: () => {
-            throw new Error("unavailable");
-          },
-        },
+        { kind: "block", sendText: () => false, load: loadWithoutChart },
       );
       expect(posts).toEqual([notice]);
       expect(outcome).toEqual({ visibleReplySent: false });

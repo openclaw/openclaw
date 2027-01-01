@@ -286,13 +286,15 @@ async function deliverSynologyReply(
       noticeError = error;
     }
     if (!noticeSent && !target.signal?.aborted) {
-      if (!visibleReplySent && noticeError) {
-        throw noticeError;
+      const failure =
+        noticeError ?? new Error("Synology Chat did not accept the attachment failure notice");
+      if (!visibleReplySent && (isFinal || noticeError)) {
+        throw failure;
       }
-      partialError ??= createChannelPartialDeliveryError(
-        noticeError ?? new Error("Synology Chat did not accept the attachment failure notice"),
-        { visibleReplySent: true, content: payload.text ?? "" },
-      );
+      partialError ??= createChannelPartialDeliveryError(failure, {
+        visibleReplySent: true,
+        content: payload.text ?? "",
+      });
     }
     visibleReplySent ||= noticeSent;
   }
