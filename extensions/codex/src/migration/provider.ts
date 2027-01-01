@@ -12,6 +12,7 @@ export function buildCodexMigrationProvider(
 ): MigrationProviderPlugin {
   return {
     id: "codex",
+    formatDoctorNextStep: (command) => `Run ${command} after applying the migration.`,
     label: "Codex",
     description: [
       "Import consolidated memories, selected Codex and personal AgentSkills, and selected eligible openai-curated plugins.",
@@ -45,7 +46,13 @@ export function buildCodexMigrationProvider(
       const { buildCodexMigrationPlan } = await import("./plan.js");
       return buildCodexMigrationPlan(ctx);
     },
-    deferredApply: { retrySafe: true },
+    deferredApply: {
+      retrySafe: true,
+      async retryGuidance() {
+        const { codexPluginLoadWarning } = await import("./apply.js");
+        return [codexPluginLoadWarning("openclaw migrate codex"), codexPluginLoadWarning()];
+      },
+    },
     prepareApply(ctx) {
       if (isOnlyMigrationKind(ctx, "memory") || isOnlyMigrationKind(ctx, "auth")) {
         return undefined;

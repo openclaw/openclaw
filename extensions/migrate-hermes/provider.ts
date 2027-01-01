@@ -11,6 +11,7 @@ export function buildHermesMigrationProvider(
 ): MigrationProviderPlugin {
   return {
     id: "hermes",
+    formatDoctorNextStep: (command) => `Run ${command} after applying the migration.`,
     label: "Hermes",
     description: "Import Hermes config, memories, skills, and supported credentials.",
     supportedItemKinds: ["memory"],

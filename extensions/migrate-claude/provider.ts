@@ -31,6 +31,7 @@ export function buildClaudeMigrationProvider(
 ): MigrationProviderPlugin {
   return {
     id: "claude",
+    formatDoctorNextStep: (command) => `Run ${command} after applying the migration.`,
     label: "Claude",
     description: "Import Claude Code auto-memory, instructions, MCP servers, and skills.",
     supportedItemKinds: ["memory"],

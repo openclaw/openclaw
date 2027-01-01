@@ -222,6 +222,13 @@ To add a source, declare its ID in `openclaw.plugin.json` and call
 - For effects outside OpenClaw, set `applyPhase: "after-promotion"` on the item and
   declare `deferredApply: { retrySafe: true }`. The effect must be safe to run twice. If
   it is already done, return the item with `deferredCompletion: true`.
+- Use `deferredApply.retryGuidance()` to list the exact warnings and next steps that
+  should expire on retry, including earlier wording. To show a listed message in the
+  current report, return it from `apply` while it still applies. Setup keeps other
+  provider instructions across retries.
+- If your plan includes a Doctor step, use `formatDoctorNextStep(command)` to render
+  its sentence. On resume, setup replaces only the exact sentence for `openclaw doctor`
+  with the one for the selected profile or container.
 - Use `openclaw/plugin-sdk/migration` to build items and
   `openclaw/plugin-sdk/migration-runtime` to copy files and write reports.
 - When you call the Codex provider from code,

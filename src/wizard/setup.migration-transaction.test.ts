@@ -204,7 +204,11 @@ async function createImportFixture() {
     currentConfig,
     install: (options: Omit<Parameters<typeof provider>[0], "source"> = {}) =>
       (mocks.provider = provider({ source, ...options })),
-    run: (interactivePrompter?: WizardPrompter, options: Partial<OnboardOptions> = {}) =>
+    run: (
+      interactivePrompter?: WizardPrompter,
+      options: Partial<OnboardOptions> = {},
+      continueOnboarding = true,
+    ) =>
       runSetupMigrationImport({
         opts: {
           importSource: source,
@@ -222,7 +226,7 @@ async function createImportFixture() {
         allowProviderBack: interactivePrompter !== undefined,
         readConfigFile: async () => structuredClone(currentConfig.value),
         commitConfigFile: async (config) => (currentConfig.value = structuredClone(config)),
-        continueOnboarding: true,
+        continueOnboarding,
       }),
     unpromoted: async () => {
       await expect(fs.access(memoryFile)).rejects.toThrow();
@@ -238,7 +242,7 @@ async function createImportFixture() {
 
 async function readImportReport(root: string): Promise<{
   report: MigrationApplyResult;
-  journal: { status: string };
+  journal: { status: string; continuation: { deferredResult: MigrationApplyResult } };
 }> {
   const reportRoot = path.join(root, "openclaw-state", "migration", "claude");
   const [reportDir] = await fs.readdir(reportRoot);
@@ -581,7 +585,9 @@ it.each([
     const prefix =
       "Some post-promotion migration activation steps are still pending. Retry only those steps with ";
     const warning = prefix + "the account reconnected.";
-    const step = prefix + "openclaw --profile default onboard --flow import --import-from other.";
+    const target = profile === "work" ? "claude" : "other";
+    const step =
+      prefix + `openclaw --profile default onboard --flow import --import-from ${target}.`;
     const host = (selector: string) =>
       prefix + `openclaw${selector} onboard --flow import --import-from claude.`;
     let attempts = 0;
@@ -629,6 +635,109 @@ it.each([
     expect.soft(output).toContain(warning);
     expect.soft(output).toContain(step);
     expect(output).not.toContain(retry);
+  },
+);
+
+it.each([true, false])(
+  "refreshes only the declared Doctor step on resume (continue: %s)",
+  async (continueOnboarding) => {
+    process.env.OPENCLAW_PROFILE = "work";
+    delete process.env.OPENCLAW_CONTAINER_HINT;
+    const old = "Run openclaw doctor after applying the migration.";
+    const current = "Run openclaw --profile work doctor after applying the migration.";
+    const other = "Run openclaw doctor after applying the migration. Then check the archive.";
+    let attempts = 0;
+    const plugin = fixture.install({
+      deferred: true,
+      onDeferredApply: async () => (++attempts < 3 ? "error" : "migrated"),
+    });
+    mocks.provider = {
+      ...plugin,
+      async apply(ctx, plan) {
+        const result = await plugin.apply(ctx, plan);
+        return attempts === 0 ? { ...result, nextSteps: [old, other] } : result;
+      },
+    };
+    await fixture.run(undefined, {}, continueOnboarding);
+    expect((await readImportReport(fixture.root)).report.nextSteps).toContain(old);
+    mocks.provider = {
+      ...plugin,
+      formatDoctorNextStep: (command: string) => `Run ${command} after applying the migration.`,
+    };
+    for (const pending of [true, false]) {
+      const ui = prompter();
+      await fixture.run(ui, { importFrom: "claude", nonInteractive: true }, continueOnboarding);
+      const { report, journal } = await readImportReport(fixture.root);
+      expect(journal.status).toBe(pending ? "committed" : "completed");
+      expect
+        .soft(report.nextSteps)
+        .toEqual([
+          current,
+          other,
+          ...(pending ? [expect.stringContaining("Retry only those steps")] : []),
+        ]);
+      const output = [...vi.mocked(ui.note).mock.calls, ...vi.mocked(ui.outro).mock.calls]
+        .map(([text]) => text)
+        .join("\n");
+      expect.soft(output).toContain(other);
+      expect.soft(output.replace(other, "")).not.toContain(old);
+      expect.soft(output.match(/openclaw --profile work doctor/g)).toHaveLength(1);
+    }
+  },
+);
+
+it.each(["legacy", "current"])(
+  "refreshes temporary provider guidance from a %s journal",
+  async (source) => {
+    process.env.OPENCLAW_PROFILE = "work";
+    delete process.env.OPENCLAW_CONTAINER_HINT;
+    const old = "Retry the import.";
+    const current = "Retry the work import.";
+    const permanent = "Check the imported files.";
+    const contract = { retrySafe: true as const, retryGuidance: () => [old, current] };
+    let attempts = 0;
+    const plugin = fixture.install({
+      deferred: true,
+      onDeferredApply: async () => (++attempts < 3 ? "error" : "migrated"),
+    });
+    const retryProvider = {
+      ...plugin,
+      deferredApply: contract,
+      async apply(...args: Parameters<typeof plugin.apply>) {
+        const result = await plugin.apply(...args);
+        if (!attempts || attempts === 3) {
+          return result;
+        }
+        const retry = source === "legacy" && attempts === 1 ? old : current;
+        return {
+          ...result,
+          warnings: [retry],
+          nextSteps: attempts === 1 ? [retry, permanent] : [retry],
+        };
+      },
+    };
+    mocks.provider =
+      source === "legacy"
+        ? { ...retryProvider, deferredApply: plugin.deferredApply }
+        : retryProvider;
+    await fixture.run();
+    const { journal } = await readImportReport(fixture.root);
+    const saved = journal.continuation.deferredResult;
+    expect.soft(saved.warnings).toEqual(source === "legacy" ? [old] : []);
+    expect.soft(saved.nextSteps).toEqual(source === "legacy" ? [old, permanent] : [permanent]);
+    mocks.provider = retryProvider;
+    await fixture.run();
+    const { report } = await readImportReport(fixture.root);
+    expect
+      .soft(report.warnings)
+      .toEqual([current, expect.stringContaining("Retry only those steps")]);
+    expect
+      .soft(report.nextSteps)
+      .toEqual([expect.stringContaining("Retry only those steps"), permanent, current]);
+    await fixture.run();
+    const completed = (await readImportReport(fixture.root)).report;
+    expect.soft(completed.warnings).toEqual([]);
+    expect(completed.nextSteps).toEqual([permanent]);
   },
 );
 

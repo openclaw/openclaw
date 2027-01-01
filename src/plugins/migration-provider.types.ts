@@ -12,6 +12,7 @@ export type PluginConfigMigration = (config: OpenClawConfig) =>
 
 type MigrationDeferredApplyContract = {
   retrySafe: true;
+  retryGuidance?: () => readonly string[] | Promise<readonly string[]>;
 };
 
 export type MigrationItem = {
@@ -111,6 +112,7 @@ export type MigrationProviderPlugin = {
   description?: string;
   supportedItemKinds?: readonly string[];
   deferredApply?: MigrationDeferredApplyContract;
+  formatDoctorNextStep?: (command: string) => string;
   detect?: (ctx: MigrationProviderContext) => MigrationDetection | Promise<MigrationDetection>;
   prepareApply?: (
     ctx: MigrationProviderContext,

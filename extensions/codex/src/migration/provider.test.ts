@@ -90,6 +90,22 @@ function mockSourcePlugin(
 }
 
 describe("buildCodexMigrationProvider", () => {
+  it.each([
+    ["work", undefined, "--profile work"],
+    ["default", undefined, "--profile default"],
+    [undefined, "test.box", "--container test.box"],
+  ])(
+    "declares the legacy and %s / %s Codex retry messages as temporary",
+    async (profile, container, selector) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      expect(await buildCodexMigrationProvider().deferredApply?.retryGuidance?.()).toEqual([
+        "Some Codex plugins could not be migrated. Run `openclaw migrate codex` after onboarding.",
+        `Some Codex plugins could not be migrated. Run \`openclaw ${selector} migrate codex\` after onboarding.`,
+      ]);
+    },
+  );
+
   registerCodexMemoryProbeTests({ contextFor });
 
   it("preserves whitespace in nonempty CODEX_HOME values", async () => {

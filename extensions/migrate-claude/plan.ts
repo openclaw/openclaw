@@ -12,7 +12,6 @@ import type {
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
@@ -274,6 +273,13 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
       ? ["Some Claude settings require manual review before they can be activated safely."]
       : []),
   ];
+  const nextSteps: string[] = [];
+  if (!memoryOnly) {
+    const { formatCliCommand } = await import("openclaw/plugin-sdk/setup-tools");
+    nextSteps.push(
+      `Run ${formatCliCommand("openclaw doctor", process.env, { recovery: true })} after applying the migration.`,
+    );
+  }
   return {
     providerId: "claude",
     source: source.root,
@@ -281,11 +287,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     summary: summarizeMigrationItems(items),
     items,
     warnings,
-    nextSteps: memoryOnly
-      ? []
-      : [
-          `Run ${formatCliCommand("openclaw doctor", process.env, { recovery: true })} after applying the migration.`,
-        ],
+    nextSteps,
     metadata: { agentDir: targets.agentDir },
   };
 }

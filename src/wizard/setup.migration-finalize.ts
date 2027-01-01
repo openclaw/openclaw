@@ -47,7 +47,6 @@ function deferredRetryInstruction(
 
 function deferredMigrationFailure(plan: MigrationPlan, error: unknown): MigrationApplyResult {
   const reason = formatErrorMessage(error);
-  const retry = deferredRetryInstruction(plan.providerId);
   const items = plan.items.map((item) =>
     item.applyPhase === "after-promotion" && (item.status === "planned" || item.status === "error")
       ? { ...item, status: "warning" as const, reason }
@@ -57,8 +56,6 @@ function deferredMigrationFailure(plan: MigrationPlan, error: unknown): Migratio
     ...plan,
     items,
     summary: summarizeMigrationItems(items),
-    warnings: [...new Set([...(plan.warnings ?? []), retry])],
-    nextSteps: [...new Set([retry, ...(plan.nextSteps ?? [])])],
   };
 }
 
@@ -93,6 +90,18 @@ function buildPendingDeferredMigrationPlan(
   return { ...deferredPlan, items, summary: summarizeMigrationItems(items) };
 }
 
+function withoutRetryGuidance(
+  result: MigrationApplyResult,
+  messages: readonly string[],
+): MigrationApplyResult {
+  const keep = (message: string) => !messages.includes(message);
+  return {
+    ...result,
+    warnings: result.warnings?.filter(keep),
+    nextSteps: result.nextSteps?.filter(keep),
+  };
+}
+
 function mergeDeferredMigrationResults(
   previous: MigrationApplyResult | undefined,
   next: MigrationApplyResult,
@@ -100,14 +109,6 @@ function mergeDeferredMigrationResults(
   if (!previous) {
     return next;
   }
-  const keepPrevious = (message: string) => {
-    const selector = /openclaw --(profile|container) (\S+) onboard /.exec(message);
-    const cli = formatRecoveryCommand("openclaw", {
-      OPENCLAW_PROFILE: selector?.[1] === "profile" ? selector[2] : undefined,
-      OPENCLAW_CONTAINER_HINT: selector?.[1] === "container" ? selector[2] : undefined,
-    });
-    return message !== deferredRetryInstruction(previous.providerId, cli);
-  };
   const previousById = new Map(previous.items.map((item) => [item.id, item]));
   const items = next.items.map((item) =>
     item.status === "skipped" && item.reason === COMPLETED_AFTER_PROMOTION_REASON
@@ -118,12 +119,8 @@ function mergeDeferredMigrationResults(
     ...next,
     items,
     summary: summarizeMigrationItems(items),
-    warnings: [
-      ...new Set([...(previous.warnings ?? []).filter(keepPrevious), ...(next.warnings ?? [])]),
-    ],
-    nextSteps: [
-      ...new Set([...(previous.nextSteps ?? []).filter(keepPrevious), ...(next.nextSteps ?? [])]),
-    ],
+    warnings: [...new Set([...(previous.warnings ?? []), ...(next.warnings ?? [])])],
+    nextSteps: [...new Set([...(previous.nextSteps ?? []), ...(next.nextSteps ?? [])])],
   };
 }
 
@@ -171,16 +168,14 @@ export async function finalizeSetupMigrationPromotion(params: {
   const configRuntime = await createPromotionConfigRuntime(params.config);
   let deferredResult = continuation.deferredResult;
   if (hasPendingDeferredMigrationItems(continuation.plan, deferredResult)) {
-    const previousDeferredResult = deferredResult;
-    const deferredPlan = buildPendingDeferredMigrationPlan(
-      continuation.plan,
-      previousDeferredResult,
-    );
+    let retryGuidance: readonly string[] = [];
+    const deferredPlan = buildPendingDeferredMigrationPlan(continuation.plan, deferredResult);
     let preparation:
       | Awaited<ReturnType<NonNullable<MigrationProviderPlugin["prepareApply"]>>>
       | undefined;
     let retryResult: MigrationApplyResult;
     try {
+      retryGuidance = (await params.provider.deferredApply?.retryGuidance?.()) ?? [];
       const deferredContext: MigrationProviderContext = {
         config: params.config,
         configRuntime,
@@ -195,10 +190,7 @@ export async function finalizeSetupMigrationPromotion(params: {
         overwrite: false,
       };
       preparation = await params.provider.prepareApply?.(deferredContext);
-      retryResult = mergeDeferredMigrationResults(
-        previousDeferredResult,
-        await params.provider.apply(deferredContext, deferredPlan),
-      );
+      retryResult = await params.provider.apply(deferredContext, deferredPlan);
       if (hasPendingDeferredMigrationItems(continuation.plan, retryResult)) {
         retryResult = deferredMigrationFailure(
           retryResult,
@@ -206,40 +198,62 @@ export async function finalizeSetupMigrationPromotion(params: {
         );
       }
     } catch (error) {
-      retryResult = mergeDeferredMigrationResults(
-        previousDeferredResult,
-        deferredMigrationFailure(deferredPlan, error),
-      );
+      retryResult = deferredMigrationFailure(deferredPlan, error);
     } finally {
       await preparation?.dispose?.();
     }
-    deferredResult = retryResult;
-    await params.resume.saveDeferredResult(deferredResult);
+    const previous =
+      deferredResult &&
+      withoutRetryGuidance(deferredResult, [
+        deferredRetryInstruction(continuation.plan.providerId, "openclaw"),
+        ...retryGuidance,
+      ]);
+    deferredResult = mergeDeferredMigrationResults(previous, retryResult);
+    await params.resume.saveDeferredResult(withoutRetryGuidance(deferredResult, retryGuidance));
   }
 
+  const hasPendingActivation = hasPendingDeferredMigrationItems(continuation.plan, deferredResult);
+  if (hasPendingActivation && deferredResult) {
+    const retry = deferredRetryInstruction(continuation.plan.providerId);
+    deferredResult = {
+      ...deferredResult,
+      warnings: [...new Set([...(deferredResult.warnings ?? []), retry])],
+      nextSteps: [...new Set([retry, ...(deferredResult.nextSteps ?? [])])],
+    };
+  }
   const finalResult = mergeSetupMigrationPhaseResults({
     plan: continuation.plan,
     staged: continuation.stagedResult,
     ...(deferredResult ? { deferred: deferredResult } : {}),
   });
+  const doctor = formatRecoveryCommand("openclaw doctor");
+  const formatStep = params.provider.formatDoctorNextStep;
+  const doctorStep = formatStep?.(doctor);
+  if (formatStep && doctorStep && finalResult.nextSteps) {
+    const legacy = formatStep("openclaw doctor");
+    finalResult.nextSteps = [
+      ...new Set(finalResult.nextSteps.map((step) => (step === legacy ? doctorStep : step))),
+    ];
+  }
   finalResult.reportDir = reportDir;
   await writeMigrationReport(finalResult, {
     title: `${continuation.providerLabel} Migration Report`,
   });
 
-  const hasPendingActivation = hasPendingDeferredMigrationItems(continuation.plan, deferredResult);
   if (!hasPendingActivation) {
     await params.resume.complete();
   }
   await params.resume.cleanup();
+  const displayResult =
+    !continuation.continueOnboarding && doctorStep
+      ? { ...finalResult, nextSteps: finalResult.nextSteps?.filter((step) => step !== doctorStep) }
+      : finalResult;
   await params.prompter.note(
-    params.formatMigrationResult(finalResult).join("\n"),
+    params.formatMigrationResult(displayResult).join("\n"),
     t("wizard.migration.appliedTitle"),
   );
   if (!continuation.continueOnboarding) {
-    await params.prompter.outro(
-      t("wizard.migration.complete", { command: formatRecoveryCommand("openclaw doctor") }),
-    );
+    await params.prompter.outro(t("wizard.migration.complete", { command: doctor }));
   } else {
     await params.prompter.note(
       t("wizard.migration.continuing"),
