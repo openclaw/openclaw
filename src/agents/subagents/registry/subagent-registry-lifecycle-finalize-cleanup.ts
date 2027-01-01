@@ -106,6 +106,7 @@ export const finalizeSubagentCleanup = async (
   options?: {
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
+    requesterHandedOff?: boolean;
   },
 ) => {
   const params = context.options;
@@ -243,17 +244,19 @@ export const finalizeSubagentCleanup = async (
   }
 
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
-  const activeDescendantRuns = expired
-    ? 0
-    : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-        excludeSettledDelivery: true,
-      });
+  const activeDescendantRuns =
+    expired || announceOutcome === "awaiting_descendants"
+      ? 0
+      : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
+          excludeSettledDelivery: true,
+        });
   assertCurrent();
   const remainingAction = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
     skipRequesterDelivery,
     outcome: announceOutcome,
     delivered: false,
+    requesterHandedOff: options?.requesterHandedOff,
     expired,
     activeDescendants: activeDescendantRuns,
   });

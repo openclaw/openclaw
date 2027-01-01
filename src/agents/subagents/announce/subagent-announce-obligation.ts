@@ -272,7 +272,7 @@ export function resolveAnnounceCleanupOutcome(
     return "delivered";
   }
   if (outcome === "awaiting_descendants") {
-    return facts.handedOff ? outcome : "undelivered";
+    return outcome;
   }
   return facts.handedOff ? "requester_waiting" : outcome;
 }
@@ -291,6 +291,7 @@ export function planAnnounceCleanup(params: {
   skipRequesterDelivery: boolean;
   outcome: SubagentAnnounceFlowOutcome;
   delivered: boolean;
+  requesterHandedOff?: boolean;
   expired?: boolean;
   activeDescendants?: number;
 }): AnnounceCleanupAction {
@@ -304,7 +305,10 @@ export function planAnnounceCleanup(params: {
     return "requester_waiting";
   }
   if (params.outcome === "awaiting_descendants") {
-    return params.expired ? "requester_waiting" : "wait_for_descendants";
+    if (!params.expired) {
+      return "wait_for_descendants";
+    }
+    return params.requesterHandedOff ? "requester_waiting" : "history";
   }
   if (params.outcome === "session_queued") {
     return "session_queued";
