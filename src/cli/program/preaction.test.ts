@@ -187,6 +187,12 @@ describe("registerPreActionHooks", () => {
     expectNoCalls(emitCliBannerMock, setVerboseMock, configReadyMock, loadPluginsMock);
   });
 
+  it("skips startup bootstrap for nested parent default help actions", async () => {
+    await runPreAction("channels dead-letters");
+
+    expectNoCalls(emitCliBannerMock, setVerboseMock, configReadyMock, loadPluginsMock);
+  });
+
   it("skips help/version preaction", async () => {
     await runPreAction("status", "--version");
 

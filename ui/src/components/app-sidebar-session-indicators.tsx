@@ -9,14 +9,10 @@ import type { CatalogBackingSessionDisplay } from "./app-sidebar-session-catalog
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { sidebarSessionMetaId, sidebarSessionStateId } from "./app-sidebar-session-types.ts";
-import { describeSessionState } from "./session-leading-indicator.ts";
+import { describeSessionState, resolveSessionForkLabel } from "./session-leading-indicator.ts";
 import { sidebarSessionBadgeFacts } from "./session-row-badge-presentation.ts";
 import { Icon, sessionIcon } from "./solid/icon.tsx";
-import {
-  renderSessionLeadingState,
-  sessionRunVisibility,
-  SessionRowBadges,
-} from "./solid/session-presentation.tsx";
+import { renderSessionLeadingState, SessionRowBadges } from "./solid/session-presentation.tsx";
 import { EMPTY_VIEWER_IDENTITIES } from "./solid/viewer-facepile.tsx";
 import "./tooltip.ts";
 export function renderSidebarSessionIndicators(
@@ -115,7 +111,6 @@ export function renderSidebarSessionIndicators(
     get icon() {
       return readIcon?.();
     },
-    runVisibility: sessionRunVisibility,
   });
   const stateDescription = createMemo(() => describeSessionState(readSession()));
   const snoozed = createMemo(
@@ -162,9 +157,9 @@ export function renderSidebarSessionIndicators(
           class="sidebar-session-fork-indicator"
           aria-hidden={team() || readSession().isChild ? undefined : "true"}
           role="img"
-          aria-label={t("sessionsView.forkedSession")}
+          aria-label={t(resolveSessionForkLabel(readSession()))}
         >
-          <Icon name="gitFork" />
+          <Icon name={readSession().isSideChat ? "sideChat" : "gitFork"} />
         </span>
       ) : undefined}
     </>

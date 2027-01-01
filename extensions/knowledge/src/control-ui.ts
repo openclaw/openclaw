@@ -124,7 +124,16 @@ export default defineControlUiPlugin({
           }
         }
       }
-      const unsubscribe = host.subscribe(renderNames);
+      let connected = host.connection.connected;
+      const unsubscribe = host.subscribe(() => {
+        const reconnected = host.connection.connected && !connected;
+        connected = host.connection.connected;
+        if (reconnected) {
+          void refresh();
+          return;
+        }
+        renderNames();
+      });
       const unwatch = host.onEvent("plugin.knowledge.memory_import", () => void refresh());
       void refresh();
       return {

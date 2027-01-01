@@ -221,6 +221,18 @@ describe("healthCommand", () => {
     expect(output).toContain("Gateway health diagnostics are still pending.");
   });
 
+  it.each([
+    ["paused", "paused"],
+    ["scheduled", "scheduled"],
+    ["disabled", "disabled"],
+    ["", "disabled"],
+  ])("keeps the projected heartbeat state %j without an interval", async (every, expected) => {
+    const snapshot = createHealthSummary({ heartbeatSeconds: 0 });
+    const agent = snapshot.agents[0]!;
+    agent.heartbeat = { ...agent.heartbeat, every, everyMs: null };
+    expect(await renderHealth(snapshot)).toContain(`Heartbeat interval: ${expected} (main)`);
+  });
+
   it("preserves configured duration precision in heartbeat", async () => {
     const everyMs = 691_265_001;
     const snapshot = createHealthSummary();

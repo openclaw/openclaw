@@ -223,6 +223,7 @@ export type AgentSystemPromptParams = {
   memoryCitationsMode?: MemoryCitationsMode;
   preparedMemoryPrompt?: PreparedMemoryPromptSection;
   preparedWatchedSessions?: PreparedWatchedSessionsPrompt;
+  automationsPrompt?: string;
   projectMemoryBootstrap?: string[];
   activeProjectKeys?: readonly string[];
   projectKey?: string;
@@ -478,7 +479,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       stableContextFiles: contextFiles,
     }),
   );
-  const showExecApproval = !providerSectionOverrides.tool_call_style && hasExec;
   const execApprovalUi = {
     runtimeChannel: params.runtimeInfo?.channel,
     inlineButtonsEnabled,
@@ -544,8 +544,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       buildMediaGenerationToolLines(availableTools),
     ],
     tool_call_style: () =>
-      includeToolGuidance &&
-      (providerSectionOverrides.tool_call_style || buildToolCallStyleSection()),
+      includeToolGuidance && buildToolCallStyleSection(providerSectionOverrides.tool_call_style),
     care: () => careSection,
     openclaw_control: () =>
       buildOpenClawControlSection({
@@ -638,7 +637,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
       ],
     exec_approval: () =>
-      showExecApproval && [
+      hasExec && [
         "## Exec Approvals",
         separateTurn
           ? EXEC_APPROVAL_POLICY_GUIDANCE
@@ -709,6 +708,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     },
     provider_dynamic_suffix: () => providerDynamicSuffix,
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),
+    automations: () => !isMinimal && hasAutomations && params.automationsPrompt,
     runtime: () => [
       "## Runtime",
       runtimeInfo?.gitCoauthorPrompt,
@@ -727,7 +727,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       (section) => sectionRenderers[section.id](),
     ),
     turnScratchGuidance,
-    showExecApproval && `Exec approvals: ${buildExecApprovalPendingGuidance(execApprovalUi)}`,
+    hasExec && `Exec approvals: ${buildExecApprovalPendingGuidance(execApprovalUi)}`,
     acpThreadLines(),
     reasoningLine,
     buildTurnRuntimeLine(blindRuntime(runtimeInfo), runtimeChannel, runtimeCapabilities),

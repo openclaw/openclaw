@@ -72,6 +72,10 @@ type OperationInput = {
   audit: ReefAuditOperationConfig;
 };
 export type ReefOutboundOperations = {
+  preview: {
+    input: { audit: ReefAuditOperationConfig; digest: string; cursor?: ReefAuditCursor };
+    output: { text: string; expiresAt: number } | ReefAuditCursor | undefined;
+  };
   prepare: {
     input: OperationInput & {
       id: string;
@@ -133,10 +137,67 @@ function reviewFailure(
   };
 }
 
+function readReefProposal(
+  tx: PluginStateOperationTransaction,
+  config: ReefAuditOperationConfig,
+  review: Pick<OutboundBinding, "approvalDigest" | "id" | "from" | "to">,
+  cursor?: ReefAuditCursor,
+) {
+  const saved = findReefProposal(tx, config, new Set([review.approvalDigest]), cursor);
+  if (saved?.kind !== "found") {
+    return saved?.kind === "continue" ? saved : undefined;
+  }
+  try {
+    const { payload } = decryptAuditText(saved.entry, config.auditKey).event;
+    if (
+      !isRecord(payload) ||
+      payload.id !== review.id ||
+      payload.from !== review.from ||
+      payload.to !== review.to
+    ) {
+      return undefined;
+    }
+    validateMessageBody(payload.body);
+    if (bodyHash(payload.body) !== payload.bodyHash) {
+      return undefined;
+    }
+    const disabled =
+      payload.resendDisabled ?? (payload.body.replyTo !== undefined && !payload.body.thread);
+    return {
+      kind: "found" as const,
+      body: payload.body,
+      hash: payload.bodyHash,
+      expiresAt: saved.expiresAt,
+      resendDisabled: disabled === true ? (true as const) : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function runReefOutboundOperation(
   command: PluginStateOperationCommand<ReefOutboundOperations>,
   tx: PluginStateOperationTransaction,
 ): ReefOutboundOperations[keyof ReefOutboundOperations]["output"] {
+  if (command.type === "preview") {
+    const { audit, digest, cursor } = command.input;
+    const record = parseReefReviewRecord(tx.lookup(0, digest));
+    if (
+      !record ||
+      record.approved !== undefined ||
+      record.review.direction !== "outbound" ||
+      record.review.approvalDigest !== digest
+    ) {
+      return undefined;
+    }
+    const saved = readReefProposal(tx, audit, record.review, cursor);
+    if (saved?.kind === "continue") {
+      return saved.cursor;
+    }
+    return saved?.hash === record.review.bodyHash
+      ? { text: saved.body.text, expiresAt: saved.expiresAt }
+      : undefined;
+  }
   const scope = command.input;
   const now = Date.now();
   const events: ReefAuditAppendEvent[] = [];
@@ -167,34 +228,26 @@ export function runReefOutboundOperation(
     let resendDisabled = input.resendDisabled;
     let expiresAt: number | undefined;
     if (input.approveDigest !== undefined) {
-      const saved = findReefProposal(tx, input.audit, new Set([input.approveDigest]), input.cursor);
+      const saved = readReefProposal(
+        tx,
+        input.audit,
+        {
+          approvalDigest: input.approveDigest,
+          id: input.id,
+          from: input.from,
+          to,
+        },
+        input.cursor,
+      );
       if (saved?.kind === "continue") {
         return saved;
       }
-      if (saved?.kind !== "found") {
+      if (!saved) {
         return { kind: "review-expired" };
       }
       expiresAt = saved.expiresAt;
-      try {
-        const { payload } = decryptAuditText(saved.entry, input.audit.auditKey).event;
-        if (
-          !isRecord(payload) ||
-          payload.id !== input.id ||
-          payload.from !== input.from ||
-          payload.to !== to
-        ) {
-          return { kind: "review-expired" };
-        }
-        validateMessageBody(payload.body);
-        if (bodyHash(payload.body) !== payload.bodyHash) {
-          return { kind: "review-expired" };
-        }
-        body = payload.body;
-        const disabled = payload.resendDisabled ?? (body.replyTo !== undefined && !body.thread);
-        resendDisabled = disabled === true ? true : undefined;
-      } catch {
-        return { kind: "review-expired" };
-      }
+      body = saved.body;
+      resendDisabled = saved.resendDisabled;
     }
     if (!body) {
       return { kind: "review-expired" };

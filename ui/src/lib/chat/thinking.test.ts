@@ -238,6 +238,11 @@ it("offers only confirmed effort levels and puts Ultra last once, regardless of 
     select({ session: { thinkingLevel: "high", thinkingDefault: "medium", thinkingLevels } });
 
   const first = route(confirmed);
+  expect(
+    select({
+      session: { thinkingLevel: "off", effectiveThinkingLevel: "high", thinkingLevels: confirmed },
+    }).selection,
+  ).toMatchObject({ kind: "anchored", source: "override", value: "high", index: 1 });
   expect(first.options.map(({ value }) => value)).toEqual(["medium", "high", "ultra"]);
   expect(
     select({ session: { thinkingDefault: "ultra", thinkingLevels: confirmed } }).selection,

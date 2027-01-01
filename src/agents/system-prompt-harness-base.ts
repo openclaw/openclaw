@@ -34,6 +34,7 @@ export function buildAgentHarnessBasePrompt(params: {
   const isMinimal = promptMode === "minimal";
   const availableTools = new Set([...params.toolNames].map((name) => name.trim().toLowerCase()));
   const overrides = params.promptContribution?.sectionOverrides;
+  const toolCallStyle = normalizeProviderPromptBlock(overrides?.tool_call_style);
   const toolGuidance = listToolPromptGuidance(availableTools);
   const sections: (readonly (string | undefined | false)[])[] = [
     [HARNESS_IDENTITY, ""],
@@ -58,11 +59,9 @@ export function buildAgentHarnessBasePrompt(params: {
       : [],
     buildMediaGenerationToolLines(availableTools),
     [""],
-    normalizeProviderPromptBlock(overrides?.tool_call_style)
-      ? [normalizeProviderPromptBlock(overrides?.tool_call_style)]
-      : !isMinimal || availableTools.size > 0
-        ? buildToolCallStyleSection()
-        : [],
+    toolCallStyle || !isMinimal || availableTools.size > 0
+      ? buildToolCallStyleSection(toolCallStyle)
+      : [],
     buildCareSection({
       controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
     }),

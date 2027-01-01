@@ -57,24 +57,24 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                        |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                    |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                        |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                     |
-| `/clear`                          | Clears the conversation.                                                                                                                                      |
-| `/new`                            | Normally opens a separate chat, even from the main session. If you confirm **Reset conversation?**, the current conversation resets and your dashboard stays. |
-| `/reset`                          | Resets the current session in place.                                                                                                                          |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                               |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                           |
+| Command                           | Effect                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                               |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                                   |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                                |
+| `/clear`                          | Clears the conversation.                                                                                                                                                 |
+| `/new`                            | Opens a new chat, even from the main session. Sends your message with any quote and files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
+| `/reset`                          | Resets the current session in place.                                                                                                                                     |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                           |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                          |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                                      |
 
 ### Attachments and media
 
 Select **+** beside the composer to attach images, videos, and other files.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
-- Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
+- Pastes over 1,000 characters stay inline before trailing text. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
@@ -118,7 +118,7 @@ selector chooses **Utility model** (default), **Session model**, or **Default mo
 
 The **+** menu lists attachment choices first, then session capability controls:
 
-- **Skills** enables or disables individual skills for this session.
+- **Skills** toggles skills for this session, except [learned skills](/tools/skill-workshop).
 - **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to turn individual tools on or off. Tools in Codex sessions do not appear here.
 - **Web search** toggles managed web search plus native OpenAI and Codex search. When `tools.web.search.enabled` is `false`, it stays off.
 - **Plugins → Manage plugins** opens the Plugins page. Administrators can select **Add MCP server**: **This session** saves the definition globally but disabled, enabled only here; **Everywhere** saves it enabled globally. See [Connect MCP servers](/tools/mcp).
@@ -149,32 +149,25 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-Models marked **Audio input** in the model picker can listen to a recording. Drop a WAV or
-MP3 file into Chat or New session. If the model does not support audio, or the files total
-more than 16 MiB, they are sent as [ordinary files](/nodes/audio).
+Local workspaces: drop WAV/MP3 into **Chat** or **New session** without Labs. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
 
-To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
-default):
+If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. Check both before choosing **Retry** for older browser clips without saved destinations.
 
-- **Record audio** starts a clip. **Send** it while recording, stop to review it first, or press **Escape** to discard it.
-- If the model does not support audio, you get **Dictation** instead, which turns speech into text you can edit.
+Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
-The model gets the sound and your typed text, not the captions. Choose who creates captions
-in **Settings → Talk → Voice notes**. **Automatic** can use a local transcriber.
+Upload and provider limits apply. Above 16 MiB of WAV/MP3 per message, Chat rejects microphone submissions. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-Recordings in one message are limited to 16 MiB in total. Providers can have lower limits.
-Older clips may be left out of later requests. If a clip may not have been sent, it stays playable but is
-not included with later messages; send it again if you need it.
+Admins enable microphone and [local recording reads](/tools#listen-to-a-local-recording) Gateway-wide in **Settings → Labs → Audio recordings** (default off). **Record audio**: allow access, **Send** while recording, stop to preview or **Escape** to discard.
+
+Models receive audio and optional text, not captions. Select a captioner in **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
+
+Later requests may omit older clips. Unconfirmed clips remain playable but won’t accompany later requests.
 
 ### Voice dictation
 
-With **Audio recordings** off, the microphone always dictates. Click it to start, click
-again to keep the text, or press **Escape** to discard it. Choose the input under
-**+ → Microphone options**. Mobile browsers may stop recording in the background.
+With recording off or unsupported, dictation requires browser support, microphone permission and Gateway transcription. If prompted, choose **Set up dictation**. Select input beside the mic (mobile: **+ → Microphone options**). Tap to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
 
-If the connection drops while you dictate in an existing chat, reopen the chat in the same
-browser and account within 30 minutes to get the text back. It does not survive a Gateway
-restart.
+For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase it.
 
 <a id="talk-mode-browser-realtime" />
 
@@ -252,8 +245,8 @@ When a reply fails, a card explains why and offers what you can do:
 ### Chat transcript layout
 
 Your messages appear on the right. Assistant replies and tool output appear on the left.
-Shared sessions show other participants' names and avatars. **Replying to** and
-**From** link to the original message or session.
+Shared chats show names and avatars. **Replying to** marks quotes and nonadjacent replies.
+**From** opens the source session.
 
 - Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
 - In wide desktop panes, select a mark in the left margin to jump to its message.
@@ -355,12 +348,13 @@ Select **Play** to watch a video in chat. **Open in new tab** opens the playable
 | AVIF, GIF, JPEG, PNG, WebP files   | Inline image                                                                  | 256 KiB                     |
 | External PDF, Office, other binary | Download only                                                                 | —                           |
 
-**View raw text** shows the original source.
+**View raw text** shows source. Enabled [viewer plugins](/plugins/feature-plugins)
+preview matching managed attachments inline; **Download** and **Open** remain.
 
-HTML previews run isolated from your agent and the dashboard. `gateway.controlUi.embedSandbox`
-controls whether scripts run (see [Hosted embeds](#hosted-embeds)). An HTML file can load
-images, media, stylesheets, and scripts from its own folder: at most 64 references, 1 MiB
-per file, and 4 MiB in total. Fonts, CSS `@import`, and JavaScript modules do not load.
+HTML previews are isolated from the agent and dashboard. `gateway.controlUi.embedSandbox`
+controls scripts ([Hosted embeds](#hosted-embeds)). Images, media, stylesheets, and scripts
+from the same folder: 64 references, 1 MiB per file, 4 MiB total.
+Fonts, CSS `@import`, and JavaScript modules do not load.
 
 If the file has its own Content Security Policy, the preview works only with this one
 (`img-src` and `media-src` may be added as `'none'`, `'self'`, or `'self' data:`):
@@ -399,11 +393,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
+Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and never sees the side exchange. Select **Show context** to read the earlier messages.
+Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your draft in main chat. Edit rejected text in Side chat if it opened.
 
-Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
+**Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
+
+Sent chats stay in the sidebar. The latest reopens; switch in its header. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 
@@ -546,8 +542,8 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends.
-- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
+- **Queue** waits for the agent's final message, sub-agent and command results included. With Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
+- **Steer** gives the agent your message after its current step. Until then, it waits above the composer as **Steering…**.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
@@ -557,7 +553,7 @@ send** invitation, your messages always wait their turn.
 
 ## Delivery and Gateway API
 
-- A dimmed message has not reached the agent yet. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Messages above the composer have not reached the agent. **Waiting for reconnect** means you’re offline. For **Failed** or **Not sent**, retry or discard. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

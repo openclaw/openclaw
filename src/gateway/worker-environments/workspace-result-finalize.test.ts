@@ -17,6 +17,7 @@ import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import type { NodeWorkerWorkspaceRetainEntry } from "../../worker/node-workspace-retain-protocol.js";
+import { coordinate } from "./placement-dispatch-coordinator.test-support.js";
 import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
@@ -27,6 +28,7 @@ import {
   attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   database,
+  pairedDeviceEnvironment,
   placements,
   readWorkerTurnTranscriptStorageRows,
   reconcileUnchangedLocalWorkspace,
@@ -72,7 +74,7 @@ function claimLocalTurn(runId: string) {
 }
 
 function reconcileWorkspaceAfterTurn(
-  params: Parameters<typeof reconcileWorkspaceAfterTurnCore>[0],
+  params: Omit<Parameters<typeof reconcileWorkspaceAfterTurnCore>[0], "environments">,
 ) {
   return withWorkerTurnTranscriptDatabase(
     { ...params.transcriptTarget, sessionTarget: params.transcriptTarget },
@@ -80,7 +82,12 @@ function reconcileWorkspaceAfterTurn(
       assertCurrent() {},
       prepareAuthority: () => params.placements.prepareTurnClaimAuthority(params.turnClaim),
     },
-    (transcriptTarget) => reconcileWorkspaceAfterTurnCore({ ...params, transcriptTarget }),
+    (transcriptTarget) =>
+      reconcileWorkspaceAfterTurnCore({
+        ...params,
+        environments: { get: pairedDeviceEnvironment },
+        transcriptTarget,
+      }),
   );
 }
 
@@ -153,16 +160,23 @@ it.each(["reconcile", "cancel", "resume"] as const)(
     expect(notices).toMatchObject(
       stage === "cancel"
         ? []
-        : [{ display: true, details: { error: expect.stringContaining(expected.message) } }],
+        : [
+            {
+              display: true,
+              content: expect.stringContaining(
+                stage === "resume"
+                  ? expected.message
+                  : "Fix the cause, then send a message to save them.",
+              ),
+              details: { error: expect.stringContaining(expected.message) },
+            },
+          ],
     );
   },
 );
 
-it.each(
-  (["prior", "report"] as const).flatMap((phase) =>
-    (["current", "draining", "claim", "session"] as const).map((change) => ({ phase, change })),
-  ),
-)("revalidates $change settlement after $phase transcript hydration", async ({ phase, change }) => {
+const hydrationChanges = ["current", "draining", "claim", "session"] as const;
+it.each(hydrationChanges)("revalidates %s settlement after hydration", async (change) => {
   const placement = await activePlacement();
   const source = SessionManager.open(sessionTarget);
   source.appendMessage(
@@ -170,18 +184,15 @@ it.each(
   );
   const before = source.getPersistedEntries();
   const beforeRows = readWorkerTurnTranscriptStorageRows();
-  const claim = await claimLocalTurn(`hydrate-${phase}-${change}`);
+  const claim = await claimLocalTurn(`hydrate-${change}`);
   await placements.markWorkspaceResultPending(claim);
   const entered = createDeferred();
   const release = createDeferred();
   const open = SessionManager.openAsync.bind(SessionManager);
-  let reads = 0;
   const hydration = vi.spyOn(SessionManager, "openAsync").mockImplementation(async (...args) => {
     const manager = await open(...args);
-    if (++reads === (phase === "prior" ? 1 : 2)) {
-      entered.resolve();
-      await release.promise;
-    }
+    entered.resolve();
+    await release.promise;
     return manager;
   });
   const publish = vi.fn();
@@ -249,9 +260,7 @@ it.each(
     } else {
       expect(outcome).toMatchObject({ error: expect.any(Error) });
       expect(publish).not.toHaveBeenCalled();
-      if (phase === "prior") {
-        expect(quiesce).not.toHaveBeenCalled();
-      }
+      expect(quiesce).not.toHaveBeenCalled();
       if (change !== "session") {
         expect(SessionManager.open(sessionTarget).getPersistedEntries()).toEqual(before);
         expect(readWorkerTurnTranscriptStorageRows()).toEqual(beforeRows);
@@ -347,10 +356,19 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
         timeoutMs: 5_000,
       }),
   });
-  const dispatchChild = vi.fn(async (_request: unknown, _expected: unknown, _assert: unknown) => {
-    throw new Error("synthetic dispatch stop");
-  });
-  const waitForInitialPlacement = vi.fn();
+  const controller = new AbortController();
+  const entered = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const dispatch = vi.fn(
+    async (_request: unknown, _report: unknown, _authorize: unknown, signal?: AbortSignal) => {
+      entered.resolve(signal);
+      await release.promise;
+      signal?.throwIfAborted();
+      throw new Error("dispatch was not cancelled");
+    },
+  );
+  const coordinator = coordinate({ dispatch }, (_request, run, _authorize, signal) => run(signal));
+  const waitForInitialPlacement = vi.fn(coordinator.waitForInitialPlacement);
   const input = turn("child-spawn");
   const turnClaim = await claimLocalTurn(input.runId);
   const child = {
@@ -375,20 +393,35 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
         turn: input,
         turnClaim,
         workspace: { kind: "local", path: root },
-        childPlacement: { dispatchChild, waitForInitialPlacement },
+        childPlacement: { dispatchChild: coordinator.dispatch, waitForInitialPlacement },
         runLocal: async () => {
           const inherited = getPluginRuntimeGatewayRequestScope()?.inheritedChildPlacement;
           expect(inherited?.parentSessionKey).toBe(placement.sessionKey);
-          placed = inherited!.place(child, () => {}).catch((error: unknown) => error);
-          await placed;
+          placed = inherited!
+            .place(child, () => {}, controller.signal)
+            .catch((error: unknown) => error);
+          try {
+            const signal = await awaitGateBeforeSettlement(
+              entered.promise,
+              placed,
+              "dispatch did not start",
+            );
+            controller.abort();
+            expect(signal?.aborted).toBe(true);
+            expect(coordinator.isPlacementOperationInFlight(child.sessionId)).toBe(true);
+          } finally {
+            release.resolve();
+            await placed;
+          }
+          expect(coordinator.isPlacementOperationInFlight(child.sessionId)).toBe(false);
           return { meta: { durationMs: 1 } };
         },
       }),
   );
 
   const parent = attachedEnvironment();
-  expect(dispatchChild).toHaveBeenCalledOnce();
-  expect(dispatchChild.mock.calls[0]?.[0]).toEqual({
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(dispatch.mock.calls[0]?.[0]).toEqual({
     ...child,
     profileId: parent.profileId,
     executionMode: "remote-exec",

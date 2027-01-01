@@ -10,7 +10,7 @@ import { gitNullConfigPath } from "./git-exec.js";
 const execFileAsync = promisify(execFile);
 
 export async function gitResult(cwd: string, args: string[]) {
-  return execFileAsync("git", ["-C", cwd, ...args], {
+  return execFileAsync("git", ["-C", cwd, "-c", "maintenance.auto=false", ...args], {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -25,14 +25,21 @@ export async function gitResult(cwd: string, args: string[]) {
       GIT_COMMITTER_EMAIL: "openclaw-test@example.invalid",
     },
   }).then(
-    ({ stdout }) => ({ code: 0, stdout: stdout.trim() }),
-    (error: unknown) => ({ code: Number(asOptionalRecord(error)?.code) || -1, stdout: "" }),
+    ({ stdout, stderr }) => ({ code: 0, stdout: stdout.trim(), stderr }),
+    (error: unknown) => {
+      const failure = asOptionalRecord(error);
+      return {
+        code: Number(failure?.code) || -1,
+        stdout: "",
+        stderr: typeof failure?.stderr === "string" ? failure.stderr : "",
+      };
+    },
   );
 }
 
 export async function git(cwd: string, ...args: string[]): Promise<string> {
   const result = await gitResult(cwd, args);
-  expect(result.code).toBe(0);
+  expect(result.code, result.stderr).toBe(0);
   return result.stdout;
 }
 

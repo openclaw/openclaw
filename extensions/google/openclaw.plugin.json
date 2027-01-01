@@ -1279,6 +1279,7 @@
       "paths": [{ "path": "webSearch.headers.*", "expected": "string" }]
     }
   },
+  "providerUsageProfileTypes": { "google": ["oauth"] },
   "contracts": {
     "decisionProviders": ["google"],
     "mediaUnderstandingProviders": ["google", "google-vertex"],

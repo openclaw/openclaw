@@ -7,14 +7,27 @@ import { bindAgentToolGatewayRequest } from "../../agents/tools/in-process-gatew
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { hasUnsettledCronDescendants } from "./delivery-subagent-registry.runtime.js";
 import { listDescendantRunsForRequester } from "./run-subagent-registry.runtime.js";
+
+function publicBranches(parentFirst: SubagentRunRecord[]) {
+  const privateSessions = new Set<string>();
+  return parentFirst.filter((run) => {
+    if (run.completionTarget === "parent" || privateSessions.has(run.requesterSessionKey)) {
+      privateSessions.add(run.childSessionKey.trim());
+      return false;
+    }
+    return true;
+  });
+}
 
 export async function readDescendantSubagentFallbackReply(params: {
   sessionKey: string;
   runStartedAt: number;
 }): Promise<string | undefined> {
-  const descendants = (await listDescendantRunsForRequester(params.sessionKey)).filter(
+  const runs = await listDescendantRunsForRequester(params.sessionKey);
+  const descendants = publicBranches(runs).filter(
     (entry) =>
       typeof entry.execution.endedAt === "number" &&
       entry.execution.endedAt >= params.runStartedAt &&
@@ -25,10 +38,13 @@ export async function readDescendantSubagentFallbackReply(params: {
   }
 
   const replies: string[] = [];
-  const latestRuns = descendants
+  const newestFirst = descendants
     .toSorted((a, b) => (a.execution.endedAt ?? 0) - (b.execution.endedAt ?? 0))
-    .slice(-4);
-  for (const entry of latestRuns) {
+    .toReversed();
+  for (const entry of newestFirst) {
+    if (replies.length === 4) {
+      break;
+    }
     const terminalReply = entry.completion?.terminalReply;
     const joinedReply =
       readJoinedSubagentReplyText(entry.completion) ??
@@ -38,7 +54,7 @@ export async function readDescendantSubagentFallbackReply(params: {
         ? entry.completion?.resultText?.trim()
         : undefined);
     if (joinedReply && !isSilentReplyText(joinedReply)) {
-      replies.push(joinedReply);
+      replies.unshift(joinedReply);
       continue;
     }
     if (terminalReply?.disposition !== "visible" || !terminalReply.text) {
@@ -48,7 +64,7 @@ export async function readDescendantSubagentFallbackReply(params: {
       terminalReply.text.endsWith("…") && entry.execution.outcome?.status === "ok"
         ? await readSubagentRunFinalAnswer(entry).catch(() => undefined)
         : undefined;
-    replies.push(answer?.trim() || terminalReply.text);
+    replies.unshift(answer?.trim() || terminalReply.text);
   }
   return replies.length ? replies.join("\n\n") : undefined;
 }
@@ -144,6 +160,11 @@ export async function waitForDescendantSubagentSummary(params: {
     return initialReply;
   }
 
+  const watchdogWait = getCurrentSessionControllerOwner()?.watchdog.beginWait({
+    kind: "runtime_owned",
+    releaseStartsSemanticWindow: true,
+    isCurrent: () => performance.now() < deadline && !params.abortSignal?.aborted,
+  });
   try {
     const initialParentReply = await readLatestAssistantReply({
       sessionKey: params.sessionKey,
@@ -201,5 +222,7 @@ export async function waitForDescendantSubagentSummary(params: {
       return undefined;
     }
     throw error;
+  } finally {
+    watchdogWait?.close();
   }
 }

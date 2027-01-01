@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { runUtilityCompletion } from "../agents/utility-completion.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
@@ -14,7 +15,7 @@ import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sleep } from "../utils/sleep.js";
 import { createSessionObserverCompletion } from "./session-observer-completion.js";
-import type { defaultCompleteModel } from "./session-observer-model.js";
+import { type defaultCompleteModel, defaultPrepareModel } from "./session-observer-model.js";
 import { observerState } from "./session-observer-state.test-support.js";
 import {
   advanceAndFlush as advance,
@@ -246,6 +247,46 @@ it("gives the last utility fallback its own model budget after slow preparation"
   await advance(29_000);
   await expect(settled).resolves.toMatchObject({ headline: "Recovered", health: "on-track" });
 });
+
+it.each([{ models: ["gpt-recovery"] }, { models: ["gpt-recovery", "gpt-test"] }])(
+  "keeps the retry after switching models to $models during an assessment",
+  async ({ models }) => {
+    const config = { agents: { defaults: { utilityModel: "openai/gpt-test" } } };
+    const pending = createDeferred<ReturnType<typeof modelMessage>>();
+    const completeModel = vi
+      .fn<typeof defaultCompleteModel>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error("temporary outage"))
+      .mockResolvedValue(modelMessage({ headline: "Recovered", health: "on-track" }));
+    const harness = createHarness({
+      config,
+      completeModel,
+      prepareModel: vi.fn(defaultPrepareModel),
+    });
+    try {
+      await startAndAddToolNotes(harness.observer);
+      await advance(12_000);
+      const first = completeModel.mock.calls[0]?.[0];
+      expect(first?.model).toBe("gpt-test");
+      for (const next of models) {
+        config.agents.defaults.utilityModel = `openai/${next}`;
+        await harness.observer.handleEventAsync(
+          event({ stream: "tool", data: { phase: "start", name: "read", args: { path: next } } }),
+        );
+      }
+      expect(first?.abortSignal?.aborted).toBe(true);
+    } finally {
+      pending.resolve(modelMessage({ headline: "Superseded", health: "on-track" }));
+    }
+    const model = models.at(-1);
+    await advance(12_000);
+    expect(completeModel.mock.calls[1]?.[0].model).toBe(model);
+    expect(harness.broadcastToConnIds).not.toHaveBeenCalled();
+    await advance(12_000);
+    expect(completeModel.mock.calls[2]?.[0].model).toBe(model);
+    expectBroadcast(harness, { runId: "run-1", headline: "Recovered" });
+  },
+);
 
 it("disables the run after two timed-out completions", async () => {
   const completeModel = completionAfter();

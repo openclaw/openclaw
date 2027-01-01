@@ -15,7 +15,7 @@ import {
 const suite = createSessionManagementE2eSuite();
 const expectFocus = (target: Locator) =>
   expect.poll(() => target.evaluate((element) => element === document.activeElement)).toBe(true);
-suite.define(() =>
+suite.define(() => {
   it.each([1280, 390])(
     "edits native date segments, applies, and reuses custom snoozes at width %s",
     (width) =>
@@ -114,5 +114,32 @@ suite.define(() =>
           await waitForSnooze(otherKey);
         },
       ),
-  ),
-);
+  );
+
+  it("snoozes until tomorrow even when tomorrow skips the current hour", () =>
+    suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "America/Nuuk" },
+      async ({ page }) => {
+        const key = "agent:main:docs";
+        await page.clock.setFixedTime(new Date("2025-03-29T01:30:00Z"));
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [sessionRow(key, "Review documentation", Date.now())],
+        });
+        await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await page
+          .locator(
+            `.sidebar-session-content [data-session-key="${key}"] .sidebar-recent-session__link`,
+          )
+          .click({ button: "right" });
+        await openSessionMenuSubmenu(page, "Snooze");
+        await page.getByRole("menuitem", { name: /tomorrow/i }).click();
+        const request = await waitForPatch(
+          gateway,
+          (p) => p.key === key && typeof p.snoozedUntil === "number",
+        );
+        expect(request.params).toMatchObject({ snoozedUntil: Date.parse("2025-03-29T11:00:00Z") });
+      },
+    ));
+});
