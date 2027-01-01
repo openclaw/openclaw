@@ -51,8 +51,8 @@ const maxAgeSetters = createDurationSetters("maxAgeMs");
 export const setThreadBindingIdleTimeoutBySessionKeyAsync = idleSetters.setAsync;
 export const setThreadBindingMaxAgeBySessionKeyAsync = maxAgeSetters.setAsync;
 
-/** @deprecated Use setThreadBindingIdleTimeoutBySessionKeyAsync; compatible through 2026-12-31, removed in the first January 2027 stable. */
+/** @deprecated Use setThreadBindingIdleTimeoutBySessionKeyAsync; removal is pending until published plugins have migrated. */
 export const setThreadBindingIdleTimeoutBySessionKey = idleSetters.set;
 
-/** @deprecated Use setThreadBindingMaxAgeBySessionKeyAsync; compatible through 2026-12-31, removed in the first January 2027 stable. */
+/** @deprecated Use setThreadBindingMaxAgeBySessionKeyAsync; removal is pending until published plugins have migrated. */
 export const setThreadBindingMaxAgeBySessionKey = maxAgeSetters.set;

@@ -43,6 +43,7 @@ import {
 } from "../../../../src/test-utils/channel-plugins.js";
 
 export {
+  captureCronNoticeTrace,
   runWithDashboardTurnTrace,
   startDiagnosticGatewayHttpSpan,
 } from "../../../../src/infra/diagnostic-trace-propagation.js";

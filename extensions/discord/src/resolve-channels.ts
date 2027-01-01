@@ -1,4 +1,5 @@
 import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS, DiscordApiError, fetchDiscord } from "./api.js";
+import { isDiscordChannelIdKey } from "./channel-policy-state.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { listDiscordGuildChannels, listGuilds, type DiscordGuildChannel } from "./guilds.js";
 import { normalizeDiscordDisplaySlug, normalizeDiscordSlug } from "./monitor/allow-list.js";
@@ -146,14 +147,15 @@ export async function resolveDiscordChannelAllowlist(params: {
 
   async function matchingChannels(guildId: string, query: string, matchId = false) {
     const channels = await getChannels(guildId);
-    if (matchId && /^\d+$/.test(query)) {
-      const ids = channels.filter((channel) => channel.id === query);
+    const id = query.replace(/^#/, "");
+    if (matchId && /^\d+$/.test(id)) {
+      const ids = channels.filter((channel) => channel.id === id);
       if (ids.length) {
         return ids;
       }
     }
     const slug = normalizeDiscordDisplaySlug(query);
-    if (!slug) {
+    if (!slug || isDiscordChannelIdKey(query)) {
       return [];
     }
     const matchSlug =

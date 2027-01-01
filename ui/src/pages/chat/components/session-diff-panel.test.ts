@@ -542,6 +542,60 @@ describe("SessionDiffPanel", () => {
     expect(panel.textContent).toContain("between one");
   });
 
+  it.each(["open", "folded"])(
+    "reveals unchanged lines in a file with %s code regions",
+    async (state) => {
+      const region = (name: string) => [
+        `function ${name}() {`,
+        "  const a = 1;",
+        "  return a;",
+        "}",
+      ];
+      const before = [
+        ...region("first"),
+        ...Array.from({ length: 30 }, (_, index) => `const gap${index} = ${index};`),
+        ...region("second"),
+      ];
+      const after = before.map((line) => line.replace("const a = 1;", "const a = 2;"));
+      const hunk = (start: number) => [
+        `@@ -${start},4 +${start},4 @@`,
+        ` ${before[start - 1]}`,
+        `-${before[start]}`,
+        `+${after[start]}`,
+        ` ${before[start + 1]}`,
+        ` ${before[start + 2]}`,
+      ];
+      const response = fileResult([...hunk(1), ...hunk(35)].join("\n"));
+      const { panel, update } = mountPanel();
+      update({
+        loader: async () => ({
+          ...response,
+          files: [{ ...response.files[0]!, path: "example.ts" }],
+        }),
+        loadFileText: async () => after.join("\n"),
+      });
+      const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      if (state === "folded") {
+        click(".session-diff__code-toggle");
+        await waitForSolid(() =>
+          expect(panel.querySelector(".session-diff__code-placeholder")).not.toBeNull(),
+        );
+      }
+
+      click(".session-diff__gap-count");
+
+      await waitForSolid(() => expect(panel.textContent).toContain("const gap15 = 15;"));
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      click(".session-diff__file-toggle");
+      await waitForSolid(() => expect(panel.querySelector(".session-diff__file-body")).toBeNull());
+    },
+  );
+
   it("refreshes the diff instead of expanding file text from a stale gap snapshot", async () => {
     const loader = vi
       .fn<NonNullable<SessionDiffProps["loader"]>>()
@@ -767,9 +821,19 @@ describe("manual code folding", () => {
       folds: [],
     });
     const pairSpy = vi.spyOn(diffSplit, "pairSessionDiffLines");
+    const key = "openclaw.control.sessionDiff.v1";
+    localStorage.setItem(key, JSON.stringify({ mode: "split" }));
     const { panel, update } = mountPanel();
+    localStorage.removeItem(key);
     const paths = ["src/alpha.ts", "src/bravo.ts", "src/charlie.ts"];
-    update({ mobile: false, loader: async () => namedFileResult(paths) });
+    const data = namedFileResult(paths);
+    const patch = [
+      "@@ -1,64 +1,64 @@",
+      ...Array<string>(64).fill("-export const previousValue = 'before';"),
+      ...Array<string>(64).fill("+export const previousValue = 'after';"),
+    ].join("\n");
+    data.files = data.files.map((file) => ({ ...file, patch, additions: 64, deletions: 64 }));
+    update({ mobile: false, loader: async () => data });
     await settlePanel(panel);
     const toggles = () => [
       ...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle"),
@@ -809,5 +873,8 @@ describe("manual code folding", () => {
     expect(sections()[1]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
       bravoRowBefore,
     );
+    toggles()[0]!.click();
+    await waitForSolid(() => expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("false"));
+    expect(bravoRowBefore?.isConnected).toBe(true);
   });
 });

@@ -151,6 +151,15 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
+If you close the tab or browser first, reopen the chat in the same browser. The
+queued messages return to their conversations and send once the Gateway is back.
+This needs HTTPS or localhost. Closing the tab discards them over plain HTTP, in an
+OpenClaw incognito chat, when the browser's storage is full, or after you switch
+accounts or choose **Forget this browser**.
+
+If the Gateway rejects your sign-in, the queued messages wait until you sign in to
+the same account again.
+
 If you close a tab while sending a microphone recording, reopen the same chat in
 the same browser. **Saved on this device** lets you play or delete the recording.
 Choose **Send** to send it yourself. If the conversation has moved on, the clip
@@ -228,7 +237,16 @@ If the app cannot start, it retries up to three times, then offers **Try again**
 
 After your first visit, reloading a built-in page can open it from the browser cache
 when the Gateway is unreachable. The browser tries the network first and falls back
-after 10 seconds.
+after 3 seconds for a visited page when the whole current version is saved, or after
+10 seconds otherwise. It always allows 10 seconds when this browser is signed out
+(including immediately after forgetting this browser), behind a proxy that asks you to
+sign in, for a chat behind [trusted proxy sign-in](/gateway/trusted-proxy-auth), and
+for older messages in a published chat.
+
+To change the 3-second wait, set `control-ui.saved-page` in the Gateway's
+[`timeouts` map](/gateway/configuration-reference#operation-timeouts), in whole
+milliseconds. The browser picks it up on a later visit while the Gateway is reachable.
+Values above 10,000 have no effect. Remove the key to restore the default.
 
 While the browser is idle, it also caches the rest of the built-in interface. It
 skips this on Save-Data and 2G connections. It does not cache language files other than

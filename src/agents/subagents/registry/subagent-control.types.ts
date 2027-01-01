@@ -93,6 +93,7 @@ export type SubagentRunKillParams = Pick<KillScope, "limitClaim" | "limitSettlem
   suppressTaskDelivery?: boolean;
   keepUndeliveredResults?: boolean;
   onCancelled?: (entry: SubagentRunRecord) => void;
+  onInterrupted?: () => void;
   exactRunSelection?: boolean;
   commands?: ReturnType<typeof captureSubagentCommands>;
   beforeSessionKill?: () => boolean | Promise<boolean>;

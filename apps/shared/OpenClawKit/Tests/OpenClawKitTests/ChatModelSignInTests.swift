@@ -157,6 +157,7 @@ struct ChatModelSignInTests {
         case worksAgain = #"{"profileId":"fixture:old","status":"ok","expiry":{"at":9}}"#
         case nothing = #"{"profileId":"fixture:old","status":"expired"}"#
         case otherProvider = "other"
+        case keyOfAlias = "alias"
     }
 
     @Test(arguments: Saved.allCases)
@@ -174,12 +175,14 @@ struct ChatModelSignInTests {
                 if statusReads == 2 || statusReads == 4 {
                     return Data(#"{"providers":[],"unavailable":{"reason":"starting"}}"#.utf8)
                 }
-                let added = statusReads > 1 && saved == .otherProvider
+                let added = statusReads > 1 && [.otherProvider, .keyOfAlias].contains(saved)
+                let alias = saved == .keyOfAlias ? #""authProvider":"fixture","# : ""
                 let profiles = statusReads == 1 || added ? Saved.nothing.rawValue : saved.rawValue
-                let other = added ? #"{"profileId":"other:new","status":"ok"}"# : ""
+                let owner = saved == .keyOfAlias ? #""provider":"other","# : ""
+                let other = added ? #"{"profileId":"other:new",\#(owner)"status":"ok"}"# : ""
                 return Data(#"""
                 {"providers":[{"provider":"fixture","displayName":"Fixture","status":"ok","profiles":[\#(profiles)]},
-                {"provider":"other","displayName":"Other","status":"ok","profiles":[\#(other)]}],
+                {"provider":"other",\#(alias)"displayName":"Other","status":"ok","profiles":[\#(other)]}],
                 "providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"fixture/device","label":"Sign in"}]}]}
                 """#.utf8)
             default:
@@ -202,6 +205,80 @@ struct ChatModelSignInTests {
             #expect(statusReads == 4)
             #expect(model.outcome == .unconfirmed)
         }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func `Cancel ends an account lookup that gets no answer`() async throws {
+        var statusReads = 0
+        var stopsWaiting = false
+        let (lookups, lookupStarted) = AsyncStream<Void>.makeStream()
+        let context = OpenClawChatModelSignInContext(agentID: "fixture-agent", request: { method, params in
+            if method == "models.authLogin" {
+                return try JSONEncoder().encode(WizardStartResult(
+                    sessionid: #require(params["sessionId"]?.stringValue), done: false,
+                    step: WizardStep(id: "code", type: AnyCodable("progress"), executor: AnyCodable("gateway"))))
+            }
+            guard method == "models.authStatus" else {
+                throw GatewayResponseError(
+                    method: method, code: "INVALID_REQUEST", message: "wizard not found",
+                    details: ["code": AnyCodable("WIZARD_NOT_FOUND")])
+            }
+            statusReads += 1
+            if statusReads == 2 {
+                lookupStarted.finish()
+                do { try await Task.sleep(for: .seconds(5)) } catch {
+                    stopsWaiting = true
+                    throw error
+                }
+            }
+            return Data(#"""
+            {"providers":[],
+            "providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"fixture/device","label":"Sign in"}]}]}
+            """#.utf8)
+        }, isCurrent: { true })
+        let model = ChatModelSignInModel(context: context, retryDelay: .zero, onAuthChanged: {})
+        await model.refresh()
+        let option = try #require(model.authStatus?.loginOptions.first)
+        let signIn = Task { await model.start(option) }
+        for await _ in lookups {}
+        await model.cancel()
+        await signIn.value
+
+        #expect(stopsWaiting)
+        #expect(model.outcome == .unconfirmed)
+        #expect(model.sessionID == nil)
+        #expect(!model.busy)
+    }
+
+    @Test func `Cancel starts no account lookup for a forgotten sign-in`() async throws {
+        var statusReads = 0
+        let context = OpenClawChatModelSignInContext(agentID: "fixture-agent", request: { method, params in
+            switch method {
+            case "models.authLogin":
+                return try JSONEncoder().encode(WizardStartResult(
+                    sessionid: #require(params["sessionId"]?.stringValue), done: false,
+                    step: WizardStep(id: "code", type: AnyCodable("text"), executor: AnyCodable("client"))))
+            case "models.authStatus":
+                statusReads += 1
+                return Data(#"""
+                {"providers":[],
+                "providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"fixture/device","label":"Sign in"}]}]}
+                """#.utf8)
+            default:
+                throw GatewayResponseError(
+                    method: method, code: "INVALID_REQUEST", message: "wizard not found",
+                    details: ["code": AnyCodable("WIZARD_NOT_FOUND")])
+            }
+        }, isCurrent: { true })
+        let model = ChatModelSignInModel(context: context, retryDelay: .zero, onAuthChanged: {})
+        await model.refresh()
+        try await model.start(#require(model.authStatus?.loginOptions.first))
+        #expect(model.step?.id == "code")
+        await model.cancel()
+
+        #expect(statusReads == 1)
+        #expect(model.outcome == .unconfirmed)
+        #expect(model.sessionID == nil)
+        #expect(!model.cancelling)
     }
 
     enum KeySave: CaseIterable {

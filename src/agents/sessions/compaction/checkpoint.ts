@@ -91,6 +91,7 @@ export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for t
 const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
+const MAX_UNSEEN_IMAGE_MESSAGES = 10;
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 
@@ -141,6 +142,7 @@ export type CheckpointSource = {
   messages: CheckpointMessage[];
   previousSummary?: string;
   historyDropped?: boolean;
+  unseenImageMessages?: readonly string[];
 };
 
 export type CheckpointReply = Pick<
@@ -321,11 +323,15 @@ function renderIndex(
   );
 }
 
+const LASTING_FACTS_INSTRUCTION =
+  "Then add one more heading, `## Lasting facts`, the only one you may leave out. Memory notes are written from this checkpoint, so list there at most ten short lines with facts, preferences and decisions from anywhere in the conversation that stay useful beyond it, including ones mentioned only in passing. Use no message references under it.";
+
 function buildCheckpointInstruction(params: {
   index: readonly CheckpointMessage[];
   cited: ReadonlySet<number>;
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
   additional?: string;
+  lastingFacts?: boolean;
   budgetTokens: number;
 }): string {
   const parts = [
@@ -333,6 +339,7 @@ function buildCheckpointInstruction(params: {
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
       CHECKPOINT_HEADINGS,
+      ...(params.lastingFacts ? [LASTING_FACTS_INSTRUCTION] : []),
     ].join("\n"),
     [
       "Rules:",
@@ -479,6 +486,7 @@ type CheckpointSummaryParams = {
   index: readonly CheckpointMessage[];
   historyTools: boolean;
   fileOperations: string;
+  unseenImages: string;
   summaryContentBudget?: number;
 };
 
@@ -579,6 +587,9 @@ function renderWithQuotes(
   ];
   if (params.fileOperations) {
     sections.push(params.fileOperations);
+  }
+  if (params.unseenImages) {
+    sections.push(params.unseenImages);
   }
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
@@ -1180,11 +1191,26 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
   return text || undefined;
 }
 
+function renderUnseenImages(ids: readonly string[]): string {
+  if (ids.length === 0) {
+    return "";
+  }
+  const listed = ids.slice(-MAX_UNSEEN_IMAGE_MESSAGES);
+  const more = ids.length - listed.length;
+  return [
+    "The images in these messages left the history before a reply to them was completed. Do not guess what they show; say so if the request depends on them:",
+    ...(more > 0 ? [`[images omitted, ${more} earlier messages]`] : []),
+    ...listed.map((id) => `[image omitted, message ${id}]`),
+  ].join("\n");
+}
+
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
   source: CheckpointSource;
   toolNames: ReadonlySet<string>;
   additionalInstructions?: string;
+  /** Also asks for what the memory notes should keep, because they only see this summary. */
+  lastingFacts?: boolean;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   /** Skips the second cold attempt, for a caller that can go on without a summary. */
@@ -1224,10 +1250,13 @@ export async function runCheckpointCompaction(params: {
   const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
   const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
   const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const unseenImages = renderUnseenImages(source.unseenImageMessages ?? []);
   const contentRoom =
     preparation.summaryTokenBudget === undefined
       ? undefined
-      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+      : preparation.summaryTokenBudget -
+        renderOverheadTokens(historyTools) -
+        (unseenImages ? estimateTokens("\n\n" + unseenImages) : 0);
   const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
   const summaryContentBudget =
     contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
@@ -1247,6 +1276,7 @@ export async function runCheckpointCompaction(params: {
     cited: new Set(previousCited),
     previous,
     additional: params.additionalInstructions,
+    lastingFacts: params.lastingFacts,
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
@@ -1257,6 +1287,7 @@ export async function runCheckpointCompaction(params: {
         index,
         historyTools,
         fileOperations: includeFiles ? fileSection : "",
+        unseenImages,
         summaryContentBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
@@ -1266,6 +1297,9 @@ export async function runCheckpointCompaction(params: {
         modifiedFiles,
         ...(preparation.latestUnresolvedUserRequest
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
+          : {}),
+        ...(source.unseenImageMessages?.length
+          ? { unseenImageMessages: source.unseenImageMessages }
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
         ...(source.historyDropped ? { historyDropped: true } : {}),
