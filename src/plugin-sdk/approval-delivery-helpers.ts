@@ -5,6 +5,7 @@ import {
   type ApprovalRequestInput as NativeApprovalRequest,
 } from "../infra/approval-types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { resolveGroupAccountIsolationThreadId } from "../routing/session-key.js";
 import type {
   NativeApprovalDeliveryMode,
   NativeApprovalSurface,
@@ -186,6 +187,27 @@ function prepareApproverRestrictedSuppression(
   return { cfg: input.cfg, accountId };
 }
 
+function resolveStandardForwardingTargetForMatch(
+  channel: string,
+  params: {
+    forwardingTarget: NativeApprovalTarget;
+    accountId?: string | null;
+    target: { source?: string };
+  },
+): NativeApprovalTarget {
+  const isolationThreadId =
+    params.target.source === "session" && params.accountId
+      ? resolveGroupAccountIsolationThreadId({ channel, accountId: params.accountId })
+      : undefined;
+  const isIsolationThread =
+    isolationThreadId !== undefined && params.forwardingTarget.threadId === isolationThreadId;
+  return {
+    ...params.forwardingTarget,
+    accountId: params.accountId,
+    ...(isIsolationThread ? { threadId: null } : {}),
+  };
+}
+
 function createStandardNativeApprovalRouting(
   channel: string,
   params: StandardNativeApprovalRoutingParams,
@@ -234,10 +256,8 @@ function createStandardNativeApprovalRouting(
       normalizeForwardTarget: targetResolvers.normalizeForwardTarget,
       resolveAccountId: ({ forwardingTarget, request }) =>
         forwardingTarget.accountId ?? normalizeOptionalString(request.request.turnSourceAccountId),
-      resolveForwardingTargetForMatch: ({ forwardingTarget, accountId }) => ({
-        ...forwardingTarget,
-        accountId,
-      }),
+      resolveForwardingTargetForMatch: (input) =>
+        resolveStandardForwardingTargetForMatch(channel, input),
       isSessionRouteEligible: routeGates.isSessionApprovalEligible,
       isExplicitTargetEligible:
         params.suppressExplicitTargetFallback === false
@@ -274,7 +294,7 @@ function createStandardNativeApprovalRouting(
   };
 }
 
-/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityAsync with awaited account eligibility. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityAsync with awaited account eligibility. Removal is pending until published plugins have migrated. */
 export function createApproverRestrictedNativeApprovalCapability(
   params: ApproverRestrictedNativeApprovalCommonParams & ApproverRestrictedNativeApprovalFlatParams,
 ): ChannelApprovalCapability {
@@ -507,7 +527,7 @@ export function splitChannelApprovalCapability(capability: ChannelApprovalCapabi
   };
 }
 
-/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync for worker-owned session reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync for worker-owned session reads. Removal is pending until published plugins have migrated. */
 export function createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutes(
   params: ApproverRestrictedNativeApprovalCommonParams &
     ApproverRestrictedNativeApprovalRoutedParams,
@@ -592,10 +612,8 @@ function createStandardNativeApprovalRoutingAsync(
       normalizeForwardTarget: targetResolvers.normalizeForwardTarget,
       resolveAccountId: ({ forwardingTarget, request }) =>
         forwardingTarget.accountId ?? normalizeOptionalString(request.request.turnSourceAccountId),
-      resolveForwardingTargetForMatch: ({ forwardingTarget, accountId }) => ({
-        ...forwardingTarget,
-        accountId,
-      }),
+      resolveForwardingTargetForMatch: (input) =>
+        resolveStandardForwardingTargetForMatch(channel, input),
       isSessionRouteEligible: routeGates.isSessionApprovalEligible,
       isExplicitTargetEligible:
         params.suppressExplicitTargetFallback === false

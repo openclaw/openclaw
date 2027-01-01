@@ -77,7 +77,11 @@ type ListModelsParams = {
   catalogComplete?: boolean;
   catalogDiagnostics?: Pick<
     PreparedGatewayModelCatalogSnapshot,
-    "pendingProviders" | "providerOutcomes" | "refreshFailed" | "accountCatalog"
+    | "pendingProviders"
+    | "providerOutcomes"
+    | "nativeProviderOutcomes"
+    | "refreshFailed"
+    | "accountCatalog"
   >;
   preparedAuthModes?: PreparedAgentCredentialModes;
   preparedAuthStore?: AuthProfileStore;

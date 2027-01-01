@@ -4,7 +4,10 @@ import { stripInternalRuntimeContext } from "../../../../src/agents/internal-run
 import { stripUserEnvelopeForDisplay } from "../../../../src/auto-reply/reply/user-envelope-display.js";
 import { projectImportedMessageForDisplay } from "../../../../src/chat/session-catalog-display.js";
 import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
-import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
+import {
+  isRecordedAudioFact,
+  readPersistedMediaFacts,
+} from "../../../../src/media/persisted-media-facts.js";
 import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
 import {
   extractAssistantPhaseText,

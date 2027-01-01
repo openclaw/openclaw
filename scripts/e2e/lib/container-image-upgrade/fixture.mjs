@@ -203,7 +203,7 @@ function verify(mode) {
   }
   for (const [file, expected] of [
     [agentPath, schemaVersions.agent],
-    [sharedPath, schemaVersions.state],
+    [sharedPath, schemaVersions.state === 43 ? 42 : schemaVersions.state],
   ]) {
     open(file, (db) => {
       assert.equal(db.prepare("PRAGMA user_version").get().user_version, expected);

@@ -440,6 +440,9 @@ async function writeSystemdUnit(
           ...skippedShellReferenceKeys,
         ]);
         if (isNodeSystemdEnvironment(environment ?? env)) {
+          if (environmentValueSources?.NODE_USE_SYSTEM_CA) {
+            stateDirDotEnvVars.delete("NODE_USE_SYSTEM_CA");
+          }
           if (environmentValueSources?.OPENCLAW_PROXY_URL) {
             managedKeysToDrop.add("OPENCLAW_PROXY_URL");
             stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
@@ -482,7 +485,10 @@ async function writeSystemdUnit(
             return (
               !(hasEnvironmentFileSource(source) && isUnresolvedShellReference(value)) &&
               !generated &&
-              (key === "MALLOC_ARENA_MAX" || value.trim() !== stateDirDotEnvVars.get(key)?.trim())
+              (key === "OPENCLAW_HOME" ||
+                key === "OPENCLAW_STATE_DIR" ||
+                key === "MALLOC_ARENA_MAX" ||
+                value.trim() !== stateDirDotEnvVars.get(key)?.trim())
             );
           }),
         );

@@ -72,30 +72,38 @@ function withoutThinking<T, B>(
   return changed ? adapter.replace(message, filtered, OMITTED_ASSISTANT_REASONING_TEXT) : message;
 }
 
+function readImagesOmittedAt(message: unknown): number | undefined {
+  const at = asOptionalObjectRecord(message)?.imagesOmittedAt;
+  return typeof at === "number" ? at : undefined;
+}
+
 function dropStaleThinkingWithAdapter<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   timestamp: (message: T) => number | undefined,
   keepSigned: boolean,
 ): T[] {
-  let latestCompaction: number | undefined;
+  let latestRewrite: number | undefined;
   for (const message of messages) {
-    const at = adapter.role(message) === "compactionSummary" ? timestamp(message) : undefined;
-    if (at !== undefined && (latestCompaction === undefined || at > latestCompaction)) {
-      latestCompaction = at;
+    const at =
+      adapter.role(message) === "compactionSummary"
+        ? timestamp(message)
+        : readImagesOmittedAt(message);
+    if (at !== undefined && (latestRewrite === undefined || at > latestRewrite)) {
+      latestRewrite = at;
     }
   }
-  if (latestCompaction === undefined) {
+  if (latestRewrite === undefined) {
     return messages;
   }
-  const compactedAt = latestCompaction;
+  const rewrittenAt = latestRewrite;
   let touched = false;
   const result = messages.map((message) => {
     if (adapter.role(message) !== "assistant" || adapter.content(message) === undefined) {
       return message;
     }
     const at = timestamp(message);
-    if (at === undefined || at >= compactedAt) {
+    if (at === undefined || at >= rewrittenAt) {
       return message;
     }
     const next = withoutThinking(message, adapter, keepSigned);

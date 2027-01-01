@@ -66,7 +66,7 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  sourceReplyDelivered: () => boolean;
+  shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -132,7 +132,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           return;
         }
-        if (params.sourceReplyDelivered()) {
+        if (params.shouldSuppressFinal(payload)) {
           params.onDelivered?.();
           return;
         }
@@ -155,6 +155,14 @@ export function createSessionEventReplyDelivery(params: {
       if (!route) {
         if (
           terminalAnswer &&
+          state.shownInSession &&
+          params.options.source === "cron_failure_repair" &&
+          (metadata?.assistantTranscriptOwned || metadata?.assistantMessageIndex !== undefined)
+        ) {
+          state.delivered = true;
+        }
+        if (
+          terminalAnswer &&
           !saved &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&
@@ -169,7 +177,7 @@ export function createSessionEventReplyDelivery(params: {
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
-        (kind === "final" && params.sourceReplyDelivered())
+        (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;
       }

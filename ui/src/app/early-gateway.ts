@@ -70,6 +70,7 @@ export function startEarlyApplicationGateway(
   const transport = new EarlyGateway(
     {
       ...connection,
+      chatTimeouts: initial.chatTimeoutsFor(connection.url),
       clientName: "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,

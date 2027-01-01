@@ -1,6 +1,6 @@
 import fsSync from "node:fs";
 import path from "node:path";
-import { listGatewayOwnedAgentIds } from "../../agents/agent-roster.js";
+import { listAgentIds, listGatewayOwnedAgentIds } from "../../agents/agent-roster.js";
 import {
   resolveAgentDir,
   resolveConfiguredAgentId,
@@ -259,13 +259,15 @@ function resolveAllAgentSessionStoreTargets(
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
   let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
+  const configured = listAgentIds(cfg);
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
       if (!realAgentsRoot) {
         return [];
       }
-      return resolveAgentSessionDirsFromAgentsDirSync(agentsDir).flatMap((sessionsDir) => {
+      const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
+      return dirs.flatMap((sessionsDir) => {
         const discovered = toDiscoveredSessionStoreTarget(
           sessionsDir,
           path.join(sessionsDir, "sessions.json"),

@@ -172,6 +172,7 @@ export async function requestA2aPeer(params: {
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let dispatched = false;
+    const requestHeaders = attempt === 0 ? { ...headers, "A2A-Version": "1.0" } : headers;
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs,
@@ -185,7 +186,7 @@ export async function requestA2aPeer(params: {
       },
       init: {
         method: "POST",
-        headers: request.method === "GetTask" ? { ...headers, "A2A-Version": "1.0" } : headers,
+        headers: requestHeaders,
         body: JSON.stringify(request),
       },
     }).catch((error: unknown) => {
@@ -211,7 +212,7 @@ export async function requestA2aPeer(params: {
 
       const label = `peer ${peer.name} A2A response`;
       const body = await readProviderJsonResponse<unknown>(response, label, {
-        requestHeaders: headers,
+        requestHeaders,
         chunkTimeoutMs: timeoutMs,
         ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
       }).catch((error: unknown) => {
@@ -231,7 +232,7 @@ export async function requestA2aPeer(params: {
       const { id, error, result } = parsed.data;
       const correlated = id === request.id;
       const unsupported =
-        (error?.code === -32601 || (reading && error?.code === -32009)) &&
+        (error?.code === -32601 || error?.code === -32009) &&
         result === undefined &&
         (correlated || id === undefined || id === null);
       if (attempt === 0 && unsupported) {

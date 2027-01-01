@@ -5,7 +5,10 @@ import {
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
 } from "@openclaw/gateway-protocol/restart-unavailable";
-import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  isRetryableGatewayStartupUnavailableError,
+} from "@openclaw/gateway-protocol/startup-unavailable";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import type { GatewayProtocolClientOptions } from "./protocol-client-contract.js";
 import {
@@ -15,7 +18,7 @@ import {
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
+import { resolveSafeTimeoutDelayMs } from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -31,6 +34,13 @@ export type GatewayProtocolRequestTiming = {
 export type GatewayRequestTrace = {
   traceparent: string;
   end: (timing: GatewayProtocolRequestTiming) => void;
+};
+
+export type GatewayPendingRequestOptions = GatewayProtocolRequestOptions & {
+  onHistoryWindow?: (
+    expire: (timeoutMs: number) => void,
+    setLimit: (timeoutMs: number) => void,
+  ) => void;
 };
 
 type GatewayPendingRequest = {
@@ -178,7 +188,7 @@ export class GatewayPendingRequests {
     sender: { send: (data: string) => void },
     method: string,
     params?: unknown,
-    options?: GatewayProtocolRequestOptions,
+    options?: GatewayPendingRequestOptions,
     deferUntilHello: boolean | "cursor" = false,
   ): Promise<T> {
     let id: string;
@@ -254,10 +264,10 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const mode = options?.initialHistoryResponseWindow;
+      const mode = options?.onHistoryWindow ?? options?.initialHistoryResponseWindow;
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
-      const split = cursorWindow || mode === "afterHello" || typeof mode === "object";
-      const armTimeout = (timeoutMs?: number, start = this.deadlineNow()) => {
+      const split = cursorWindow || (mode !== undefined && typeof mode !== "boolean");
+      const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {
         clearTimeout(timeout);
         pending.unbounded = timeoutMs === undefined;
         if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
@@ -265,20 +275,28 @@ export class GatewayPendingRequests {
           return;
         }
         deadline = start + timeoutMs;
-        const expire = () => {
+        const expire = (budget = timeoutMs) => {
           if (!retire("CLIENT_TIMEOUT")) {
             return false;
           }
           const requestSent = inFlight;
           reject(
-            this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
-              new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
+            this.opts.createRequestTimeoutError?.(method, budget, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({ method, timeoutMs: budget, requestSent }),
           );
           return true;
         };
         pending.expireIfDue = split ? (at) => at >= (deadline ?? Infinity) && expire() : undefined;
         timeout = setTimeout(expire, Math.ceil(deadline - this.deadlineNow()));
         timeout.unref?.();
+        if (notify && typeof mode === "function") {
+          this.#invoke("deadline", () =>
+            mode(
+              expire,
+              (ms) => isPending() && armTimeout(resolveSafeTimeoutDelayMs(ms), start, false),
+            ),
+          );
+        }
       };
       if (deferUntilHello === "cursor") {
         this.settleCursor = (error) => {
@@ -307,13 +325,16 @@ export class GatewayPendingRequests {
       };
       try {
         // Tracing is best effort: a failing tracer must not fail the request.
-        this.#invoke("trace", () => {
-          pending.trace = this.opts.traceRequest?.(method);
-        });
-        const traceparent = pending.trace?.traceparent;
-        // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
-        // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
-        const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
+        if (!options?.traceparent) {
+          this.#invoke("trace", () => {
+            pending.trace = this.opts.traceRequest?.(method);
+          });
+        }
+        const traceparent = options?.traceparent ?? pending.trace?.traceparent;
+        const frame = JSON.stringify({ type: "req", id, method, params });
+        const tracedFrame = traceparent
+          ? `${frame.slice(0, -1)},"traceparent":${JSON.stringify(traceparent)}}`
+          : frame;
         let startOnSend = deferUntilHello === true ? Boolean(mode) : !deferUntilHello && split;
         const send = () => {
           if (
@@ -335,7 +356,19 @@ export class GatewayPendingRequests {
           }
           try {
             const limit = this.maxPayloadBytes;
-            const bytes = new TextEncoder().encode(frame).byteLength;
+            let outgoing = tracedFrame;
+            let bytes = new TextEncoder().encode(outgoing).byteLength;
+            if (
+              limit !== undefined &&
+              bytes > limit &&
+              traceparent &&
+              (method === "node.invoke" ||
+                method === "node.invoke.progress" ||
+                method === "node.invoke.result")
+            ) {
+              outgoing = frame;
+              bytes = new TextEncoder().encode(outgoing).byteLength;
+            }
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
@@ -347,7 +380,7 @@ export class GatewayPendingRequests {
               return;
             }
             inFlight = true;
-            sender.send(frame);
+            sender.send(outgoing);
             if (!isPending()) {
               return;
             }
@@ -359,9 +392,13 @@ export class GatewayPendingRequests {
         pending.retryStartup = (retryAfterMs) => {
           pending.resend = send;
           clearTimeout(startupRetry);
+          const hint =
+            typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+              ? resolveSafeTimeoutDelayMs(retryAfterMs)
+              : GATEWAY_STARTUP_RETRY_AFTER_MS;
           startupRetryDelayMs = Math.max(
-            resolveFiniteTimeoutDelayMs(retryAfterMs, GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS),
-            Math.min(8_000, startupRetryDelayMs * 2),
+            hint,
+            startupRetryDelayMs > 0 ? Math.min(8_000, startupRetryDelayMs * 2) : 0,
           );
           startupRetry = setTimeout(send, startupRetryDelayMs);
           startupRetry.unref?.();

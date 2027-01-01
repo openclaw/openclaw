@@ -11,7 +11,7 @@ import {
   subscribeBrowserAuthRestored,
 } from "./browser-http.ts";
 import { resolveControlUiPaths } from "./browser.ts";
-import { canReloadControlUiDocument } from "./document-reload-guard.ts";
+import { canReloadControlUiDocument, type ReloadReason } from "./document-reload-guard.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
 
 const RELOAD_GUARD_STORAGE_KEY = "openclaw.controlUi.staleChunkReloadBuildId";
@@ -27,6 +27,7 @@ const MODULE_IMPORT_ERROR_PATTERN =
 type StaleChunkReloadDeps = {
   buildId?: string;
   reloadOnce?: boolean;
+  reason?: ReloadReason;
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   reload?: () => void;
   canReload?: () => boolean;
@@ -174,7 +175,9 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (pendingAuth) {
     await pendingAuth;
   }
-  if (deps.canReload?.() === false || !canReloadControlUiDocument()) {
+  const allowed = () =>
+    deps.canReload?.() !== false && canReloadControlUiDocument(false, deps.reason);
+  if (!allowed()) {
     return false;
   }
   const storage = deps.storage === undefined ? getSafeSessionStorage() : deps.storage;
@@ -230,7 +233,7 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
         () =>
           recoveryByStorage.get(storageIdentity) === target &&
           target.buildId === buildId &&
-          canReloadControlUiDocument(),
+          canReloadControlUiDocument(false, deps.reason),
         controller.signal,
       );
     const delayMs = Math.max(
@@ -250,12 +253,13 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (deps.preloadError && optionalImportFailures.has(deps.preloadError)) {
     return false;
   }
+  if (!allowed()) {
+    return false;
+  }
   recovery.attemptedAt = Date.now();
   const reload = deps.reload ?? reloadControlUiDocument;
   if (
     !shouldReload ||
-    !canReloadControlUiDocument() ||
-    deps.canReload?.() === false ||
     recoveryByStorage.get(storageIdentity) !== recovery ||
     recovery.buildId !== buildId ||
     !persistGuardBuildId(storage, buildId)

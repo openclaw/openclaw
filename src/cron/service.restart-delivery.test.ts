@@ -254,7 +254,7 @@ it.for([
           status: "error",
           error: interruptedError,
           runAtMs: receipt?.startedAtMs,
-          deliveryStatus: "unknown",
+          deliveryStatus: interrupted === "before-delivery" ? "not-delivered" : "unknown",
         }),
       );
       expect(

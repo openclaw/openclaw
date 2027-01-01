@@ -5,7 +5,11 @@ export type SlackIngressTurnLifecycle = Omit<
   "onAdoptionFinalizing" | "abortSignal"
 > & {
   abortSignal?: AbortSignal;
-  onSessionRouted?: (sessionKey: string, onWaiting?: () => void) => Promise<void>;
+  onSessionRouted?: (
+    sessionKey: string,
+    onWaiting?: () => void,
+    abortSignal?: AbortSignal,
+  ) => Promise<void>;
   onDebounceBuffered?: () => { laneKey: string; lifecycle: ChannelIngressMonitorLifecycle };
   debouncePredecessor?: Promise<boolean>;
   onDispatchWaiting?: () => void;
