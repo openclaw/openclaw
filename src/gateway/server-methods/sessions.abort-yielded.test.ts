@@ -317,7 +317,7 @@ it.each([false, true])(
       );
       await fixture.settle();
       expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-      expect(stop).toHaveBeenCalledExactlyOnceWith("preserve");
+      expect(stop).toHaveBeenCalledExactlyOnceWith("preserve", childRunId);
       if (pause) {
         expect(respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: false });
       }

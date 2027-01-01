@@ -15,6 +15,7 @@ import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subag
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
@@ -435,9 +436,47 @@ it.for([
               }
             };
             const scope = { agentId: "main", sessionKey: key, sessionId };
-            const delivered = () =>
-              readSessionSubmittedInput(scope, original.runId + ":user", { includeSource: true });
-            expect((await delivered())?.source).not.toBe("transcript");
+            const inputKey = original.runId + ":user";
+            const submitted = () =>
+              readSessionSubmittedInput(scope, inputKey, { includeSource: true });
+            const privateMessage = {
+              provenance: {
+                kind: "inter_session",
+                sourceTool: batch ? "subagent_settle" : "subagent_announce",
+                sourceSessionKey: run.childSessionKey,
+              },
+              __openclaw: {
+                subagentCompletions: expect.arrayContaining(
+                  ids.map((runId) =>
+                    expect.objectContaining({ runId, sessionKey: run.childSessionKey }),
+                  ),
+                ),
+              },
+            };
+            if (mode === "batch-requester") {
+              await vi.waitFor(
+                async () => {
+                  expect(
+                    [...sessionControllerMailboxes()].some((mailbox) =>
+                      mailbox.entries.some(
+                        (entry) =>
+                          entry.protocolRunId === original.runId &&
+                          entry.phase === "waiting" &&
+                          entry.task !== undefined,
+                      ),
+                    ),
+                  ).toBe(true);
+                  expect(await submitted()).toMatchObject({
+                    source: "pending",
+                    state: "queued",
+                    message: { ...privateMessage, display: false },
+                  });
+                },
+                { timeout: 30_000 },
+              );
+            } else {
+              expect((await submitted())?.source).not.toBe("transcript");
+            }
             let stop = { key, sessionId, runId: followup.runId };
             if (sibling) {
               const other = await fixture.client.request<{ key: string; sessionId: string }>(
@@ -606,24 +645,8 @@ it.for([
               if (!request) {
                 throw new Error("Missing private requester delivery");
               }
-              const received = await delivered();
-              expect(received).toMatchObject({
-                source: "transcript",
-                message: {
-                  provenance: {
-                    kind: "inter_session",
-                    sourceTool: batch ? "subagent_settle" : "subagent_announce",
-                    sourceSessionKey: run.childSessionKey,
-                  },
-                  __openclaw: {
-                    subagentCompletions: expect.arrayContaining(
-                      ids.map((runId) =>
-                        expect.objectContaining({ runId, sessionKey: run.childSessionKey }),
-                      ),
-                    ),
-                  },
-                },
-              });
+              const received = await submitted();
+              expect(received).toMatchObject({ source: "transcript", message: privateMessage });
               expect(
                 wakeStrings(received?.message.content)
                   .join("\n")
@@ -652,7 +675,20 @@ it.for([
             } else {
               await vi.waitFor(() => stoppedDelivery("settled"), { timeout: 30_000 });
               expect(receipts).toHaveLength(0);
-              expect(await delivered()).toBeUndefined();
+              expect(
+                await findTranscriptEvent(scope, { kind: "idempotency", key: inputKey }),
+              ).toBeUndefined();
+              const input = await submitted();
+              if (batch) {
+                expect(input).toMatchObject({
+                  source: "pending",
+                  state: "cancelled",
+                  endCause: "restart-unrecoverable",
+                  message: { ...privateMessage, display: false },
+                });
+              } else {
+                expect(input).toBeUndefined();
+              }
             }
             expect(fixture.errors).toEqual([]);
           },
