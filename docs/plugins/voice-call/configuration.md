@@ -226,7 +226,10 @@ safely share chat context with recipients. The default is off. For one realtime
 conversation, the agent can pass `consultSession: "requester"` to
 `voice_call` with `action: "initiate_call"` and `mode: "conversation"`.
 
-The tool selects its own current chat, not a supplied key. A missing or
+Only an authorized owner can request this. The tool selects its own current
+chat, not a supplied key. Consults write guest turns into that chat. The
+Gateway rechecks the owner and chat before each consult. A reset, access
+loss, or restart stops further requester consults. A missing or
 ineligible chat or disabled consult policy prevents dialing with this option.
 Consults skip fast search and stop if the chat is replaced. The recipient
 remains a guest. Omit the option for normal routing. It doesn't change

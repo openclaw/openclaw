@@ -748,7 +748,7 @@ export class RealtimeCallHandler {
     if (
       this.coreConfig &&
       sessionPolicy.canConsult &&
-      callRecord.metadata?.requesterConsultSessionId === undefined &&
+      callRecord.metadata?.requesterConsult === undefined &&
       this.config.fastContext.enabled &&
       this.config.fastContext.sources.includes("sessions") &&
       (callRecord.direction === "outbound" ||

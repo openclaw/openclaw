@@ -5,6 +5,7 @@ import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-tes
 import { resetPluginRuntimeStateForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { requesterConsults } from "./call-session-creation.js";
 import type { VoiceCallConfig } from "./config.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import type { guardedJsonApiRequest } from "./providers/shared/guarded-json-api.js";
@@ -579,18 +580,60 @@ describe("createVoiceCallRuntime lifecycle", () => {
     );
   });
 
-  it.each(["original", "replaced", "disabled"] as const)(
+  it("rejects a requester override before dialing a model without consult support", async () => {
+    const runtime = await createRuntime({
+      config: createRealtimeConfig({ allowRequesterConsult: true }),
+    });
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      provider: { id: "translation" },
+      providerConfig: {},
+      capabilities: { supportsToolCalls: false, supportsAgentConsult: false },
+    });
+    const preflight = expectDefined(
+      runtime.manager.getRealtimeConversationUnavailableReason,
+      "preflight",
+    );
+    const call: CallRecord = {
+      callId: "test",
+      agentId: "main",
+      direction: "outbound",
+      provider: "mock",
+      from: "+15550000001",
+      to: "+15550000002",
+      startedAt: 1,
+      state: "active",
+      transcript: [],
+      processedEventIds: [],
+    };
+    await expect(preflight("main", true, call)).resolves.toBeUndefined();
+    await expect(
+      preflight("main", true, { ...call, metadata: { requesterConsult: true } }),
+    ).resolves.toContain("cannot consult");
+  });
+
+  it.each(["original", "replaced", "disabled", "recovered"] as const)(
     "consults only the outbound tool's captured session (%s)",
     async (scenario) => {
       const key = "agent:main:project";
       setConsultCall({
         direction: "outbound",
         sessionKey: "agent:main:voice:existing",
-        metadata: { requesterSessionKey: key, requesterConsultSessionId: "original" },
+        metadata: { requesterSessionKey: key, requesterConsult: true },
       });
+      if (scenario !== "recovered") {
+        requesterConsults.set(mocks.managerGetCall(), {
+          sessionKey: key,
+          sessionId: "original",
+          run: async (work) => work(),
+        });
+      }
       const run = answeringAgent("Answer.");
       const runtime = createConsultRuntime(run, {
         [key]: { sessionId: scenario === "replaced" ? "new" : "original", updatedAt: 1 },
+      });
+      Object.assign(runtime.session, {
+        runWithWorkAdmission: async (_: unknown, work: (signal: AbortSignal) => Promise<unknown>) =>
+          work(new AbortController().signal),
       });
       const handler = await startConsult(
         createRealtimeConfig({

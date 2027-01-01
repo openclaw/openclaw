@@ -1,0 +1,96 @@
+import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
+import {
+  getInProcessGatewayRequestContext,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { isModelSelectionLocked } from "../sessions/model-overrides.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { captureAmbientGatewayOperatorAuthority } from "./operator-invocation-authority.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+
+type Target = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+const unavailable = () =>
+  new Error("Voice consult requires an available requesting chat and its authorized operator.");
+
+export async function captureVoiceConsultRequesterV1(target: Target) {
+  const { agentId, sessionKey, sessionId, storePath } = target;
+  const caller = getGatewayToolCallerIdentity();
+  if (
+    !sessionId ||
+    caller?.sessionKey !== sessionKey ||
+    caller.agentId !== agentId ||
+    isIncognitoSessionKey(sessionKey)
+  ) {
+    throw unavailable();
+  }
+  const resolve =
+    caller.gatewayContextResolver ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  if (!resolve) {
+    throw unavailable();
+  }
+  const captured = await captureAmbientGatewayOperatorAuthority({
+    missingBindingError: unavailable,
+  });
+  try {
+    const source = captureQueuedOperatorRecoverySource(captured.authority);
+    if (!captured.authority?.grant.owner || !source || source.kind === "unavailable") {
+      throw unavailable();
+    }
+    const read = async () => {
+      const entry = await readSessionEntryReadOnlyInWorker({
+        agentId,
+        storePath,
+        sessionKey,
+        readConsistency: "latest",
+      });
+      if (
+        !entry ||
+        entry.incognito ||
+        isModelSelectionLocked(entry) ||
+        resolveSessionWorkStartBlock(sessionKey, entry, { expectedSessionId: sessionId })
+      ) {
+        throw unavailable();
+      }
+      return entry.lifecycleRevision;
+    };
+    const revision = await read();
+    async function run<T>(work: () => Promise<T>): Promise<T> {
+      const context = getInProcessGatewayRequestContext(resolve);
+      if (!context) {
+        throw unavailable();
+      }
+      const admitted = await restoreGatewayQueuedOperatorRecovery({
+        source,
+        agentId,
+        session: { agentId, sessionKey },
+        context,
+        assertCurrent: () => {
+          if (resolve() !== context) {
+            throw unavailable();
+          }
+        },
+      });
+      try {
+        if (!admitted.authority.grant.owner || (await read()) !== revision) {
+          throw unavailable();
+        }
+        assertAdmittedRunOperatorAuthority(admitted.authority);
+        const result = await work();
+        assertAdmittedRunOperatorAuthority(admitted.authority);
+        return result;
+      } finally {
+        admitted.release();
+      }
+    }
+    await run(async () => {
+      captured.assertInvocationCurrent?.();
+    });
+    return { sessionId, sessionKey, run };
+  } finally {
+    captured.release?.();
+  }
+}

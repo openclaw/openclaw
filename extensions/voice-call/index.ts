@@ -497,7 +497,7 @@ export default definePluginEntry({
                   if (rawParams.consultSession === undefined) {
                     return json(await commands.initiate({ ...options, mode }));
                   }
-                  const sessionId = await requireRequesterConsult({
+                  const requesterConsult = await requireRequesterConsult({
                     config: rt.config,
                     cfg: api.runtime.config.current({ clone: true }),
                     agentRuntime: api.runtime.agent,
@@ -513,7 +513,7 @@ export default definePluginEntry({
                     await commands.initiate({
                       ...options,
                       mode,
-                      requesterConsultSessionId: sessionId,
+                      requesterConsult,
                     }),
                   );
                 }

@@ -40,6 +40,7 @@ export type CallManagerContext = {
   getRealtimeConversationUnavailableReason?: (
     agentId: string,
     hasOpening: boolean,
+    call: CallRecord,
   ) => Promise<string | undefined>;
   beforeCarrierPlayback?: (callId: CallId) => Promise<void>;
   onCallAnswered?: (call: CallRecord) => void;

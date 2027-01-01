@@ -23,6 +23,7 @@ import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
 import {
   ensureRequiredCallSession,
+  requesterConsults,
   readCallSessionCreation,
   resolveCallSessionCreation,
 } from "./call-session-creation.js";
@@ -41,6 +42,7 @@ import type { TwilioProvider } from "./providers/twilio.js";
 import { buildRealtimeVoiceInstructions } from "./realtime-agent-context.js";
 import {
   realtimeConversationUnavailableReason,
+  resolveVoiceCallSessionPolicy,
   resolveVoiceCallRealtimeTools,
 } from "./realtime-call-control.js";
 import { resolveCallAgentId, resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
@@ -284,12 +286,29 @@ export async function createVoiceCallRuntime(params: {
       const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
       return resolveCallRealtimeProvider(cfg, agentId, effectiveConfig.realtime);
     };
-    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening) =>
-      realtimeConversationUnavailableReason(
-        (await resolveCallProvider(agentId)).capabilities,
+    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening, call) => {
+      const { capabilities } = await resolveCallProvider(agentId);
+      if (call.metadata?.requesterConsult !== undefined) {
+        const policy = resolveVoiceCallSessionPolicy(
+          cfg,
+          agentId,
+          config.realtime,
+          capabilities,
+          hasOpening,
+        );
+        return (
+          policy.unavailableReason ??
+          (policy.canConsult
+            ? undefined
+            : "The selected realtime model cannot consult the requesting session.")
+        );
+      }
+      return realtimeConversationUnavailableReason(
+        capabilities,
         hasOpening,
         config.realtime.consultPolicy,
       );
+    };
     const resolveCallRegistration = async (call: CallRecord) => {
       const agentId = resolveCallAgentId(call);
       const resolved = await resolveCallProvider(
@@ -329,19 +348,19 @@ export async function createVoiceCallRuntime(params: {
             typeof call.metadata?.requesterSessionKey === "string"
               ? call.metadata.requesterSessionKey
               : undefined;
-          const requesterId =
-            call.direction === "outbound" ? call.metadata?.requesterConsultSessionId : undefined;
+          const requested =
+            call.direction === "outbound" && call.metadata?.requesterConsult !== undefined;
+          const pin = requested ? requesterConsults.get(call) : undefined;
           if (
-            requesterId !== undefined &&
+            requested &&
             (!effectiveConfig.realtime.allowRequesterConsult ||
-              !requesterSessionKey ||
-              typeof requesterId !== "string" ||
-              !requesterId.trim())
+              !pin ||
+              pin.sessionKey !== requesterSessionKey)
           ) {
             return { error: "Requester consultation is unavailable." };
           }
           const pinnedKey =
-            requesterId !== undefined
+            pin !== undefined
               ? requesterSessionKey
               : call.direction === "inbound" && typeof call.metadata?.callbackOfCallId !== "string"
                 ? effectiveConfig.realtime.inboundConsultSessionKey
@@ -376,10 +395,7 @@ export async function createVoiceCallRuntime(params: {
             });
             assertCallCurrent();
             consultTarget = sessionWorkTargetFromEntry(entry);
-            if (
-              !consultTarget ||
-              (requesterId !== undefined && consultTarget.expectedSessionId !== requesterId)
-            ) {
+            if (!consultTarget || (pin && consultTarget.expectedSessionId !== pin.sessionId)) {
               return {
                 error: `The configured ${call.direction} consult session no longer exists.`,
               };
@@ -448,46 +464,58 @@ export async function createVoiceCallRuntime(params: {
             : undefined;
           const toolPolicyCeilingSessionKey = readCallToolPolicyCeilingSessionKey(call);
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
-          return await runInServiceContext(() =>
-            consultRealtimeVoiceAgent({
-              cfg,
-              agentRuntime,
-              logger: log,
-              agentId,
-              sessionKey,
-              ...consultTarget,
-              messageProvider: "voice",
-              senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
-              senderIsOwner: false,
-              lane: "voice",
-              runIdPrefix: `voice-realtime-consult:${callId}`,
-              args,
-              transcript: mapVoiceCallConsultTranscript(call, handlerContext),
-              surface: "a live phone call",
-              userLabel: "Caller",
-              assistantLabel: "Agent",
-              questionSourceLabel: "caller",
-              runner: "agent-turn",
-              provider: responseModel?.provider,
-              model: responseModel?.model,
-              thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
-              fastMode: effectiveConfig.realtime.consultFastMode,
-              timeoutMs: effectiveConfig.responseTimeoutMs,
-              spawnedBy: parentKey,
-              toolPolicyCeilingSessionKey,
-              contextMode: parentKey ? "fork" : undefined,
-              toolsAllow: (() => {
-                const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
-                  effectiveConfig.realtime.toolPolicy,
-                );
-                return allowed?.length ? [...allowed, "voice_call"] : allowed;
-              })(),
-              toolBindings: {
-                voice_call: { kind: "active-call", callId: call.callId },
-              },
-              extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
-              abortSignal: handlerContext.abortSignal,
-            }),
+          const consult = (signal?: AbortSignal) =>
+            runInServiceContext(() =>
+              consultRealtimeVoiceAgent({
+                cfg,
+                agentRuntime,
+                logger: log,
+                agentId,
+                sessionKey,
+                ...consultTarget,
+                messageProvider: "voice",
+                senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+                senderIsOwner: false,
+                lane: "voice",
+                runIdPrefix: `voice-realtime-consult:${callId}`,
+                args,
+                transcript: mapVoiceCallConsultTranscript(call, handlerContext),
+                surface: "a live phone call",
+                userLabel: "Caller",
+                assistantLabel: "Agent",
+                questionSourceLabel: "caller",
+                runner: "agent-turn",
+                provider: responseModel?.provider,
+                model: responseModel?.model,
+                thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
+                fastMode: effectiveConfig.realtime.consultFastMode,
+                timeoutMs: effectiveConfig.responseTimeoutMs,
+                spawnedBy: parentKey,
+                toolPolicyCeilingSessionKey,
+                contextMode: parentKey ? "fork" : undefined,
+                toolsAllow: (() => {
+                  const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
+                    effectiveConfig.realtime.toolPolicy,
+                  );
+                  return allowed?.length ? [...allowed, "voice_call"] : allowed;
+                })(),
+                toolBindings: {
+                  voice_call: { kind: "active-call", callId: call.callId },
+                },
+                extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
+                abortSignal: signal,
+              }),
+            );
+          if (!pin) {
+            return consult(handlerContext.abortSignal);
+          }
+          return agentRuntime.session.runWithWorkAdmission(
+            {
+              sessionKey: pin.sessionKey,
+              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+              signal: handlerContext.abortSignal,
+            },
+            (signal) => pin.run(() => consult(signal)),
           );
         },
       );

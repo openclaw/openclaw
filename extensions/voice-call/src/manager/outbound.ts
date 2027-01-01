@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { requesterConsults } from "../call-session-creation.js";
 import {
   readCallOwnerCeiling,
   readCallToolPolicyCeilingSessionKey,
@@ -159,9 +160,7 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
-      ...(opts.requesterConsultSessionId
-        ? { requesterConsultSessionId: opts.requesterConsultSessionId }
-        : {}),
+      ...(opts.requesterConsult ? { requesterConsult: true } : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
       ...(opts.senderIsOwner === false ||
       (placingCall && readCallOwnerCeiling(placingCall) === false)
@@ -175,15 +174,22 @@ export async function initiateCall(
     },
   };
 
+  if (opts.requesterConsult) {
+    requesterConsults.set(callRecord, opts.requesterConsult);
+  }
   ctx.pendingCallAdmissions.add(callId);
   try {
     const hasOpening = Boolean(initialMessage?.trim());
     if (
       mode === "conversation" &&
       ctx.getRealtimeConversationUnavailableReason &&
-      (hasOpening || ctx.config.realtime?.consultPolicy === "always")
+      (hasOpening || opts.requesterConsult || ctx.config.realtime?.consultPolicy === "always")
     ) {
-      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      const error = await ctx.getRealtimeConversationUnavailableReason(
+        agentId,
+        hasOpening,
+        callRecord,
+      );
       if (error) {
         return { callId: "", success: false, error };
       }

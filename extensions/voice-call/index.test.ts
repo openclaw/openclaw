@@ -21,12 +21,14 @@ vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
   callGatewayFromCli: callGatewayFromCliMock,
 }));
 
+const captureRequester = vi.hoisted(() => vi.fn());
 const resolveSandboxedSessionCreationMock = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
 );
 vi.mock("openclaw/plugin-sdk/realtime-voice", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/realtime-voice")>()),
   resolveSandboxedSessionCreation: resolveSandboxedSessionCreationMock,
+  captureVoiceConsultRequesterV1: captureRequester,
 }));
 
 import {
@@ -493,16 +495,17 @@ it.each([
   "arbitrary",
 ] as const)("checks a %s requester consult before dialing", async (scenario) => {
   const key = "agent:support:project";
-  const { service, toolFactory } = registerVoiceCall({
-    sessionStore:
-      scenario === "missing"
-        ? {}
-        : {
-            [key]: {
-              sessionId: scenario === "replaced" ? "new" : "original",
-              ...(scenario === "archived" ? { archivedAt: 1 } : {}),
-            },
-          },
+  const { service, toolFactory } = registerVoiceCall();
+  const authorization = { sessionId: "original", sessionKey: key, run: vi.fn() };
+  captureRequester.mockImplementation(async ({ sessionKey, sessionId }) => {
+    if (
+      sessionKey !== key ||
+      sessionId !== "original" ||
+      ["missing", "archived", "replaced"].includes(scenario)
+    ) {
+      throw new Error("Requester unavailable");
+    }
+    return authorization;
   });
   await service.start(createServiceContext());
   Object.assign(runtimeStub.config.realtime, {
@@ -518,13 +521,13 @@ it.each([
     mode: scenario === "notify" ? "notify" : "conversation",
     consultSession: scenario === "arbitrary" ? "agent:support:secret" : "requester",
     requesterSessionKey: "agent:other:main",
-    requesterConsultSessionId: "forged",
+    requesterConsult: "forged",
   });
   if (scenario === "current") {
     expect(runtimeStub.manager.initiateCall).toHaveBeenCalledWith(
       "+15550100011",
       undefined,
-      expect.objectContaining({ requesterSessionKey: key, requesterConsultSessionId: "original" }),
+      expect.objectContaining({ requesterSessionKey: key, requesterConsult: authorization }),
     );
   } else {
     expect(result.details.error).toBeTruthy();

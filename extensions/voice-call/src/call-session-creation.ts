@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveSandboxedSessionCreation } from "openclaw/plugin-sdk/realtime-voice";
+import {
+  captureVoiceConsultRequesterV1,
+  resolveSandboxedSessionCreation,
+  type VoiceConsultRequester,
+} from "openclaw/plugin-sdk/realtime-voice";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi } from "../api.js";
@@ -18,7 +22,7 @@ export async function requireRequesterConsult(
     sessionKey?: string;
     sessionId?: string;
   },
-): Promise<string> {
+): Promise<NonNullable<OutboundCallOptions["requesterConsult"]>> {
   const { config, cfg, agentId, sessionKey, sessionId, agentRuntime } = params;
   const { realtime, outbound } = config;
   if (
@@ -49,26 +53,15 @@ export async function requireRequesterConsult(
       "Requester consult requires the current agent's existing session.",
     );
   }
-  const entry = await agentRuntime.session.getSessionEntryAsync({
+  return captureVoiceConsultRequesterV1({
     agentId,
     sessionKey,
+    sessionId,
     storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
-    readConsistency: "latest",
   });
-  if (
-    entry?.sessionId !== sessionId ||
-    entry.archivedAt != null ||
-    entry.incognito ||
-    entry.initializationPending ||
-    entry.providerReview ||
-    entry.modelSelectionLocked
-  ) {
-    throw new VoiceCallCommandInputError(
-      "The requesting session is not available for consultation.",
-    );
-  }
-  return sessionId;
 }
+
+export const requesterConsults = new WeakMap<CallRecord, VoiceConsultRequester>();
 
 export async function resolveCallSessionCreation(params: {
   cfg: OpenClawConfig;
