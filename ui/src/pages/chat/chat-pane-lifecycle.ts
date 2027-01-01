@@ -94,7 +94,6 @@ const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   private releaseOpeningHistory?: () => void;
-  abstract focusComposerInput(): boolean;
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 

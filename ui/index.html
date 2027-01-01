@@ -1744,33 +1744,10 @@
           }
         } catch (e) {}
 
-        function hideFallback() {
-          fallback.hidden = true;
-          document.body.classList.remove("openclaw-mount-fallback-active");
-        }
-
-        function setSummary(text) {
-          if (summary) summary.textContent = text;
-        }
-
         function cancelRecovery() {
           window.clearTimeout(recoveryTimer);
-          if (recoveryController) recoveryController.abort();
+          recoveryController?.abort();
           recoveryController = undefined;
-        }
-
-        function scheduleRecovery() {
-          window.clearTimeout(recoveryTimer);
-          if (bootSettled) return;
-          var retryDelay = Math.min(15000, 1000 * Math.pow(2, Math.min(recoveryAttempt - 1, 4)));
-          recoveryTimer = window.setTimeout(retryCurrentDocument, retryDelay);
-        }
-
-        function finishRecoveryAttempt() {
-          recoveryController = undefined;
-          if (bootSettled) return;
-          setSummary("Couldn’t reach OpenClaw to reload this page. Trying again automatically.");
-          scheduleRecovery();
         }
 
         function recoveryUrl() {
@@ -1818,42 +1795,42 @@
           ).then(navigate, last ? navigate : () => {});
         }
 
-        function retryCurrentDocument() {
+        async function retryCurrentDocument() {
           if (bootSettled || recoveryController) return;
           if (typeof window.fetch !== "function") {
             setManualRecovery(true);
-            setSummary("This browser can’t retry automatically. Reload the page to try again.");
+            summary.textContent =
+              "This browser can’t retry automatically. Reload the page to try again.";
             return;
           }
           if (recoveryNavigation >= maxRecoveryNavigations) {
             setManualRecovery(true);
-            setSummary("The app didn’t load in this tab.");
+            summary.textContent = "The app didn’t load in this tab.";
             return;
           }
           setManualRecovery(false);
           recoveryAttempt += 1;
-          var controller = new AbortController();
-          recoveryController = controller;
-          var requestTimer = window.setTimeout(function () {
-            controller.abort();
-          }, delay);
-          window
-            .fetch(recoveryUrl(), {
+          var controller = (recoveryController = new AbortController());
+          var requestTimer = window.setTimeout(() => controller.abort(), delay);
+          try {
+            var response = await window.fetch(recoveryUrl(), {
               cache: "no-store",
               credentials: "same-origin",
               signal: controller.signal,
-            })
-            .then(function (response) {
-              if (!response.ok) throw new Error("gateway unavailable");
-              if (!bootSettled && recoveryController === controller) reloadFresh(refreshFailed);
-            })
-            .catch(function () {
-              if (recoveryController !== controller) return;
-              finishRecoveryAttempt();
-            })
-            .finally(function () {
-              window.clearTimeout(requestTimer);
             });
+            if (recoveryController !== controller) return;
+            if (response.ok) return reloadFresh(refreshFailed);
+          } catch {
+            if (recoveryController !== controller) return;
+          } finally {
+            window.clearTimeout(requestTimer);
+          }
+          recoveryController = undefined;
+          window.clearTimeout(recoveryTimer);
+          summary.textContent =
+            "Couldn’t reach OpenClaw to reload this page. Trying again automatically.";
+          var retryDelay = Math.min(15000, 1000 * 2 ** (recoveryAttempt - 1));
+          recoveryTimer = window.setTimeout(retryCurrentDocument, retryDelay);
         }
 
         function showFallback() {
@@ -1862,11 +1839,11 @@
             ? "OpenClaw didn’t start"
             : "OpenClaw is still loading";
           fallback.setAttribute("role", documentLoaded ? "alert" : "status");
-          setSummary(documentLoaded ? failureSummary : "The app is still downloading.");
+          summary.textContent = documentLoaded ? failureSummary : "The app is still downloading.";
           if (documentLoaded) retryCurrentDocument();
           fallback.hidden = false;
           document.body.classList.add("openclaw-mount-fallback-active");
-          if (documentLoaded && panel && typeof panel.focus === "function") {
+          if (documentLoaded && panel) {
             try {
               panel.focus({ preventScroll: true });
             } catch (e) {
@@ -1875,9 +1852,20 @@
           }
         }
 
+        function loadedAssets() {
+          var entries = window.performance.getEntriesByType?.("resource") ?? [];
+          return entries.filter(
+            (entry) => entry.initiatorType === "script" || entry.initiatorType === "link",
+          ).length;
+        }
+
         function armFallbackTimer() {
           window.clearTimeout(timer);
-          timer = window.setTimeout(showFallback, delay);
+          var count = loadedAssets();
+          timer = window.setTimeout(function () {
+            if (documentLoaded && loadedAssets() > count) armFallbackTimer();
+            else showFallback();
+          }, delay);
         }
 
         armFallbackTimer();
@@ -1908,7 +1896,8 @@
           bootSettled = true;
           window.clearTimeout(timer);
           cancelRecovery();
-          hideFallback();
+          fallback.hidden = true;
+          document.body.classList.remove("openclaw-mount-fallback-active");
         }
 
         window.addEventListener("openclaw-control-ui-rendered", retireMountRecovery, {
@@ -1922,7 +1911,7 @@
           "openclaw-control-ui-unsupported-browser-failed",
           function () {
             title.textContent = "Browser guidance didn’t load";
-            setSummary("Check your connection, then reload the page.");
+            summary.textContent = "Check your connection, then reload the page.";
             document.getElementById("openclaw-mount-help").hidden = true;
             fallback.hidden = false;
             document.body.replaceChildren(

@@ -141,6 +141,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const runGrant = copyToolGrant(readToolGrant(attempt));
   const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
   const workSignal = getAsyncWorkSignal();
+  const computerInventory = { current: undefined };
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
   const { sessionKey, onAgentEvent } = attempt;
@@ -735,6 +736,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           undefined,
           undefined,
           {
+            computerInventory,
             assertCurrent: library?.assertCurrent ?? assertActive,
             signal: lifetime.bindAbortSignal(attemptSignal),
           },

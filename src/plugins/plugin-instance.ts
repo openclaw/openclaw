@@ -83,7 +83,10 @@ export class PluginInstance {
   private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
   private moduleSourceExists?: false | ((source: string) => boolean);
   private accepting = true;
-  private readonly retainedWork = new Set<{ canHandOver?: () => boolean }>();
+  private readonly retainedWork = new Set<{
+    canHandOver?: () => boolean;
+    canYield?: () => boolean;
+  }>();
   private readonly referenceDiagnostics = new PluginReferenceDiagnostics();
   private readonly calls = new Map<object, PluginInstanceCall>();
   private callsExpired = false;
@@ -275,8 +278,9 @@ export class PluginInstance {
   retainWork(
     reason: PluginRetentionReason = "unknown",
     canHandOver?: () => boolean,
+    canYield?: () => boolean,
   ): PluginWorkRelease {
-    const token = { canHandOver };
+    const token = { canHandOver, canYield };
     this.retainedWork.add(token);
     return this.referenceDiagnostics.workRelease(token, this.activeCall()?.token, reason, () => {
       if (this.retainedWork.delete(token)) {
@@ -312,7 +316,9 @@ export class PluginInstance {
     const ownedByTurn = ({ context }: { context?: PluginInvocationContext }) =>
       context?.canHandOver?.() === true && context.retainedInstances?.includes(this) === true;
     return (
-      [...this.retainedWork].filter(({ canHandOver }) => !canHandOver?.()).length +
+      [...this.retainedWork].filter(
+        ({ canHandOver, canYield }) => !canHandOver?.() && !canYield?.(),
+      ).length +
       [...this.consumers.values()].filter(
         (consumer) => consumer.kind === "work" && !ownedByTurn(consumer),
       ).length +
@@ -354,9 +360,9 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
-  waitForCurrentWork(signal: AbortSignal): Promise<void> {
+  waitForCurrentWork(signal: AbortSignal, { beforeReservation = false } = {}): Promise<void> {
     const pending = () => [
-      ...this.retainedWork,
+      ...[...this.retainedWork].filter(({ canYield }) => !beforeReservation || !canYield?.()),
       ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
       ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
     ];
@@ -506,7 +512,9 @@ export class PluginInstance {
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
-    pluginInvocationContext.getStore()?.retainInvocation?.(this);
+    if (!this.calls.get(token)?.cleanup) {
+      pluginInvocationContext.getStore()?.retainInvocation?.(this);
+    }
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {
