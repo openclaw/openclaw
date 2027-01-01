@@ -584,10 +584,11 @@ extension OpenClawChatMessage {
         return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
     }
 
-    /// An automatic approval review stays beside its command: the outcome belongs to that call, not to a log.
-    var recordsApprovalReview: Bool {
-        if self.presentationHasLiveReview { return true }
-        let carries = { (details: AnyCodable?) in !ChatToolReview.read(details).isEmpty }
+    /// A call its automatic reviewer refused keeps its own row, so the refusal is never buried in a log.
+    /// Allowed calls, and calls still under review, group like any other.
+    var recordsRefusedReview: Bool {
+        if self.presentationHasLiveRefusedReview { return true }
+        let carries = { (details: AnyCodable?) in ChatToolReview.read(details).contains(where: \.status.isRefusal) }
         if self.isToolResult { return carries(self.details) }
         if self.content.contains(where: { $0.isToolResult && carries($0.details) }) { return true }
         // A call split from its result by narration reads the review from the envelope's results.
@@ -600,7 +601,7 @@ extension OpenClawChatMessage {
 
     var standsAlone: Bool {
         #if os(iOS)
-        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsApprovalReview
+        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsRefusedReview
         #else
         self.recordsSessionLaunch
         #endif
