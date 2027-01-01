@@ -389,7 +389,12 @@ export async function buildTelegramInboundContextPayload(
     ? await sessionRuntime.getSessionEntryAsync({
         ...scope,
         readConsistency: "latest",
-        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+        threadTitleFor: telegramPrivateTopicRoute(
+          route.accountId,
+          chatId,
+          threadSpec,
+          threadOwnerId,
+        ),
       })
     : undefined;
   // An accepted rename may have reached only the account's topic cache.

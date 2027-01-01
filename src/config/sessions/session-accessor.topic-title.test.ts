@@ -11,6 +11,7 @@ import {
   loadSessionEntry,
   recordInboundSessionMeta,
   replaceSessionEntry,
+  updateSessionLastRouteInScope,
 } from "./session-accessor.js";
 import { deliveryThreadTitleRoute } from "./thread-title.js";
 
@@ -238,4 +239,42 @@ it("publishes private Telegram topic renames when conversation label is the send
     topicNameSource: "explicit",
     delivery,
   });
+});
+
+it("keeps an address-only legacy title with its recorded primary across repeated inbound moves", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-title-primary-"), "sessions.json");
+  const scope = { storePath, sessionKey: "agent:main:main:thread:42001:77" };
+  const route = { channel: "telegram", accountId: "default", to: "telegram:42001", threadId: 77 };
+  const speak = async (threadOwnerId: string) => {
+    const ctx = {
+      Provider: route.channel,
+      AccountId: route.accountId,
+      From: "telegram:direct:42001",
+      To: route.to,
+      ChatType: "direct" as const,
+      MessageThreadId: route.threadId,
+      ConversationRouteThreadOwnerId: threadOwnerId,
+    };
+    await recordInboundSessionMeta({ ...scope, ctx });
+    await updateSessionLastRouteInScope(scope, { ...route, threadOwnerId, ctx });
+    return loadSessionEntry(scope);
+  };
+  const original = await speak("123456");
+  if (!original?.delivery) {
+    throw new Error("Missing original private topic");
+  }
+  const bare = deliveryThreadTitleRoute(original.delivery);
+  expect(bare).toBeDefined();
+  await replaceSessionEntry(scope, {
+    ...original,
+    topicName: "Legacy",
+    topicNameSource: "explicit",
+    topicNameRoute: bare,
+  });
+  expect(loadSessionEntry(scope)?.topicNameRoute).toBe(bare);
+  expect((await speak("654321"))?.topicName).toBeUndefined();
+  expect((await speak("654321"))?.topicName).toBeUndefined();
+  expect(await speak("123456")).toMatchObject({ topicName: "Legacy", topicNameSource: "explicit" });
+  expect((await speak("654321"))?.topicName).toBeUndefined();
+  expect((await speak("123456"))?.topicName).toBe("Legacy");
 });

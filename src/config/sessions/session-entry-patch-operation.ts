@@ -15,6 +15,7 @@ import {
 import {
   projectLastRoutePatch,
   projectSessionMetaPatch,
+  type ReadPrivateTitleOwners,
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
 import { resolveSessionObserverDigestForLifecycle } from "./observer-digest.js";
@@ -32,6 +33,11 @@ import {
   type SessionLifecyclePatchEffects,
 } from "./session-run-lifecycle-projection.js";
 import { mergeSessionSnapshotChanges } from "./session-snapshot-merge.js";
+import {
+  legacyPrivateThreadAddress,
+  primaryThreadTitleRoute,
+  type ThreadTitlePrimary,
+} from "./thread-title.js";
 import {
   mergeSessionEntry,
   mergeSessionEntryPreserveActivity,
@@ -189,6 +195,8 @@ export function projectCronSessionEntry(
 export function projectSessionEntryPatch(
   params: Omit<Parameters<typeof mergeSessionEntryPatch>[0], "patch"> & {
     operation: SessionEntryPatchOperation;
+    readTitlePrimary?: () => ThreadTitlePrimary | undefined;
+    readPrivateTitleOwners?: ReadPrivateTitleOwners;
     onLifecycleProjection?: (effects: SessionLifecyclePatchEffects | undefined) => void;
   },
 ): SessionEntry | undefined {
@@ -196,6 +204,24 @@ export function projectSessionEntryPatch(
     params.operation.kind === "compound" ? params.operation.operations : [params.operation];
   let existing = params.existing;
   let writeBase = params.writeBase;
+  // Resolve legacy state against the old primary, never the incoming sender.
+  if (
+    existing &&
+    params.readTitlePrimary &&
+    operations.some(
+      (op) =>
+        op.kind === "public-fields" || op.kind === "inbound-metadata" || op.kind === "last-route",
+    )
+  ) {
+    const address = legacyPrivateThreadAddress(existing);
+    if (address) {
+      const route = primaryThreadTitleRoute(address, params.readTitlePrimary());
+      if (route !== address) {
+        existing = { ...existing, topicNameRoute: route ?? null };
+        writeBase = existing;
+      }
+    }
+  }
   let next: SessionEntry | undefined;
   for (const operation of operations) {
     const patch = reduceSessionEntryPatch(
@@ -203,6 +229,7 @@ export function projectSessionEntryPatch(
       writeBase,
       existing,
       params.onLifecycleProjection,
+      params.readPrivateTitleOwners,
     );
     if (patch === null) {
       continue;
@@ -283,6 +310,7 @@ export function reduceSessionEntryPatch(
   entry: SessionEntry,
   existingEntry: SessionEntry | undefined,
   onLifecycleProjection?: (effects: SessionLifecyclePatchEffects | undefined) => void,
+  readPrivateTitleOwners?: ReadPrivateTitleOwners,
 ): Partial<SessionEntry> | null {
   const expected = operation.expected;
   const expectedEntry = operation.kind === "public-fields" ? existingEntry : entry;
@@ -418,6 +446,7 @@ export function reduceSessionEntryPatch(
     case "inbound-metadata": {
       const patch = projectSessionMetaPatch({
         prepared: operation.metadata,
+        readPrivateTitleOwners,
         existing: existingEntry,
         sessionKey: operation.sessionKey,
       });
@@ -431,7 +460,11 @@ export function reduceSessionEntryPatch(
       ) {
         return null;
       }
-      const patch = projectLastRoutePatch({ ...operation.route, existing: existingEntry });
+      const patch = projectLastRoutePatch({
+        ...operation.route,
+        threadOwnerId: operation.threadOwnerId,
+        existing: existingEntry,
+      });
       return existingEntry ? patch : { ...operation.creation, ...patch };
     }
     case "ensure-identity":
