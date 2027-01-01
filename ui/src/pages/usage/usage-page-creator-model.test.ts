@@ -17,7 +17,7 @@ import { usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 
-it("clears a comparison while a new session search is pending", async () => {
+it("switches and clears a comparison while a new session search is pending", async () => {
   const held = Promise.withResolvers<ReturnType<typeof report>>();
   const { page } = await loadUsagePage(async (method: string, params?: Params) => {
     if (method !== "sessions.usage") {
@@ -36,6 +36,9 @@ it("clears a comparison while a new session search is pending", async () => {
   expect(page.usageLoading).toBe(true);
   expect(page.querySelector(selector)).toBe(picker);
   expect(picker.closest("[hidden], [inert]")).toBeNull();
+  expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
+  await pick(page.element, "shared, second");
+  expect(picker.textContent).toContain("shared · second");
   expect(page.querySelector(".usage-creators")!.closest("[hidden][inert]")).not.toBeNull();
   await pick(page.element, "All models and providers");
   expect(page.usageLoading).toBe(true);
@@ -108,6 +111,17 @@ async function pick(element: Element, label: string) {
   option!.click();
   await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
 }
+
+it("offers the picker without a comparison status on a healthy solo report", async () => {
+  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+    method === "sessions.usage" ? report(params, rows.slice(0, 1)) : { providers: [] },
+  );
+  const picker = page.querySelector(selector)!;
+  expect(picker.textContent).toContain("All models and providers");
+  expect(picker.closest("[hidden], [inert]")).toBeNull();
+  expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
+  expect(cells(page.element)).toEqual([]);
+});
 
 it("keeps exact provider/model token rankings local to Started by and restores all columns without a read", async () => {
   const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
@@ -200,9 +214,9 @@ it("clears old rows and lets the active scope settle once across picker, creator
   expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain("Loading");
   dateRead.resolve(report(usageCalls(request).at(-1)?.[1], []));
   await settleUsagePage(page);
-  expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
-    "No tokens recorded",
-  );
+  const status = page.querySelector(".usage-creators [role=status]")!;
+  expect(status.textContent).toContain("No tokens recorded");
+  expect(status.closest("[hidden], [inert]")).toBeNull();
   expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
   await pick(page.element, "All models and providers");
   expect(usageCalls(request)).toHaveLength(beforeCreator + 2);

@@ -222,6 +222,8 @@ export function UsageCreators(props: UsageCreatorsProps) {
     const value = metric();
     return groups().reduce((sum, group) => sum + value(group), 0);
   });
+  const hasRanking = () => groups().length > 1 || props.selectedKey !== null;
+  const hideRanking = () => props.hideRanking || (!props.modelScope && !hasRanking());
   const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
     <table class="usage-creators-table">
       <thead>
@@ -292,19 +294,15 @@ export function UsageCreators(props: UsageCreatorsProps) {
   );
 
   return (
-    <Show
-      when={
-        props.models.length || props.modelScope || groups().length > 1 || props.selectedKey !== null
-      }
-    >
+    <Show when={props.models.length || props.modelScope || hasRanking()}>
       <SettingsSection
         title={t("usage.creators.title")}
         description={t("usage.creators.description")}
         actions={<CreatorModelPicker {...props} />}
       >
         <div
-          hidden={props.hideRanking}
-          inert={props.hideRanking}
+          hidden={hideRanking()}
+          inert={hideRanking()}
           class={[
             "usage-panel usage-creators",
             { "usage-creators--scoped": Boolean(props.modelScope) },
@@ -316,13 +314,10 @@ export function UsageCreators(props: UsageCreatorsProps) {
             </p>
           </Show>
           <Show
-            when={
-              props.modelScope
-                ? groups().length > 0
-                : groups().length > 1 || props.selectedKey !== null
-            }
+            when={props.modelScope ? groups().length > 0 : hasRanking()}
             fallback={
-              !props.modelScope?.partial && (
+              props.modelScope &&
+              !props.modelScope.partial && (
                 <p class="muted" role="status">
                   {props.modelScope?.rows
                     ? t("usage.creators.modelEmpty")
