@@ -201,6 +201,16 @@ struct ChatSideChatDraft {
     }
 }
 
+struct ChatSideChatPlace: Equatable {
+    let key: String
+    let parent: OpenClawChatSessionTarget
+    let owner: ChatSideChatOwner
+
+    func resumes(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner?) -> Bool {
+        self.parent == parent && self.owner == owner
+    }
+}
+
 extension ChatSideChat {
     /// Whether the app's shared microphone is still taking the parent chat's dictation. Side chat offers no
     /// dictation until that ends; dictation started in an open side chat is its own.

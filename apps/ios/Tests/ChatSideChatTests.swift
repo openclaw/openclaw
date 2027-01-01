@@ -170,6 +170,19 @@ struct ChatSideChatTests {
         #expect(draft.resumes(parent: parent, owner: owner))
     }
 
+    @Test func `a voice note a reconnect set aside returns only for the same chat, Gateway and person`() {
+        let parent = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        let owner = ChatSideChatOwner(gateway: "gateway|a", profileID: "ana")
+        let place = ChatSideChatPlace(key: "agent:main:dashboard:side", parent: parent, owner: owner)
+
+        #expect(place.resumes(parent: parent, owner: owner))
+        #expect(!place.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|a", profileID: "ben")))
+        #expect(!place.resumes(parent: parent, owner: ChatSideChatOwner(gateway: "gateway|b", profileID: "ana")))
+        #expect(!place.resumes(parent: parent, owner: nil))
+        #expect(!place.resumes(
+            parent: OpenClawChatSessionTarget(sessionKey: "agent:main:other", agentID: "main"), owner: owner))
+    }
+
     @Test func `side chats list the most recently used first and only for their own chat`() throws {
         let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
         [{"key":"old","createdSurface":"side-chat","parentSessionKey":"main","createdAt":1,"lastInteractionAt":5},
