@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { StorageTables } from "./storage-tables.js";
@@ -14,6 +15,25 @@ export function recordWorkspaceSource(db: DatabaseSync, row: Row): void {
       .insertInto("workspace_quote_sources_v1")
       .values(row)
       .onConflict((oc) => oc.doNothing()),
+  );
+}
+
+export function matchesSavedQuote(db: DatabaseSync, source: Row): boolean | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    getNodeSqliteKysely<StorageTables>(db)
+      .selectFrom("workspace_quote_sources_v1")
+      .select(["workspace", "path", "start_line", "end_line"])
+      .where("scope", "=", source.scope)
+      .where("artifact", "=", source.artifact)
+      .where("start_line", ">", 0),
+  );
+  return (
+    row &&
+    row.workspace === source.workspace &&
+    row.path === source.path &&
+    row.start_line === source.start_line &&
+    row.end_line === source.end_line
   );
 }
 

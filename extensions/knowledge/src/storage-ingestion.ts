@@ -60,7 +60,7 @@ import {
   type Prepared,
 } from "./storage-types.js";
 import { digest } from "./vault.js";
-import { recordWorkspaceSource } from "./workspace-sources.worker.js";
+import { matchesSavedQuote, recordWorkspaceSource } from "./workspace-sources.worker.js";
 
 const RELINK_BASIS = {
   page: "recorded source page",
@@ -200,35 +200,6 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
   }
   return rows;
 }
-
-type RememberSource = {
-  attribution: string;
-  excerpt: string | undefined;
-  claims?: Parameters<typeof planRemember>[1];
-};
-
-function rememberPlan(
-  data: Parameters<typeof planRemember>[0],
-  claims: Parameters<typeof planRemember>[1],
-  items: Parameters<typeof planRemember>[2]["items"],
-  withdrawn: Parameters<typeof planRemember>[3],
-  [primary, ...fallbacks]: [RememberSource, ...RememberSource[]],
-) {
-  const plan = ({ claims: scope = claims, ...source }: RememberSource) =>
-    planRemember(data, scope, { items, ...source }, withdrawn);
-  const others = fallbacks.map(plan);
-  return plan(primary).map((item, n) => {
-    if (item.duplicateOf) {
-      return item;
-    }
-    return others.map((other) => other[n]).find((match) => match?.duplicateOf) ?? item;
-  });
-}
-
-const citesSavedQuote = (record: Parameters<typeof planRemember>[1][number]) =>
-  (record.metadata.evidence ?? []).some(
-    (evidence) => path.posix.basename(evidence.path) === REMEMBER_QUOTE_FILENAME,
-  );
 
 export class StorageIngestion extends StorageLifecycle {
   private acceptedImport(access: VaultAccess, requestId: string) {
@@ -775,12 +746,26 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     this.assertReadable();
+    const citation = input.attribution;
+    const file =
+      workspace && typeof citation !== "string" && "filePath" in citation
+        ? {
+            scope,
+            workspace,
+            path: path
+              .relative(workspace, path.resolve(workspace, citation.filePath))
+              .split(path.sep)
+              .join("/"),
+            start_line: citation.start_line,
+            end_line: citation.end_line,
+          }
+        : undefined;
     const { plan, fingerprint, documentEvidence, attribution, quotedFile } = await this.run(
       access,
       async (vault) => {
         let document;
         let sourceLabel: string;
-        let citedLines: string | undefined;
+        let passage: string | undefined = sourceExcerpt;
         if (typeof input.attribution === "string") {
           sourceLabel = input.attribution;
         } else {
@@ -796,10 +781,11 @@ export class StorageIngestion extends StorageLifecycle {
           );
           if ("evidence" in cited) {
             document = cited;
+            passage = cited.passage;
             sourceLabel = cited.evidence.attribution;
           } else {
             sourceLabel = cited.attribution;
-            citedLines = cited.lines;
+            passage = cited.lines;
           }
         }
         const data = await vault.scan(),
@@ -810,41 +796,36 @@ export class StorageIngestion extends StorageLifecycle {
         return {
           attribution: sourceLabel,
           documentEvidence: document?.evidence,
-          plan: rememberPlan(
+          plan: planRemember(
             data,
             eligible(data, withdrawn, false),
-            input.items,
+            {
+              items: input.items,
+              attribution: sourceLabel,
+              excerpt: passage,
+              fileQuote: file
+                ? {
+                    excerpt: sourceExcerpt,
+                    matches: (artifact) =>
+                      this.store.withDatabase((db) => matchesSavedQuote(db, { ...file, artifact })),
+                  }
+                : undefined,
+            },
             withdrawn,
-            document
-              ? [{ attribution: sourceLabel, excerpt: document.passage }]
-              : citesFile && citedLines !== sourceExcerpt
-                ? [
-                    { attribution: sourceLabel, excerpt: citedLines },
-                    {
-                      attribution: sourceLabel,
-                      excerpt: sourceExcerpt,
-                      claims: eligible(data, withdrawn, false).filter(citesSavedQuote),
-                    },
-                  ]
-                : [{ attribution: sourceLabel, excerpt: sourceExcerpt }],
           ),
           fingerprint: data.ontology?.fingerprint,
           quotedFile: citesFile,
         };
       },
     );
-    const citation = input.attribution;
     const recordSource = (artifact: string) => {
-      if (workspace && typeof citation !== "string" && "filePath" in citation) {
-        const cited = path.relative(workspace, path.resolve(workspace, citation.filePath));
+      if (file) {
         this.store.withDatabase((db) =>
           recordWorkspaceSource(db, {
-            scope,
+            ...file,
             artifact,
-            workspace,
-            path: cited.split(path.sep).join("/"),
-            start_line: quotedFile ? citation.start_line : 0,
-            end_line: quotedFile ? citation.end_line : 0,
+            start_line: quotedFile ? file.start_line : 0,
+            end_line: quotedFile ? file.end_line : 0,
           }),
         );
       }

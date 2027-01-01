@@ -13,18 +13,13 @@ export type SavedQuote = {
 
 const DOCUMENT = "Document: ";
 const flat = (value: string) => value.replace(/\s+/gu, " ").trim();
-const WORD = /[\p{L}\p{N}]/u;
 const displayPath = (file: string) => truncateUtf16Safe(file, 200);
-const NUMBER_JOIN = /^[.,:/-]\p{N}/u;
 
-function wholePhraseAt(text: string, needle: string, at: number): boolean {
-  const before = text.slice(Math.max(0, at - 2), at);
-  const after = text.slice(at + needle.length, at + needle.length + 2);
-  return !(
-    WORD.test(before.at(-1) ?? "") ||
-    WORD.test(after[0] ?? "") ||
-    NUMBER_JOIN.test(after) ||
-    /\p{N}[.,:/-]$/u.test(before)
+function joinsWord(left: string, right: string): boolean {
+  return (
+    (/[\p{L}\p{N}]$/u.test(left) && /^[\p{L}\p{N}]/u.test(right)) ||
+    (/\p{N}$/u.test(left) && /^[.,:/-]\p{N}/u.test(right)) ||
+    (/\p{N}[.,:/-]$/u.test(left) && /^\p{N}/u.test(right))
   );
 }
 
@@ -35,7 +30,9 @@ function containsQuote(text: string, quote: string): boolean {
     return false;
   }
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
-    if (wholePhraseAt(haystack, needle, at)) {
+    const before = haystack.slice(Math.max(0, at - 2), at);
+    const after = haystack.slice(at + needle.length, at + needle.length + 2);
+    if (!joinsWord(before, needle) && !joinsWord(needle, after)) {
       return true;
     }
   }

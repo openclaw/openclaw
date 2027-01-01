@@ -375,7 +375,7 @@ it("checks a saved file quote against the live file only through this chat's rea
   expect(await teamCheck()).toMatchObject({ status: "changed" });
 });
 
-it.each(["a whole retained file", "a retained cited line"] as const)(
+it.each(["a whole retained file", "a retained cited line", "a saved quote"] as const)(
   "matches a date-corrected claim stored with %s when the same quote is saved from the file",
   async (stored) => {
     const { f, tool, context, attach } = await registered();
@@ -388,7 +388,17 @@ it.each(["a whole retained file", "a retained cited line"] as const)(
     const content = `# Events\n${line}\n`;
     writeFileSync(path.join(workspace, "events.md"), content);
     const item = { kind: "event", text: "The workshop opened.", occurred_at: "2025-01" };
-    if (stored === "a whole retained file") {
+    const saveFile = (quoteOnly: boolean) =>
+      tool("knowledge_remember", {
+        requestId: randomUUID(),
+        attribution: { filePath: "events.md", start_line: 2, end_line: 2 },
+        ...(quoteOnly ? { quoteOnly: true } : {}),
+        excerpt: quote,
+        items: [item],
+      });
+    if (stored === "a saved quote") {
+      await saveFile(true);
+    } else if (stored === "a whole retained file") {
       const evidence = await attach(content, "Document: events.md", "events.md");
       await tool("knowledge_remember", {
         requestId: randomUUID(),
@@ -417,13 +427,7 @@ it.each(["a whole retained file", "a retained cited line"] as const)(
       reason: "The minutes give the day.",
       replacement: { kind: "claim", occurred_at: "2025-01-15" },
     });
-    const again = await tool("knowledge_remember", {
-      requestId: randomUUID(),
-      attribution: { filePath: "events.md", start_line: 2, end_line: 2 },
-      quoteOnly: true,
-      excerpt: quote,
-      items: [item],
-    });
+    const again = await saveFile(stored !== "a saved quote");
     expect(again.items[0]).toMatchObject({ id: corrected.id, status: "duplicate" });
   },
 );
@@ -434,7 +438,7 @@ it("keeps a date-corrected line apart from the same sentence on another line", a
   await mkdir(workspace);
   context.workspaceDir = workspace;
   const quote = "The workshop opened in January 2025.";
-  const content = `# Events\nAgenda: ${quote}\nMinutes: ${quote}\n`;
+  const content = `# Events\nAgenda: ${quote}\nMinutes: ${quote}\nSummary: ${quote}\n`;
   writeFileSync(path.join(workspace, "events.md"), content);
   const item = { kind: "event", text: "The workshop opened.", occurred_at: "2025-01" };
   const evidence = await attach(content, "Document: events.md", "events.md");
@@ -461,6 +465,7 @@ it("keeps a date-corrected line apart from the same sentence on another line", a
     });
   const minutes = await fromFile(3);
   expect(minutes.items[0].status).toBe("inserted");
+  expect((await fromFile(4)).items[0].status).toBe("inserted");
   expect((await fromFile(2)).items[0]).toMatchObject({ id: corrected.id, status: "duplicate" });
   expect((await fromFile(3)).items[0]).toMatchObject({
     id: minutes.items[0].id,

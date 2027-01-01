@@ -265,6 +265,7 @@ export function planRemember(
     items: readonly (RememberItem & { excerpt?: string })[];
     attribution: string;
     excerpt?: string;
+    fileQuote?: { excerpt: string; matches: (artifact: string) => boolean | undefined };
   },
   withdrawn: Set<string>,
 ): PlannedItem[] {
@@ -288,6 +289,17 @@ export function planRemember(
         continue;
       }
       const stored = readClaimOccurrence(r.metadata);
+      let passageDigest = submittedDigest;
+      if (partialDate && input.fileQuote) {
+        const evidence = occurrenceEvidence(r.metadata, stored?.citation);
+        const match = evidence && input.fileQuote.matches(evidence.path);
+        if (match === false) {
+          continue;
+        }
+        if (match) {
+          passageDigest = occurrenceExcerptDigest(input.fileQuote.excerpt);
+        }
+      }
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       if (assertionKey(r.metadata, occurrence) === assertion) {
@@ -296,10 +308,10 @@ export function planRemember(
           break;
         }
         const currentDigest = data.verifiedOccurrenceExcerpts.get(r.path);
-        if (currentDigest && submittedDigest && currentDigest !== submittedDigest) {
+        if (currentDigest && passageDigest && currentDigest !== passageDigest) {
           continue;
         }
-        const exact = currentDigest && currentDigest === submittedDigest;
+        const exact = currentDigest && currentDigest === passageDigest;
         if (r.metadata.attribution === input.attribution) {
           if (exact) {
             current = r;
@@ -318,13 +330,13 @@ export function planRemember(
         !stored?.originalPeriod ||
         stored.originalPeriod !== item.occurred_at ||
         assertionKey(r.metadata, item.occurred_at) !== assertion ||
-        excerpt === undefined ||
+        !passageDigest ||
         input.attribution !== r.metadata.attribution
       ) {
         continue;
       }
       const verifiedDigest = data.verifiedOccurrenceExcerpts.get(r.path);
-      if (verifiedDigest && submittedDigest === verifiedDigest) {
+      if (passageDigest === verifiedDigest) {
         correction = correction === undefined ? r : null;
       }
     }
