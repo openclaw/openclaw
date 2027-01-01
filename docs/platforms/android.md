@@ -59,7 +59,7 @@ Building a release artifact (APK or app bundle) from source or a fork requires y
 
 The app and Gateway do not need matching release versions. Chat and UI must support the Gateway's current protocol; device capabilities may use the previous one within the [compatibility window](/gateway/protocol/versioning).
 
-New features may require updates on both sides. If a connection reports `protocol mismatch`, check available updates for both the app and Gateway.
+New features may require updates on both sides. If a connection reports `protocol mismatch`, check updates for both the app and Gateway.
 
 ## Connection runbook
 
@@ -75,7 +75,7 @@ Android connects directly to the Gateway WebSocket and pairs as a device. It can
 
 ### 1. Start the Gateway
 
-Use an authenticated Gateway. If it is not configured yet, run `openclaw onboard` first to configure a token or password.
+Use token or password authentication; run `openclaw onboard` if needed.
 
 For a trusted same-LAN setup, persist the LAN bind before starting:
 
@@ -96,7 +96,7 @@ openclaw config set gateway.tailscale.mode serve
 openclaw gateway --port 18789
 ```
 
-Tailscale must be installed and logged in, and the Gateway must stay on loopback. A plain `gateway.bind: "tailnet"` setup is not enough for remote Android pairing unless you add TLS. See [Tailscale](/gateway/tailscale).
+Tailscale must be installed and signed in; keep the Gateway on loopback. `gateway.bind: "tailnet"` alone cannot support remote Android pairing without TLS. See [Tailscale](/gateway/tailscale).
 
 ### 2. Verify discovery (optional)
 
@@ -113,7 +113,7 @@ openclaw gateway discover --json
 
 Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR or setup code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
 
-See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Creating a code does not test reachability.
+See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Codes do not verify reachability.
 
 - Choose **Scan QR or setup code** or **Set up manually**. In **Settings → Gateway → Manual Gateway**, enter the full URL (including custom port and path), then **Save & Connect**. Use HTTPS for Tailscale and public hosts.
 - Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
@@ -121,9 +121,9 @@ See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` a
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
-The app reconnects on launch with a persistent notification. Visible chat retries wait up to eight seconds; background and other Gateways wait longer. Slow attempts can take longer. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
+OpenClaw reconnects on launch with a persistent notification. Visible retries pause up to eight seconds; background/other connections and slow attempts may take longer. **Settings → Gateway** offers **Reconnect** or **Disconnect** (keeps pairing). Authentication or pairing failures pause retries.
 
-While a reply is running on screen, a connection that goes quiet is checked against a fresh connection. Chat can recover within seconds when a fresh connection works. This early check leaves slow transfers and unconfirmed sends alone. Healthy thinking pauses can trigger a small check too; idle and background chats do not add these checks. Older Gateways keep the existing recovery behavior.
+Active visible replies check quiet connections for faster recovery without interrupting transfers or pending sends. Thinking pauses may trigger checks; idle/background chats and older Gateways are unchanged.
 
 ### 4. Approve pairing (CLI)
 
