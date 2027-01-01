@@ -79,6 +79,10 @@ an in-place restore for inspection.
 Inspect a [separate copy](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
 with an inert start command that does not launch the wrapper. Before deploying
 the copy, isolate it from production and check for copied service variables.
+Check the copy's effective [health check](https://docs.railway.com/deployments/healthchecks),
+including `railway.toml`. If it expects the wrapper's `/setup/healthz`, remove
+or replace that check on the inspection copy only.
+
 The wrapper can run the workspace's `bootstrap.sh` before starting the Gateway.
 Review that script and the restored state offline. Keep normal startup disabled
 for tests unless live integrations are disabled and all credentials and endpoints
