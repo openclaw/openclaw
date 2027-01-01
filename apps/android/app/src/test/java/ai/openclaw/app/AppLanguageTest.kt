@@ -10,6 +10,7 @@ import ai.openclaw.app.node.NodePresenceAliveBeacon
 import ai.openclaw.app.ui.chat.chatThinkingOptionLabel
 import ai.openclaw.app.ui.formatCronWake
 import ai.openclaw.app.ui.formatUsageUpdated
+import ai.openclaw.app.ui.languageName
 import android.content.res.Configuration
 import android.os.Build
 import androidx.appcompat.app.AppCompatActivity
@@ -88,9 +89,10 @@ class AppLanguageTest {
   }
 
   @Test
-  fun systemSubtitleReportsTheActualSystemLocale() {
-    assertEquals("Follow Android · en-US", appLanguageRowSubtitle(AppLanguage.System, "en-US"))
-    assertEquals("OpenClaw translations · ja", appLanguageRowSubtitle(AppLanguage.Japanese, "en-US"))
+  fun languageNamesFollowTheLanguageTheAppIsShownIn() {
+    assertEquals("Portuguese (Brazil)", languageName(AppLanguage.PortugueseBrazil, Locale.ENGLISH))
+    assertEquals("Chinese (Simplified)", languageName(AppLanguage.ChineseSimplified, Locale.ENGLISH))
+    assertEquals("Allemand", languageName(AppLanguage.German, Locale.FRENCH))
   }
 
   @Test

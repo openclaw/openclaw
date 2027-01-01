@@ -54,6 +54,7 @@ import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js"
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { resumeSessionControllerMailboxes } from "../../sessions/session-controller.mailbox.js";
 import { isRpcSourceQueued } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
@@ -243,6 +244,69 @@ it.for([
     await fixture.cleanup();
   }
 });
+
+it.each(["followup", "steer"] as const)(
+  "runs a new message in an idle chat while an earlier %s is paused",
+  async (mode) => {
+    const fixture = await createFixture({ active: false, preserveContent: true });
+    const { scope, params } = fixture;
+    await initializeSessionReadContext(fixture.context);
+    const dispatchActual = await loadRealChatDispatch();
+    const config = steeringConfig(fixture);
+    const ran: string[] = [];
+    const pausedId = `paused-${mode}`;
+    const newId = `new-after-${mode}`;
+    dispatchInboundMessageMock.mockImplementation((raw: unknown) =>
+      dispatchActual({ ...(raw as DispatchParams), cfg: config }),
+    );
+    runtime.execute.mockReset().mockImplementation(async (turn) => {
+      const runId = await recordInput(turn);
+      ran.push(runId);
+      return successfulChatTurn(runId, "Answered.");
+    });
+    const send = (id: string) =>
+      fixture.send(undefined, undefined, {
+        ...params,
+        queueMode: "followup",
+        idempotencyKey: id,
+        message: `Message ${id}`,
+      });
+    try {
+      await patchSessionEntryCore(scope, () => ({ status: undefined }));
+      const command = createProcessSessionFixture({ id: "pausing-command", backgrounded: true });
+      Object.assign(command, {
+        agentId: scope.agentId,
+        sessionKey: scope.sessionKey,
+        scopeKey: scope.sessionKey,
+      });
+      addSession(command);
+      void markProcessAwaitedByYield(command, "yielded-run");
+      await send(pausedId);
+      await vi.waitFor(() => expect(isRpcSourceQueued(rpcSourceTesting.get(pausedId))).toBe(true));
+      const { input } = expectDefined(rpcSourceTesting.get(pausedId), "paused message");
+      input.policy = { ...input.policy, mode };
+      input.paused = true;
+      markExited(command, 0, null, "completed");
+      beginNotifyOnExit(command);
+      settleNotifyOnExit(command);
+      deleteSession(command.id);
+      await send(newId);
+      await vi.waitFor(() => expect(ran).toEqual([newId]), 5_000);
+      const target = { sessionKey: scope.sessionKey, agentId: scope.agentId };
+      resumeSessionControllerMailboxes(
+        captureSessionTarget({ ...target, storeScope: `${scope.storePath}.other` }),
+      );
+      expect(input.paused).toBe(true);
+      resumeSessionControllerMailboxes(
+        captureSessionTarget({ ...target, storeScope: scope.storePath }),
+      );
+      await vi.waitFor(() => expect(ran).toEqual([newId, pausedId]), 5_000);
+    } finally {
+      clearFixtureQueues(fixture);
+      await fixture.cleanup();
+    }
+  },
+);
 
 it("still knows what an Incognito chat waits for after the sending request has ended", async () => {
   await using fixture = await createFixture({ active: false, storage: "memory" });

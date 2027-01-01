@@ -217,6 +217,7 @@ export type SidebarRecentSession = Readonly<{
   parentSessionKey?: string;
   spawnedBy?: string;
   forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
+  isSideChat?: boolean;
   status?: SessionRunStatus;
   lastRunError?: string;
   createdAt?: number;

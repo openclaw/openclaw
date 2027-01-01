@@ -145,6 +145,8 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
+      sideChatQuotedSkill:
+        "Not sent. The quote could activate a skill. Cancel the reply and send your question again.",
       recordingMainChatOnly:
         "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
       recordingAudio: "Recording…",
@@ -227,8 +229,13 @@ const catalog = {
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       recordingDestinationUnknown:
         "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
+      editStatusChanged: "The message status changed. Use the actions now shown for this message.",
       editStorageFailed:
         "Couldn’t save your edit. Keep this tab open. Copy your edit, free browser storage, then try again.",
       full: "The message queue is full. Remove a queued message to make room.",
@@ -236,32 +243,15 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      retryQueuedMessageAt: "{action} {position} of {count}",
+      edit: "Edit",
+      editUnsentMessage: "Edit unsent message",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
-      resume: "Resume",
-      resumePaused: "Resume paused",
-      clearPaused: "Clear paused",
-      clearPausedQueue: "Clear paused messages",
-      removeQueuedMessage: "Remove queued message",
-      reorderQueuedMessage: "Reorder queued message with the arrow keys",
-      reorderUnavailable: "This message holds its place and cannot be reordered",
-      editQueuedMessage: "Edit queued message",
-      moreActions: "More queued message actions",
-      cancelEdit: "Cancel editing and keep the queued message",
       states: {
-        followup: "Queued",
-        waitingForAutomation: "Waiting for automation to finish",
-        waitingForBackground: "Waiting for background work to finish",
-        blockedByReview:
-          "Queue paused. Review or discard the earlier held message in the conversation.",
-        pausedByStop: "Queue paused",
-        somePausedByStop: "{count} paused",
-        paused: "Paused",
-        pausedByStopReason: "You requested a stop",
-        runningCommand: "Running command",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",

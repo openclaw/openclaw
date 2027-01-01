@@ -1040,6 +1040,7 @@ function other(lineageCompletion: typeof lineageWriter) {
       "claimCreatedAnchor",
       "collectAndHoldDependencyCache",
       "dependencyCacheRoot",
+      "discardDependencyCacheStage",
       "holdDependencyCache",
       "publishDependencyCache",
       "stageDependencyCache",

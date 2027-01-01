@@ -1,9 +1,13 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.NodeApp
+import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.completedToolGroupSummary
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.splitChatAttachmentMessage
+import androidx.core.os.LocaleListCompat
 import androidx.room3.Room
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +61,67 @@ class RoomChatTranscriptCacheTest {
       saveTranscript(listOf(message))
       assertEquals(safe, loadTranscript().single().content)
       assertEquals("synthetic-requester-code", message.content.single().text)
+    }
+
+  @Test
+  fun completedHeadlinesMatchOnlineAndCachedInEachLocale() =
+    runTest {
+      val tools =
+        listOf(
+          ChatToolActivity("read", "read", "path: example.txt", "contents", false),
+          ChatToolActivity("empty", "exec", "command: true", null, false),
+          ChatToolActivity("failure", "exec", "command: false", "Command failed", true),
+          ChatToolActivity("wrapper", "exec", null, "Wrapper output", false),
+          ChatToolActivity("browser", "browser", null, "Opened page", false),
+        )
+      val messages =
+        tools.flatMapIndexed { index, tool ->
+          val activity = ChatAgentActivity("tool-$index", "tool", "end", tool.name, toolCallId = tool.toolCallId, status = if (tool.isError) "failed" else "completed", hideFromChannelProgress = tool.toolCallId == "wrapper")
+          listOf(
+            ChatMessage("call-$index", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = tool.copy(result = null, isError = false))), index * 2L),
+            ChatMessage("result-$index", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = tool)), index * 2L + 1, activity = listOf(activity)),
+          )
+        }
+      saveTranscript(messages)
+      val cached = loadTranscript()
+      assertTrue(cached.all { it.activity == null })
+      val labels = (RuntimeEnvironment.getApplication() as NodeApp).toolActivityLabels
+      try {
+        for ((locale, expected) in listOf("en" to "Read files, ran commands", "fr" to "Fichiers lus, commandes exécutées")) {
+          NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags(locale))
+          for (history in listOf(messages, cached)) {
+            val group =
+              prepareChatHistory(history, "main", "main")
+                .buildTimeline(0, emptyList(), null)
+                .items
+                .filterIsInstance<ChatTimelineItem.ToolActivity>()
+                .single()
+            assertEquals(expected, completedToolGroupSummary(group, labels))
+            assertEquals(
+              "Command failed",
+              group.tools
+                .single { it.activity.toolCallId == "failure" }
+                .activity.result,
+            )
+          }
+        }
+        NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("en"))
+        val metadataOnly = ChatMessage("metadata-only", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = tools[1])), 1, activity = listOf(ChatAgentActivity("metadata-only", "tool", "end", "Exec", toolCallId = "empty", status = "completed")))
+        saveTranscript(listOf(metadataOnly))
+        val headlines =
+          listOf(listOf(metadataOnly), loadTranscript()).map { history ->
+            val group =
+              prepareChatHistory(history, "main", "main")
+                .buildTimeline(0, emptyList(), null)
+                .items
+                .filterIsInstance<ChatTimelineItem.ToolActivity>()
+                .single()
+            completedToolGroupSummary(group, labels)
+          }
+        assertEquals("Metadata-only completion must not invent a recorded result", listOf("Commands", "Commands"), headlines)
+      } finally {
+        NativeStringResources.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
+      }
     }
 
   @Test
@@ -379,7 +444,7 @@ class RoomChatTranscriptCacheTest {
         messages =
           listOf(
             message("hello", role = "user", timestampMs = 10, idempotencyKey = "run-1:user", extraParts = listOf(imagePart))
-              .copy(senderLabel = "Alex (Slack)"),
+              .copy(sender = ChatMessageSender(name = "Alex (Slack)")),
             // Inline binary-only messages remain disposable and are skipped entirely.
             ChatMessage(id = "img", role = "user", content = listOf(imagePart), timestampMs = 11),
             ChatMessage(id = "managed", role = "assistant", content = listOf(managedImage), timestampMs = 11),
@@ -395,7 +460,7 @@ class RoomChatTranscriptCacheTest {
       assertEquals(listOf("user", "assistant", "assistant"), loaded.map { it.role })
       assertEquals(listOf(10L, 11L, 12L), loaded.map { it.timestampMs })
       assertEquals(listOf("run-1:user", null, null), loaded.map { it.idempotencyKey })
-      assertEquals(listOf("Alex (Slack)", null, null), loaded.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null, null), loaded.map { it.sender?.name })
     }
 
   @Test
@@ -462,7 +527,7 @@ class RoomChatTranscriptCacheTest {
               timestampMs = 12,
               idempotencyKey = "run-document:user",
               entryId = "live-user-entry",
-              senderLabel = "Alex (Slack)",
+              sender = ChatMessageSender(name = "Alex (Slack)"),
             ),
             ChatMessage(id = "assistant-document", role = "assistant", content = listOf(assistantDocument), timestampMs = 13),
             ChatMessage(id = "user-mixed", role = "user", content = listOf(mixedText, userDocument), timestampMs = 14),
@@ -484,7 +549,7 @@ class RoomChatTranscriptCacheTest {
         loaded.map { it.content },
       )
       assertEquals(listOf("assistant", "assistant", "user", "assistant", "user", "assistant"), loaded.map { it.role })
-      assertEquals("Alex (Slack)", loaded[2].senderLabel)
+      assertEquals("Alex (Slack)", loaded[2].sender?.name)
       assertEquals("run-document:user", loaded[2].idempotencyKey)
       assertTrue(loaded.all { it.entryId == null && it.content.all { part -> part.base64 == null } })
       assertTrue(loadTranscript(gatewayId = "gateway-b").isEmpty())
@@ -664,7 +729,7 @@ class RoomChatTranscriptCacheTest {
 
       assertEquals(listOf("legacy one", "legacy two"), loaded[0].content.map { it.text })
       assertEquals(listOf("structured legacy"), loaded[1].content.map { it.text })
-      assertTrue(loaded.all { it.senderLabel == null })
+      assertTrue(loaded.all { it.sender?.name == null })
       assertEquals(ChatMessageProvenance("internal_system", "restart-sentinel"), loaded[2].provenance)
       assertEquals(ChatTranscriptMarker("compaction", "checkpoint-1", 42_500.0, 2_000.0), loaded[2].transcriptMarker)
       assertEquals(ChatMessageProvenance("internal_system"), loaded[3].provenance)

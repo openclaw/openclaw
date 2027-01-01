@@ -3,7 +3,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -88,6 +91,7 @@ async function openRoles(
   search = "",
   options: {
     config?: ReturnType<typeof rolesConfig>;
+    displayConfig?: boolean;
     selfProfileId?: string;
     usersList?: unknown;
   } = {},
@@ -95,6 +99,7 @@ async function openRoles(
   const config = options.config ?? rolesConfig();
   const gateway = await installMockGateway(page, {
     featureMethods: ["config.patch", "users.setRole", "users.list"],
+    ...(options.displayConfig ? { deferredMethods: ["connect"] } : {}),
     ...(scopes ? { operatorScopes: scopes } : {}),
     ...(options.selfProfileId
       ? { presenceUsers: [{ id: options.selfProfileId, self: true }] }
@@ -109,6 +114,21 @@ async function openRoles(
       "config.patch": { ok: true, config, hash: "roles-hash-2" },
     },
   });
+  if (options.displayConfig) {
+    await page.route("**/control-ui-config.json", (route) =>
+      route.fulfill({
+        json: {
+          ...createControlUiMockBootstrapConfig({}),
+          preferences: { profileId: options.selfProfileId, config: {} },
+        },
+      }),
+    );
+    const document = page.waitForResponse("**/control-ui-config.json");
+    await page.goto(suite.server.baseUrl + "settings/roles" + search);
+    await gateway.waitForRequest("connect");
+    await document;
+    return gateway;
+  }
   await page.goto(suite.server.baseUrl + "settings/roles" + search);
   return gateway;
 }
@@ -136,6 +156,18 @@ suite.define(() => {
       await expect.poll(() => operator.first().textContent()).toContain("2 people");
       await expect.poll(() => page.getByText("1 logins").count()).toBe(1);
       await proof(page, "roles-list");
+    });
+  });
+
+  it("lists roles on a direct load when the document already carries a display config", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page, undefined, "", {
+        displayConfig: true,
+        selfProfileId: "p-ada",
+      });
+      await gateway.resolveDeferred("connect");
+      await page.locator(".settings-row--nav").filter({ hasText: "collaborator" }).waitFor();
+      expect(await gateway.getRequests("config.get")).toHaveLength(1);
     });
   });
 

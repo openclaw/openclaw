@@ -239,20 +239,33 @@ describe("RequestClient", () => {
     expect(form.get("payload_json")).toBeNull();
   });
 
-  it.each(["queued", "backoff", "pre-aborted"] as const)(
-    "settles %s caller cancellation without dispatching a later request",
-    async (mode) => {
+  it.each([
+    ["queued", "callerSignal", false],
+    ["queued", "signal", false],
+    ["queued", "signal", true],
+    ["queued", "callerSignal", true],
+    ["backoff", "callerSignal", false],
+    ["pre-aborted", "callerSignal", false],
+    ["pre-aborted", "signal", false],
+  ] as const)(
+    "settles %s cancellation from %s without a later request (both signals %s)",
+    async (mode, source, both) => {
       vi.useFakeTimers({ now: 0 });
       const controller = new AbortController();
+      const other = both ? new AbortController().signal : undefined;
+      const signals = {
+        signal: source === "signal" ? controller.signal : other,
+        callerSignal: source === "callerSignal" ? controller.signal : other,
+      };
       const fetch = vi.fn(async () => rateLimitResponse(120, { "Retry-After": "120" }));
       const rest = requestClient(fetch, {
         queueRequests: mode !== "backoff",
-        callerSignal: mode === "backoff" ? undefined : controller.signal,
+        ...(mode === "backoff" ? {} : signals),
       });
       const { request } = createDiscordClient({
         cfg: { channels: { discord: { token: "test-token" } } },
         rest,
-        callerSignal: controller.signal,
+        ...signals,
         retry: { attempts: 2, minDelayMs: 120_000, maxDelayMs: 120_000, jitter: 0 },
       });
       if (mode === "pre-aborted") {
@@ -267,6 +280,7 @@ describe("RequestClient", () => {
       controller.abort();
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await vi.advanceTimersByTimeAsync(120_000);
       expect(fetch).toHaveBeenCalledTimes(mode === "pre-aborted" ? 0 : 1);
