@@ -19,11 +19,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import {
   resolveCachedHook,
+  runCachedHook,
   goActionlint,
   hasPrekPackage,
   installedPrek,
   pinnedActionlintBuild,
   stageZizmor,
+  workflowCacheAclAllowed,
   zizmorWheel,
 } from "../../scripts/lib/workflow-lint-tools.mts";
 import { createGatewayTaskSupervisorProbe } from "../../src/daemon/schtasks.task-supervisor.native-test-support.js";
@@ -478,7 +480,23 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    ["types: [file, text, yaml]", ["a.yaml", "run.yml"]],
+    [
+      "types: [file, text, yaml]",
+      [
+        "Dockerfile.yml",
+        "README.Dockerfile.yml",
+        "a.yaml",
+        "dockerfile.yml",
+        "foo.Containerfile.yaml",
+        "run.yml",
+      ],
+    ],
+    ["types_or: [json, dockerfile]", ["Dockerfile.yml", "foo.Containerfile.yaml"]],
+    ["types: [yaml, plain-text]", ["README.Dockerfile.yml"]],
+    [
+      "types_or: [dockerfile, plain-text]\n        exclude_types: [dockerfile]",
+      ["README.Dockerfile.yml"],
+    ],
     ["types: [yaml, json]", []],
     ["types: []\n        types_or: [json, executable]", ["run.yml"]],
     ["types_or: [binary, python]", []],
@@ -486,6 +504,14 @@ describe("check-workflows", () => {
     ["exclude_types: [non-executable]", ["run.yml"]],
   ] as const)("honors workflow hook type filters %s", (filter, expected) => {
     const { temp, workflowDir, config, configPath } = workflowFixture();
+    for (const name of [
+      "Dockerfile.yml",
+      "README.Dockerfile.yml",
+      "dockerfile.yml",
+      "foo.Containerfile.yaml",
+    ]) {
+      writeFileSync(path.join(workflowDir, name), "");
+    }
     writeFileSync(path.join(workflowDir, "run.yml"), "", { mode: 0o755 });
     writeFileSync(
       configPath,
@@ -516,6 +542,24 @@ describe("check-workflows", () => {
       );
     }
   });
+
+  it.each(["types", "types_or", "exclude_types"])(
+    "rejects unknown %s tags before running hooks",
+    (key) => {
+      const { temp, config, configPath } = workflowFixture();
+      writeFileSync(
+        configPath,
+        config.replace("- id: zizmor\n", "- id: zizmor\n        " + key + ": [dockefile]\n"),
+      );
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { ...process.env, HOME: temp, PATH: temp, SKIP: "actionlint,zizmor" },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Type tag 'dockefile' is not recognized");
+    },
+  );
 
   it.skipIf(process.platform === "win32").each([
     ["zizmor", 240, 0, 0, 0],
@@ -679,9 +723,10 @@ describe("check-workflows", () => {
       const last = "zz-last.yml";
       const count = 730;
       const executable = multiple ? realpathSync(generic) + "/zizmor" : "zizmor";
-      if (smallHost) {
-        writeCommand(bin, "getconf", ['test "$1" = ARG_MAX || exit 1', "echo 131072"]);
-      }
+      writeCommand(bin, "getconf", [
+        'test "$1" = ARG_MAX || exit 1',
+        smallHost ? "echo 131072" : "echo 2097152",
+      ]);
       const total =
         128 * 1024 -
         (smallHost ? 2048 + 8192 : 0) +
@@ -767,6 +812,81 @@ describe("check-workflows", () => {
       }
     },
   );
+
+  it.each(["staged", "protected", "findings"])(
+    "runs the first usable completed zizmor hook once (%s)",
+    (mode) => {
+      const lint = vi.fn((command: string) => {
+        if (mode === "findings") {
+          throw new Error("lint failed in " + command);
+        }
+      });
+      const run = () =>
+        runCachedHook(
+          {
+            hookPath: "first",
+            command: "second",
+            runPinnedZizmor: (apply) => {
+              if (mode === "protected") {
+                return false;
+              }
+              apply("private");
+              return true;
+            },
+          },
+          lint,
+        );
+      if (mode === "findings") {
+        expect(run).toThrow("lint failed");
+      } else {
+        expect(run()).toBe(true);
+      }
+      expect(lint.mock.calls).toEqual([[mode === "protected" ? "second" : "private"]]);
+    },
+  );
+
+  it("allows protected Windows tool stores and checks who can replace them", () => {
+    const acl = {
+      status: "supported" as const,
+      ownerSid: "S-1-5-18",
+      currentUserSid: "S-1-5-21-1234",
+      isLocal: true,
+      complete: true,
+      daclPresent: true,
+      unsupportedAceTypes: [],
+      aces: [
+        {
+          sid: "S-1-5-32-545",
+          aceType: "allow" as const,
+          mask: 0x1200a9,
+          flags: {
+            objectInherit: false,
+            containerInherit: false,
+            noPropagateInherit: false,
+            inheritOnly: false,
+            inherited: false,
+            successfulAccess: false,
+            failedAccess: false,
+          },
+        },
+      ],
+    };
+    for (const ownerSid of [acl.currentUserSid, "S-1-5-18", "S-1-5-32-544"]) {
+      expect(workflowCacheAclAllowed({ ...acl, ownerSid }, false)).toBe(true);
+    }
+    expect(workflowCacheAclAllowed({ ...acl, complete: false }, true)).toBe(false);
+    expect(workflowCacheAclAllowed({ ...acl, isLocal: false }, true)).toBe(false);
+    expect(workflowCacheAclAllowed({ ...acl, ownerSid: "S-1-5-32-545" }, true)).toBe(false);
+    const grant = acl.aces[0]!;
+    grant.mask = 0x4;
+    expect(workflowCacheAclAllowed(acl, true)).toBe(true);
+    expect(workflowCacheAclAllowed(acl, false)).toBe(false);
+    for (const mask of [0x40, 0x10000, 0x40000, 0x80000]) {
+      grant.mask = mask;
+      expect(workflowCacheAclAllowed(acl, true)).toBe(false);
+      expect(workflowCacheAclAllowed({ ...acl, isVolumeRoot: true }, true)).toBe(mask === 0x10000);
+    }
+  });
 
   it("probes and runs the matching Windows npm prek entry with literal arguments", () => {
     const prefix = tempDirs.make("check-workflows-npm prefix-");
@@ -933,10 +1053,8 @@ describe("check-workflows", () => {
             writeFileSync(source, "package main\n");
           };
           checkTrackedSource();
-          if (process.getuid) {
-            vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-            checkTrackedSource();
-          }
+          vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+          checkTrackedSource();
         }
         expect(existsSync(callerIndex)).toBe(false);
       } finally {

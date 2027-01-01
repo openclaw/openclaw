@@ -19,9 +19,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
+import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
 import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 
 export const PREK_VERSION = "0.6.2";
@@ -210,30 +211,56 @@ type CacheUse = "execute" | "pinned-input";
 const windowsPermissions =
   process.platform === "win32" ? await import("@openclaw/fs-safe/permissions") : undefined;
 const WINDOWS_WRITE_RIGHTS = 0x500d0156;
+const WINDOWS_REPLACEMENT_RIGHTS = 0x520d0040;
+const WINDOWS_DELETE_SELF = 0x10000;
+const TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
-function windowsCacheEntryAllowed(file: string) {
+export function workflowCacheAclAllowed(acl: OwnerAndDaclResult, ancestor: boolean) {
+  if (acl.status !== "supported" || !acl.complete || !acl.isLocal || !acl.daclPresent) {
+    return false;
+  }
+  const trusted = (sid: string) =>
+    sid === acl.currentUserSid.toUpperCase() ||
+    sid === "S-1-5-18" ||
+    sid === "S-1-5-32-544" ||
+    (ancestor && sid === TRUSTED_INSTALLER);
+  const prohibited = ancestor
+    ? WINDOWS_REPLACEMENT_RIGHTS & ~(acl.isVolumeRoot ? WINDOWS_DELETE_SELF : 0)
+    : WINDOWS_WRITE_RIGHTS;
+  return (
+    trusted(acl.ownerSid.toUpperCase()) &&
+    !acl.aces.some(
+      (ace) =>
+        ace.aceType === "allow" &&
+        !ace.flags.inheritOnly &&
+        !trusted(ace.sid.toUpperCase()) &&
+        (ace.mask & prohibited) !== 0,
+    )
+  );
+}
+
+function windowsCacheEntryAllowed(file: string, ancestor = false) {
+  if (!windowsPermissions) {
+    return false;
+  }
   try {
-    const acl = windowsPermissions?.readOwnerAndDacl(file);
-    if (acl?.status !== "supported" || !acl.complete || !acl.isLocal || !acl.daclPresent) {
-      return false;
-    }
-    const trusted = (sid: string) =>
-      sid === acl.currentUserSid ||
-      sid.toUpperCase() === "S-1-5-18" ||
-      sid.toUpperCase() === "S-1-5-32-544";
-    return (
-      trusted(acl.ownerSid) &&
-      !acl.aces.some(
-        (ace) =>
-          ace.aceType === "allow" &&
-          !ace.flags.inheritOnly &&
-          !trusted(ace.sid) &&
-          (ace.mask & WINDOWS_WRITE_RIGHTS) !== 0,
-      )
-    );
+    return workflowCacheAclAllowed(windowsPermissions.readOwnerAndDacl(file), ancestor);
   } catch {
     return false;
   }
+}
+
+function windowsCacheParentsAllowed(root: string) {
+  for (let current = root; dirname(current) !== current;) {
+    current = dirname(current);
+    if (
+      !lstatSync(current, { throwIfNoEntry: false })?.isDirectory() ||
+      !windowsCacheEntryAllowed(current, true)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function cacheEntryAllowed(file: string, stat: Stats, use: CacheUse) {
@@ -257,7 +284,9 @@ function cachePathAllowed(file: string, root: string, use: CacheUse = "execute")
       return false;
     }
     if (current === root) {
-      return true;
+      return (
+        process.platform !== "win32" || use === "pinned-input" || windowsCacheParentsAllowed(root)
+      );
     }
     if (dirname(current) === current) {
       return false;
@@ -576,7 +605,7 @@ function hookGit(checkout: string, args: string[]) {
       delete env[key];
     }
   }
-  const trust = process.getuid ? ["-c", `safe.directory=${checkout}`] : [];
+  const trust = ["-c", `safe.directory=${checkout.split(sep).join("/")}`];
   return spawnSync("git", [...trust, "-C", checkout, ...args], {
     encoding: "utf8",
     env: { ...env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
@@ -624,6 +653,20 @@ type HookSelection = {
   runPinnedZizmor?: (lint: (command: string) => void) => boolean;
 };
 type CheckHook = (file: string, verifiedCheckout?: string) => boolean;
+
+export function runCachedHook(
+  selection: HookSelection | undefined,
+  lint: (command: string) => void,
+) {
+  if (selection?.runPinnedZizmor?.(lint)) {
+    return true;
+  }
+  if (!selection?.command) {
+    return false;
+  }
+  lint(selection.command);
+  return true;
+}
 
 function privateZizmorFromPinnedBytes(file: string) {
   const platform = zizmorWheel();
@@ -772,6 +815,7 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   }
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;
+  let runPinnedZizmor: HookSelection["runPinnedZizmor"];
   for (const name of hookEnvironments(checkout, hook)) {
     const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
@@ -789,13 +833,10 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
       }
       if (trusted && cachePathAllowed(exe, root) && completedHook(dir, root, "execute")) {
         if (usable(exe, checkout)) {
-          return { command: exe, hookPath };
+          return { command: exe, hookPath, runPinnedZizmor };
         }
       } else if (tool === "zizmor") {
-        const runPinnedZizmor = privateZizmorFromPinnedBytes(exe);
-        if (runPinnedZizmor) {
-          return { hookPath, runPinnedZizmor };
-        }
+        runPinnedZizmor ??= privateZizmorFromPinnedBytes(exe);
       }
     } catch (error) {
       if (!unreadableCacheEntry(error)) {
@@ -803,7 +844,7 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
       }
     }
   }
-  return hookPath ? { hookPath } : undefined;
+  return hookPath ? { hookPath, runPinnedZizmor } : undefined;
 }
 
 export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: () => number) {

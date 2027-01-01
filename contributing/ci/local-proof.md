@@ -311,7 +311,14 @@ are accepted. The checker validates the hook filters and arguments first.
 The filters support verbose patterns, Unicode word boundaries, word characters
 and decimal digits. For regular workflow YAML files the checker applies all
 `types`, any nonempty `types_or` list, then `exclude_types`. The file tags
-include `file`, `text`, `yaml` and either `executable` or `non-executable`. The checker batches long paths to fit the
+include `file`, `text`, `yaml` and either `executable` or `non-executable`.
+The checker uses [Identify 2.6.20](https://github.com/pre-commit/identify/tree/v2.6.20)
+to define valid tags. The first recognized, case-sensitive part of a filename
+adds its tags. For example, `Dockerfile.yml` adds `dockerfile` and
+`README.Dockerfile.yml` adds `plain-text`. Unknown selector tags stop the
+check before either tool starts.
+
+The checker batches long paths to fit the
 Windows command line. It checks later batches after lint findings. For zizmor,
 each serial hook group needs at least one usable file, even when the checker
 splits a group across several commands. When a completed hook is available, its executable
@@ -320,7 +327,8 @@ checker counts the hook name. It prints every skipped-file warning and reports o
 empty-input error for a group only if none of its commands audited a file. Each group fits within 30,720 UTF-16
 code units on Windows. On Linux and macOS, the checker subtracts the environment
 and 2 KiB of headroom from `getconf ARG_MAX`, then limits groups to 4–128 KiB.
-It uses 128 KiB if the host cannot report a limit. Use `[^\w]` for a non-word
+It also looks for `getconf` in `/usr/bin` and `/bin` when the tool path is
+restricted. It uses 128 KiB if the host cannot report a limit. Use `[^\w]` for a non-word
 character instead of nesting `\W` inside a character class.
 
 The checker inspects the indexed hook checkout even when Git supplies a different
@@ -379,12 +387,17 @@ checker tries the next eligible installation. The first completed installation's
 path still determines how files are grouped, even if a later one supplies the
 executable.
 
-On Windows, direct execution and Git inspection require complete local
-permissions. Only the current account, SYSTEM or Administrators may own
-the checked paths or have write access to them. If the checker cannot verify
-these permissions, it skips those execution paths. A shared cache can still
-supply zizmor through a private copy verified against the pinned digest,
-including on the first download.
+On Windows the checker verifies the local owner and access controls before
+using Git or running a cached program. Only the current account, SYSTEM or
+Administrators may own or write the cache. The checker walks parent directories
+to the volume root to confirm that other accounts cannot replace the path.
+It accepts TrustedInstaller on those parents. Git receives permission to
+inspect only the verified checkout for that invocation.
+
+A shared cache can still supply zizmor through a private copy verified against
+the pinned digest. If neither staging directory works, the checker tries the
+next protected installation before acquiring a wheel. A failing lint result
+stops the command.
 
 For a group-writable store, supply actionlint separately. On a platform with
 a pinned wheel the checker can verify zizmor against the published digest

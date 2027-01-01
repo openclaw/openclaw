@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { basename, delimiter } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { parse } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
+import identify from "./lib/workflow-file-tags.json" with { type: "json" };
 import {
   resolveCachedHook,
+  runCachedHook,
   cargoLintTool,
   goActionlint,
   hasPrekPackage,
@@ -93,6 +96,13 @@ const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
 const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
+const knownTags = new Set(identify.tags);
+const filenameTags = new Map(Object.entries(identify.filenameTags));
+const typeTags = z.array(
+  z.string().refine((tag) => knownTags.has(tag), {
+    error: (issue) => `Type tag '${issue.input}' is not recognized`,
+  }),
+);
 const filters = z.object({ files: z.string().optional(), exclude: z.string().optional() });
 const workflowConfig = filters.extend({
   default_language_version: z
@@ -106,9 +116,9 @@ const workflowConfig = filters.extend({
         filters.extend({
           id: z.string(),
           args: z.array(z.string()).optional(),
-          types: z.array(z.string()).default(["yaml"]),
-          types_or: z.array(z.string()).default([]),
-          exclude_types: z.array(z.string()).default([]),
+          types: typeTags.default(["yaml"]),
+          types_or: typeTags.default([]),
+          exclude_types: typeTags.default([]),
           language_version: z.string().optional(),
         }),
       ),
@@ -160,8 +170,17 @@ function hookPattern(source: string) {
 }
 
 function workflowType(file: string, type: string) {
+  if (type === "file" || type === "text" || type === "yaml") {
+    return true;
+  }
   if (type !== "executable" && type !== "non-executable") {
-    return type === "file" || type === "text" || type === "yaml";
+    for (const part of basename(file).split(".")) {
+      const tags = filenameTags.get(part);
+      if (tags) {
+        return tags.includes(type);
+      }
+    }
+    return false;
   }
   try {
     accessSync(file, constants.X_OK);
@@ -222,7 +241,10 @@ function zizmorGroupLimit() {
     return 30 * 1024;
   }
   const cap = 128 * 1024;
-  const result = spawnSync("getconf", ["ARG_MAX"], { encoding: "utf8" });
+  const result = spawnSync("getconf", ["ARG_MAX"], {
+    encoding: "utf8",
+    env: { PATH: [process.env.PATH, "/usr/bin", "/bin"].filter(Boolean).join(delimiter) },
+  });
   const max = Number(result.stdout);
   if (result.status !== 0 || !Number.isSafeInteger(max) || max <= 0) {
     return cap;
@@ -315,8 +337,7 @@ function runActionlint({ args: hookArgs, selected, cache }: SelectedHook) {
     return;
   }
   const cached = resolveCachedHook(cache, hasPinnedActionlint);
-  if (cached?.command) {
-    hookExit(lint(cached.command));
+  if (runCachedHook(cached, (command) => hookExit(lint(command)))) {
     return;
   }
   const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
@@ -388,11 +409,7 @@ async function runZizmor({ args: hookArgs, selected, cache }: SelectedHook) {
     lint("zizmor");
     return;
   }
-  if (cached?.command) {
-    lint(cached.command);
-    return;
-  }
-  if (cached?.runPinnedZizmor?.(lint)) {
+  if (runCachedHook(cached, lint)) {
     return;
   }
   const platform = zizmorWheel();
