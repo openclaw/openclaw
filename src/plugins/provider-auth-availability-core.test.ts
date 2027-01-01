@@ -57,43 +57,6 @@ describe("capability-aware provider auth", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
-  it("reuses an empty API-key lookup only within its read scope", async () => {
-    const load = vi.fn(async () => authProfiles({}));
-    const scoped = createProviderAuthAvailability({
-      ...authStore,
-      loadAuthProfileStoreForRuntimeAsync: load,
-      loadAuthProfileStoreWithoutExternalProfilesAsync: load,
-    });
-    const lookup = { ...local, profileTypes: ["api_key" as const] };
-    await scoped.withProviderAuthProfileReadScope(async () => {
-      expect(await scoped.isProviderAuthProfileConfiguredAsync(lookup)).toBe(false);
-      expect(await scoped.resolveProviderAuthProfileApiKey(lookup)).toBeUndefined();
-      expect(load).toHaveBeenCalledTimes(2);
-      await scoped.withProviderAuthProfileReadScope(() =>
-        scoped.resolveProviderAuthProfileApiKey(lookup),
-      );
-      expect(load).toHaveBeenCalledTimes(4);
-      await scoped.resolveProviderAuthProfileApiKey({ ...lookup, agentDir: "/synthetic/other" });
-      expect(load).toHaveBeenCalledTimes(6);
-    });
-    await scoped.resolveProviderAuthProfileApiKey(lookup);
-    expect(load).toHaveBeenCalledTimes(8);
-  });
-
-  it("does not reuse a failed availability read as a missing key", async () => {
-    const load = vi.fn(async () => store).mockRejectedValueOnce(new Error("read unavailable"));
-    const scoped = createProviderAuthAvailability({
-      ...authStore,
-      loadAuthProfileStoreForRuntimeAsync: load,
-    });
-    const lookup = { ...local, profileTypes: ["api_key" as const] };
-    await scoped.withProviderAuthProfileReadScope(async () => {
-      expect(await scoped.isProviderAuthProfileConfiguredAsync(lookup)).toBe(false);
-      expect(await scoped.resolveProviderAuthProfileApiKey(lookup)).toBe("openai:key");
-    });
-    expect(load).toHaveBeenCalledTimes(2);
-  });
-
   it("skips unsupported profiles before refreshing and selects supported media auth", async () => {
     await expect(auth.resolveProviderAuthProfileApiKey(media)).resolves.toBe("openai:codex");
     expect(resolveApiKeyForProfile.mock.calls.map(([params]) => params.profileId)).toEqual([

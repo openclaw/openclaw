@@ -191,6 +191,11 @@ export function buildMinimaxSpeechProvider({
     models: MINIMAX_TTS_MODELS,
     voices: MINIMAX_TTS_VOICES,
     resolveConfig: ({ rawConfig, cfg }) => normalizeMinimaxProviderConfig(rawConfig, cfg),
+    resolveModelProvider: ({ cfg, providerConfig }) =>
+      readMinimaxProviderConfig(providerConfig, cfg).baseUrl ===
+      resolveConfiguredPortalTtsBaseUrl(cfg)
+        ? MINIMAX_PORTAL_PROVIDER_ID
+        : "minimax",
     parseDirectiveToken,
     resolveTalkConfig: ({ cfg, baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeMinimaxProviderConfig(baseTtsConfig, cfg);

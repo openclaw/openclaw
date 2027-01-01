@@ -32,7 +32,8 @@ for Gateway speech, agent replies, automatic text-to-speech and local conversion
 Automatic provider fallback and transcription-only references such as
 `elevenlabs/scribe_v2` do not activate saved keys. Explicit choices and existing
 provider order stay unchanged. Config and environment keys still take precedence
-over saved keys.
+over saved keys. For speech, an account selected on the matching Models connection
+takes precedence over the agent’s auth order.
 
 ## Text-to-speech
 

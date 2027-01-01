@@ -202,6 +202,7 @@ export function createOpenAiCompatibleSpeechProvider<
     label: options.label,
     autoSelectOrder: options.autoSelectOrder,
     defaultModel: options.defaultModel,
+    resolveModelProvider: () => providerConfigKey,
     defaultTimeoutMs: options.defaultTimeoutMs,
     models: [...options.models],
     voices: [...options.voices],

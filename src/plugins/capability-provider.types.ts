@@ -483,6 +483,7 @@ export type SpeechProviderPlugin = {
   models?: readonly string[];
   voices?: readonly string[];
   resolveConfig?: (ctx: SpeechProviderResolveConfigContext) => SpeechProviderConfig;
+  resolveModelProvider?: (ctx: SpeechProviderConfiguredContext) => string;
   parseDirectiveToken?: (ctx: SpeechDirectiveTokenParseContext) => SpeechDirectiveTokenParseResult;
   resolveTalkConfig?: (ctx: SpeechProviderResolveTalkConfigContext) => SpeechProviderConfig;
   resolveTalkOverrides?: (

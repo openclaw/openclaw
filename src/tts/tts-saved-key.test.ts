@@ -136,56 +136,56 @@ describe("speech with saved API keys", () => {
   afterEach(clearRuntimeConfigSnapshot);
 
   it.each([
-    { endpoint: "matching", type: "api_key", key: "bound-key", expected: "bound-key" },
-    { endpoint: "inherited", type: "api_key", key: "bound-key", expected: "bound-key" },
-    { endpoint: "different", type: "api_key", key: "bound-key", expected: "ordered-key" },
-    { endpoint: "matching", type: "token", key: "bound-token", expected: undefined },
-    { endpoint: "matching", type: "api_key", key: "", expected: undefined },
-  ] as const)(
-    "honors the $endpoint connection's bound $type account with key '$key'",
-    ({ endpoint, type, key, expected }) =>
-      withSpeech(
-        { provider: "unavailable", apiProvider: endpoint === "inherited" ? "minimax" : "openai" },
-        async ({ cfg, baseUrl, keys, state }) => {
-          const provider = endpoint === "inherited" ? "minimax" : "openai";
-          const connection = endpoint === "inherited" ? "minimax-portal" : provider;
-          cfg.agents = {
-            defaults: {
-              voiceModel: {
-                fallbacks: [provider === "minimax" ? "minimax/speech-2.8-hd" : "openai/tts-1"],
-              },
+    ["openai", "matching", "api_key", "bound-key", "bound-key"],
+    ["elevenlabs", "matching", "api_key", "bound-key", "bound-key"],
+    ["minimax", "inherited", "api_key", "bound-key", "bound-key"],
+    ["openai", "different", "api_key", "bound-key", "ordered-key"],
+    ["openai", "matching", "token", "bound-token", undefined],
+    ["openai", "matching", "api_key", "", undefined],
+  ] as const)("honors %s %s %s binding with key '%s'", (provider, endpoint, type, key, expected) =>
+    withSpeech(
+      { provider: provider === "elevenlabs" ? provider : "unavailable", apiProvider: provider },
+      async ({ cfg, baseUrl, keys, state }) => {
+        const connection = endpoint === "inherited" ? "minimax-portal" : provider;
+        const model =
+          provider === "minimax"
+            ? "speech-2.8-hd"
+            : provider === "elevenlabs"
+              ? "eleven_multilingual_v2"
+              : "tts-1";
+        cfg.agents = { defaults: { voiceModel: { fallbacks: [`${provider}/${model}`] } } };
+        cfg.auth = { order: { [provider]: [provider + ":ordered"] } };
+        cfg.models = {
+          providers: {
+            ...(endpoint === "inherited"
+              ? { minimax: { baseUrl, apiKey: "literal-neighbor", models: [] } }
+              : {}),
+            [connection]: {
+              baseUrl: endpoint === "different" ? "https://other.example.test/v1" : baseUrl,
+              apiKey: provider + ":bound",
+              models: [],
             },
-          };
-          cfg.auth = { order: { [provider]: [provider + ":ordered"] } };
-          cfg.models = {
-            providers: {
-              ...(endpoint === "inherited" ? { minimax: { baseUrl, models: [] } } : {}),
-              [connection]: {
-                baseUrl: endpoint === "different" ? "https://other.example.test/v1" : baseUrl,
-                apiKey: provider + ":bound",
-                models: [],
-              },
-            },
-          };
-          if (endpoint === "inherited") {
-            cfg.tts = { ...cfg.tts, providers: { minimax: {} } };
-          }
-          await state.writeConfig(cfg);
-          await state.writeAuthProfiles({
-            version: 1,
-            profiles: {
-              [provider + ":ordered"]: apiKey("ordered-key", provider),
-              [provider + ":bound"]:
-                type === "token" ? { type, provider, token: key } : apiKey(key, provider),
-            },
-          });
-          setRuntimeConfigSnapshot(cfg, cfg);
-          expect(await synthesizeSpeech({ text, cfg })).toMatchObject({
-            success: Boolean(expected),
-          });
-          expect(keys).toEqual(expected ? [expected] : []);
-        },
-      ),
+          },
+        };
+        if (endpoint === "inherited") {
+          cfg.tts = { ...cfg.tts, providers: { minimax: {} } };
+        }
+        await state.writeConfig(cfg);
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            [provider + ":ordered"]: apiKey("ordered-key", provider),
+            [provider + ":bound"]:
+              type === "token" ? { type, provider, token: key } : apiKey(key, provider),
+          },
+        });
+        setRuntimeConfigSnapshot(cfg, cfg);
+        expect(await synthesizeSpeech({ text, cfg })).toMatchObject({
+          success: Boolean(expected),
+        });
+        expect(keys).toEqual(expected ? [expected] : []);
+      },
+    ),
   );
 
   it.each(["QZ719", "A1b2C3_native_speech_fixture_D4e5F6"])(

@@ -506,23 +506,6 @@ export async function prepareTtsProviderConfiguration(params: {
   context: SpeechProviderConfiguredContext;
   allowSavedKey: boolean;
 }): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
-  const { withProviderAuthProfileReadScope } =
-    await import("../plugins/provider-auth-availability.js");
-  const nativeAuthProviders = new Set<string>();
-  return withProviderAuthProfileReadScope(
-    () => prepareTtsProviderConfigurationScoped(params, nativeAuthProviders),
-    (lookup) => {
-      if (lookup.cfg === params.context.cfg) {
-        nativeAuthProviders.add(lookup.provider);
-      }
-    },
-  );
-}
-
-async function prepareTtsProviderConfigurationScoped(
-  params: Parameters<typeof prepareTtsProviderConfiguration>[0],
-  nativeAuthProviders: ReadonlySet<string>,
-): ReturnType<typeof prepareTtsProviderConfiguration> {
   const { provider, context } = params;
   const probe = (candidateConfig: SpeechProviderConfig) =>
     provider.isConfiguredAsync
@@ -563,29 +546,20 @@ async function prepareTtsProviderConfigurationScoped(
   if (normalizeOptionalString(providerConfig.apiKey)) {
     return { configured: false, providerConfig };
   }
-  const modelProvider = resolveMergedModelProviderConfig(cfg, provider.id);
+  const modelProviderId =
+    provider.resolveModelProvider?.({ ...context, providerConfig }) ?? provider.id;
+  const modelProvider = resolveMergedModelProviderConfig(cfg, modelProviderId);
   const destination = (value: unknown) => {
     const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
     return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
   };
   const speechUrl = destination(providerConfig.baseUrl);
+  const modelApiKey = normalizeOptionalString(modelProvider?.apiKey);
   const modelUrl =
-    modelProvider?.auth === "none"
+    modelProvider && (modelProvider.auth === "none" || modelApiKey)
       ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
       : undefined;
-  if (
-    (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) ||
-    (speechUrl &&
-      [...nativeAuthProviders]
-        .map((id) => resolveMergedModelProviderConfig(cfg, id))
-        .some(
-          (entry) =>
-            entry?.auth === "none" &&
-            normalizeOptionalString(entry.baseUrl) &&
-            speechUrl ===
-              destination(normalize({ ...providerConfig, baseUrl: entry.baseUrl }).baseUrl),
-        ))
-  ) {
+  if (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) {
     return { configured: false, providerConfig };
   }
   const { resolveProviderAuthProfileApiKey } =
@@ -600,17 +574,9 @@ async function prepareTtsProviderConfigurationScoped(
     }),
     agentDir,
   };
-  const bindingProvider = [provider.id, ...nativeAuthProviders].find((id) => {
-    const entry = resolveMergedModelProviderConfig(cfg, id);
-    return (
-      speechUrl &&
-      normalizeOptionalString(entry?.apiKey) &&
-      speechUrl === destination(normalize({ ...providerConfig, baseUrl: entry?.baseUrl }).baseUrl)
-    );
-  });
   let boundApiKey: string | undefined;
-  if (bindingProvider) {
-    const bindingParams = { provider: bindingProvider, cfg, agentDir };
+  if (speechUrl && speechUrl === modelUrl && modelApiKey) {
+    const bindingParams = { provider: modelProviderId, cfg, agentDir };
     const { loadAuthProfileStoreForRuntimeAsync } =
       await import("../agents/auth-profiles/store-runtime.js");
     const { resolveProviderEntryApiKeyProfileReference } =
