@@ -736,6 +736,7 @@ export function createDiagnosticsOtelService(
                 { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
               );
               diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              diagnosticsTrace.cronRunContexts.set(context, span.spanContext());
               return (outcome) => {
                 if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
                   return;

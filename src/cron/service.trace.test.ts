@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { startLocalOtlpReceiver } from "../../test/e2e/qa-lab/runtime/otel-test-support.js";
 import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { logMessageDispatchStarted, logMessageProcessed } from "../logging/diagnostic.js";
 import type {
   OpenClawPluginService,
@@ -56,6 +57,7 @@ it("exports each command and script tool under its own cron attempt", async () =
         agents: { defaults: { workspace: state.workspaceDir } },
       },
     });
+    let rejectAlert: (() => Promise<void>) | undefined;
     const cron = new CronService(
       cronTestDeps({
         storePath: state.statePath("cron", "jobs.json"),
@@ -71,6 +73,15 @@ it("exports each command and script tool under its own cron attempt", async () =
           return runCronCommandJob({ ...params, abortSignal: AbortSignal.abort(timeout) });
         },
         admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+        sendCronFailureAlert: async ({ onDeliverySettled }) => {
+          rejectAlert = async () => {
+            await onDeliverySettled({
+              delivered: false,
+              status: "not-delivered",
+              error: "offline",
+            });
+          };
+        },
         captureSessionEventTarget: async () => ({
           agentId: "main",
           sessionKey: "agent:main:main",
@@ -110,6 +121,11 @@ it("exports each command and script tool under its own cron attempt", async () =
         expect(cron.getJob(job.id)?.state.lastRunStatus).toBe(code ? "error" : "ok");
         jobs.push({ id: job.id, code });
       }
+      expect(rejectAlert).toBeDefined();
+      for (let count = 0; count < 1025; count++) {
+        await runWithBackgroundCompletionTrace("session-observer", async () => undefined);
+      }
+      await rejectAlert?.();
       const script = await cron.add(
         cronTestInput({
           displayName: "Read report",
