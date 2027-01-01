@@ -72,7 +72,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { readUserProfileIdentity } from "../state/user-profile-list.js";
+import { readUserProfileId } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -1210,7 +1210,7 @@ it.each(["current", "revoked", "replaced"] as const)(
             return grant;
           });
           await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
-          expect(readUserProfileIdentity(person.id)).toBeUndefined();
+          expect(readUserProfileId(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();

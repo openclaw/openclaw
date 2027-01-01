@@ -22,9 +22,13 @@ export function showsSessionActivity(row: SidebarRecentSession): boolean {
   );
 }
 
+export function resolveSessionForkLabel(session: SidebarRecentSession) {
+  return session.isSideChat ? "chat.sidePanel.companion" : "sessionsView.forkedSession";
+}
+
 export function describeSessionState(session: SidebarRecentSession) {
   return [
-    !session.isChild && session.forkSource ? t("sessionsView.forkedSession") : "",
+    !session.isChild && session.forkSource ? t(resolveSessionForkLabel(session)) : "",
     (session.hasActiveRun ||
       resolveSessionYieldWaitLabel(session.yieldWaitReasons) ||
       (session.subagentSummary?.runningChildCount ?? session.runningChildCount) > 0) &&
