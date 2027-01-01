@@ -553,7 +553,8 @@ export function buildElevenLabsSpeechProvider({
         }
       }
     },
-    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) =>
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig, selectedExplicitly }) =>
+      selectedExplicitly !== true &&
       readElevenLabsProviderConfig(providerConfig).baseUrl === DEFAULT_ELEVENLABS_BASE_URL
         ? resolveSavedElevenLabsApiKey(cfg, agentDir)
         : undefined,
