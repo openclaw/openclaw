@@ -73,11 +73,11 @@ export async function getSessionEntryAsync(
     const unresolved = Object.hasOwn(params.threadTitleFor, "threadOwnerId");
     let route: string | null = null;
     const agentId = params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId;
-    if (selected && agentId && (!unresolved || selected === requested)) {
+    if (selected !== null && agentId && (!unresolved || selected === requested)) {
       const { listConversations } = await import("../config/sessions/conversation-registry.js");
       const records = await listConversations({ ...toSessionAccessScope(params), agentId }, lookup);
       if (!hasConflictingTitleOwner(records, requested, selected)) {
-        route = selected;
+        route = selected ?? requested;
       }
     }
     return structuredClone(projectPluginSessionEntry(entry, params.threadTitleFor, route));

@@ -135,7 +135,7 @@ export function uniqueThreadTitleRoute(
   for (const route of Object.keys(entry.otherThreadTitles ?? {})) {
     if (threadTitleAddress(route) === address) {
       if (selected) {
-        return undefined;
+        return null;
       }
       selected = route;
     }
