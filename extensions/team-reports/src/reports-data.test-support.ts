@@ -67,10 +67,23 @@ export function reportDocument(
   };
 }
 
-export async function measureReads<T>(
-  reads: { enabled: boolean; calls: number; bytes: number },
-  work: () => Promise<T>,
-): Promise<T> {
+type WorkerReads = { enabled: boolean; calls: number; bytes: number };
+
+export function trackWorkerReads(
+  actual: typeof import("openclaw/plugin-sdk/database-engine-runtime"),
+  reads: WorkerReads,
+): typeof actual.runEngineStoreOperation {
+  return async (...args) => {
+    const result = await actual.runEngineStoreOperation(...args);
+    if (reads.enabled) {
+      reads.calls += 1;
+      reads.bytes += Buffer.byteLength(JSON.stringify(result) ?? "");
+    }
+    return result;
+  };
+}
+
+export async function measureReads<T>(reads: WorkerReads, work: () => Promise<T>): Promise<T> {
   Object.assign(reads, { enabled: true, calls: 0, bytes: 0 });
   let result: T;
   try {

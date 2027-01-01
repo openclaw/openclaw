@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { ignoreMissingPath } from "./errno.js";
 import { hasNodeErrorCode } from "./path-guards.js";
 import { prepareRuntimeProcessScriptInvocation } from "./runtime-process-url.js";
@@ -19,7 +19,6 @@ function* inventoryBatches(files: readonly string[]): Generator<string[]> {
   let batch: string[] = [];
   let bytes = 0;
   for (const file of files) {
-    // Include JSON escaping and UTF-8, plus room for the result's keys and bigint size.
     const entryBytes = Buffer.byteLength(JSON.stringify(file), "utf8") + 64;
     if (batch.length && bytes + entryBytes > 512 * 1024) {
       yield batch;
@@ -43,7 +42,6 @@ export async function updateStateDatabaseExists(file: string): Promise<boolean> 
   }
 }
 
-/** Maintenance custody permits metadata reads without an isolated inventory process. */
 export async function readUpdateStateDatabaseSizesInProcess(
   files: readonly string[],
   signal?: AbortSignal,
@@ -75,7 +73,6 @@ export async function readUpdateStateDatabaseSizesInProcess(
   return result;
 }
 
-/** Measure SQLite families in a bounded child so metadata cannot block updater cancellation. */
 export async function readUpdateStateDatabaseSizes(
   files: readonly string[],
   options: {
@@ -86,7 +83,6 @@ export async function readUpdateStateDatabaseSizes(
     signal?: AbortSignal;
   },
 ): Promise<Array<{ path: string; sizeBytes: bigint | undefined }>> {
-  // Until sizes are known, use the existing per-source startup/shutdown budget.
   const budget = resolveAggregateSqliteInspectionTimeoutMs(
     "state schema inventory",
     files.map((file) => ({ path: file, sizeBytes: undefined })),
@@ -97,21 +93,20 @@ export async function readUpdateStateDatabaseSizes(
     paths: files,
   });
   const deadline =
-    Date.now() + resolveTimerTimeoutMs(Math.max(options.timeoutMs ?? 0, budget), budget);
+    monotonicNow() + resolveTimerTimeoutMs(Math.max(options.timeoutMs ?? 0, budget), budget);
   const entries: Array<{ path: string; sizeBytes: bigint | undefined }> = [];
   let dispose: (() => void) | undefined;
   let cleanupUncertain = false;
   let termination: string | undefined;
   try {
     options.signal?.throwIfAborted();
-    // Embedded source remains available after activation replaces the updater package.
     const script = prepareRuntimeProcessScriptInvocation("updateStateSizes", options.nodeRunner, {
       parentDirectory: options.stagingRoot,
     });
     dispose = () => script.dispose();
     for (const batch of inventoryBatches(files)) {
       options.signal?.throwIfAborted();
-      const remainingMs = deadline - Date.now();
+      const remainingMs = deadline - monotonicNow();
       if (remainingMs <= 0) {
         termination = "timeout";
         throw new Error("Aggregate metadata inventory deadline exceeded");
@@ -119,7 +114,7 @@ export async function readUpdateStateDatabaseSizes(
       const result = await withUpdateStateInspectionWork(
         () =>
           runUtf8CommandWithTimeout(script.argv, {
-            cwd: os.tmpdir(),
+            cwd: options.stagingRoot,
             input: JSON.stringify({ files: batch }),
             baseEnv: options.sourceEnv,
             env: { XDG_CACHE_HOME: options.stagingRoot },

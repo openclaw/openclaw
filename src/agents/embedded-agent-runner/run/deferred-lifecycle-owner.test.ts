@@ -1,6 +1,4 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { resolveReplyOperationAbortReason } from "../../../auto-reply/reply/reply-operation-abort.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -16,9 +14,18 @@ import { getDiagnosticSessionState } from "../../../logging/diagnostic-session-s
 import { resetDiagnosticStateForTest } from "../../../logging/diagnostic.test-support.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
+import {
+  beginReplyMessageInjectionTarget,
+  captureCurrentReplyMessageInjectionTarget,
+} from "../../../sessions/session-controller.message-injection.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
-import { assertSessionControllerOperation } from "../../../sessions/session-controller.state.js";
+import {
+  assertSessionControllerOperation,
+  hasReplyOperationExecutionStarted,
+  markReplyOperationExecutionStarted,
+} from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { expectCollected, expectLiveObjects } from "../../../test-utils/retention.js";
 import { attachCliReplyBackend } from "../../cli-runner/execution-target.js";
 import { runWithCliTurn } from "../../cli-runner/turn-admission.js";
 import {
@@ -79,7 +86,7 @@ describe("deferred logical-turn lifecycle", () => {
   });
   const retryManager = (
     runId: string,
-    overrides: Partial<Parameters<typeof createEmbeddedAttemptDeferredLifecycleOwner>[0]> = {},
+    overrides: Partial<Parameters<typeof createEmbeddedAttemptDeferredLifecycleOwner>[0]>,
   ) => {
     const ref = { runId, sessionId, sessionKey };
     const operation = createReplyOperation({ ...ref, resetTriggered: false });
@@ -114,8 +121,10 @@ describe("deferred logical-turn lifecycle", () => {
       class SessionPayload {
         active = true;
       }
+      const payloads: WeakRef<SessionPayload>[] = [];
       const createOwner = () => {
         const payload = new SessionPayload();
+        payloads.push(new WeakRef(payload));
         const owner = ownerFor("retained-owner", {
           isCurrent: () => payload.active,
           onRetryWaitCompleted: () => {
@@ -135,12 +144,9 @@ describe("deferred logical-turn lifecycle", () => {
         await owner[settle]();
         completed.push(owner);
       }
-      // Count after the last awaited cleanup frame leaves the current job.
-      await nextTurn();
-      expect(queryObjects(SessionPayload)).toBe(1);
+      await expectLiveObjects(payloads, 1);
       await active[settle]();
-      await nextTurn();
-      expect(queryObjects(SessionPayload)).toBe(0);
+      await expectCollected(...payloads);
       for (const owner of completed) {
         await owner[settle]();
       }
@@ -209,11 +215,43 @@ describe("deferred logical-turn lifecycle", () => {
     expect(resolveReplyOperationAbortReason(undefined, manager.signal.reason)).toBe("user");
   });
 
+  it("leaves a browser message for followup while switching to the CLI", async () => {
+    await withSessionTurn({ sessionId, sessionKey }, async (operation, signal) => {
+      assert(operation);
+      const manager = managerFor("cli-handoff", { replyOperation: operation });
+      try {
+        manager.handoffToCli();
+        markReplyOperationExecutionStarted(operation);
+        operation.setPhase("running");
+        const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
+        const attempt = await beginReplyMessageInjectionTarget(target, "followup", {
+          isInboundUserMessage: true,
+          fromChatWindow: true,
+          waitForTranscriptCommit: true,
+          assertCurrent: () => signal.throwIfAborted(),
+          toolAuthorityOverlay: {
+            senderIsOwner: true,
+            disableTools: false,
+            traceAuthorized: false,
+          },
+        });
+        await expect(attempt.acceptance).resolves.toBe(false);
+        await expect(attempt.outcome).resolves.toMatchObject({
+          status: "rejected",
+          reason: "transcript_commit_wait_unsupported",
+        });
+      } finally {
+        await manager.complete();
+      }
+    });
+  });
+
   it("keeps native ownership through CLI backend cleanup and returns the completed turn to idle", async () => {
     const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
     setDiagnosticsEnabledForProcess(true);
     try {
       await withSessionTurn({ sessionId, sessionKey }, async (operation) => {
+        assert(operation);
         const manager = managerFor("cli-owned-turn", { replyOperation: operation });
         try {
           const diagnosticOwner = manager.handoffToCli();
@@ -235,6 +273,9 @@ describe("deferred logical-turn lifecycle", () => {
               diagnosticOwner,
             },
             async (params) => {
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+              params.onExecutionPhase?.({ phase: "process_spawned" });
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(true);
               const detach = attachCliReplyBackend(params, () => {});
               try {
                 expect.soft(getActiveNativeAttempt(sessionId)).toBe(native);

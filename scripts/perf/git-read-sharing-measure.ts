@@ -1,19 +1,3 @@
-/**
- * Git read-cache owner benchmark: 64 viewers, two PR histories per checkout.
- * Usage: node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/git-read-sharing-measure.ts [reads=4096] [baseline-source-file|-] [pr|diff]
- * Save the baseline with `git show <base>:src/infra/git-read-cache.ts > <file>`.
- * Run baseline/candidate alternately. The optional source replaces only the cache
- * owner; fixed worker replies exclude worker startup, Git I/O, and GitHub latency.
- * Report worker submissions, untraced thread CPU, and separately sampled allocation.
- * Accept fewer submissions and lower owner CPU/allocation with identical answers;
- * this is not a whole-Gateway or production-frequency measurement.
- * `diff` measures warm polls from 64 viewers interleaving four checkouts, eight
- * sessions, summary/full and all/uncommitted shapes, each with 100 baseline files.
- * Adds 128 unrelated synthetic environment values (128 bytes each); reports only
- * their count. Each request must preserve exact response bytes. For a preparation
- * deletion accept lower CPU/allocation with unchanged revision/diff submissions.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,6 +5,7 @@ import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { fileURLToPath } from "node:url";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const reads = Number(process.argv[2] ?? 4096);
 assert(Number.isSafeInteger(reads) && reads > 0 && reads % 64 === 0);
@@ -73,7 +58,6 @@ const hook = registerHooks({
   },
 });
 const { runGitReadOperation } = await import("../../src/infra/git-read-cache.js");
-// The fixture exports counters only in this benchmark's isolated module graph.
 const fixture: { counts: Record<string, number> } = await import(worker);
 hook.deregister();
 const inputs = Array.from({ length: 64 }, (_, index) => ({
@@ -136,7 +120,6 @@ const batch = async () => {
 for (let warmup = 0; warmup < 8; warmup++) {
   await batch();
 }
-// Cold poll handoffs expire after one second; measure the fresh warm path.
 if (workload === "diff") {
   await new Promise((resolve) => {
     setTimeout(resolve, 1_001);
@@ -159,12 +142,7 @@ const used = process.threadCpuUsage(cpu);
 const submissions = { ...fixture.counts };
 global.gc();
 const inspector = new Session();
-inspector.connect();
-await inspector.post("HeapProfiler.startSampling", {
-  samplingInterval: 4096,
-  includeObjectsCollectedByMajorGC: true,
-  includeObjectsCollectedByMinorGC: true,
-});
+await startCollectedHeapSampling(inspector, 4096);
 await run();
 const { profile } = await inspector.post("HeapProfiler.stopSampling");
 inspector.disconnect();

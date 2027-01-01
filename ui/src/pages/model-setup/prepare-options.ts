@@ -4,7 +4,6 @@ export type ModelSetupPrepareOption = NonNullable<
   SystemAgentSetupDetectResult["prepareOptions"]
 >[number];
 
-/** Keep discovery-only metadata out of activation RPC payloads. */
 export function candidateActivation({
   kind,
   modelRef,
@@ -30,6 +29,7 @@ export function listModelSetupPrepareOptions(
 ): ModelSetupPrepareOption[] {
   return (result.prepareOptions ?? []).filter(
     (choice) =>
+      (choice.id === "llama-cpp" && findPreparedModelCandidate(result, choice.id) !== undefined) ||
       !result.candidates.some(
         (candidate) =>
           candidate.credentials !== false &&
@@ -40,8 +40,6 @@ export function listModelSetupPrepareOptions(
 }
 
 export function findPreparedModelCandidate(result: SystemAgentSetupDetectResult, choiceId: string) {
-  // Detection deliberately encodes the provider-auth choice ID in the kind;
-  // brandId owns the model-ref namespace and may differ.
   return result.candidates.find(
     (candidate) =>
       candidate.kind === providerAutoSetupKind(choiceId) && candidate.credentials !== false,

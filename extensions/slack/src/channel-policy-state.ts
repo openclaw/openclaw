@@ -10,7 +10,6 @@ export function setSlackChannelPolicyBindings(
   accountId: string,
   bindings: ReadonlyMap<string, string>,
 ): void {
-  // Each policy resolution replaces the account snapshot, including failed or empty lookups.
   slackChannelPolicyBindings.set(
     normalizeAccountId(accountId),
     new Map([...bindings].map(([key, id]) => [key, id.toUpperCase()])),
@@ -24,4 +23,39 @@ export function getSlackChannelPolicyKeys(accountId: string, channelId?: string 
   }
   const bindings = slackChannelPolicyBindings.get(normalizeAccountId(accountId));
   return [...(bindings ?? [])].filter(([, resolvedId]) => resolvedId === id).map(([key]) => key);
+}
+
+export function mergeSlackBoundChannelEntries<T extends object>(
+  channels: Record<string, T> | undefined,
+  bindings: ReadonlyMap<string, string> | undefined,
+): Record<string, T> | undefined {
+  if (!channels) {
+    return channels;
+  }
+  const ordered = [...(bindings ?? [])]
+    .map(([key, id]) => {
+      const channelId = id.toUpperCase();
+      const idKey = key.replace(/^(slack:|channel:)/i, "").toUpperCase() === channelId;
+      return { key, channelId, idKey };
+    })
+    .toSorted((a, b) => Number(b.idKey) - Number(a.idKey));
+  let merged = channels;
+  for (const { key, channelId } of ordered) {
+    if (!Object.hasOwn(channels, key)) {
+      continue;
+    }
+    merged = merged === channels ? { ...channels } : merged;
+    merged[channelId] = Object.assign({}, channels[key], merged[channelId]);
+  }
+  return merged;
+}
+
+export function resolveSlackBoundChannelEntries<T extends object>(
+  accountId: string,
+  channels: Record<string, T> | undefined,
+): Record<string, T> | undefined {
+  return mergeSlackBoundChannelEntries(
+    channels,
+    slackChannelPolicyBindings.get(normalizeAccountId(accountId)),
+  );
 }

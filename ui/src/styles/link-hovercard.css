@@ -1,20 +1,9 @@
 .link-hovercard {
-  position: fixed;
-  inset: auto;
-  z-index: 1990;
   width: min(360px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
-  margin: 0;
   padding: 0;
   overflow: auto;
-  color: var(--text);
   font-family: var(--font-body);
-  border: 1px solid transparent;
-  border-radius: var(--menu-radius);
-  background: var(--menu-surface);
-  box-shadow: var(--menu-shadow);
-  backdrop-filter: var(--menu-backdrop);
-  corner-shape: superellipse(1.5);
   pointer-events: auto;
 }
 

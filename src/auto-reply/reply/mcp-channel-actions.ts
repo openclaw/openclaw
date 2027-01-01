@@ -17,7 +17,6 @@ function attachChannelPresentation(
   if (index < 0) {
     return payloads;
   }
-  // Mint portable actions only after finding a visible terminal reply.
   const presentation = createPresentation();
   if (!presentation) {
     return payloads;

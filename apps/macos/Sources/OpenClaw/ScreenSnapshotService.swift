@@ -90,6 +90,13 @@ final class ScreenSnapshotService {
         }
     }
 
+    /// CGImage is immutable; this value owns its retained image and immutable metadata.
+    /// No mutable AppKit bitmap or capture session crosses the executor boundary.
+    nonisolated struct CapturedFrame: @unchecked Sendable {
+        let image: CGImage
+        let displayFrameId: String
+    }
+
     func snapshot(
         screenIndex: Int?,
         maxWidth: Int?,
@@ -97,11 +104,22 @@ final class ScreenSnapshotService {
         format: OpenClawScreenSnapshotFormat?) async throws
         -> ScreenSnapshotResult
     {
-        try await ScreenCaptureSupport.requirePermission()
         let format = format ?? .jpeg
         let maxWidth = maxWidth.flatMap { $0 > 0 ? $0 : nil } ?? (format == .png ? 900 : 1600)
         let quality = min(1.0, max(0.05, quality ?? 0.72))
+        let frame = try await Self.captureFrame(screenIndex: screenIndex, maxWidth: maxWidth)
+        return try await Task.detached {
+            try Self.encodeFrame(frame, format, quality)
+        }.value
+    }
 
+    private static var capturesInProgress = 0
+    static var isCapturingFrame: Bool {
+        self.capturesInProgress > 0
+    }
+
+    private static func captureFrame(screenIndex: Int?, maxWidth: Int) async throws -> CapturedFrame {
+        try await ScreenCaptureSupport.requirePermission()
         let display = try await ScreenCaptureSupport.display(
             at: screenIndex,
             noDisplays: ScreenSnapshotError.noDisplays,
@@ -111,16 +129,25 @@ final class ScreenSnapshotService {
             referenceWidth: maxWidth)
 
         // ScreenCaptureKit needs explicit exclusions as well as NSWindow's sharing policy.
+        self.capturesInProgress += 1
+        defer { self.capturesInProgress -= 1 }
         let content = try await SCShareableContent.current
         let excludedApplications = ApprovalPromptState.shared.isPending ? content.applications.filter {
             $0.processID == ProcessInfo.processInfo.processIdentifier
         } : []
         let excludesApplication = !excludedApplications.isEmpty
         try ApprovalPromptState.shared.checkScreenCapture(excludesApplication: excludesApplication)
-        let filter = SCContentFilter(
-            display: display,
-            excludingApplications: excludedApplications,
-            exceptingWindows: [])
+        let filter: SCContentFilter
+        if excludesApplication {
+            filter = SCContentFilter(
+                display: display,
+                excludingApplications: excludedApplications,
+                exceptingWindows: [])
+        } else {
+            let cursorNumber = ComputerAgentCursor.windowNumber
+            let cursor = content.windows.filter { Int($0.windowID) == cursorNumber }
+            filter = SCContentFilter(display: display, excludingWindows: cursor)
+        }
         let config = SCStreamConfiguration()
         let targetSize = Self.targetSize(
             width: display.width,
@@ -149,7 +176,15 @@ final class ScreenSnapshotService {
             throw ScreenSnapshotError.captureFailed("display changed during screen capture")
         }
 
-        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        return CapturedFrame(image: cgImage, displayFrameId: displayFrameId)
+    }
+
+    nonisolated static func encodeFrame(
+        _ frame: CapturedFrame,
+        _ format: OpenClawScreenSnapshotFormat,
+        _ quality: Double) throws -> ScreenSnapshotResult
+    {
+        let bitmap = NSBitmapImageRep(cgImage: frame.image)
         let encoding: (NSBitmapImageRep.FileType, [NSBitmapImageRep.PropertyKey: Any]) = switch format {
         case .png: (.png, [:])
         case .jpeg: (.jpeg, [.compressionFactor: quality])
@@ -164,9 +199,9 @@ final class ScreenSnapshotService {
         return ScreenSnapshotResult(
             data: data,
             format: format,
-            width: cgImage.width,
-            height: cgImage.height,
-            displayFrameId: displayFrameId)
+            width: frame.image.width,
+            height: frame.image.height,
+            displayFrameId: frame.displayFrameId)
     }
 
     private static func displayFrameId(

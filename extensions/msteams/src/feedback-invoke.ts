@@ -16,7 +16,6 @@ import { getMSTeamsRuntime } from "./runtime.js";
 import { sendMSTeamsActivityWithReference } from "./sdk-proactive.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
 
-/** Return whether feedback consumed the invoke; the SDK owns its HTTP acknowledgement. */
 export async function runMSTeamsFeedbackInvokeHandler(
   context: MSTeamsTurnContext,
   deps: MSTeamsMessageHandlerDeps,
@@ -60,9 +59,7 @@ export async function runMSTeamsFeedbackInvokeHandler(
     try {
       const parsed = JSON.parse(value.actionValue.feedback) as { feedbackText?: string };
       userComment = parsed.feedbackText || undefined;
-    } catch {
-      // Best effort — feedback text is optional
-    }
+    } catch {}
   }
 
   const rawConversationId = activity.conversation?.id ?? "unknown";
@@ -71,7 +68,6 @@ export async function runMSTeamsFeedbackInvokeHandler(
   const messageId = value.replyToId ?? activity.replyToId ?? "unknown";
   const isNegative = reaction === "dislike";
 
-  // Match normal-message routing so feedback reaches the same session.
   const convType = normalizeOptionalLowercaseString(activity.conversation?.conversationType);
   const isDirectMessage = convType === "personal" || (!convType && !activity.conversation?.isGroup);
   const isChannel = convType === "channel";
@@ -120,9 +116,7 @@ export async function runMSTeamsFeedbackInvokeHandler(
       sessionKey: route.sessionKey,
       event: feedbackEvent,
     });
-  } catch {
-    // Best effort
-  }
+  } catch {}
 
   const conversationRef = {
     activityId: activity.id,
@@ -144,9 +138,7 @@ export async function runMSTeamsFeedbackInvokeHandler(
     locale: activity.locale,
   };
 
-  // Sending during the invoke causes "unable to reach app" errors; reflection responds later.
   if (isNegative && msteamsCfg?.feedbackReflection !== false) {
-    // Sent text is not cached; reflection uses the session history and optional user comment.
     const { app, accountId, log } = deps;
     const { sessionKey, agentId } = route;
     const conversationKind = isDirectMessage ? "direct" : isChannel ? "channel" : "group";

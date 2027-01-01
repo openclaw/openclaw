@@ -46,6 +46,12 @@ it.each(["open", "closed"] as const)("navigates menus inside a %s shadow root", 
     await phase(surface, "open");
     expect(getComputedStyle(surface).position).toBe("fixed");
     expect(getComputedStyle(surface).display).toBe("flex");
+    expect(getComputedStyle(surface).scrollbarWidth).toBe("auto");
+    expect(getComputedStyle(surface, "::-webkit-scrollbar").width).toBe("8px");
+    expect(getComputedStyle(surface, "::-webkit-scrollbar-thumb").borderLeftWidth).toBe("2px");
+    expect(getComputedStyle(surface, "::-webkit-scrollbar-track").backgroundColor).toBe(
+      "rgba(0, 0, 0, 0)",
+    );
     expect(surface.getBoundingClientRect().width).toBeGreaterThan(0);
     expect(surface.getBoundingClientRect().height).toBeGreaterThan(0);
     await userEvent.keyboard("{End}");
@@ -61,7 +67,6 @@ it.each(["open", "closed"] as const)("navigates menus inside a %s shadow root", 
     replacementRoot.append(container);
     await Promise.resolve();
     expect(root.querySelector("[data-openclaw-overlay-style]")).toBeNull();
-    // Overlay and keycap styles are each shared by the root menu and its submenu.
     expect(replacementRoot.querySelectorAll("[data-openclaw-overlay-style]")).toHaveLength(2);
     expect(getComputedStyle(child.querySelector("kbd")!).borderRadius).toBe("4px");
     trigger.focus();

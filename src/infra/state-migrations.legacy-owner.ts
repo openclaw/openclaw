@@ -35,7 +35,6 @@ export function resolveLegacyStateMigrationOwner(params: {
   const installedTarget = installAgentDir.migrationTarget;
   const preimageOwner =
     tryGetLegacyDefaultAgentId(cfg) ?? resolveLegacyAgentRosterOwner(locatorConfig);
-  // Doctor's allocated source identity can differ from both the system agent and raw duplicate ids.
   const migrationTarget =
     preimageOwner && listAgentIds(cfg).includes(preimageOwner)
       ? {
@@ -54,7 +53,6 @@ export function resolveLegacyStateMigrationOwner(params: {
   return { installAgentDir, migrationTarget, migrationAgentId, sessionMigrationAgentId };
 }
 
-/** A migration destination is not proof that runtime consumes the source. */
 export function classifyLegacyOwnerFindings(params: {
   requiredWarnings: readonly string[];
   agentInspections: readonly {
@@ -73,7 +71,6 @@ export function classifyLegacyOwnerFindings(params: {
     if (inspection.status !== "failed") {
       continue;
     }
-    // The SDK still reads its selected standalone store until migration completes.
     const required = source.standalone && !outsideSnapshot && params.usesLegacyRuntimeDirectory();
     (required ? requiredWarnings : advisoryWarnings).push(inspection.warning);
   }

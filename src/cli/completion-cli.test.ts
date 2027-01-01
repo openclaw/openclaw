@@ -226,6 +226,9 @@ _openclaw_root_completion
     proof.command("a").command("b").option("--nested-only");
     proof.command("a_b").option("--flat-only");
     const cases = [
+      ["openclaw completion -sf", "openclaw completion -sfish"],
+      ["openclaw completion -ysf", "openclaw completion -ysfish"],
+      ["openclaw completion -sfish --wr", "openclaw completion -sfish --write-state"],
       ["openclaw completion -ys f", "openclaw completion -ys fish"],
       ["openclaw completion --shell=f", "openclaw completion --shell=fish"],
       ["openclaw completion -s f", "openclaw completion -s fish"],
@@ -320,13 +323,6 @@ ${cases
     );
     expect(result.stderr).not.toContain("command not found: compdef");
     expect(result.status).toBe(0);
-  });
-
-  itWithPowerShell("ignores PowerShell arguments after the cursor", async () => {
-    const prefix = "openclaw completion --shell f";
-    expect(
-      await powershell.complete(documentedProgram(), `${prefix} --yes`, prefix.length),
-    ).toEqual(["fish"]);
   });
 
   itWithPowerShell("matches literal PowerShell choice prefixes", async () => {
@@ -426,6 +422,10 @@ ${cases
   });
 
   itWithPowerShell.each([
+    ["openclaw completion '--shell=f'", ["--shell=fish"]],
+    ['openclaw completion "--shell=f"', ["--shell=fish"]],
+    ["openclaw completion '-sf'", ["-sfish"]],
+    ["openclaw completion '--shell=f", ["--shell=fish"]],
     ["openclaw 'completion' --shell f", ["fish"]],
     ["openclaw 'gateway' 'status' --j", ["--json"]],
     ["openclaw gateway --token 'status' --f", ["--force"]],
@@ -436,7 +436,12 @@ ${cases
     ["openclaw completion --shell 'f", ["fish"]],
     ['openclaw completion --shell "f', ["fish"]],
     ["openclaw completion --shell='f", ["--shell=fish"]],
-  ])("completes PowerShell line %s", async (commandLine, expected) => {
-    expect(await powershell.complete(documentedProgram(), commandLine)).toEqual(expected);
+    ["openclaw completion --shell f --yes", ["fish"], 29],
+    ["openclaw completion --shell fxsh", ["fish"], 29],
+    ["openclaw completion --shell 'fxsh'", ["fish"], 30],
+    ['openclaw completion --shell="fxsh"', ["--shell=fish"], 30],
+    ["openclaw compzzz", ["completion"], 13],
+  ] as const)("completes PowerShell line %s", async (commandLine, expected, cursor?: number) => {
+    expect(await powershell.complete(documentedProgram(), commandLine, cursor)).toEqual(expected);
   });
 });

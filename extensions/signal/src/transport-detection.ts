@@ -1,4 +1,3 @@
-// Signal transport detection is a setup and compatibility-only network probe.
 import type { SignalTransportConfig } from "./account-types.js";
 import { normalizeSignalTransportUrl } from "./transport-url.js";
 

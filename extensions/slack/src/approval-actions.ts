@@ -1,4 +1,3 @@
-// Slack plugin module owns its transport-private approval callback envelope.
 import { buildApprovalResolutionRef } from "openclaw/plugin-sdk/approval-reference-runtime";
 import type { MessagePresentationAction } from "openclaw/plugin-sdk/interactive-runtime";
 import { SLACK_BUTTON_VALUE_MAX } from "./presentation.js";
@@ -12,7 +11,6 @@ function isApprovalDecision(value: unknown): value is SlackApprovalAction["decis
   return value === "allow-once" || value === "allow-always" || value === "deny";
 }
 
-/** Encode portable approval facts without exposing a slash command to Slack callbacks. */
 export function encodeSlackApprovalAction(action: SlackApprovalAction): string {
   const encode = (approvalId: string) =>
     `${SLACK_APPROVAL_VALUE_PREFIX}${JSON.stringify({
@@ -31,7 +29,6 @@ export function encodeSlackApprovalAction(action: SlackApprovalAction): string {
       );
 }
 
-/** Decode only the exact Slack-owned approval envelope. Malformed callbacks fail closed. */
 export function decodeSlackApprovalAction(value: unknown): SlackApprovalAction | null {
   if (typeof value !== "string" || !value.startsWith(SLACK_APPROVAL_VALUE_PREFIX)) {
     return null;

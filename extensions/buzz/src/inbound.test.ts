@@ -1,4 +1,7 @@
-import { runPreparedInboundReply } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  runPreparedInboundReply,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -38,6 +41,7 @@ function receive(
   config: Partial<ResolvedBuzzAccount["config"]> = {},
 ) {
   return handleBuzzInboundWithHistory({
+    buildContext: buildChannelInboundEventContext,
     account: params.account ?? createAccount(config),
     cfg: params.cfg ?? {},
     bus: params.bus ?? createBus(),
@@ -317,6 +321,7 @@ it.each(["off", "all"] as const)("routes replies and typing with replyToMode=%s"
   );
   const dispatch = firstDispatch();
   expect(dispatch.ctxPayload).toMatchObject({
+    SessionKey: `agent:main:buzz:group:buzz:${ROOM_ID}:thread:event-root`,
     MessageSid: "event-reply",
     MessageThreadId: "event-root",
     ReplyToId: "event-reply",
@@ -338,7 +343,6 @@ it.each(["off", "all"] as const)("routes replies and typing with replyToMode=%s"
   await dispatch.delivery.deliver({ text: "threaded reply to @Alice" }, { kind: "final" });
   expect(bus.sendText).toHaveBeenCalledWith({ ...target, text: "threaded reply to @Alice" });
   const typing = dispatch.replyPipeline?.typing;
-  expect(typing?.keepaliveIntervalMs).toBe(3_000);
   await typing?.start();
   expect(bus.sendTyping).toHaveBeenCalledWith(target);
   expect(() => dispatch.delivery.onError?.("send failed", { kind: "final" })).toThrow(

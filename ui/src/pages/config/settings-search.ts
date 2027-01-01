@@ -17,7 +17,7 @@ import { t } from "../../i18n/index.ts";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { schemaType, type JsonSchema } from "../../lib/config-form-utils.ts";
-import { settingsSearchTextMatches } from "../../lib/settings-navigation.ts";
+import { createSettingsSearchTextMatcher } from "../../lib/settings-navigation.ts";
 import { PLUGIN_SETTINGS_VISIBLE_KEYS } from "../plugins/settings-model.ts";
 import {
   configPageForSection,
@@ -33,9 +33,6 @@ registerProfileEnglish();
 const STATIC_SETTINGS_BLOCKS: readonly SettingsSearchTarget[] =
   Object.values(SETTINGS_SEARCH_TARGETS);
 
-// Curated pages render only a subset of their section's schema; search must
-// promise exactly what the destination page can edit, or the result is a
-// dead-end.
 const CURATED_ROUTE_VISIBLE_KEYS: Partial<Record<string, readonly string[]>> = {
   memory: MEMORY_SETTINGS_KEYS,
   "plugin-settings": PLUGIN_SETTINGS_VISIBLE_KEYS,
@@ -46,6 +43,7 @@ const preparedSectionsBySchema = new WeakMap<
   JsonSchema,
   {
     hints: ConfigUiHints;
+    openclawIdEnabled: boolean;
     sections: Map<
       string,
       { schema: JsonSchema; tiers: ReturnType<typeof splitConfigSchemaByTier> }
@@ -70,6 +68,7 @@ function visibleSectionSchema(routeId: string, sectionSchema: JsonSchema): JsonS
 
 export function findSettingsSearchBlocks(params: {
   query: string;
+  openclawIdEnabled?: boolean;
   schema: unknown;
   value: Record<string, unknown> | null;
   uiHints: ConfigUiHints;
@@ -83,6 +82,7 @@ export function findSettingsSearchBlocks(params: {
     return [];
   }
   const criteria = parseConfigSearchQuery(params.query);
+  const textMatcher = createSettingsSearchTextMatcher(criteria.text);
   const matches: SettingsSearchBlock[] =
     criteria.tags.length === 0 && criteria.text
       ? STATIC_SETTINGS_BLOCKS.filter(
@@ -124,17 +124,20 @@ export function findSettingsSearchBlocks(params: {
               },
             );
           })
-          .filter((block) => settingsSearchTextMatches(block.searchText, criteria.text))
+          .filter((block) => textMatcher(block.searchText))
       : [];
   const schema = isRecord(params.schema) ? (params.schema as JsonSchema) : null;
   if (!schema || schemaType(schema) !== "object" || !schema.properties) {
     return matches;
   }
   let prepared = preparedSectionsBySchema.get(schema);
-  // Schema responses replace both objects. Keep only the current hint revision;
-  // draft values, query text, locale, and route visibility are evaluated below.
-  if (!prepared || prepared.hints !== params.uiHints) {
-    prepared = { hints: params.uiHints, sections: new Map() };
+  const openclawIdEnabled = params.openclawIdEnabled === true;
+  if (
+    !prepared ||
+    prepared.hints !== params.uiHints ||
+    prepared.openclawIdEnabled !== openclawIdEnabled
+  ) {
+    prepared = { hints: params.uiHints, openclawIdEnabled, sections: new Map() };
     preparedSectionsBySchema.set(schema, prepared);
   }
   const value = params.value ?? {};
@@ -156,6 +159,7 @@ export function findSettingsSearchBlocks(params: {
           ? setupVisibleSchema(rawSectionSchema)
           : visibleSectionSchema(routeId, rawSectionSchema),
         key,
+        openclawIdEnabled,
       );
       section = {
         schema: sectionSchema,
@@ -177,10 +181,10 @@ export function findSettingsSearchBlocks(params: {
           schema: tierSchema,
           value: value[key],
           hints: params.uiHints,
-          query: params.query,
+          criteria,
           label: meta?.label,
           description: meta?.description,
-          textMatcher: settingsSearchTextMatches,
+          textMatcher,
         }),
       );
     const matchesCommon = matchesTier(tierSplit.common);

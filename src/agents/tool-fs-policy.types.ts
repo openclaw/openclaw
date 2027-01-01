@@ -1,13 +1,17 @@
 import type { SessionPermissionMode } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { ExecPolicyCeiling } from "../infra/exec-policy.js";
 
 export type PreparedSessionPermissionPolicy = Readonly<{
   root: string;
   mode: SessionPermissionMode;
+  fullAccessConsentSessionId?: string;
+  sourceMode?: SessionPermissionMode;
+  execPolicy?: ExecPolicyCeiling;
 }>;
 
 export type ToolFsPolicy = {
   workspaceOnly: boolean;
+  readOnly?: boolean;
   root?: string;
-  /** Host-owned roots that read-only tools may consume outside the workspace. */
   readOnlyRoots?: string[];
 };

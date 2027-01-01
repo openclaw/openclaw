@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { canonicalizeBase64, estimateBase64DecodedBytes, isValidBase64 } from "./base64.js";
 import { measureBase64Memory } from "./base64.memory.test-support.js";
@@ -38,7 +38,7 @@ it("validates canonical and attachment base64 dialects", () => {
     ["QQ==", "QQ==", true],
     ["QUI=", "QUI=", true],
     ["QUJD", "QUJD", true],
-    ["ZE==", undefined, true], // Attachments permit nonzero pad bits.
+    ["ZE==", undefined, true],
     ["QQ", "QQ==", false],
     ["QQ==\n", "QQ==", false],
     ["Q Q=", undefined, false],
@@ -83,8 +83,38 @@ it("validates padded and unpadded terminal bits", () => {
 });
 
 it.each([
-  ["SGV s bG8= \n", 5],
-  ["", 0],
-] as const)("estimates decoded bytes for %j", (input, expected) => {
-  expect(estimateBase64DecodedBytes(input)).toBe(expected);
+  ["SGVsbG8=", true],
+  ["AAAA", true],
+  ["SGVsbG8", false],
+  ["QQ==QQ==", false],
+  ["Q!Q=", false],
+] as const)("checks %s without Buffer, as in a browser", (value, valid) => {
+  vi.stubGlobal("Buffer", undefined);
+  let result: boolean;
+  try {
+    result = isValidBase64(value);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(result).toBe(valid);
+});
+
+it("estimates canonical bytes exactly and bounds permissive decoding", () => {
+  for (const data of ["", "Zg==", "Zm8=", "Zm9v", "Zg", "Zm8"]) {
+    expect(estimateBase64DecodedBytes(data), data).toBe(Buffer.from(data, "base64").length);
+  }
+  for (const data of [
+    "AAAA=",
+    "AAAA==",
+    "SGV s bG8= \n",
+    "AA= A",
+    "-_8=",
+    "QQ==QQ==",
+    " \t",
+    "Q!Q==",
+  ]) {
+    expect(estimateBase64DecodedBytes(data), data).toBeGreaterThanOrEqual(
+      Buffer.from(data, "base64").length,
+    );
+  }
 });

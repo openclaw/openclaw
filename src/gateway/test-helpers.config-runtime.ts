@@ -13,6 +13,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { validateConfigObjectWithPlugins } from "../config/validation.js";
 import { writeJsonAtomic } from "../infra/json-files.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import { withDefaultCatalogRefreshDisabled } from "./test-helpers.catalog-refresh.js";
 import { buildTestConfigSnapshot } from "./test-helpers.config-snapshots.js";
 import { testConfigRoot, testIsNixMode, testState } from "./test-helpers.runtime-state.js";
 
@@ -37,7 +38,8 @@ type GatewayConfigOverrides = Pick<
 
 const resolveConfigPath = () => path.join(testConfigRoot.value, "openclaw.json");
 
-const composeTestConfig = (baseConfig: Record<string, unknown>) => {
+const composeTestConfig = (inputConfig: Record<string, unknown>) => {
+  const baseConfig = withDefaultCatalogRefreshDisabled(inputConfig);
   const fileAgents = asNonArrayRecord(baseConfig.agents);
   const defaults = {
     model: { primary: "anthropic/claude-opus-4-6" },
@@ -117,7 +119,14 @@ export function loadGatewayTestConfig(): OpenClawConfig {
   }).config;
 }
 
-/** Creates gateway-test overrides without importing the facade that re-exports mocked IO. */
+export function writeGatewayTestConfig(configPath: string, config: Record<string, unknown>) {
+  return writeJsonAtomic(configPath, config, {
+    durable: false,
+    trailingNewline: true,
+    dirMode: "preserve",
+  });
+}
+
 export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): GatewayConfigOverrides {
   const readConfigFileSnapshot = async (): Promise<ConfigFileSnapshot> => {
     const configPath = resolveConfigPath();
@@ -133,19 +142,6 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
         legacyIssues: [],
         ...overrides,
       });
-    if (testState.legacyIssues.length > 0) {
-      const raw = JSON.stringify(testState.legacyParsed ?? {});
-      return snapshot({
-        raw,
-        parsed: testState.legacyParsed ?? {},
-        valid: false,
-        issues: testState.legacyIssues.map(({ path: issuePath, message }) => ({
-          path: issuePath,
-          message,
-        })),
-        legacyIssues: testState.legacyIssues,
-      });
-    }
     try {
       await fs.access(configPath);
     } catch {
@@ -166,7 +162,7 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
   const writeConfigFile = vi.fn(
     async (cfg: Record<string, unknown>, options?: ConfigWriteOptions) => {
       const configPath = resolveConfigPath();
-      await writeJsonAtomic(configPath, cfg, { durable: false, trailingNewline: true });
+      await writeGatewayTestConfig(configPath, cfg);
       const config = loadGatewayTestConfig();
       await finalizeRuntimeSnapshotWrite({
         nextSourceConfig: config,
@@ -247,7 +243,6 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
   };
 }
 
-/** Writes raw HTTP fixture config without applying runtime snapshots or defaults. */
 export async function writeGatewayConfig(config: Record<string, unknown>) {
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   if (!configPath) {

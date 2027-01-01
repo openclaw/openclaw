@@ -238,6 +238,19 @@ describe("fetchNpmRegistryPackumentWithRetry", () => {
     expect(waits).toEqual(recovers ? [1000] : [1000, 2000]);
   });
 
+  it("retries a request write EPIPE before any registry response", async () => {
+    const packument = { versions: {} };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "EPIPE" } }))
+      .mockResolvedValueOnce(registryResponse({ body: JSON.stringify(packument) }));
+    const result = await fetchPackument({ fetchImpl, sleep: async () => {} });
+    expect([result, fetchImpl.mock.calls.length]).toEqual([
+      { status: 200, ok: true, packument },
+      2,
+    ]);
+  });
+
   it.each([
     ["invalid JSON", "returned invalid JSON"],
     ["certificate failure", new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } })],
@@ -402,7 +415,14 @@ describe("resolvePublishedNpmVersionRoute", () => {
   it.each([
     ["missing beta", "2026.7.1-beta.3", {}, "npm-tag-repair"],
     ["lagging latest", "2026.7.1", { latest: "2026.6.11", beta: "2026.7.1" }, "npm-tag-repair"],
-    ["lagging mirror", "2026.7.1", { latest: "2026.7.1", beta: "2026.7.1-beta.3" }, "npm-mirror"],
+    ["missing optional beta", "2026.7.1", { latest: "2026.7.1" }, "npm-readback"],
+    [
+      "lagging beta",
+      "2026.7.1",
+      { latest: "2026.7.1", beta: "2026.7.1-beta.3" },
+      "npm-readback",
+      "2026.7.1-beta.3",
+    ],
     [
       "ahead omitted mirror",
       "2026.7.1",
@@ -421,6 +441,17 @@ describe("resolvePublishedNpmVersionRoute", () => {
     ).toBe(route);
   });
 
+  it("still reports a lagging mirror when explicitly requested", () => {
+    const packageVersion = "2026.7.1";
+    expect(
+      resolvePublishedNpmVersionRoute({
+        packageVersion,
+        publishPlan: { ...resolveNpmPublishPlan(packageVersion), mirrorDistTags: ["beta"] },
+        distTags: { latest: packageVersion, beta: "2026.7.1-beta.3" },
+      }),
+    ).toBe("npm-mirror");
+  });
+
   it.each([
     ["incomparable beta", "2026.7.1-beta.3", { beta: "not-a-version" }],
     ["conflicting beta", "2026.7.1-beta.3", { beta: " 2026.7.1-beta.3 " }],
@@ -435,7 +466,7 @@ describe("resolvePublishedNpmVersionRoute", () => {
     expect(() =>
       resolvePublishedNpmVersionRoute({
         packageVersion: version,
-        publishPlan: resolveNpmPublishPlan(version),
+        publishPlan: { ...resolveNpmPublishPlan(version), mirrorDistTags: ["beta"] },
         distTags,
       }),
     ).toThrow("cannot be safely moved");
@@ -477,27 +508,26 @@ describe("resolvePublishedNpmVersionRoute", () => {
 
 describe("shouldRequireNpmDistTagMirrorAuth", () => {
   it.each([
-    ["dry run", "--dry-run", "2026.4.1", undefined, false],
-    ["unauthenticated publish", "--publish", "2026.4.1", undefined, true],
-    ["no mirror", "--publish", "2026.4.1-beta.1", undefined, false],
-    ["authenticated publish", "--publish", "2026.4.1", "token", false],
-  ] as const)("requires mirror auth for %s", (_label, mode, version, npmToken, required) => {
-    const plan = resolveNpmPublishPlan(version);
+    ["dry run", "--dry-run", ["beta"], undefined, false],
+    ["unauthenticated publish", "--publish", ["beta"], undefined, true],
+    ["no mirror", "--publish", [], undefined, false],
+    ["authenticated publish", "--publish", ["beta"], "token", false],
+  ] as const)("requires mirror auth for %s", (_label, mode, mirrorDistTags, npmToken, required) => {
     const auth = resolveNpmDistTagMirrorAuth({ npmToken });
     expect(
       shouldRequireNpmDistTagMirrorAuth({
         mode,
-        mirrorDistTags: plan.mirrorDistTags,
+        mirrorDistTags,
         hasAuth: auth.hasAuth,
       }),
     ).toBe(required);
   });
 
-  it("treats stable correction releases as latest publishes with beta mirroring", () => {
+  it("treats stable correction releases as latest-only publishes", () => {
     expect(resolveNpmPublishPlan("2026.4.1-1")).toEqual({
       channel: "stable",
       publishTag: "latest",
-      mirrorDistTags: ["beta"],
+      mirrorDistTags: [],
     });
   });
 

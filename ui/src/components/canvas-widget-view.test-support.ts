@@ -77,6 +77,7 @@ export function mount(
   docId = "cv_inline",
   parent: Element | ShadowRoot = document.body,
   operatorScopes?: string[],
+  inputPreview?: OpenClawCanvasWidgetView["inputPreview"],
 ) {
   const view = new CanvasWidgetView.Element();
   const listeners = new Set<GatewayEventListener>();
@@ -84,16 +85,13 @@ export function mount(
     snapshot: {
       client: widgetClient,
       phase: "connected",
-      ...(operatorScopes
-        ? { hello: gatewayHelloForMethods(["canvas.document.view"], operatorScopes) }
-        : {}),
+      hello: gatewayHelloForMethods(["canvas.document.view", "wake"], operatorScopes),
     } as WidgetGatewaySnapshot,
     connection: { gatewayUrl: "ws://gateway.example:8443" },
     connectionRevision: 0,
     notify: () => {},
     eventListeners: listeners,
     emit: ((event) => {
-      // The Gateway snapshots its event subscribers before delivery.
       const delivery = [...listeners];
       for (const listener of delivery) {
         listener(event);
@@ -125,6 +123,7 @@ export function mount(
       } as unknown as ApplicationContext);
     }
   });
+  view.inputPreview = inputPreview;
   view.docId = docId;
   view.sessionKey = "agent:main:widget-test";
   view.messageTimestamp = Date.now();
@@ -194,7 +193,7 @@ export function expectRead(widgetClient: WidgetClient, docId: string) {
 
 export function expectRecovering(view: OpenClawCanvasWidgetView) {
   expect(alert(view)).toBeNull();
-  expect(notice(view)).toContain("recover automatically");
+  expect(notice(view)).toContain("reconnects automatically");
 }
 
 export const alert = (view: Element) => view.querySelector('[role="alert"]');

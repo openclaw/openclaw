@@ -133,28 +133,21 @@ let nextMenuId = 0;
 export function SessionDiffMenu(props: SessionDiffMenuProps) {
   const id = `session-diff-menu-${++nextMenuId}`;
   const controls = createMenuControls();
-  // Search belongs to one opened menu, not the next menu's target.
   const [jumpQuery, setJumpQuery] = createSignal(() => {
     void props.menu;
     return "";
-  });
-  const [jumpSearching, setJumpSearching] = createSignal(() => {
-    void props.menu;
-    return false;
   });
   const jumpSearch: MenuEntry = {
     kind: "content",
     id: "jump-search",
     content: (
       <HeaderSearch
-        title={t("chat.sessionDiff.jumpToFile")}
         label={t("chat.sessionDiff.searchFiles")}
         inputClass="session-diff-menu__search"
         query={jumpQuery()}
-        open={jumpSearching()}
+        autofocus="menu"
         controlRef={() => controls.ref()}
         inputProps={{ "data-search": "", "data-form-control": "" }}
-        onOpenChange={setJumpSearching}
         onQueryChange={setJumpQuery}
       />
     ),
@@ -238,7 +231,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
     canEdit: boolean,
   ): MenuEntry[] {
     if (menu.kind === "jump") {
-      // Canonical NFC so NFD Git paths (macOS) still match NFC queries.
       const query = jumpQuery().trim().toLowerCase().normalize("NFC");
       const matches = menu.paths.flatMap((path, index) => {
         if (!path.toLowerCase().normalize("NFC").includes(query)) {
@@ -571,7 +563,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
           const onCopyButtonRef = (button: HTMLButtonElement) => {
             copyPathButton = button;
           };
-          // Keep file content nodes mounted when late eligibility inserts Edit.
           const fileEntries = menu.kind === "file" ? rawItems(menu, onCopyButtonRef, true) : null;
           const entries = createMemo((): MenuEntry[] => {
             const rawEntries = fileEntries
@@ -674,7 +665,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
                 ref={(value) => {
                   handle = value;
                   releaseAnchor?.();
-                  // Follow the real button through translated sheets; CSS owns placement and flipping.
                   releaseAnchor = bindOverlayAnchor(value.overlay.surface, menu.trigger, placement);
                   value.overlay.setReturnTarget(menu.trigger);
                   value.open();
@@ -688,8 +678,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
                   select(item.id, menu);
                 }}
                 onBeforeHide={(event) => {
-                  // Clipboard fallback briefly leaves focus on body before restoring the button.
-                  // Keep its native outcome/status mounted through that focus-only dismissal.
                   if (
                     document.activeElement === document.body &&
                     copyPathButton?.dataset.copyState === "copying"

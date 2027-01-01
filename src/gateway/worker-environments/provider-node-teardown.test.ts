@@ -4,16 +4,15 @@ import type { WorkerProvider } from "../../plugins/types.js";
 import { createWorkerEnvironmentTransportLifecycle } from "./environment-access.js";
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import * as nodeTunnelSupport from "./node-worker-tunnel.test-support.js";
+import { createPlacementFailureActions } from "./placement-dispatch-failure.js";
+import { REQUEST, seedActivePlacement } from "./placement-dispatch-test-fixtures.js";
+import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { providerService } from "./provider-lifecycle.test-support.js";
 import * as support from "./service.test-support.js";
 
 const retiredOwner = { state: "failed", attachedSessionIds: [], leaseId: null, nodeDeviceId: null };
 
-async function attachedNode(
-  environmentId: string,
-  sharedHost: boolean | null = false,
-  sessionId = "session-destroyed",
-) {
+async function attachedNode(environmentId: string, sharedHost: boolean | null, sessionId: string) {
   await support.seedReadyNodeDesktop(environmentId);
   return support.testState.store.transition({
     environmentId,
@@ -28,7 +27,7 @@ async function attachedNode(
 
 function nodeService(
   nodeTunnelManager: ReturnType<typeof createNodeWorkerTunnelManager>,
-  overrides: Parameters<typeof support.createProvider>[0] = {},
+  overrides: Parameters<typeof support.createProvider>[0],
 ) {
   return providerService(
     { supportedExecutionModes: ["worker-turn", "remote-exec"], ...overrides },
@@ -36,9 +35,13 @@ function nodeService(
   );
 }
 
-async function disconnectedNodeOwner(environmentId: string, sharedHost: boolean | null = false) {
+async function disconnectedNodeOwner(
+  environmentId: string,
+  sharedHost: boolean | null = false,
+  sessionId = "session-destroyed",
+) {
   const deviceId = `node:${environmentId}`;
-  const attached = await attachedNode(environmentId, sharedHost);
+  const attached = await attachedNode(environmentId, sharedHost, sessionId);
   const transport = nodeTunnelSupport.transport();
   const connectedNodes = await transport.listCurrentNodes();
   for (const node of connectedNodes) {
@@ -53,8 +56,6 @@ async function disconnectedNodeOwner(environmentId: string, sharedHost: boolean 
     getEnvironment: (id) => support.testState.store.get(id),
     listEnvironments: () => support.testState.store.list(),
     getTransport: () => transport,
-    launchNodeWorker: vi.fn(),
-    validateWorkerTurn: () => false,
     workspaceTransfer,
   });
   return {
@@ -67,8 +68,8 @@ async function disconnectedNodeOwner(environmentId: string, sharedHost: boolean 
         environmentId,
         ownerEpoch: attached.ownerEpoch,
         deviceId,
-        sessionId: "session-destroyed",
-        executionMode: "worker-turn",
+        sessionId,
+        executionMode: "remote-exec",
         expectedBuild: support.BOOTSTRAP_RECEIPT,
       }),
     reconnect: () => listNodes.mockResolvedValue(connectedNodes),
@@ -78,7 +79,53 @@ async function disconnectedNodeOwner(environmentId: string, sharedHost: boolean 
 describe("worker provider node teardown", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
-  // Unknown (null) hosts take the same non-dedicated path; transition patches cannot express null.
+  it("reclaims a disconnected dedicated worker after confirmed provider destruction", async () => {
+    const environmentId = "worker-offline-placement-reclaim";
+    const { attached, nodeTunnels, start, reconnect } = await disconnectedNodeOwner(
+      environmentId,
+      false,
+      REQUEST.sessionId,
+    );
+    const destroy = vi.fn<WorkerProvider["destroy"]>(async () => {});
+    const service = nodeService(nodeTunnels, { destroy, supportsCleanupAcceptance: true });
+    const placements = createWorkerSessionPlacementStore({
+      database: support.testState.stateDb,
+      now: () => support.testState.nowMs,
+    });
+    const active = await seedActivePlacement(placements, {
+      environmentId,
+      ownerEpoch: attached.ownerEpoch,
+    });
+    if (active.state !== "active") {
+      throw new Error("Expected active placement");
+    }
+    await start();
+    const failure = createPlacementFailureActions({ placements, environments: service });
+    try {
+      await failure.reclaimActive(
+        active,
+        service.get(environmentId),
+        new Error("Active worker placement does not match its environment owner"),
+      );
+
+      expect(destroy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ leaseId: attached.leaseId }),
+      );
+      expect(service.get(environmentId)).toMatchObject({
+        state: "destroyed",
+        attachedSessionIds: [],
+      });
+      expect(support.testState.store.getCredential(environmentId)).toBeUndefined();
+      expect(await placements.getAsync(REQUEST.sessionId)).toMatchObject({
+        state: "reclaimed",
+        recoveryError: null,
+        terminalReason: null,
+      });
+    } finally {
+      reconnect();
+    }
+  });
+
   it("rejects stalled computer cleanup on a shared host despite a provider stop reason", async () => {
     const environmentId = "shared-wedged-desktop";
     const record = await attachedNode(environmentId, true, "session-1");
@@ -124,7 +171,6 @@ describe("worker provider node teardown", () => {
       const service = providerService(
         { destroy },
         {
-          // The driver ignores cancellation and only settles when finally releases it.
           closeEnvironmentComputers: () => {
             cleanupCalls += 1;
             (cleanupCalls === 1 ? cleanupStarted : finalCleanupStarted).resolve();
@@ -183,7 +229,7 @@ describe("worker provider node teardown", () => {
         if (owner === "retained") {
           await start();
           await expect(nodeTunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow(
-            "not connected",
+            "The device supervisor is unavailable",
           );
         }
         listNodes.mockClear();
@@ -290,7 +336,9 @@ describe("worker provider node teardown", () => {
       const service = nodeService(nodeTunnels, { destroy, supportsCleanupAcceptance: true });
       support.testState.providersEnabled = providersEnabled;
       try {
-        await expect(service[method](environmentId)).rejects.toThrow("not connected");
+        await expect(service[method](environmentId)).rejects.toThrow(
+          "The device supervisor is unavailable",
+        );
         expect(destroy).not.toHaveBeenCalled();
         expect(support.testState.store.get(environmentId)?.state).toBe("attached");
         expect(support.testState.store.getCredential(environmentId)).toBeUndefined();

@@ -1,4 +1,3 @@
-// Prepends directories to PATH while preserving existing order.
 import path from "node:path";
 import {
   normalizeStringEntries,
@@ -6,24 +5,17 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
 
-/**
- * Find the actual key used for PATH in the env object.
- * On Windows, `process.env` stores it as `Path` (not `PATH`),
- * and after copying to a plain object the original casing is preserved.
- */
-export function findPathKey(env: Record<string, string>): string {
+export function findPathKey(env: Record<string, string | undefined>): string {
   if ("PATH" in env) {
     return "PATH";
   }
   return Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
 }
 
-/** Normalizes configured PATH prepends by trimming blanks and preserving first-seen order. */
 export function normalizePathPrepend(entries?: string[]) {
   return normalizeUniqueTrimmedStringList(entries);
 }
 
-/** Merges prepended PATH entries ahead of the existing PATH while deduping normalized parts. */
 export function mergePathPrepend(existing: string | undefined, prepend: string[]) {
   if (prepend.length === 0) {
     return existing;
@@ -33,7 +25,6 @@ export function mergePathPrepend(existing: string | undefined, prepend: string[]
   );
 }
 
-/** Removes managed prepend entries from an existing PATH, including later duplicate copies. */
 export function removePathPrepend(
   existing: string | undefined,
   prepend: string[],
@@ -51,14 +42,13 @@ export function removePathPrepend(
   return remaining.join(path.delimiter);
 }
 
-/** Applies configured PATH prepends in-place, preserving Windows PATH key casing. */
-export function applyPathPrepend(env: Record<string, string>, prepend: string[] | undefined) {
+export function applyPathPrepend(
+  env: Record<string, string | undefined>,
+  prepend: string[] | undefined,
+) {
   if (!Array.isArray(prepend) || prepend.length === 0) {
     return;
   }
-  // On Windows the PATH key may be stored as `Path` (case-insensitive env vars).
-  // After coercing to a plain object the original casing is preserved, so we must
-  // look up the actual key to read the existing value and write the merged result back.
   const pathKey = findPathKey(env);
   const merged = mergePathPrepend(env[pathKey], prepend);
   if (merged) {

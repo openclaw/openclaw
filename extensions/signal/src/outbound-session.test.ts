@@ -1,4 +1,3 @@
-// Signal outbound session route tests cover target-grammar dispatch.
 import { describe, expect, it } from "vitest";
 import { resolveSignalOutboundTarget } from "./outbound-session.js";
 

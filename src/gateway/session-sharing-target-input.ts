@@ -3,6 +3,11 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
+import { getLatestSubagentRunByChildSessionKeyFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
+import { isSameSubagentTask } from "../agents/subagents/registry/subagent-run-generation.js";
+import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import {
@@ -10,6 +15,7 @@ import {
   getRpcSourceIdentity,
 } from "../sessions/session-controller.rpc-sources.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { resolveAuthorizedBoardViewTicketClaims } from "./board-view-ticket.js";
 import type { operatorSessionCap } from "./operator-role-policy.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -47,7 +53,6 @@ function resolveChatSendAuthorizationTarget(
     : err(agent.error);
 }
 
-/** Match mutation guards with the normalized identity captured at admission. */
 export function resolveSessionMutationGuardTarget<T extends SessionMutationTarget>(
   method: string,
   cfg: OpenClawConfig,
@@ -74,7 +79,6 @@ export function resolveSessionMutationGuardTarget<T extends SessionMutationTarge
   };
 }
 
-/** Authorization selects the same chat target without rewriting the raw request's replay aliases. */
 export function resolveChatSendAuthorizationParams(
   cfg: OpenClawConfig,
   params: unknown,
@@ -96,7 +100,11 @@ export function resolveDirectSessionTargets(
   method: string,
   params: unknown,
 ): SessionMutationTarget[] {
-  if (method === "sessions.create" || method === "sessions.list") {
+  if (
+    method === "sessions.create" ||
+    method === "sessions.list" ||
+    method === "chat.pendingInputs.own"
+  ) {
     return [];
   }
   const record = asOptionalRecord(params);
@@ -129,7 +137,6 @@ export function resolveDirectIncognitoTargets(
   );
 }
 
-/** Share the core's non-disclosing read boundary with worker preparation. */
 export function resolveProtectedSessionTargets(params: {
   client: GatewayClient | null;
   method: string;
@@ -216,7 +223,6 @@ function resolveApprovalSessionTarget(
     : undefined;
 }
 
-/** Realtime creates authorize their effective default; transcription stays sessionless. */
 export function resolveTalkSessionTargetInput(
   method: string,
   params: unknown,
@@ -225,7 +231,11 @@ export function resolveTalkSessionTargetInput(
   | { kind: "request"; sessionKey?: string }
   | ({ kind: "relay" } & NonNullable<ReturnType<typeof resolveUnifiedTalkSessionTarget>>)
   | undefined {
-  if (method === "talk.session.steer") {
+  if (
+    method === "talk.session.steer" ||
+    method === "talk.session.appendAudio" ||
+    method === "talk.session.close"
+  ) {
     const sessionId = readSessionSharingStringParam(params, "sessionId");
     const retained = sessionId ? resolveUnifiedTalkSessionTarget(sessionId, connId) : undefined;
     return retained ? { kind: "relay", ...retained } : undefined;
@@ -234,6 +244,7 @@ export function resolveTalkSessionTargetInput(
     method !== "talk.client.create" &&
     method !== "talk.client.toolCall" &&
     method !== "talk.session.create" &&
+    method !== "talk.dictation.recovery" &&
     method !== "talk.client.transcript" &&
     method !== "talk.client.close" &&
     method !== "talk.client.steer" &&
@@ -258,11 +269,55 @@ export function resolveTalkSessionTargetInput(
   return undefined;
 }
 
+function resolveGlobalRecoveryParent(
+  context: GatewayRequestContext,
+  requestParams: unknown,
+  childAgentId: string | undefined,
+) {
+  const input = asOptionalRecord(requestParams);
+  const key = readSessionSharingStringParam(input, "key");
+  const projection = getSessionRowProjection(context);
+  if (
+    !key ||
+    !childAgentId ||
+    context.getRuntimeConfig().session?.scope !== "global" ||
+    !projection
+  ) {
+    return undefined;
+  }
+  const taskRunId =
+    input?.action === "inspect" && input.operation
+      ? readSessionSharingStringParam(input.target, "taskRunId")
+      : undefined;
+  const run = getLatestSubagentRunByChildSessionKeyFromRuns(
+    projection.state.rowContext.subagentRunsByChildSessionKey.get(key) ?? [],
+    key,
+    taskRunId ? (candidate) => isSameSubagentTask(candidate, { runId: taskRunId }) : undefined,
+    childAgentId,
+  );
+  return run?.requesterSessionKey === "global" && run.controllerSessionKey === "global"
+    ? resolveRecordedRequester(run)
+    : undefined;
+}
+
 export function resolveSessionMutationTargets(params: {
   method: string;
+  participationRequired?: true;
+  hasInvitedAccessCeiling?: boolean;
+  sessionScope?: string;
+  client?: GatewayClient | null;
   requestParams: unknown;
   context: GatewayRequestContext;
 }): SessionMutationTarget[] | undefined {
+  if (
+    (params.method === "session.typing" || params.method === "session.suggestions.add") &&
+    (params.participationRequired ||
+      (params.sessionScope === "operator.sessions.write" && params.hasInvitedAccessCeiling))
+  ) {
+    const sessionKey = readSessionSharingStringParam(params.requestParams, "sessionKey");
+    const agentId = readSessionSharingStringParam(params.requestParams, "agentId");
+    return sessionKey ? [{ sessionKey, ...(agentId ? { agentId } : {}) }] : undefined;
+  }
   if (params.method === "sessions.patchMany") {
     const targets =
       params.requestParams &&
@@ -304,10 +359,28 @@ export function resolveSessionMutationTargets(params: {
     if (!sessionKey) {
       continue;
     }
-    // sessions.create applies its selected agent to the parent only for the
-    // unqualified global sentinels; other parents resolve their own store.
+    if (
+      params.method === "sessions.subagentRecovery" &&
+      field === "parentKey" &&
+      sessionKey === "global"
+    ) {
+      const agentId = resolveGlobalRecoveryParent(
+        params.context,
+        params.requestParams,
+        requestedAgentId,
+      );
+      if (!agentId) {
+        return undefined;
+      }
+      directTargets.push({ sessionKey, agentId });
+      continue;
+    }
     const parentUsesRequestedAgent =
-      field !== "parentSessionKey" || ["global", "unknown"].includes(sessionKey.toLowerCase());
+      (field !== "parentSessionKey" &&
+        field !== "parentKey" &&
+        field !== "requesterSessionKey" &&
+        field !== "sidebarParentKey") ||
+      ["global", "unknown"].includes(sessionKey.toLowerCase());
     directTargets.push({
       sessionKey,
       ...(requestedAgentId && parentUsesRequestedAgent ? { agentId: requestedAgentId } : {}),
@@ -316,7 +389,31 @@ export function resolveSessionMutationTargets(params: {
   if (directTargets.length) {
     return directTargets;
   }
-  if (params.method === "board.event" || params.method === "board.action") {
+  if (params.method === "wake") {
+    const cfg = params.context.getRuntimeConfig();
+    const agentId = tryResolveAmbientOwnerAgentId(
+      cfg,
+      requestedAgentId ?? params.client?.internal?.agentRuntimeIdentity?.agentId,
+    );
+    return agentId
+      ? [
+          {
+            agentId,
+            sessionKey: resolveCanonicalMainSessionKey({
+              agentId,
+              mainKey: cfg.session?.mainKey,
+              sessionScope: cfg.session?.scope,
+            }),
+          },
+        ]
+      : undefined;
+  }
+  if (
+    params.method === "board.event" ||
+    params.method === "board.action" ||
+    (params.method === "board.data.read" &&
+      resolveSessionMethodScope(params.method, params.requestParams) === "operator.sessions.read")
+  ) {
     const ticket = readSessionSharingStringParam(params.requestParams, "ticket");
     const claims = ticket
       ? resolveAuthorizedBoardViewTicketClaims(ticket, { gatewayContext: params.context })

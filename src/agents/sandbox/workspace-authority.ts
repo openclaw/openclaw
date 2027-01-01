@@ -1,4 +1,3 @@
-// Resolves whether one sandboxed session is confined to its writable workspace.
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeExecTarget } from "../../infra/exec-approvals.js";
@@ -9,6 +8,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "../agent-tools.policy.js";
+import { DEFAULT_PROVIDER } from "../defaults.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "../model-selection.js";
 import { resolveSessionModelRef } from "../session-model-ref.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
@@ -19,28 +19,11 @@ import {
   resolveToolProfilePolicy,
 } from "../tool-policy.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { WORKSPACE_CONFINED_SANDBOX_TOOLS } from "./constants.js";
 import type { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import type { SandboxToolPolicy } from "./types.js";
 
 type RestrictiveWorkspaceToolPolicy = SandboxToolPolicy & { allow: string[] };
-
-const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
-  "apply_patch",
-  "edit",
-  "exec",
-  "view_image",
-  "process",
-  "read",
-  "session_status",
-  "sessions_history",
-  "sessions_list",
-  "sessions_search",
-  "sessions_yield",
-  "progress_card",
-  "web_fetch",
-  "web_search",
-  "write",
-]);
 
 function findUnconfinedAllowedTool(
   policies: Array<SandboxToolPolicy | undefined>,
@@ -138,9 +121,12 @@ export function resolveSandboxWorkspaceAuthority(params: {
       const selected = resolveSessionModelRef(params.config, params.sessionEntry, runtime.agentId);
       const explicitProvider = params.modelProvider?.trim();
       const explicitModel = params.modelId?.trim();
-      let model = { provider: explicitProvider ?? selected.provider, model: selected.model };
+      let model = selected && {
+        provider: explicitProvider ?? selected.provider,
+        model: selected.model,
+      };
       if (explicitModel) {
-        const defaultProvider = explicitProvider ?? selected.provider;
+        const defaultProvider = explicitProvider ?? selected?.provider ?? DEFAULT_PROVIDER;
         const raw =
           explicitProvider && !explicitModel.includes("/")
             ? `${explicitProvider}/${explicitModel}`
@@ -156,8 +142,8 @@ export function resolveSandboxWorkspaceAuthority(params: {
         config: params.config,
         agentId: runtime.agentId,
         sessionKey: params.sessionKey,
-        modelProvider: model.provider,
-        modelId: model.model,
+        modelProvider: model?.provider,
+        modelId: model?.model,
       });
       const policies = [
         mergeAlsoAllowPolicy(

@@ -1,7 +1,6 @@
 import { createWorkspaceMemoryFileClient } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { runNodeWorkspaceWorker, type NodeWorkspaceWorkerOptions } from "./workspace-worker.js";
 
-/** Only transport changes: the shared client and native worker own Memory semantics. */
 export function createNodeWorkspaceMemory(options: NodeWorkspaceWorkerOptions) {
   return createWorkspaceMemoryFileClient({
     workspaceDir: options.workspaceDir,

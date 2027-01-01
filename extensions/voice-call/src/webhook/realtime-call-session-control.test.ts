@@ -16,7 +16,7 @@ afterEach(() => vi.useRealTimers());
 function greeting(options: Partial<Parameters<typeof createOutboundGreetingController>[0]> = {}) {
   const triggerGreeting = vi.fn();
   const controller = createOutboundGreetingController({
-    enabled: true,
+    deferOpening: true,
     instructions: "Exact opening",
     ...options,
   });

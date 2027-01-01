@@ -1,4 +1,3 @@
-// Shared legacy model allowlist detection for runtime, doctor, and config writes.
 import { isRecord } from "../utils.js";
 import { normalizeAgentModelRefForConfig } from "./model-input.js";
 import { createModelPolicyRefValidator } from "./model-policy-ref.js";
@@ -14,7 +13,6 @@ export function hasModelPolicyAllowlistMigrationMarker(value: unknown): boolean 
   );
 }
 
-/** A per-agent policy replaces inherited defaults only when it owns `allow`. */
 export function hasExplicitModelPolicyAllow(value: unknown): boolean {
   return isRecord(value) && Object.hasOwn(value, "allow");
 }
@@ -44,8 +42,6 @@ export function computeModelPolicyAllowlist(params: {
   root: unknown;
   defaults: unknown;
 }): string[] | null {
-  // Unmarked persisted configs are indistinguishable from shipped legacy configs.
-  // Preserve their restrictions until doctor or a config write stamps the marker.
   if (hasModelPolicyAllowlistMigrationMarker(params.root)) {
     return null;
   }
@@ -56,9 +52,6 @@ function collectLegacyDefaultModelAllowRefs(defaults: unknown): string[] | null 
   if (!isRecord(defaults)) {
     return null;
   }
-  // An explicit modelPolicy object (even `{}`, which means allow-any) opts into the
-  // new semantics, so a sibling models map stays metadata-only and is never read as
-  // a legacy allowlist.
   if (isRecord(defaults.modelPolicy)) {
     return null;
   }
@@ -69,7 +62,6 @@ function collectLegacyDefaultModelAllowRefs(defaults: unknown): string[] | null 
   return refs.length > 0 ? refs : null;
 }
 
-/** Materialize a whole legacy restriction, or retain its shipped dynamic-map semantics. */
 export function materializeModelPolicyAllowlist(
   cfg: OpenClawConfig,
   previousConfig: unknown = cfg,
@@ -82,8 +74,6 @@ export function materializeModelPolicyAllowlist(
         defaults: isRecord(previousAgents) ? previousAgents.defaults : undefined,
       });
   if (allow && !allow.every(createModelPolicyRefValidator(cfg.agents?.defaults?.models))) {
-    // Bare refs depend on the effective agent/provider catalog. Without that context,
-    // keep the entire legacy map active; a partial/empty explicit policy can widen access.
     const migrations = { ...cfg.meta?.migrations };
     delete migrations.modelPolicyAllowlist;
     return {
@@ -110,7 +100,6 @@ export function materializeModelPolicyAllowlist(
   };
 }
 
-/** Keep model-policy intent self-contained when only an included file can be written. */
 export function projectIncludeModelPolicyWrite(params: {
   config: OpenClawConfig;
   previousConfig: OpenClawConfig;
@@ -128,8 +117,6 @@ export function projectIncludeModelPolicyWrite(params: {
     defaults?.modelPolicy === undefined &&
     isRecord(previous.agents?.defaults?.modelPolicy)
   ) {
-    // Removing an explicit policy means unrestricted. A root write records that
-    // with its marker; an include write must retain the existing empty-policy form.
     config = {
       ...config,
       agents: { ...config.agents, defaults: { ...defaults, modelPolicy: {} } },
@@ -146,8 +133,6 @@ export function projectIncludeModelPolicyWrite(params: {
   ) {
     return config;
   }
-  // The explicit policy already selects the new semantics. Do not make this
-  // single-file migration depend on writing a redundant marker in the root.
   const { modelPolicyAllowlist: _marker, ...migrations } = config.meta?.migrations ?? {};
   const { migrations: _migrations, ...meta } = config.meta ?? {};
   const retainedMeta =

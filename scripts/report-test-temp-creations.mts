@@ -163,8 +163,6 @@ function readDiff(args: ReturnType<typeof parseArgs>, cwd = process.cwd()): stri
       throw mergeBase.error;
     }
     if (mergeBase.status === 1) {
-      // Delegated CI syncs can contain both refs without their shared history.
-      // Compare the endpoint trees so this warning-only report still runs.
       useMergeBase = false;
     } else if (mergeBase.status !== 0) {
       throw new Error(mergeBase.stderr.trim() || "git merge-base failed");
@@ -183,8 +181,6 @@ function readDiff(args: ReturnType<typeof parseArgs>, cwd = process.cwd()): stri
       maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
-  // Select paths before reading patches so unrelated generated output cannot
-  // exhaust the diff buffer. Both rename/copy endpoints preserve added-line scope.
   const fields = readGitDiff("--name-status", "-z", "--").split("\0");
   const paths = new Set<string>();
   for (let index = 0; index < fields.length;) {
@@ -207,8 +203,6 @@ function readSourceForDiff(
   args: ReturnType<typeof parseArgs>,
   cwd: string,
 ): string {
-  // Staged checks must parse the index blob. Reading the worktree mixes in
-  // unstaged edits and can warn on code that will not be committed.
   try {
     return args.staged
       ? execFileSync("git", ["show", `:${filePath}`], {

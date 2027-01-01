@@ -21,7 +21,6 @@ import {
   type ManagedHandoffLeaseAction,
 } from "./update-managed-service-handoff-schema.js";
 
-/** Cancellation-aware acquisition uses the original receiver admission transaction. */
 export function createManagedHandoffOriginalAcquisition(deps: {
   options: ManagedHandoffLeaseStoreOptions;
   acquirePinnedOriginal: (
@@ -74,8 +73,6 @@ export function createManagedHandoffOriginalAcquisition(deps: {
     if (originalUpdateOwner && action.kind === "update") {
       action = { ...action, mutationProtocol: "original-cancellation-v1" };
     }
-    // Bootstrap storage without acquiring a row, then admit through the pinned
-    // database owner. No path capture may fail or retarget authority after commit.
     if (originalUpdateOwner && !options.existingIdentity) {
       return withDatabase(true, () => {
         const existingIdentity = captureManagedUpdateLeaseDatabaseIdentity(databasePath);
@@ -134,9 +131,6 @@ export function createManagedHandoffOriginalAcquisition(deps: {
         database: originalDatabaseIdentity,
         original: structuredClone(result.lease),
       });
-      // Carry the physical pin established before commit back to the live owner.
-      // It must not recapture another inode or admit service rows through an
-      // unpinned store after this original generation has been acquired.
       return { ...result, originalDatabaseIdentity };
     }
     return result;

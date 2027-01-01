@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   agentHarnessAttemptTerminal,
+  AgentHarnessPreflightError,
   clearActiveEmbeddedRun,
   embeddedAgentLog,
   formatErrorMessage,
@@ -20,12 +21,14 @@ import {
   type EmbeddedRunAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
 import { resolveAgentsApiSessionAccessError } from "./agentsapi-errors.js";
 import * as files from "./agentsapi-files.js";
+import { buildAgentsApiHistoryContext } from "./agentsapi-history.js";
 import { buildAgentsApiMcpTools } from "./agentsapi-mcp.js";
 import { AgentsApiMessageProjection } from "./agentsapi-messages.js";
 import {
@@ -72,17 +75,18 @@ export async function runAgentsApiAttempt(
     state: cancellationState,
   });
   const { controller } = cancellation;
-  const assertCurrent = bindAgentsApiTranscriptAuthority(assertOwnerCurrent, controller.signal);
+  const assertCurrent = bindAgentsApiTranscriptAuthority(assertOwnerCurrent, () =>
+    controller.signal.throwIfAborted(),
+  );
   let finalizingProjection = false;
   let finalizingProjectionSignal: AbortSignal | undefined;
-  const assertProjectionCurrent = () => {
-    assertOwnerCurrent();
+  const assertProjectionCurrent = bindAgentsApiTranscriptAuthority(assertOwnerCurrent, () => {
     if (finalizingProjection) {
       finalizingProjectionSignal?.throwIfAborted();
     } else {
       controller.signal.throwIfAborted();
     }
-  };
+  });
   let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
   let toolTerminalObserved = false;
   const observeToolTerminal = params.observeToolTerminal;
@@ -99,7 +103,18 @@ export async function runAgentsApiAttempt(
         },
       }
     : params;
+  const historyTarget = {
+    ...target,
+    config: params.config,
+    source: assertProjectionCurrent,
+    signal: controller.signal,
+  };
+  const turnHistory = createSessionTurnHistory({ ...historyTarget, runId: params.runId });
   let timeout: AgentHarnessAttemptTimeout | undefined;
+  let firstProgressDeadline:
+    | ReturnType<typeof createAgentHarnessAttemptDeadlineController>
+    | undefined;
+  let firstProgressError: Error | undefined;
   let settling = false;
   let settlementDeadlineAtMs: number | undefined;
   const deadlines = createAgentHarnessAttemptDeadlineController({
@@ -122,6 +137,7 @@ export async function runAgentsApiAttempt(
     },
   });
   const beginSettlement = () => {
+    firstProgressDeadline?.dispose();
     settling = true;
     deadlines.beginSettlement(Date.now());
   };
@@ -138,6 +154,12 @@ export async function runAgentsApiAttempt(
   const hooks = createAgentsApiAttemptHooks(params, target.agentId, startedAtMs);
   let native: ReturnType<typeof createAgentsApiSession> | undefined;
   let remoteSessionId = binding?.sessionId;
+  const logNativeSession = (message: string) =>
+    embeddedAgentLog.info(message, {
+      runId: params.runId,
+      sessionId: params.sessionId,
+      nativeSessionId: remoteSessionId?.slice(0, 128),
+    });
   const logFailure = (message: string, error: unknown) =>
     embeddedAgentLog.warn(message, {
       error: formatErrorMessage(error),
@@ -147,6 +169,7 @@ export async function runAgentsApiAttempt(
     });
   const saveBinding = async (next: AgentsApiBinding) => {
     await bind(next);
+    logNativeSession("Agents API native session bound");
     prepareNativeCleanup?.(next, params.resolvedApiKey!);
   };
   let terminal: ReturnType<typeof agentHarnessAttemptTerminal.normalize> = { kind: "ok" };
@@ -189,13 +212,14 @@ export async function runAgentsApiAttempt(
         throw new Error("Agents API turn is not ready for steering");
       }
       if (options?.images?.length || options?.media?.length) {
-        // The queued followup owns attachment preparation; steering can carry only text.
         throw new Error("Agents API attachments require a separate turn");
       }
       await native.queueMessage(
         buildCurrentInboundPrompt({ context: options?.currentInboundContext, prompt: text }),
         async () => {
-          await options?.userTurnTranscriptRecorder?.persistApproved();
+          await turnHistory.user(async () =>
+            options?.userTurnTranscriptRecorder?.persistApproved(),
+          );
         },
       );
       options?.userTurnTranscriptRecorder?.markSentToProvider?.();
@@ -217,8 +241,8 @@ export async function runAgentsApiAttempt(
       params.agentId,
     );
     assertCurrent();
+    logNativeSession("Agents API attempt started");
     if (binding) {
-      // Even rejected configuration changes must leave authenticated cleanup available.
       prepareNativeCleanup?.(binding, params.resolvedApiKey!);
     }
     const pluginConfig = agentsApiConfigSchema.parse(readPluginConfig() ?? {});
@@ -227,11 +251,13 @@ export async function runAgentsApiAttempt(
       pluginConfig,
     );
     const environment = resolveAgentsApiEnvironment(pluginConfig, params.workspaceDir);
-    // Gate the owners, not just their declarations: construction can discover tools
-    // and resolve credentials even when the resulting surface would be empty.
     const surface = pluginConfig.forwarding.gatewayTools
-      ? await buildAgentsApiToolSurface(runParams, controller.signal, assertCurrent, (cleanup) =>
-          toolCleanups.push(cleanup),
+      ? await buildAgentsApiToolSurface(
+          runParams,
+          turnHistory,
+          controller.signal,
+          assertCurrent,
+          (cleanup) => toolCleanups.push(cleanup),
         )
       : undefined;
     toolSurface = surface;
@@ -270,9 +296,6 @@ export async function runAgentsApiAttempt(
     const recorder = params.userTurnTranscriptRecorder;
     const admittedMessage = recorder?.message ?? (await recorder?.resolveMessage());
     assertCurrent();
-    const historyLimits = resolveAgentHarnessHistoryLimits(
-      params.contextWindowInfo?.tokens ?? params.contextTokenBudget,
-    );
     const historyScope = JSON.stringify([
       params.runId,
       target.agentId,
@@ -280,34 +303,35 @@ export async function runAgentsApiAttempt(
       target.sessionKey,
       target.storePath,
       params.workspaceDir,
-      historyLimits,
     ]);
     let preparedHistory: AgentsApiPromptHistory["messages"] | undefined;
+    const readHistory = async () => {
+      assertCurrent();
+      if (preparedHistory) {
+        return preparedHistory;
+      }
+      const retained = recorder && promptHistories.get(recorder);
+      if (retained?.scope === historyScope && retained.nativeSessionId === remoteSessionId) {
+        return (preparedHistory = retained.messages);
+      }
+      if (recorder) {
+        promptHistories.delete(recorder);
+      }
+      const history = await SessionManager.openModelContextAsync(target, {
+        cwd: params.workspaceDir,
+        admission: recorder?.getAdmissionReceipt(),
+        signal: controller.signal,
+        limits: resolveAgentHarnessHistoryLimits(),
+      });
+      assertCurrent();
+      return (preparedHistory = history.buildSessionContext().messages);
+    };
     const promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
       prompt: params.prompt,
       currentInboundContext: params.currentInboundContext,
       currentUserMessage: admittedMessage ?? params.prompt,
-      // Agents API cannot narrow native tools per turn; hook toolsAllow is advisory here.
       developerInstructions: instructions,
-      messages: async () => {
-        assertCurrent();
-        const retained = recorder && promptHistories.get(recorder);
-        if (retained?.scope === historyScope && retained.nativeSessionId === remoteSessionId) {
-          return retained.messages;
-        }
-        if (recorder) {
-          promptHistories.delete(recorder);
-        }
-        const history = await SessionManager.openModelContextAsync(target, {
-          cwd: params.workspaceDir,
-          admission: recorder?.getAdmissionReceipt(),
-          signal: controller.signal,
-          limits: historyLimits,
-        });
-        assertCurrent();
-        preparedHistory = history.buildSessionContext().messages;
-        return preparedHistory;
-      },
+      messages: readHistory,
       ctx: hooks.hookContext,
       bootstrapContextRunKind: params.bootstrapContextRunKind,
       toolAuthority: {
@@ -316,12 +340,33 @@ export async function runAgentsApiAttempt(
         assertActive: assertCurrent,
       },
     });
+    const historyContext = buildAgentsApiHistoryContext(
+      await readHistory(),
+      remoteSessionId,
+      params.contextWindowInfo?.tokens ??
+        params.contextTokenBudget ??
+        params.model.contextWindow ??
+        128_000,
+      admittedMessage,
+    );
     assertCurrent();
+    firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
+      startedAtMs: Date.now(),
+      startedAtMonotonicMs: performance.now(),
+      timeoutMs: 120_000,
+      settlementTimeoutMs: 30_000,
+      signal: controller.signal,
+      onTimeout: () => {
+        const message =
+          "Agents API startup stalled for 120 seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.";
+        firstProgressError = new AgentHarnessPreflightError(message, { userMessage: message });
+        controller.abort(firstProgressError);
+      },
+    });
     if (!remoteSessionId) {
-      // System hook contributions share the native session's immutable instruction snapshot.
       remoteSessionId = await client.create(
         controller.signal,
-        promptBuild.developerInstructions,
+        [promptBuild.developerInstructions, historyContext].filter(Boolean).join("\n\n"),
         params.model.id,
         {
           nativeTools,
@@ -347,8 +392,6 @@ export async function runAgentsApiAttempt(
     }
     assertCurrent();
     if (recorder && preparedHistory) {
-      // A retry keeps this run's already-validated, detached hook context. The
-      // hook runner isolates each dispatch; live authority is checked separately.
       promptHistories.set(recorder, {
         scope: historyScope,
         nativeSessionId: remoteSessionId,
@@ -364,7 +407,6 @@ export async function runAgentsApiAttempt(
         controller.signal,
       );
       if (uploaded.status === "unavailable") {
-        // Native recovery can replace the workspace, including earlier files in this batch.
         inputs.mappingText = "";
         inputs.feedbackText = [inputs.feedbackText, HOSTED_ATTACHMENT_UPLOAD_UNAVAILABLE_FEEDBACK]
           .filter(Boolean)
@@ -373,6 +415,7 @@ export async function runAgentsApiAttempt(
     }
     projection = new AgentsApiMessageProjection(
       projectionSettlement.params,
+      turnHistory,
       remoteSessionId,
       async (event) => {
         assertCurrent();
@@ -384,7 +427,6 @@ export async function runAgentsApiAttempt(
     reply = projection.reply;
     native = createAgentsApiSession({
       client,
-      // Admitted native work must still be retired when host run authority closes.
       cleanupClient: new AgentsApiClient(params.resolvedApiKey!, assertHarnessCurrent),
       sessionId: remoteSessionId,
       signal: controller.signal,
@@ -393,9 +435,16 @@ export async function runAgentsApiAttempt(
       onReconcile: (turn, items) =>
         projection!.reconcile(turn, items, { presentation: !finalizingProjection }),
       onUsageError: (error) => logFailure("Agents API token accounting unavailable", error),
-      onTranscriptOrderingGap: () => projection!.reportTranscriptOrderingGap(),
+      onPriorHistoryError: (error) =>
+        logFailure("Agents API earlier work was not read back", error),
       onReconcileHistory: (entries) =>
-        recordAgentsApiNativeHistory(runParams, remoteSessionId!, entries, assertProjectionCurrent),
+        recordAgentsApiNativeHistory(
+          runParams,
+          createSessionTurnHistory(historyTarget),
+          remoteSessionId!,
+          entries,
+          assertProjectionCurrent,
+        ),
       executeFunction: async (call) => {
         assertCurrent();
         if (!surface) {
@@ -438,6 +487,7 @@ export async function runAgentsApiAttempt(
       onEvent: async (event) => {
         await projection!.observe(event);
         assertCurrent();
+        firstProgressDeadline?.dispose();
         params.onRunProgress?.({
           reason: event.type,
           provider: "openai",
@@ -450,7 +500,9 @@ export async function runAgentsApiAttempt(
     const turnInput = await buildAgentsApiTurnInput(
       params,
       declarations,
-      promptBuild.prompt,
+      !creatingSession && historyContext
+        ? [historyContext, "Current user request:", promptBuild.prompt].join("\n\n")
+        : promptBuild.prompt,
       inputs.mappingText,
       environment.type,
       assertCurrent,
@@ -464,7 +516,6 @@ export async function runAgentsApiAttempt(
       },
       () => params.userTurnTranscriptRecorder?.markSentToProvider?.(),
     );
-    // A terminal root turn is insufficient: run() also waits for native session idle.
     terminalTurnId = result.turn.id;
     const turns = await native.readUsageTurns();
     assertCurrent();
@@ -491,27 +542,25 @@ export async function runAgentsApiAttempt(
           );
         }
       } finally {
-        // Transfer failure must not discard the completed reply. The projection
-        // still requires current authority before publishing or persisting it.
         await projection.commit(result.turn, items);
         assertCurrent();
       }
     }
   } catch (error) {
-    terminal = timeout
-      ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
-      : params.abortSignal?.aborted
-        ? { kind: "aborted", source: "external" }
-        : cancellationState.explicitCancellationObserved
-          ? { kind: "aborted", source: "runtime" }
-          : { kind: "failed", source: "prompt", error };
+    terminal = firstProgressError
+      ? { kind: "failed", source: "prompt", error: firstProgressError }
+      : timeout
+        ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
+        : params.abortSignal?.aborted
+          ? { kind: "aborted", source: "external" }
+          : cancellationState.explicitCancellationObserved
+            ? { kind: "aborted", source: "runtime" }
+            : { kind: "failed", source: "prompt", error };
     if (terminal.kind === "failed") {
       logFailure("Agents API session failed", error);
     }
   } finally {
     beginSettlement();
-    // Reuse the owner's absolute settlement boundary. After an upstream abort
-    // closes that owner, one cleanup budget starts before native retirement.
     const cleanupMs = Math.max(
       0,
       Math.min(30_000, (settlementDeadlineAtMs ?? Date.now() + 30_000) - Date.now()),
@@ -521,8 +570,6 @@ export async function runAgentsApiAttempt(
         ? AbortSignal.timeout(cleanupMs)
         : AbortSignal.abort(new Error("Agents API settlement timed out"));
     try {
-      // Retirement retains the native binding lease until admitted POST/cancel
-      // work settles under its API timeouts; early release could cancel a successor.
       await native?.close();
     } catch (error) {
       logFailure("Agents API native cleanup failed", error);
@@ -543,9 +590,7 @@ export async function runAgentsApiAttempt(
       try {
         assertOwnerCurrent();
         ownerCurrent = true;
-      } catch {
-        // Retired authority cannot publish evidence into a successor session.
-      }
+      } catch {}
       if (ownerCurrent) {
         finalizingProjection = true;
         finalizingProjectionSignal = cleanupSignal;
@@ -568,7 +613,9 @@ export async function runAgentsApiAttempt(
       }
     }
     projectionClosed = true;
-    if (timeout) {
+    if (firstProgressError) {
+      terminal = { kind: "failed", source: "prompt", error: firstProgressError };
+    } else if (timeout) {
       terminal = { kind: "timeout", phase: "prompt", source: "runtime", aborted: true };
     } else if (terminal.kind === "ok" && controller.signal.aborted) {
       terminal = { kind: "aborted", source: params.abortSignal?.aborted ? "external" : "runtime" };
@@ -633,7 +680,6 @@ export async function runAgentsApiAttempt(
     ...(outputMedia && {
       hostOwnedToolMediaUrls: [...outputMedia],
       toolMediaUrls: [...new Set([...(toolSurface?.delivery.toolMediaUrls ?? []), ...outputMedia])],
-      // Verified hosted artifacts must not promote unrelated plugin media.
       toolTrustedLocalMedia:
         outputMedia.length && !toolSurface?.delivery.toolMediaUrls?.length
           ? true
@@ -655,7 +701,7 @@ export async function runAgentsApiAttempt(
     },
   };
   assertHarnessCurrent();
-  await hooks.complete(result);
+  await hooks.complete(result, toolSurface?.callableToolNames ?? []);
   return result;
 }
 
@@ -665,7 +711,6 @@ type AgentsApiPromptHistory = {
   messages: ReturnType<SessionManager["buildSessionContext"]>["messages"];
 };
 
-/** One bounded snapshot per original recorder, owned by the harness lifetime. */
 export type AgentsApiPromptHistories = WeakMap<
   NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>,
   AgentsApiPromptHistory

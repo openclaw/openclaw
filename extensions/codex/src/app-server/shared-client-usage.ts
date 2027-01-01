@@ -8,7 +8,7 @@ import {
   codexAppServerStartOptionsKey,
   resolveCodexAppServerRuntimeOptions,
 } from "./config-runtime.js";
-import { readRecentCodexRateLimits } from "./rate-limit-cache.js";
+import { readCodexRateLimitsObservedAt, readRecentCodexRateLimits } from "./rate-limit-cache.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
 import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
 import {
@@ -17,7 +17,6 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 
-/** Reads an already-owned subscription snapshot without acquiring or starting a client. */
 export async function readSharedCodexAppServerUsage(
   options: CodexAppServerClientOptions,
   maxAgeMs: number,
@@ -29,7 +28,6 @@ export async function readSharedCodexAppServerUsage(
   const startOptions =
     options.startOptions ??
     resolveCodexAppServerRuntimeOptions({ pluginConfig: options.pluginConfig }).start;
-  // Native-home accounts can change outside OpenClaw's credential ownership.
   if (startOptions.homeScope === "user" || options.authProfileId === null) {
     return undefined;
   }
@@ -96,7 +94,12 @@ export async function readSharedCodexAppServerUsage(
   }
   const rateLimits = readRecentCodexRateLimits(client, maxAgeMs);
   const accountEmail = store.profiles[profileId]?.email;
+  const updatedAt = readCodexRateLimitsObservedAt(client);
   return rateLimits === undefined
     ? undefined
-    : { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
+    : {
+        rateLimits,
+        ...(updatedAt ? { updatedAt } : {}),
+        ...(accountEmail ? { accountEmail } : {}),
+      };
 }

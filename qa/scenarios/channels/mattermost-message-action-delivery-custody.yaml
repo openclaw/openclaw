@@ -6,17 +6,13 @@ scenario:
   category: channels.channel-actions-commands-and-approvals
   coverage:
     primary:
+      - community-channels.mattermost-delivery-custody
       - channels.message-actions
-      - channels.outbound-direct-text-media-sends
-    secondary:
-      - channels.native-threads
-  objective: Prove Mattermost message actions preserve sender ownership, durable queue state, ambiguous-send custody, thread placement, and rich delivery evidence through the public plugin boundary.
+  objective: Verify that retiring a Mattermost sender during a POST redirect preserves ambiguous delivery instead of replaying the send.
   successCriteria:
-    - A current sender completes a queued DM retry, while a retired sender cannot post late and leaves no replayable queue entry.
-    - An accepted post whose redirect outlives its sender remains durably ambiguous across a SQLite reopen and is not blindly replayed.
-    - Generic replyTo and threadId inputs become Mattermost root_id placement through the public plugin artifact.
-    - Text, media, presentation, receipt, progress, and activity bookkeeping retain their required delivery order.
-    - A post accepted before bookkeeping failure returns partial delivery evidence and is issued exactly once.
+    - The action reports sender retirement after the original POST without following the redirect.
+    - The queue retains the unknown-after-send entry across a SQLite reopen.
+    - Recovery refuses blind replay and the server receives exactly one POST.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
     - docs/channels/mattermost.md

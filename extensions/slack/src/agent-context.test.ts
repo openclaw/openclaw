@@ -1,4 +1,3 @@
-// Slack tests cover Agent View active-context normalization.
 import { describe, expect, it } from "vitest";
 import { isSlackAppContext, normalizeSlackAppContextEntities } from "./agent-context.js";
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   isMap,
   isScalar,
@@ -7,7 +8,7 @@ import {
   visit,
   type Document,
   type Node,
-  type Scalar,
+  Scalar,
   type ScalarTag,
 } from "yaml";
 import { OcPathEditError } from "../edit-error.js";
@@ -16,6 +17,7 @@ import { formatOcPath } from "../oc-path.js";
 import { guardSentinel } from "../sentinel.js";
 import { sourceLineEnding } from "../source.js";
 import type { YamlAst } from "./ast.js";
+import { parseYaml } from "./parse.js";
 import { resolveYamlOcPath } from "./resolve.js";
 
 export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): YamlAst {
@@ -27,13 +29,11 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   }
   guardYamlSentinel(newValue, formatOcPath(path));
 
-  // Keep read/write addressing aligned for positional tokens and YAML key coercion.
   const match = resolveYamlOcPath(ast, path);
   if (match === null || match.kind === "root") {
     throw new OcPathEditError("unresolved");
   }
   const segments = match.path;
-  // Object-valued keys cannot retain their identity when the document is cloned.
   if (segments.some((segment) => segment !== null && typeof segment === "object")) {
     throw new OcPathEditError("unresolved");
   }
@@ -45,9 +45,63 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   const previous = cloned.getIn(segments, true);
   if (isScalar(previous)) {
     numericSources.delete(previous);
+    if (
+      newValue === "" &&
+      previous.comment &&
+      (previous.type === Scalar.BLOCK_LITERAL || previous.type === Scalar.BLOCK_FOLDED)
+    ) {
+      previous.type = Scalar.QUOTE_DOUBLE;
+    }
   }
   cloned.setIn(segments, newValue);
-  return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };
+  const rendered = stringifyDoc(cloned, ast.raw);
+  return (
+    spliceEditedScalar(ast, segments, rendered) ?? {
+      kind: "yaml",
+      raw: rendered,
+      doc: cloned,
+      lineCounter,
+    }
+  );
+}
+
+function spliceEditedScalar(
+  ast: YamlAst,
+  segments: readonly unknown[],
+  rendered: string,
+): YamlAst | undefined {
+  const before = ast.doc.getIn(segments, true);
+  const after = parseYaml(rendered);
+  const edited = after.doc.getIn(segments, true);
+  if (!isSingleLineScalar(before, ast.raw) || !isSingleLineScalar(edited, rendered)) {
+    return undefined;
+  }
+  const spliced =
+    ast.raw.slice(0, before.range[0]) +
+    rendered.slice(edited.range[0], edited.range[1]) +
+    ast.raw.slice(before.range[1]);
+  if (!hasSameDocumentValue(spliced, rendered)) {
+    return undefined;
+  }
+  const result = parseYaml(spliced);
+  const written = result.doc.getIn(segments, true);
+  return isScalar(written) && isDeepStrictEqual(written.toJSON(), edited.toJSON())
+    ? result
+    : undefined;
+}
+
+function isSingleLineScalar(
+  node: unknown,
+  source: string,
+): node is Scalar & { range: [number, number, number] } {
+  return (
+    isScalar(node) &&
+    node.range !== undefined &&
+    node.range !== null &&
+    node.type !== Scalar.BLOCK_LITERAL &&
+    node.type !== Scalar.BLOCK_FOLDED &&
+    !/[\r\n]/.test(source.slice(node.range[0], node.range[1]))
+  );
 }
 
 export function insertYamlOcPath(
@@ -81,7 +135,6 @@ export function insertYamlOcPath(
       throw new OcPathEditError("unresolved");
     }
     guardSentinel(marker.key, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
-    // Match the same key spelling used by path resolution, including native scalar keys.
     if (
       parent.items.some(
         (pair) => String(isScalar(pair.key) ? pair.key.value : pair.key) === marker.key,
@@ -109,8 +162,28 @@ export function insertYamlOcPath(
   throw new OcPathEditError("unresolved");
 }
 
+function hasSameDocumentValue(a: string, b: string): boolean {
+  try {
+    const left = parseDocument(a, { prettyErrors: false });
+    const right = parseDocument(b, { prettyErrors: false });
+    if (left.errors.length > 0 || right.errors.length > 0) {
+      return false;
+    }
+    return isDeepStrictEqual(left.toJS({ mapAsMap: true }), right.toJS({ mapAsMap: true }));
+  } catch {
+    return false;
+  }
+}
+
 function stringifyDoc(doc: Document.Parsed, raw: string): string {
-  return doc.toString().replace(/\n/g, sourceLineEnding(raw));
+  const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const lineEnding = sourceLineEnding(raw);
+  const text = doc.toString().replace(/\n/g, lineEnding);
+  if (raw.endsWith("\n")) {
+    return bom + text;
+  }
+  const withoutTerminator = text.slice(0, -lineEnding.length);
+  return bom + (hasSameDocumentValue(text, withoutTerminator) ? withoutTerminator : text);
 }
 
 function formatInsertionMarker(
@@ -169,7 +242,6 @@ function cloneDoc(ast: YamlAst): {
         return { ...tag, stringify: preserveSource };
       }),
   });
-  // Retain exact numeric tokens without changing the parser's Number read contract.
   visit(cloned, {
     Scalar(_key, node) {
       if (typeof node.value === "number" && node.source !== undefined) {
