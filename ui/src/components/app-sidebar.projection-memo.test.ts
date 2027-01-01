@@ -1072,6 +1072,62 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it.each(["category", "person", "project"] as const)(
+    "keeps the expanded Other heading through a headless %s cache handoff",
+    async (grouping) => {
+      const notes = session("notes", { owner: undefined });
+      const mounted = await mount([notes]);
+      const { sidebar, gateway, row } = mounted;
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      gateway.publish({
+        phase: "connected",
+        client: createQuestionClient(),
+        hello: gatewayHelloForMethods(["sessions.catalog.list"]),
+      });
+      setSessionsGrouping(owner.sessionOrganizer, grouping);
+      await restoreCachedRows(
+        mounted,
+        [notes],
+        {
+          totalRowCount: 1,
+          visibleRowCount: 1,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 1,
+        },
+        grouping,
+      );
+      const expectVisible = () => {
+        expect(row(notes.key)).not.toBeNull();
+        expect(
+          sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-recent-sessions__head')
+            ?.textContent,
+        ).toContain("Other");
+      };
+      expectVisible();
+      await update(sidebar, () => {
+        owner.releaseSidebarSnapshot();
+        owner.invalidate();
+      });
+      expectVisible();
+      await update(sidebar, () => {
+        sidebar.sessionData.sessionCatalogRefreshStatus = {
+          ...sidebar.sessionData.sessionCatalogRefreshStatus,
+          hasLoaded: true,
+        };
+        owner.invalidate();
+      });
+      expectVisible();
+      const { sections } = owner.zonedVisibleSections(
+        owner.selectedAgentSessionRows(owner.getSessionNavigationState()),
+      );
+      expect(snapshotSections(sections, owner.collapsedSessionSections).sections[0]).toMatchObject({
+        id: "ungrouped",
+        renderHeader: false,
+        visibleRowCount: 1,
+      });
+    },
+  );
+
   it("keeps the Other heading and its rows in place when discovery settles empty", async () => {
     const { sidebar, gateway, row } = await mount([session("notes", { owner: undefined })]);
     const owner = getAppSidebarOwner(sidebar.hostElement)!;
