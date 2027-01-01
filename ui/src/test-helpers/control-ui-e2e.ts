@@ -799,14 +799,18 @@ function installControlUiMockGateway(
     appliedConfigHash: string | null;
   };
   let configRevision = 0;
-  let fileFixture = readMockSnapshot(scenario.methodResponses["config.get"]);
+  const initialConfig = scenario.methodResponses["config.get"];
+  let fileFixture = readMockSnapshot(initialConfig);
   let configState = fileFixture;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
-      configState = readMockSnapshot(stored.snapshot, true);
+      // Scripted reads restart at their first reply on page load.
+      if (!isConfigScript(initialConfig)) {
+        configState = readMockSnapshot(stored.snapshot, true);
+      }
     }
   } catch {}
 
@@ -818,6 +822,19 @@ function installControlUiMockGateway(
         JSON.stringify({ snapshot, revision: configRevision }),
       );
     } catch {}
+  }
+
+  function isConfigScript(value: unknown): boolean {
+    return responseFixtures.sequence(value) !== null || responseFixtures.cases(value) !== null;
+  }
+
+  function adoptFileFixture(next: MockConfigSnapshot | null) {
+    // A repeated fixture describes the same file even if a save advanced the live snapshot.
+    if (next && preferenceFixtures.sameValue(fileFixture, next)) {
+      return;
+    }
+    fileFixture = next;
+    replaceMockSnapshot(next);
   }
 
   function mockConfigSource(snapshot: MockConfigSnapshot) {
@@ -1419,9 +1436,6 @@ function installControlUiMockGateway(
     if (pending) {
       return pending;
     }
-    if (method === "config.get" && configState) {
-      return configState;
-    }
     if (method === "config.set" || method === "config.apply") {
       const seed = scenario.methodResponses["config.get"];
       const snapshot =
@@ -1465,6 +1479,16 @@ function installControlUiMockGateway(
       }
     }
     const configured = responseFixtures.select(method, params);
+    if (method === "config.get" && configState) {
+      if (configured.found && isConfigScript(scenario.methodResponses[method])) {
+        const next = readMockSnapshot(configured.value);
+        if (!next) {
+          return configured.value;
+        }
+        adoptFileFixture(next);
+      }
+      return configState;
+    }
     if (!configured.found && method === "approval.resolve" && isRecord(params)) {
       const denied = params.decision === "deny";
       return {
@@ -2410,9 +2434,9 @@ function installControlUiMockGateway(
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
-      if (method === "config.get") {
-        fileFixture = readMockSnapshot(payload);
-        replaceMockSnapshot(fileFixture);
+      // A file-backed script selects a revision on each read, never when installed.
+      if (method === "config.get" && !(fileFixture && isConfigScript(payload))) {
+        adoptFileFixture(readMockSnapshot(payload));
       }
       try {
         window.sessionStorage.setItem(

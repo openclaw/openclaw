@@ -469,6 +469,66 @@ it.for(["empty", "raw", "parsed"] as const)(
 );
 
 it.for(["config.set", "config.apply"] as const)(
+  "keeps the saved %s revision when the configured file repeats",
+  async (method, { gatewayPage }) => {
+    const seed = { hash: "original", raw: "{}", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const raw = JSON.stringify({ logging: { level: "debug" } });
+    const saved = await request("save", method, { raw, baseHash: seed.hash });
+    expect(saved).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
+    getGateway(gatewayPage.window).setMethodResponse("config.get", seed);
+    expect(await request("repeat", "config.get", {})).toMatchObject({
+      raw,
+      hash: saved.hash,
+    });
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(
+      await reloaded.request("save-again", method, { raw: seed.raw, baseHash: saved.hash }),
+    ).toMatchObject({ ok: true, config: seed.config, hash: "mock-config-hash-2" });
+  },
+);
+
+it.for(["config.set", "config.apply"] as const)(
+  "uses each scripted file revision for %s and retains edits after the last reply",
+  async (method, { gatewayPage }) => {
+    const seed = { hash: "seed", raw: "{}", config: {} };
+    const first = { ...seed, hash: "first" };
+    const second = { ...seed, hash: "second" };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const gateway = getGateway(gatewayPage.window);
+    gateway.setMethodResponse("config.get", { sequence: [first, second] });
+    const config = { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    for (const entry of [first, second]) {
+      expect(await request(entry.hash, "config.get", {})).toMatchObject(entry);
+      const saved = await request(`save-${entry.hash}`, method, { baseHash: entry.hash, raw });
+      expect(saved).toMatchObject({ ok: true, config });
+    }
+    expect(await request("latest", "config.get", {})).toMatchObject({
+      config,
+      raw,
+      hash: "mock-config-hash-2",
+    });
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("restart", "config.get", {})).toEqual(first);
+  },
+);
+
+it.for(["config.set", "config.apply"] as const)(
   "uses a parsed replacement as the base for %s after a preference save",
   async (method, { gatewayPage }) => {
     const script = createControlUiMockGatewayInitScript();
