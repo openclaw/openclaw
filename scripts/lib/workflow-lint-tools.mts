@@ -396,8 +396,6 @@ function hookGit(checkout: string, args: string[]) {
   const trust = process.getuid ? ["-c", `safe.directory=${checkout}`] : [];
   return spawnSync("git", [...trust, "-C", checkout, ...args], {
     encoding: "utf8",
-    // A restored hook can have new file timestamps. A read-only diff must not
-    // refresh its index just to verify the tracked source of a +dirty build.
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
   });
 }
@@ -410,10 +408,24 @@ export function pinnedActionlintBuild(version: string, revision: string, checkou
   if (!parsed[2]) {
     return true;
   }
+  if (checkout === undefined) {
+    return false;
+  }
+  // A restored hook can have new timestamps. Git 2.53 diff refreshes its
+  // index even with optional locks disabled. Status respects that setting.
+  const result = hookGit(checkout, [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "--no-ahead-behind",
+    "--untracked-files=no",
+  ]);
+  if (result.status !== 0) {
+    return false;
+  }
+  const entries = result.stdout.trimEnd().split(/\r?\n/u);
   return (
-    checkout !== undefined &&
-    hookGit(checkout, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--"])
-      .status === 0
+    entries.includes(`# branch.oid ${revision}`) && entries.every((line) => line.startsWith("# "))
   );
 }
 
