@@ -97,7 +97,7 @@ function canonicalizeForDigest(value: unknown): unknown {
   return value;
 }
 
-export function computeProcessExecutionSubjectDigest(
+function computeProcessExecutionSubjectDigest(
   subjectWithoutDigest: Omit<ProcessExecutionSubjectV1, "subjectDigest">,
 ): `sha256:${string}` {
   return sha256Prefixed(JSON.stringify(canonicalizeForDigest(subjectWithoutDigest)));

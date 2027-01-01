@@ -42,18 +42,7 @@ export type {
   PluginSessionTurnUnscheduleByTagParams,
   PluginSessionTurnUnscheduleByTagResult,
   PluginToolMetadataRegistration,
-  PluginTrustedProcessExecPolicyRegistration,
-  PluginTrustedToolPolicyInput,
   PluginTrustedToolPolicyRegistration,
-  ProcessExecAuditEvent,
-  ProcessExecPolicyContext,
-  ProcessExecPolicyProposedOutcome,
-  ProcessExecPolicyRole,
-  ProcessExecRestrictEvaluation,
-  ProcessExecutionBindingLevel,
-  ProcessExecutionRiskSignals,
-  ProcessExecutionSubjectAdapter,
-  ProcessExecutionSubjectV1,
 } from "./host-hooks.js";
 export type { PluginLogger } from "./logger-types.js";
 export type { PluginConfigUiHint } from "./manifest-types.js";

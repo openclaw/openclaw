@@ -49,7 +49,7 @@ export type ProcessExecutionSubjectV1 = {
   subjectDigest: `sha256:${string}`;
 };
 
-export type ProcessExecPolicyRole = "observe" | "restrict";
+type ProcessExecPolicyRole = "observe" | "restrict";
 
 export type ProcessExecPolicyProposedOutcome = "allow" | "ask" | "deny";
 

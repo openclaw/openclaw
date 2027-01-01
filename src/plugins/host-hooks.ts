@@ -3,12 +3,7 @@ import type { AgentEventPayload, AgentEventStream } from "../infra/agent-events.
 import type {
   ProcessExecAuditEvent,
   ProcessExecPolicyContext,
-  ProcessExecPolicyProposedOutcome,
-  ProcessExecPolicyRole,
   ProcessExecRestrictEvaluation,
-  ProcessExecutionBindingLevel,
-  ProcessExecutionRiskSignals,
-  ProcessExecutionSubjectAdapter,
   ProcessExecutionSubjectV1,
 } from "../infra/process-exec-policy-types.js";
 import type { ControlUiLinkReaderMetadata } from "../shared/control-ui-link-reader.js";
@@ -35,18 +30,6 @@ export type {
   PluginNextTurnInjectionEnqueueResult,
   PluginNextTurnInjectionRecord,
 } from "./host-hook-turn-types.js";
-
-export type {
-  ProcessExecAuditEvent,
-  ProcessExecPolicyContext,
-  ProcessExecPolicyProposedOutcome,
-  ProcessExecPolicyRole,
-  ProcessExecRestrictEvaluation,
-  ProcessExecutionBindingLevel,
-  ProcessExecutionRiskSignals,
-  ProcessExecutionSubjectAdapter,
-  ProcessExecutionSubjectV1,
-};
 
 export type PluginHostCleanupReason = "disable" | "reset" | "delete" | "restart";
 
