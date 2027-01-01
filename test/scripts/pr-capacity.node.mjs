@@ -871,6 +871,49 @@ describe("protected contributor capacity", () => {
       assert.equal(s.pr.state, "open");
     });
   }
+  for (const blocker of ["workflow", "gate", "security"]) {
+    for (const unavailable of ["policy", "merge"]) {
+      it(`counts verified ${blocker} failure before unavailable ${unavailable} evidence`, async () => {
+        const h = harness(inventory(21, 1));
+        const s = h.state.get(1);
+        const blocked =
+          blocker === "workflow"
+            ? s.workflowRuns[0]
+            : blocker === "gate"
+              ? s.runs[0]
+              : s.statuses[0];
+        const field = blocker === "security" ? "state" : "conclusion";
+        blocked[field] = "failure";
+        h.classicProtection = unavailable === "policy";
+        let policyReads = 0,
+          mergeReads = 0;
+        const branch = h.github.rest.repos.getBranch;
+        h.github.rest.repos.getBranch = async (params) => {
+          policyReads++;
+          return branch(params);
+        };
+        const checks = h.github.rest.checks.listForRef;
+        h.github.rest.checks.listForRef = async (params) => {
+          if (unavailable === "merge" && params.ref === s.pr.merge_commit_sha) {
+            mergeReads++;
+            throw new Error("merge results unavailable");
+          }
+          return checks(params);
+        };
+        assert.equal((await h.read()).status, "restrict");
+        assert.equal(policyReads, 0);
+        assert.equal(mergeReads, 0);
+        blocked[field] = "success";
+        assert.equal((await h.read()).status, "reconcile");
+        blocked[field] = "failure";
+        policyReads = mergeReads = 0;
+        await h.run();
+        assert.deepEqual(closed(h), [21]);
+        assert.equal(policyReads, 0);
+        assert.equal(mergeReads, 0);
+      });
+    }
+  }
   it("withholds the entire allowance when evidence is incomplete", async () => {
     const h = harness(inventory(21, 8));
     h.github.rest.checks.listForRef = async () => {
@@ -1657,6 +1700,121 @@ describe("protected contributor capacity", () => {
       }
     });
   }
+  for (const loss of ["deleted", "edited"]) {
+    it(`does not allocate an occupied slot after a later receipt is ${loss}`, async () => {
+      const h = harness(inventory(20, 1), 20);
+      const target = h.state.get(20);
+      const opening = structuredClone(h.context.payload);
+      const read = h.github.graphql;
+      h.github.graphql = async (query, vars) => {
+        const result = await read(query, vars);
+        if (vars.login) {
+          result.user.pullRequests.totalCount++;
+        }
+        return result;
+      };
+      await h.run();
+      assert.equal(h.writes.length, 0);
+      h.github.graphql = read;
+      const later = entry(21);
+      h.state.set(21, later);
+      h.context.payload = { action: "opened", pull_request: structuredClone(later.pr) };
+      await h.run();
+      assert.match(later.comments[0].body, / admitted -->/);
+      if (loss === "deleted") {
+        later.comments = [];
+        later.deletedComments.push({
+          id: "lost-later-receipt",
+          createdAt: new Date(NOW + 1000).toISOString(),
+          deletedCommentAuthor: { databaseId: barnacle.id },
+        });
+      } else {
+        later.comments[0].body = "Receipt withdrawn.";
+        later.comments[0].updated_at = new Date(NOW + 1000).toISOString();
+      }
+      h.state.get(1).pr.labels = [];
+      h.state.get(1).timeline.push({
+        id: 999,
+        event: "unlabeled",
+        label: { name: READY },
+        actor: sweeper,
+        created_at: new Date(NOW).toISOString(),
+      });
+      h.context.payload = opening;
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(target.comments.length, 0);
+      h.state.get(1).pr.state = "closed";
+      await h.run();
+      assert.match(target.comments[0].body, /episode=initial admitted/);
+    });
+  }
+  it("does not let unrelated later acknowledgement edit uncertainty consume a slot", async () => {
+    const h = harness(inventory(21), 20);
+    const later = h.state.get(21);
+    later.comments.push({
+      id: 901,
+      node_id: "unrelated-later-ack",
+      user: sweeper,
+      performed_via_github_app: { id: 3306130 },
+      created_at: at(30),
+      updated_at: at(30),
+      body: "<!-- clawsweeper-command-ack:123 -->\nPending.",
+    });
+    later.edits.push({ commentId: 901, editedAt: at(30), editor: { id: 0 } });
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.match(h.state.get(20).comments[0].body, /episode=initial admitted/);
+  });
+  it("rechecks decisive later admissions even when their metadata timestamp is unchanged", async () => {
+    const h = harness(inventory(21), 20);
+    const later = h.state.get(21);
+    later.pr.updated_at = new Date(NOW).toISOString();
+    const read = h.github.graphql;
+    let inventories = 0,
+      settled = false;
+    h.github.graphql = async (query, vars) => {
+      if (vars.login && ++inventories === 2) {
+        settled = true;
+        later.comments.push({
+          id: 901,
+          node_id: "concurrent-admission",
+          user: barnacle,
+          performed_via_github_app: { id: 2729701 },
+          created_at: new Date(NOW).toISOString(),
+          updated_at: new Date(NOW).toISOString(),
+          body: "<!-- barnacle-capacity:v1 item=21 episode=initial admitted -->",
+        });
+      }
+      return read(query, vars);
+    };
+    await h.run();
+    assert.ok(settled);
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.state.get(20).pr.state, "open");
+    h.state.get(1).pr.state = "closed";
+    await h.run();
+    assert.match(h.state.get(20).comments[0].body, /episode=initial admitted/);
+  });
+  it("does not close from an unverifiable later receipt when its occupancy is decisive", async () => {
+    const h = harness(inventory(22, 1), 21);
+    const later = h.state.get(22);
+    later.comments.push({
+      id: 901,
+      node_id: "unverifiable-receipt",
+      user: barnacle,
+      performed_via_github_app: { id: 2729701 },
+      created_at: at(30),
+      updated_at: at(30),
+      body: "<!-- barnacle-capacity:v1 item=22 episode=initial admitted -->",
+    });
+    later.edits.push({ commentId: 901, editedAt: at(30), editor: { id: 0 } });
+    await h.run();
+    assert.deepEqual(h.writes, []);
+    h.state.get(2).pr.state = "closed";
+    await h.run();
+    assert.match(h.state.get(21).comments[0].body, /episode=initial admitted/);
+  });
   it("does not close a previously admitted PR when protection changes and its event replays", async () => {
     const h = harness(inventory(21, 1));
     await h.run();

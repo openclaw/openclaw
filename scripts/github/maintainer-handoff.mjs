@@ -531,9 +531,6 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
 function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
   const unknown = (reason) => ({ state: "unknown", reason });
   const pending = (reason) => ({ state: "not-ready", reason });
-  if (!Array.isArray(snapshot.requiredChecks)) {
-    return unknown("missing-required-check-policy");
-  }
   const sameStatusContext = (left, right) =>
     typeof left === "string" &&
     typeof right === "string" &&
@@ -570,6 +567,9 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
     if (result) {
       return result;
     }
+  }
+  if (!Array.isArray(snapshot.requiredChecks)) {
+    return unknown("missing-required-check-policy");
   }
   const merge = snapshot.mergeResults;
   if (

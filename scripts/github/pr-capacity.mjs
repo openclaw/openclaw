@@ -104,6 +104,9 @@ export function hasCapacityAdmissionReceipt(snapshot) {
   const episode = capacityEpisode(snapshot);
   return Boolean(
     episode &&
+    !snapshot.unstable &&
+    !snapshot.historyProtection &&
+    (!snapshot.activityProtection || snapshot.activityProtection === "unknown-activity-identity") &&
     snapshot.comments.some(
       (comment) =>
         trustedBarnacle(comment) &&
@@ -166,17 +169,21 @@ function notReadyAtCapacityEpisode(snapshot, episode, now) {
     : ordered[0].event === "labeled";
 }
 
+function precedesCapacityEpisode(snapshot, candidate) {
+  const episode = candidate && capacityEpisode(candidate);
+  const other = capacityEpisode(snapshot);
+  return Boolean(
+    episode &&
+    other &&
+    (other.at < episode.at ||
+      (other.at === episode.at && snapshot.pr.number < candidate.pr.number)),
+  );
+}
+
 function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   const candidate = snapshots.find((snapshot) => snapshot.pr.number === candidateNumber);
   const episode = candidate && capacityEpisode(candidate);
-  const precedesCandidate = (snapshot) => {
-    const other = capacityEpisode(snapshot);
-    return Boolean(
-      episode &&
-      other &&
-      (other.at < episode.at || (other.at === episode.at && snapshot.pr.number < candidateNumber)),
-    );
-  };
+  const precedesCandidate = (snapshot) => precedesCapacityEpisode(snapshot, candidate);
   if (
     !candidate ||
     snapshots.some(
@@ -540,7 +547,7 @@ async function currentBaseIncluded(io, checksGithub, pr) {
   return ["ahead", "identical"].includes(data.status);
 }
 
-async function lastCommentDeletion(io, number, protectionOnly = false) {
+async function lastCommentDeletion(io, number, authors = null) {
   const cursors = new Set();
   const seen = new Set();
   let after = null;
@@ -564,13 +571,7 @@ async function lastCommentDeletion(io, number, protectionOnly = false) {
       }
       seen.add(event.id);
       const authorId = event.deletedCommentAuthor?.databaseId;
-      if (
-        !protectionOnly ||
-        !Number.isSafeInteger(authorId) ||
-        authorId <= 0 ||
-        BARNACLE.has(authorId) ||
-        authorId === CLAWSWEEPER
-      ) {
+      if (!authors || !Number.isSafeInteger(authorId) || authorId <= 0 || authors.has(authorId)) {
         latest = Math.max(latest, time(event.createdAt));
       }
     }
@@ -583,6 +584,63 @@ async function lastCommentDeletion(io, number, protectionOnly = false) {
     }
   }
   throw new Error("Incomplete comment-deletion pagination");
+}
+
+async function capacityHistoryUncertain(snapshot, io, includeSecurity) {
+  if (snapshot.unstable || snapshot.historyProtection) {
+    return true;
+  }
+  const episode = capacityEpisode(snapshot);
+  if (!episode) {
+    return true;
+  }
+  const openingSecond = Math.floor(episode.at / 1000);
+  if (
+    snapshot.activityProtection &&
+    (includeSecurity ||
+      (snapshot.activityProtection !== "unknown-activity-identity" &&
+        snapshot.comments.some(
+          (comment) =>
+            (!Number.isSafeInteger(comment.user?.id) ||
+              comment.user.id <= 0 ||
+              trustedBarnacle(comment)) &&
+            (!time(comment.created_at) ||
+              Math.floor(time(comment.created_at) / 1000) >= openingSecond),
+        )))
+  ) {
+    return true;
+  }
+  const authors = includeSecurity ? new Set([...BARNACLE.keys(), CLAWSWEEPER]) : BARNACLE;
+  const deletedAt = await lastCommentDeletion(io, snapshot.pr.number, authors);
+  if (deletedAt && Math.floor(deletedAt / 1000) >= openingSecond) {
+    return true;
+  }
+  return snapshot.comments.some((comment) => {
+    if (
+      (!Number.isSafeInteger(comment.user?.id) || comment.user.id <= 0) &&
+      (!time(comment.created_at) || Math.floor(time(comment.created_at) / 1000) >= openingSecond)
+    ) {
+      return true;
+    }
+    const security = includeSecurity && trustedClawSweeper(comment);
+    if (!security && !trustedBarnacle(comment)) {
+      return false;
+    }
+    if (isOwnedClawSweeperAcknowledgement(snapshot, comment)) {
+      return false;
+    }
+    const edits = snapshot.edits.filter((edit) => edit.commentId === comment.id);
+    if (comment.created_at === comment.updated_at && !edits.length) {
+      return false;
+    }
+    if (security && !time(comment.updated_at)) {
+      return true;
+    }
+    const at = security
+      ? Math.max(time(comment.updated_at), ...edits.map((edit) => time(edit.editedAt)))
+      : time(comment.created_at);
+    return !at || Math.floor(at / 1000) >= openingSecond;
+  });
 }
 
 async function capacityBaseChangedAt(io, github, pr, now) {
@@ -753,6 +811,9 @@ export async function readContributorCapacity({
             snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
           }
           if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
+            snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
+          }
+          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
             const branch = snapshot.pr.base?.ref;
             if (!requirements.has(branch)) {
               requirements.set(
@@ -765,8 +826,7 @@ export async function readContributorCapacity({
             snapshot.strictChecks = policy.strict;
             snapshot.baseUpToDate =
               !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
-            if (snapshot.baseUpToDate) {
-              snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
+            if (snapshot.baseUpToDate && quotaReadiness(snapshot, now).state !== "not-ready") {
               snapshot.mergeResults = await capacityMergeResults(
                 snapshot,
                 io,
@@ -800,6 +860,9 @@ export async function readContributorCapacity({
             quotaReadiness(snapshot, now).state !== "not-ready"
           ) {
             snapshot.lastCommentDeletedAt = await lastCommentDeletion(io, item.number);
+            if (quotaReadiness(snapshot, now).state !== "not-ready") {
+              snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
+            }
           }
           if (quotaReadiness(snapshot, now).state !== "not-ready") {
             if (inventory.length > ACTIVE_PR_LIMIT) {
@@ -855,39 +918,63 @@ export async function readContributorCapacity({
         }
       }
       const decision = evaluateCapacity(snapshots, candidate.number, now);
-      if (decision.status === "restrict") {
-        const openingSecond = Math.floor(capacityEpisode(current).at / 1000);
-        const deletedAt = await lastCommentDeletion(io, candidate.number, true);
-        if (
-          (deletedAt && Math.floor(deletedAt / 1000) >= openingSecond) ||
-          current.comments.some((comment) => {
-            const security = trustedClawSweeper(comment);
-            if (!security && !trustedBarnacle(comment)) {
-              return false;
+      if (
+        decision.status === "admit" &&
+        !admittedCapacity(current) &&
+        decision.active > ACTIVE_PR_LIMIT
+      ) {
+        for (const later of snapshots) {
+          if (
+            later === current ||
+            decision.protectedNumbers.includes(later.pr.number) ||
+            precedesCapacityEpisode(later, current) ||
+            admittedCapacity(later)
+          ) {
+            continue;
+          }
+          const observed = await snapshotOf(
+            github,
+            checksGithub,
+            io,
+            later.pr.number,
+            "pull-request",
+            false,
+          );
+          if (
+            capacityAdmissionKey(observed.pr) !== capacityAdmissionKey(later.pr) ||
+            observed.pr.updated_at !== later.pr.updated_at ||
+            admittedCapacity(observed) !== admittedCapacity(later)
+          ) {
+            if (attempt === 0) {
+              continue scan;
             }
-            if (isOwnedClawSweeperAcknowledgement(current, comment)) {
-              return false;
-            }
-            const edits = current.edits.filter((edit) => edit.commentId === comment.id);
-            if (comment.created_at === comment.updated_at && !edits.length) {
-              return false;
-            }
-            if (security && !time(comment.updated_at)) {
-              return true;
-            }
-            const at = security
-              ? Math.max(time(comment.updated_at), ...edits.map((edit) => time(edit.editedAt)))
-              : time(comment.created_at);
-            return !at || Math.floor(at / 1000) >= openingSecond;
-          })
-        ) {
-          return {
-            ...decision,
-            status: "reconcile",
-            reason:
-              "An admission receipt or security hold for this opening may have been removed or edited; the PR stays open and counted for reconciliation.",
-          };
+            throw new Error("Later admission changed while verifying capacity");
+          }
+          if (await capacityHistoryUncertain(observed, io, false)) {
+            return {
+              ...decision,
+              status: "reconcile",
+              reason: `Admission history for #${later.pr.number} may occupy the active allowance; the PR stays open and counted for reconciliation.`,
+            };
+          }
         }
+        if (
+          JSON.stringify(await authorInventory(io, context, candidate.user)) !==
+          JSON.stringify(inventory)
+        ) {
+          if (attempt === 0) {
+            continue;
+          }
+          throw new Error("Author inventory changed while verifying admission history");
+        }
+      }
+      if (decision.status === "restrict" && (await capacityHistoryUncertain(current, io, true))) {
+        return {
+          ...decision,
+          status: "reconcile",
+          reason:
+            "An admission receipt or security hold for this opening may have been removed or edited; the PR stays open and counted for reconciliation.",
+        };
       }
       return decision;
     }
