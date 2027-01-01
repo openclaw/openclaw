@@ -107,6 +107,14 @@ When PostgreSQL cannot fit a message into its full-text index, OpenClaw still sa
 
 Stop older builds before the upgrade; they cannot write at the same time. A development preview used version 44 differently and cannot upgrade automatically. Restore a verified pre-preview backup with its matching build.
 
+### Memory cache eviction indexes (same-version additive index)
+
+Nonunique indexes on `memory_index_chunks(updated_at)` and `memory_index_chunks(hash)`
+let embedding cache eviction avoid scanning published chunks while it holds the
+writer. The SQLite memory publication worker builds both indexes on the first
+writable memory use. On a large store, other writers can wait for that build.
+The indexes use the existing eviction order and require no schema version change.
+
 ### Agent schema 39
 
 Long archived history loads without restoring the transcript. The database grows.
