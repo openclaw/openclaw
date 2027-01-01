@@ -293,7 +293,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   // stays until a model is selected: a saved sign-in whose first reply failed is not a finished
   // setup, also after a reload.
   const canStartFree = () =>
-    props.freeProvider !== undefined && !props.providerQuery && !props.agentModelRef;
+    props.freeProvider !== undefined && !props.providerQuery && props.modelRequired;
   const unfinished = () =>
     first() === true ||
     (first() === false &&
