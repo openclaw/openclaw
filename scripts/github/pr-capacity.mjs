@@ -214,9 +214,17 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       ? "admit"
       : "restrict";
   if (status === "restrict") {
-    const original = snapshots.filter(
-      (snapshot) => snapshot === candidate || precedesCandidate(snapshot),
-    );
+    const original = snapshots.filter((snapshot) => {
+      if (snapshot === candidate) {
+        return true;
+      }
+      const other = capacityEpisode(snapshot);
+      return (
+        precedesCandidate(snapshot) &&
+        (Math.floor(other.at / 1000) < Math.floor(episode.at / 1000) ||
+          (other.key === "initial" && episode.key === "initial"))
+      );
+    });
     const possiblyProtected = original.filter(
       (snapshot) => !unlabelledAtCapacityEpisode(snapshot, episode, now),
     ).length;

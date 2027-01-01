@@ -1376,6 +1376,48 @@ describe("protected contributor capacity", () => {
     assert.equal(decision.open, 101);
     assert.equal(decision.status, "restrict");
   });
+  for (const [action, otherAction] of [
+    ["opened", "reopened"],
+    ["reopened", "opened"],
+    ["reopened", "reopened"],
+  ]) {
+    it(`does not infer historical order for same-second ${otherAction}/${action} episodes`, async () => {
+      const h = harness(inventory(21), 21, action);
+      const timestamp = "2026-12-21T00:00:00Z";
+      for (const [number, event] of [
+        [21, action],
+        [20, otherAction],
+      ]) {
+        const snapshot = h.state.get(number);
+        snapshot.pr.updated_at = timestamp;
+        if (event === "opened") {
+          snapshot.pr.created_at = timestamp;
+        } else {
+          snapshot.timeline.push({
+            id: 900 + number,
+            event: "reopened",
+            created_at: timestamp,
+            actor: author,
+          });
+        }
+      }
+      const target = h.state.get(21);
+      h.context.payload.pull_request = structuredClone(target.pr);
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.equal(h.writes.length, 0);
+      target.pr.updated_at = "2026-12-21T00:00:01Z";
+      target.timeline.push({
+        id: 1000,
+        event: "reopened",
+        created_at: target.pr.updated_at,
+        actor: author,
+      });
+      h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
   it("admits the earlier of simultaneous submissions regardless of event delivery order", async () => {
     for (const order of [
       [20, 21],
