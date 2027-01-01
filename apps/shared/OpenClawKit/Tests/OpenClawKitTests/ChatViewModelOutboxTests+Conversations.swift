@@ -134,6 +134,32 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadCommands().map(\.text) == [typed])
     }
 
+    @Test(arguments: ["", "Something newer"]) @MainActor
+    func `slash new gives its message back when no new chat can open`(typedLater: String) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        let openChat = model.sessionKey
+        model.openNewChat = {}
+        var closedKeyboards = 0
+        model.input = "/new What does this mean?"
+        await model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })?.value
+        #expect(model.input.isEmpty)
+        #expect(closedKeyboards == 1)
+
+        model.input = typedLater
+        model.isCreatingSession = true
+        #expect(!model.startNewChatDraft())
+        #expect(model.sessionKey == openChat)
+        #expect(model.input == (typedLater.isEmpty ? "/new What does this mean?" : typedLater))
+        #expect(await store.loadCommands().isEmpty)
+    }
+
     @Test(arguments: [("/new", false), ("/new", true), ("/new:", true)], [false, true]) @MainActor
     func `slash new with a message sends it in a new chat`(
         typed: (command: String, isReply: Bool),

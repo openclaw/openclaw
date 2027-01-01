@@ -714,6 +714,7 @@ extension OpenClawChatViewModel {
                 draft.trimmed,
                 submittedRevision: draft.composerRevision,
                 sessionKey: draft.composerSessionKey)
+            if !message.isEmpty { draft.onLocalAcceptance?() }
             openNewChat()
             return false
         }
