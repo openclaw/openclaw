@@ -356,7 +356,6 @@ export function createVideoGenerateTool(
             modelConfig: videoGenerationModelConfig,
             effectiveCfg,
             prompt,
-            explicitModelConfig,
           }) => {
             const providers = acquired?.providers ?? preparedProviders;
             const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
@@ -462,7 +461,7 @@ export function createVideoGenerateTool(
             });
             const duplicateGuardResult = await createVideoGenerateDuplicateGuardResult(
               options?.agentSessionKey,
-              { prompt, requestKey, agentId: options?.requesterAgentId },
+              { prompt, requestKey, agentId: options?.requesterAgentId, modelOverride: model },
             );
             if (duplicateGuardResult) {
               return { kind: "result" as const, result: duplicateGuardResult };
@@ -513,7 +512,6 @@ export function createVideoGenerateTool(
                       inputImages: loadedReferenceImages.map((entry) => entry.source),
                       inputVideos: loadedReferenceVideos.map((entry) => entry.source),
                       inputAudios: loadedReferenceAudios.map((entry) => entry.source),
-                      autoProviderFallback: explicitModelConfig ? false : undefined,
                       providerOptions,
                       timeoutMs,
                     },
@@ -524,6 +522,7 @@ export function createVideoGenerateTool(
                     progressSummary: "Saving generated video",
                     provider: result.provider,
                     model: result.model,
+                    usedFallback: result.attempts.length > 0,
                   });
                   const remoteAttachment = (url: string, video: GeneratedVideoAsset) =>
                     ({
@@ -625,13 +624,30 @@ export function createVideoGenerateTool(
                       "path" in video ? (savedVideoMetadata[savedMetadataIndex++] ?? {}) : {},
                     ),
                   );
-                  const ratio = result.normalization?.aspectRatio;
-                  const ratioMessage =
-                    ratio?.requested && ratio.applied && ratio.requested !== ratio.applied
-                      ? sanitizeGeneratedMediaDisplayText(
-                          `Used ${ratio.applied} instead of the requested ${ratio.requested}.`,
-                        )
-                      : null;
+                  const geometryMessages = (["size", "aspectRatio", "resolution"] as const).flatMap(
+                    (key) => {
+                      const value = result.normalization?.[key];
+                      const source =
+                        value?.derivedFrom === "size"
+                          ? { label: "size", value: size }
+                          : value?.derivedFrom === "aspectRatio"
+                            ? { label: "aspect ratio", value: aspectRatio }
+                            : undefined;
+                      const requested = value?.requested ?? source?.value;
+                      if (!requested || !value?.applied || requested === value.applied) {
+                        return [];
+                      }
+                      const used = source
+                        ? `${key === "aspectRatio" ? "aspect ratio" : key} ${value.applied}`
+                        : value.applied;
+                      const original = source ? `${source.label} ${requested}` : requested;
+                      return [
+                        sanitizeGeneratedMediaDisplayText(
+                          `Used ${used} instead of the requested ${original}.`,
+                        ),
+                      ];
+                    },
+                  );
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -639,7 +655,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [duration.message, ratioMessage],
+                    messages: [duration.message, ...geometryMessages],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),

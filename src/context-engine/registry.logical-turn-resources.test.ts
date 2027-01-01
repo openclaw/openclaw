@@ -11,6 +11,7 @@ import { withPluginRuntimeRegistryScope as withRegistry } from "../plugins/runti
 import { bindPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import * as initialization from "./init.js";
 import { LegacyContextEngine } from "./legacy.js";
 import * as health from "./quarantine-health.js";
@@ -36,10 +37,7 @@ function pluginRegistry(plugin: Parameters<typeof createPluginRecord>[0]) {
 }
 
 describe("logical-turn native resources", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   it.each([
     "factory-tail",

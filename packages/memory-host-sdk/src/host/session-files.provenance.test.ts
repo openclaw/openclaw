@@ -246,7 +246,7 @@ describe("session transcript provenance", () => {
     expect(entry?.lineMap).toStrictEqual([4]);
   });
 
-  it("skips openclawAutomation messages during ingestion while keeping non-ingestion export unchanged", async () => {
+  it("skips only cron mirrors during ingestion and keeps all messages in exports", async () => {
     const filePath = await writeTranscript("automation-provenance.jsonl", [
       {
         type: "message",
@@ -287,9 +287,14 @@ describe("session transcript provenance", () => {
       forIngestion: true,
     });
     expect(ingestionEntry?.content).toBe(
-      "User: Morning check-in.\nAssistant: Good morning! How can I help?",
+      [
+        "User: Morning check-in.",
+        "Assistant: Good morning! How can I help?",
+        "Assistant: Subagent finished task.",
+        "Assistant: Background session note.",
+      ].join("\n"),
     );
-    expect(ingestionEntry?.lineMap).toStrictEqual([1, 2]);
+    expect(ingestionEntry?.lineMap).toStrictEqual([1, 2, 4, 5]);
 
     const exportEntry = await buildSessionEntry(filePath, {
       sessionKind: "interactive",

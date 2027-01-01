@@ -172,7 +172,6 @@ export function projectSessionEntryRecord(
             senderIsOwner: metadata?.senderIsOwner === true,
             turnTainted: metadata?.turnTainted === true,
           },
-          // Ingestion skips automation result mirrors; keep only the marker the renderer checks.
           ...(automation ? { openclawAutomation: { kind: readStringValue(automation.kind) } } : {}),
         }
       : undefined,

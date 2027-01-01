@@ -68,7 +68,7 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
   const { dir } = await createSessionStoreDir();
   const storeTemplate = path.join(dir, "agents", "{agentId}", "sessions", "sessions.json");
   const configPath = expectStringValue(process.env.OPENCLAW_CONFIG_PATH, "OPENCLAW_CONFIG_PATH");
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/config.js");
+  const { clearRuntimeConfigSnapshot } = await import("../config/config.js");
   testState.sessionStorePath = storeTemplate;
   testState.sessionConfig = { scope: "global" };
   await fs.writeFile(
@@ -77,14 +77,13 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
       agents: {
         ownership: "explicit",
         defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, work: {} },
+        entries: { main: {}, work: {}, "_ops-": {} },
       },
       session: { scope: "global", store: storeTemplate },
     }),
     "utf-8",
   );
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   try {
     await run(storeTemplate.replace("{agentId}", "work"));
   } finally {
@@ -92,7 +91,6 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
     testState.sessionConfig = undefined;
     await fs.writeFile(configPath, "{}\n", "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   }
 }
 
@@ -247,6 +245,7 @@ test("sessions.reset does not begin cleanup after losing lifecycle ownership", a
 test.each([
   { key: "agent:main:main", agentId: "work", message: "session key agent does not match agentId" },
   { key: "agent:typo:main", agentId: undefined, message: "Unknown agent id: typo" },
+  { key: "agent:_ops:main", agentId: "_ops-", message: 'Unknown agent id "_ops-"' },
 ])("sessions.reset rejects invalid global selection: $message", async ({ message, ...target }) => {
   await withGlobalAgentSessionStore(async () => {
     const reset = await performSessionReset({

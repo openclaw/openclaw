@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
@@ -30,11 +31,7 @@ import {
   createFixtureDiagnostics,
   type FixtureDiagnostics,
 } from "../helpers/fixture-diagnostics.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
@@ -44,13 +41,10 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const capsuleUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxSourceCapsule);
 const wrapperSource = new URL("../../scripts/crabbox-wrapper.mts", import.meta.url);
 const wrapperUrl = resolveRuntimeWorkerUrl(scriptModuleEntrypoints.crabboxWrapper);
-let fixtureReceipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  fixtureReceipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await fixtureReceipts?.close();
-});
+const stagingImports = `const {createStaging,createMirrorStaging,trimMirrorStaging,runStagingCommand} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStaging).href)});
+const {captureClaimNamespace} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingClaims).href)});
+const {preserveCrabboxArtifacts} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingArtifacts).href)});`;
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 const artifactBytes = Buffer.from([0, 255, 128, 10, 65]);
 type Receipt = {
@@ -72,10 +66,35 @@ type Inspection = {
   elapsedMs: number;
 };
 
-async function withFixture(scenario: (context: ReturnType<typeof createFixture>) => Promise<void>) {
+async function inspectEntries(
+  run: (args: string[]) => Promise<{ status: number; stdout: string; stderr: string }>,
+  signal: AbortSignal,
+) {
+  const entries: Inspection["entries"] = [];
+  let after: string | undefined;
+  for (let page = 0; page < 128; page++) {
+    signal.throwIfAborted();
+    const result = await run(["inspect", ...(after ? ["--after", after] : [])]);
+    expect(result.status, result.stderr).toBe(0);
+    const inspection = JSON.parse(result.stdout) as Inspection;
+    entries.push(...inspection.entries);
+    if (!inspection.incomplete) {
+      return entries;
+    }
+    after = inspection.nextCursor;
+  }
+  throw new Error("Staging inspection is still incomplete after 128 pages.");
+}
+
+type SourceKind = "empty" | "committed";
+
+async function withFixture(
+  sourceKind: SourceKind,
+  scenario: (context: ReturnType<typeof createFixture>) => Promise<void>,
+) {
   const completion = (async () => {
     const diagnostics = createFixtureDiagnostics("staging-recovery");
-    const f = createFixture(diagnostics);
+    const f = createFixture(sourceKind, diagnostics);
     let failure: Error | undefined;
     try {
       await scenario(f);
@@ -103,7 +122,7 @@ async function withFixture(scenario: (context: ReturnType<typeof createFixture>)
   await completion;
 }
 
-function createFixture(diagnostics?: FixtureDiagnostics) {
+function createFixture(sourceKind: SourceKind, diagnostics?: FixtureDiagnostics) {
   const nodeExecutable = resolveTestNodeExecPath();
   const nodeArgs = resolveNodeCompilerArgs();
   // openclaw-temp-dir: allow retain input ownership when a child cannot be joined
@@ -153,24 +172,25 @@ function createFixture(diagnostics?: FixtureDiagnostics) {
     gitAt(directory, "remote", "add", "origin", "https://example.invalid/fixture.git");
   };
   initialize(source);
-  writeFileSync(join(source, "source.txt"), "retained source\n");
   const commit = (cwd = source) => {
     gitAt(cwd, "add", "-A");
     gitAt(cwd, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
   };
-  commit();
+  if (sourceKind === "committed") {
+    writeFileSync(join(source, "source.txt"), "retained source\n");
+    commit();
+  }
   const inventory = (
     claims: { leaseId: string; repoRoot: string }[] = [],
     gate?: { ready: string; release: string },
   ) => writeFileSync(plan, JSON.stringify({ claims, gate }));
   inventory();
   writeFileSync(calls, "");
-  writeFileSync(nodePolicy, "");
   writeFileSync(
     cli,
     `#!/usr/bin/env -S ${JSON.stringify(nodeExecutable)} ${nodeArgs.join(" ")}
 import fs from 'node:fs';
-${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(nodePolicy)}, JSON.stringify({entry:'claims-cli', nodeArgs:process.execArgv.filter(flag=>${JSON.stringify(nodeArgs)}.includes(flag))}) + '\\n');
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
@@ -303,9 +323,7 @@ function notifyFixturePhase(path) {
 ${prelude}
 syncBuiltinESMExports();
 ${includeCapsule ? `const {prepareCrabboxSourceCapsule} = await import(${JSON.stringify(capsuleUrl.href)});` : ""}
-const {createStaging,createMirrorStaging,trimMirrorStaging,runStagingCommand} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStaging).href)});
-const {captureClaimNamespace} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingClaims).href)});
-const {preserveCrabboxArtifacts} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingArtifacts).href)});
+${stagingImports}
 ${body}`,
       ],
       {},
@@ -314,14 +332,20 @@ ${body}`,
     );
   const prepare = async (
     after = "",
-    options: { paths?: string[]; before?: string; prelude?: string; localGitSeed?: boolean } = {},
+    options: {
+      paths?: string[];
+      before?: string;
+      prelude?: string;
+      localGitSeed?: boolean;
+      reuseMirror?: boolean;
+    } = {},
   ) => {
     const names = options.paths ?? ["source.txt"];
     const selection = `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(nodePolicy)},JSON.stringify({entry:'source-selection',nodeArgs:process.execArgv.filter(flag=>${JSON.stringify(nodeArgs)}.includes(flag))})+'\\n');const paths=${JSON.stringify(names)}.filter(path=>fs.lstatSync(path,{throwIfNoEntry:false}));process.stdout.write(JSON.stringify({candidate:{files:paths.length},topFiles:paths.map(path=>({path})),localGitSeed:${options.localGitSeed ? "{source:'local'}" : "undefined"}}));`;
     const result = await program(
       `
 ${options.before ?? ""}
-const cap = prepareCrabboxSourceCapsule({repoRoot:ctx.repository,syncRoot:ctx.staging,base:'HEAD',syncPlan:{command:process.execPath,args:${JSON.stringify([...nodeArgs, "-e", selection])}}});
+const cap = prepareCrabboxSourceCapsule({repoRoot:ctx.repository,syncRoot:ctx.staging,base:'HEAD',reuseMirror:${Boolean(options.reuseMirror)},syncPlan:{command:process.execPath,args:${JSON.stringify([...nodeArgs, "-e", selection])}}});
 let artifacts;
 ${after}
 const receipt = JSON.parse(fs.readFileSync(join(cap.staging.root,'staging.json'),'utf8'));
@@ -363,7 +387,7 @@ process.kill(process.pid,'SIGKILL');`,
   ) =>
     withinTest(
       Promise.race([
-        receipt ? fixtureReceipts.waitFor(path, "ready") : phase(path),
+        receipt ? getReceipts().waitFor(path, "ready") : phase(path),
         operation.then(() => {
           expect(existsSync(path), "fixture never reached its synchronization point: " + path).toBe(
             true,
@@ -388,7 +412,12 @@ process.kill(process.pid,'SIGKILL');`,
     wrapper,
     recover,
     inventory,
-    initialize,
+    createRepository(name: string) {
+      const directory = join(root, name);
+      mkdirSync(directory);
+      initialize(directory);
+      return directory;
+    },
     commit,
     git: (...args: string[]) => gitAt(source, ...args),
     waitForPhase,
@@ -437,6 +466,23 @@ function seed(owner) {
   return source;
 }`;
 
+function preloadEnv(path: string) {
+  return {
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(path).href}`]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+function stagedSlotKey(staging: string) {
+  const mirrors = join(staging, "mirrors");
+  return readdirSync(mirrors).find((name) => existsSync(join(mirrors, name, "stage")))!;
+}
+
+function disposalPath(staging: string, { root, receipt: { id } }: Stage) {
+  return join(staging, basename(root).replace(id, "disposal-" + id));
+}
+
 function holdDatabase(path: string) {
   const database = new DatabaseSync(path);
   database.exec("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
@@ -477,18 +523,31 @@ ${hook}`;
 }
 
 describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownership", () => {
+  it("does not request another inspection page after cancellation", async () => {
+    const controller = new AbortController();
+    const cancelled = new Error("inspection cancelled");
+    let requests = 0;
+    const inspect = async () => {
+      requests++;
+      controller.abort(cancelled);
+      return {
+        status: 0,
+        stdout: JSON.stringify({ entries: [], incomplete: true }),
+        stderr: "",
+      };
+    };
+    await expect(inspectEntries(inspect, controller.signal)).rejects.toBe(cancelled);
+    expect(requests).toBe(1);
+  });
+
   it("flushes piped inspection JSON before exiting", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const preload = join(f.root, "cork-stdout.mjs");
       writeFileSync(
         preload,
         "process.stdout.cork(); process.once('beforeExit', () => process.stdout.uncork());\n",
       );
-      const result = await f.wrapper(["inspect"], {
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-          .filter(Boolean)
-          .join(" "),
-      });
+      const result = await f.wrapper(["inspect"], preloadEnv(preload));
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({ entries: [], incomplete: false });
     }));
@@ -496,10 +555,8 @@ describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownershi
   it("waits for allocation contention and reuses the other repository's warm mirror", async ({
     signal,
   }) =>
-    withFixture(async (f) => {
-      const other = join(f.root, "other-repository");
-      mkdirSync(other);
-      f.initialize(other);
+    withFixture("empty", async (f) => {
+      const other = f.createRepository("other-repository");
       const [, warm] = await idleMirrors(f, [f.source, other]);
       const unlock = holdDatabase(join(f.staging, "mirrors", ".allocation.lock"));
       const ready = join(f.root, "allocation-waiting");
@@ -524,7 +581,7 @@ console.log(JSON.stringify({reused:next?.reused,root:next?.staging.root}));next?
   it.each(["fresh capsule", "contending allocator"] as const)(
     "bounds the shared allocation wait for a %s",
     async (mode) =>
-      withFixture(async (f) => {
+      withFixture(mode === "fresh capsule" ? "committed" : "empty", async (f) => {
         const [warm] = await idleMirrors(f, [f.source]);
         const capsule = mode === "fresh capsule";
         const unlock = capsule
@@ -595,14 +652,10 @@ DatabaseSync.prototype.exec=function(sql){
   it.for(["database digest", "eviction"] as const)(
     "keeps another warm slot available while a reserved slot's %s is slow",
     async (mode, { signal }) =>
-      withFixture(async (f) => {
+      withFixture("empty", async (f) => {
         const eviction = mode === "eviction";
-        const other = join(f.root, "other-repository");
-        const newcomer = join(f.root, "new-repository");
-        for (const sourceRepository of eviction ? [other, newcomer] : [other]) {
-          mkdirSync(sourceRepository);
-          f.initialize(sourceRepository);
-        }
+        const other = f.createRepository("other-repository");
+        const newcomer = eviction ? f.createRepository("new-repository") : undefined;
         const [slow, warm] = await idleMirrors(f, [f.source, other], eviction);
         const unlock = holdDatabase(join(f.root, "io-gate.sqlite"));
         try {
@@ -655,10 +708,8 @@ console.log(JSON.stringify({victimAdopted:Boolean(victim),reused:next?.reused,ro
   );
 
   it("records interrupted eviction for recovery and rejects changed disposal metadata", async () =>
-    withFixture(async (f) => {
-      const newcomer = join(f.root, "new-repository");
-      mkdirSync(newcomer);
-      f.initialize(newcomer);
+    withFixture("empty", async (f) => {
+      const newcomer = f.createRepository("new-repository");
       const [victim] = await idleMirrors(f, [f.source], true);
       const interrupted = await f.program(
         `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('eviction did not reach disposal');`,
@@ -686,10 +737,10 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
       ).toHaveLength(31);
     }));
 
-  it.each(["receipt", "root", "stage", "lock", "slot"] as const)(
+  it.for(["receipt", "root", "stage", "lock", "slot"] as const)(
     "recovers disposal interrupted after removing the %s while protecting replacements",
-    async (phase) =>
-      withFixture(async (f) => {
+    async (phase, { signal }) =>
+      withFixture("empty", async (f) => {
         const replacement = join(f.root, "replacement-directory");
         mkdirSync(replacement, { mode: 0o700 });
         writeFileSync(join(replacement, "sentinel"), "preserve replacement bytes");
@@ -698,10 +749,7 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
           (name) => name !== ".allocation.lock",
         )!;
         const slot = join(f.staging, "mirrors", key);
-        const tombstone = join(
-          f.staging,
-          basename(victim!.root).replace(victim!.receipt.id, "disposal-" + victim!.receipt.id),
-        );
+        const tombstone = disposalPath(f.staging, victim!);
         const target = {
           receipt: join(victim!.root, "staging.json"),
           root: victim!.root,
@@ -710,19 +758,39 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
           slot,
         }[phase];
         const args = ["recover", victim!.receipt.id];
-        const invoke = (command: string[]) =>
-          f.program(
+        let expireInspection = phase === "slot";
+        const invoke = async (command: string[]) => {
+          const expire = command[0] === "inspect" && expireInspection;
+          if (expire) {
+            expireInspection = false;
+          }
+          const result = await f.program(
             `process.exitCode=await runStagingCommand(${JSON.stringify(command)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+            expire
+              ? `${orderedDirectories(["mirrors"], "first")}
+const now=performance.now.bind(performance);let elapsed=0;
+Object.defineProperty(performance,'now',{value:()=>now()+elapsed});
+const open=fs.opendirSync;
+fs.opendirSync=(path,...args)=>{const directory=open(path,...args);if(resolve(path)===resolve(ctx.staging)){const read=directory.readSync.bind(directory);directory.readSync=()=>{const entry=read();elapsed=1000;return entry;};}return directory;};`
+              : "",
           );
+          if (expire) {
+            const page = JSON.parse(result.stdout) as Inspection;
+            expect(page).toMatchObject({
+              entries: [{ id: victim!.receipt.id, status: "candidate" }],
+              incomplete: true,
+              nextCursor: basename(tombstone),
+            });
+          }
+          return result;
+        };
         const interrupted = await f.program(
           `process.exitCode=await runStagingCommand(${JSON.stringify(args)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
           `for(const method of ['rmSync','rmdirSync','unlinkSync']){const original=fs[method];fs[method]=(path,...args)=>{const result=original(path,...args);if(path===${JSON.stringify(target)})process.kill(process.pid,'SIGKILL');return result;};}`,
         );
         expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
         expect(existsSync(tombstone)).toBe(true);
-        const inspection = await invoke(["inspect"]);
-        expect(inspection.status, inspection.stderr).toBe(0);
-        expect((JSON.parse(inspection.stdout) as Inspection).entries).toEqual(
+        expect(await inspectEntries(invoke, signal)).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ id: victim!.receipt.id, status: "candidate" }),
           ]),
@@ -761,13 +829,11 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
       }),
   );
 
-  it.each(["before-stage", "stage", "lock", "slot"] as const)(
+  it.for(["before-stage", "stage", "lock", "slot"] as const)(
     "recovers receipt-less disposal interrupted at %s without adopting replacements",
-    async (phase) =>
-      withFixture(async (f) => {
-        const newcomer = join(f.root, "new-repository");
-        mkdirSync(newcomer);
-        f.initialize(newcomer);
+    async (phase, { signal }) =>
+      withFixture("empty", async (f) => {
+        const newcomer = f.createRepository("new-repository");
         const unexpectedRoot = join(f.root, "unexpected-root");
         const unexpectedSlot = join(f.root, "unexpected-slot");
         for (const directory of [unexpectedRoot, unexpectedSlot]) {
@@ -783,14 +849,8 @@ console.log(JSON.stringify(stage));`);
         expect(discarded.status, discarded.stderr).toBe(0);
         const victim = JSON.parse(discarded.stdout) as Stage;
         expect(existsSync(victim.root)).toBe(false);
-        const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
-          existsSync(join(f.staging, "mirrors", name, "stage")),
-        )!;
-        const slot = join(f.staging, "mirrors", key);
-        const tombstone = join(
-          f.staging,
-          basename(victim.root).replace(victim.receipt.id, "disposal-" + victim.receipt.id),
-        );
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const tombstone = disposalPath(f.staging, victim);
         const target = {
           "before-stage": join(slot, "stage"),
           stage: join(slot, "stage"),
@@ -808,9 +868,7 @@ console.log(JSON.stringify(stage));`);
           f.program(
             `process.exitCode=await runStagingCommand(${JSON.stringify(command)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
           );
-        const inspection = await invoke(["inspect"]);
-        expect(inspection.status, inspection.stderr).toBe(0);
-        expect((JSON.parse(inspection.stdout) as Inspection).entries).toEqual(
+        expect(await inspectEntries(invoke, signal)).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ id: victim.receipt.id, status: "candidate" }),
           ]),
@@ -870,10 +928,8 @@ console.log(JSON.stringify(stage));`);
   it.for([true, false].flatMap((receipt) => [true, false].map((locked) => ({ receipt, locked }))))(
     "retires an old disposal when a recorded successor reuses its inode (receipt=$receipt, locked=$locked)",
     async ({ receipt, locked }) =>
-      withFixture(async (f) => {
-        const newcomer = join(f.root, "new-repository");
-        mkdirSync(newcomer);
-        f.initialize(newcomer);
+      withFixture("empty", async (f) => {
+        const newcomer = f.createRepository("new-repository");
         const initial = await f.program(`${seedMirror}
 const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
 if(${receipt})owner.finish();
@@ -883,16 +939,10 @@ for(let i=1;i<32;i++)fs.mkdirSync(join(ctx.staging,'mirrors',String(i).padStart(
 console.log(JSON.stringify(stage));`);
         expect(initial.status, initial.stderr).toBe(0);
         const victim = JSON.parse(initial.stdout) as Stage;
-        const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
-          existsSync(join(f.staging, "mirrors", name, "stage")),
-        )!;
-        const slot = join(f.staging, "mirrors", key);
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
         const before = lstatSync(slot);
         const saved = join(f.root, "empty-original-slot");
-        const tombstone = join(
-          f.staging,
-          basename(victim.root).replace(victim.receipt.id, "disposal-" + victim.receipt.id),
-        );
+        const tombstone = disposalPath(f.staging, victim);
         const interrupted = await f.program(
           `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('disposal was not interrupted');`,
           `const remove=fs.rmdirSync;fs.rmdirSync=(path,...args)=>{if(path===${JSON.stringify(slot)}){fs.renameSync(path,${JSON.stringify(saved)});process.kill(process.pid,'SIGKILL');}return remove(path,...args);};`,
@@ -928,7 +978,7 @@ console.log(JSON.stringify({root:owner.staging.root,source,receipt:JSON.parse(fs
   );
 
   it("seals and reuses a large cache database with bounded read buffers", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const {DatabaseSync}=await import('node:sqlite');
 const owner=createMirrorStaging(ctx.staging,ctx.repository);seed(owner);
@@ -951,7 +1001,7 @@ console.log(JSON.stringify({bytes}));`);
     }));
 
   it.each(["prepared", "settled"])("hands off %s mirrors after preservation", async (state) =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const first=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(first);
 const inode=fs.statSync(join(source,'source.txt')).ino;
@@ -982,7 +1032,7 @@ console.log(JSON.stringify({busy,reused,unchanged,pruned,preserved,removed:!fs.e
   );
 
   it("records artifacts without advancing incomplete preparation or admitted users", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`
 const states=[];
 for(const state of ['preparing','admitted']){
@@ -1004,7 +1054,7 @@ console.log(JSON.stringify(states));`);
     }));
 
   it("preserves admitted, merely settled, and unverified writers instead of inferring idle authority", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const states=[];
 for(const state of ['admitted','settled','writers']){
@@ -1047,7 +1097,7 @@ console.log(JSON.stringify(states));`);
     }));
 
   it("releases crashed kernel locks without treating an admitted crash as settled", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const allocation = await f.program(
         "createMirrorStaging(ctx.staging,ctx.repository);throw new Error('allocation did not hold its lock');",
         `const {DatabaseSync}=await import('node:sqlite');
@@ -1091,7 +1141,7 @@ fs.writeSync(1,JSON.stringify({root:owner.staging.root,source,receipt}));process
     }));
 
   it("rebuilds corrupt cache or witness metadata without following a database symlink", async () =>
-    withFixture(async (f) => {
+    withFixture("committed", async (f) => {
       const result = await f.program(`${seedMirror}
 const outcomes=[];const secret=join(ctx.root,'outside');fs.writeFileSync(secret,'private sentinel');
 for(const fault of ['missing','changed','symlink','witness','journal']){
@@ -1123,7 +1173,7 @@ console.log(JSON.stringify({outcomes,secret:fs.readFileSync(secret,'utf8')}));`)
     }));
 
   it("measures mirror payload bytes during preparation, including private Git files", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
 fs.mkdirSync(join(source,'.git'));fs.writeFileSync(join(source,'.git','objects'),'private objects');
@@ -1137,7 +1187,7 @@ console.log(JSON.stringify({bytes:receipt.mirror.payloadBytes,expected:fs.statSy
     }));
 
   it("expires idle mirrors and removes vanished sources without waiting for age or size", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const roots=[];
 for(const kind of ['expired','missing','fresh']){
@@ -1159,7 +1209,7 @@ console.log(JSON.stringify({report,surviving:roots.map(root=>fs.existsSync(root)
     }));
 
   it("trims above the byte budget, keeps the requested key last, and removes a sole oversized copy", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const other=join(ctx.root,'other');fs.mkdirSync(other);
 if(cp.spawnSync('git',['init','--quiet','--template=',other]).status!==0)throw new Error('fixture Git init failed');
@@ -1180,7 +1230,7 @@ console.log(JSON.stringify({first,oversizedRetained:fs.existsSync(roots[0])}));`
     }));
 
   it("rechecks real free space after cleanup and bounds one pass to four victims", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const roots=[];
 for(let i=0;i<6;i++){
@@ -1205,7 +1255,7 @@ console.log(JSON.stringify({pressure,expired,remaining:roots.filter(root=>fs.exi
     }));
 
   it("lets an admitted inspection finish beyond the pass budget without starting another", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(
         `${seedMirror}
 const roots=[];
@@ -1237,7 +1287,7 @@ registerHooks({load(url,context,next){
     }));
 
   it("keeps held, interrupted, active and unknown mirrors under pressure", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const roots=[],owners=[];
 for(const kind of ['held','recovery','active','unknown']){
@@ -1260,13 +1310,203 @@ for(const owner of owners)owner.finish();`);
       });
     }));
 
+  it("frees slots held by stopped commands without removing their copies", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+const old=[];
+for(let i=0;i<32;i++){
+  const repo=join(ctx.root,'old-'+i);fs.mkdirSync(repo);
+  if(cp.spawnSync('git',['init','--quiet','--template=',repo]).status!==0)throw new Error('fixture Git init failed');
+  const owner=createMirrorStaging(ctx.staging,repo);const source=seed(owner);
+  owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+  old.push({root:owner.staging.root,id:JSON.parse(fs.readFileSync(join(owner.staging.root,'staging.json'),'utf8')).id});
+}
+console.log(JSON.stringify(old));`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const old = JSON.parse(stopped.stdout) as { root: string; id: string }[];
+      const result = await f.program(`${seedMirror}
+const reused=[];
+for(let run=0;run<2;run++){
+  await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0,reserveSlot:true});
+  const owner=createMirrorStaging(ctx.staging,ctx.repository);
+  if(owner&&!owner.reused)seed(owner);
+  else if(owner)owner.staging.prepared({files:[],deleted:[]});
+  reused.push(owner?.reused);owner?.finish();
+}
+console.log(JSON.stringify(reused));`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual([false, true]);
+      for (const copy of old) {
+        expect(readFileSync(join(copy.root, "payload", "source", "source.txt"), "utf8")).toBe(
+          "uncommitted mirror source\n",
+        );
+      }
+      const inspected = await f.program(
+        `process.exitCode=await runStagingCommand(['inspect',${JSON.stringify(old[0]!.id)}],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+      );
+      expect(JSON.parse(inspected.stdout)).toMatchObject({
+        eligible: false,
+        reason: "Writer settlement was not recorded; PID absence does not authorize removal.",
+      });
+    }));
+
+  it("keeps a slot until its released receipt is durable", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+      const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
+      const failSync = `fs.fsyncSync=()=>{throw Object.assign(new Error('fixture sync'),{code:'EINVAL'});};`;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const refused = await f.program(trim, failSync);
+        expect(refused.status, refused.stderr).toBe(0);
+        expect(existsSync(join(slot, "stage"))).toBe(true);
+      }
+      const freed = await f.program(trim);
+      expect(freed.status, freed.stderr).toBe(0);
+      expect(existsSync(slot)).toBe(false);
+    }));
+
+  it.each(["temporary receipt", "receipt", "slot"])(
+    "finishes freeing a slot after a crash at the %s step",
+    async (step) =>
+      withFixture("empty", async (f) => {
+        const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+console.log(JSON.stringify(owner.staging.root));`);
+        expect(stopped.status, stopped.stderr).toBe(0);
+        const root = JSON.parse(stopped.stdout) as string;
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const crash =
+          step === "temporary receipt"
+            ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');rename(from,to);};`
+            : step === "receipt"
+              ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');};`
+              : `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(from===${JSON.stringify(slot)})process.kill(process.pid,'SIGKILL');};`;
+        const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
+        const interrupted = await f.program(trim, crash);
+        expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
+        const resumed = await f.program(trim);
+        expect(resumed.status, resumed.stderr).toBe(0);
+        expect(existsSync(slot)).toBe(false);
+        expect(JSON.parse(readFileSync(join(root, "staging.json"), "utf8")).mirror.detached).toBe(
+          true,
+        );
+        expect(existsSync(join(root, "payload", "source", "source.txt"))).toBe(true);
+        expect(readdirSync(root).filter((name) => name.startsWith("."))).toEqual([]);
+      }),
+  );
+
+  it("neither locks a healthy slot nor frees one with an interrupted removal", async () =>
+    withFixture("empty", async (f) => {
+      const other = f.createRepository("other-repository");
+      await idleMirrors(f, [f.source, other]);
+      const mirrors = join(f.staging, "mirrors");
+      const [interrupted, healthy] = readdirSync(mirrors).filter(
+        (name) => name !== ".allocation.lock",
+      );
+      rmSync(join(mirrors, interrupted!, "stage"));
+      const result = await f.program(
+        `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});console.log(JSON.stringify({locks}));`,
+        `const {DatabaseSync}=await import('node:sqlite');const execute=DatabaseSync.prototype.exec;let locks=0;
+DatabaseSync.prototype.exec=function(sql){if(sql.includes('BEGIN EXCLUSIVE'))locks++;return execute.call(this,sql);};`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ locks: 0 });
+      expect(readdirSync(join(mirrors, interrupted!))).toEqual(["lock"]);
+      expect(existsSync(join(mirrors, healthy!, "stage"))).toBe(true);
+    }));
+
+  it("keeps a stopped slot whose receipt names another repository", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+console.log(JSON.stringify(owner.staging.root));`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const path = join(JSON.parse(stopped.stdout) as string, "staging.json");
+      const receipt = JSON.parse(readFileSync(path, "utf8"));
+      receipt.repository = join(f.root, "unrelated-missing-source");
+      const changed = JSON.stringify(receipt);
+      writeFileSync(path, changed);
+      const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+      const result = await f.program(
+        `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(changed);
+      expect(existsSync(join(slot, "stage"))).toBe(true);
+    }));
+
+  it("stops freeing dead slots at the cleanup deadline and resumes on the next run", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+for(const name of ['one','two','three']){
+  const repo=join(ctx.root,name);fs.mkdirSync(repo);
+  if(cp.spawnSync('git',['init','--quiet','--template=',repo]).status!==0)throw new Error('fixture Git init failed');
+  const owner=createMirrorStaging(ctx.staging,repo);const source=seed(owner);
+  owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+}`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
+      const slots = () =>
+        readdirSync(join(f.staging, "mirrors")).filter((name) => name !== ".allocation.lock");
+      const limited = await f.program(
+        `${trim}console.log(JSON.stringify({lateReceipts}));`,
+        `const rename=fs.renameSync,open=fs.openSync,now=performance.now.bind(performance);let late=0,lateReceipts=0;performance.now=()=>now()+late;
+fs.openSync=(path,...args)=>{if(late&&typeof path==='string'&&basename(path)==='staging.json')lateReceipts++;return open(path,...args);};
+fs.renameSync=(from,to)=>{rename(from,to);if(basename(to)==='staging.json')late=6000;};`,
+      );
+      expect(limited.status, limited.stderr).toBe(0);
+      expect(JSON.parse(limited.stdout)).toEqual({ lateReceipts: 0 });
+      expect(slots()).toHaveLength(2);
+      const resumed = await f.program(trim);
+      expect(resumed.status, resumed.stderr).toBe(0);
+      expect(slots()).toHaveLength(0);
+    }));
+
+  it("keeps another warm slot available while a dead slot is being freed", async ({ signal }) =>
+    withFixture("empty", async (f) => {
+      const other = f.createRepository("other-repository");
+      const [warm] = await idleMirrors(f, [other]);
+      const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+console.log(JSON.stringify(owner.staging.root));`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const receipt = join(JSON.parse(stopped.stdout) as string, "staging.json");
+      const unlock = holdDatabase(join(f.root, "io-gate.sqlite"));
+      try {
+        const pending = f.program(
+          `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+          blockingMirrorIo(
+            f.root,
+            `const rename=fs.renameSync;fs.renameSync=(from,to)=>{if(to===${JSON.stringify(receipt)})blockedIo();return rename(from,to);};`,
+          ),
+        );
+        await f.waitForPhase(join(f.root, "io-ready"), pending, signal);
+        const concurrent = await f.program(
+          `const next=createMirrorStaging(ctx.staging,${JSON.stringify(other)});console.log(JSON.stringify({reused:next?.reused,root:next?.staging.root}));next?.discard();`,
+        );
+        expect(concurrent.status, concurrent.stderr).toBe(0);
+        expect(JSON.parse(concurrent.stdout)).toEqual({ reused: true, root: warm!.root });
+        expect(concurrent.stderr).not.toContain("waiting for source mirror allocation");
+        unlock();
+        const result = await pending;
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toContain("freed 1 source mirror slots");
+      } finally {
+        unlock();
+      }
+    }));
+
   it("does not bypass a held idle slot when admitting a 33rd key", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const [stage] = await idleMirrors(f, [f.source], true);
-      const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
-        existsSync(join(f.staging, "mirrors", name, "stage")),
-      )!;
-      const unlock = holdDatabase(join(f.staging, "mirrors", key, "lock"));
+      const unlock = holdDatabase(join(f.staging, "mirrors", stagedSlotKey(f.staging), "lock"));
       try {
         const result = await f.program(`
 const repo=join(ctx.root,'new');fs.mkdirSync(repo);
@@ -1286,7 +1526,7 @@ console.log(JSON.stringify({report,allocated:Boolean(next)}));next?.discard();`)
     }));
 
   it("retains a refreshed receipt after user verification and preserves unreadable source paths", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const [stage] = await idleMirrors(f, [f.source]);
       const receiptPath = join(stage!.root, "staging.json");
       const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
@@ -1327,7 +1567,7 @@ registerHooks({load(url,context,next){
     }));
 
   it("reclaims idle mirrors through explicit staging recovery", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const syncRoot=join(ctx.staging,'mîrror');fs.mkdirSync(syncRoot);
 const owner=createMirrorStaging(syncRoot,ctx.repository);seed(owner);owner.finish();
@@ -1340,7 +1580,7 @@ if(fs.existsSync(owner.staging.root))throw new Error('explicit recovery retained
     }));
 
   it("bounds protected allocations and skips a corrupt oldest mirror when evicting idle copies", async () =>
-    withFixture(async (f) => {
+    withFixture("empty", async (f) => {
       const result = await f.program(`${seedMirror}
 const protectedRoot=join(ctx.root,'protected');fs.mkdirSync(join(protectedRoot,'mirrors'),{recursive:true,mode:0o700});
 for(let i=0;i<32;i++)fs.mkdirSync(join(protectedRoot,'mirrors',String(i).padStart(64,'0')),{mode:0o700});
@@ -1391,11 +1631,81 @@ fs.opendirSync=(path,...args)=>{const directory=originalDirectory(path,...args);
 describe.skipIf(process.platform === "win32")(
   "staging recovery through the real producer and wrapper",
   () => {
-    it(
-      "recovers a real prepared capsule after its owner dies through the public wrapper",
+    it.runIf(process.platform === "linux" && lstatSync(tmpdir()).birthtimeMs > 0)(
+      "checks birthtime after Linux device renumbering",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
+          const stage = await f.prepare();
+          const path = join(stage.root, "staging.json");
+          const receipt = JSON.parse(readFileSync(path, "utf8"));
+          for (const identity of [
+            receipt.syncRootIdentity,
+            receipt.rootIdentity,
+            receipt.payloadIdentity,
+            receipt.claims.anchor,
+          ]) {
+            identity.dev = String(BigInt(identity.dev) + 1n);
+            identity.stable.volume = "device:" + identity.dev;
+          }
+          const original = JSON.stringify(receipt);
+          const payload = receipt.payloadIdentity.stable;
+          payload.birthtimeNs = String(BigInt(payload.birthtimeNs) + 1n);
+          writeFileSync(path, JSON.stringify(receipt));
+          expect((await f.recover(stage)).report.reason).toContain("identity changed");
+          writeFileSync(path, original);
+          const { report } = await f.recover(stage);
+          expect(report.recovered, report.reason).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+    );
+
+    it("locks a slot that still names a copy after its release was interrupted", async () =>
+      withFixture("committed", async (f) => {
+        const stopped = await f.prepare("", { reuseMirror: true });
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const receipt = join(stopped.root, "staging.json");
+        const interrupted = await f.program(
+          `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+          `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(receipt)})process.kill(process.pid,'SIGKILL');};`,
+        );
+        expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
+        expect(JSON.parse(readFileSync(receipt, "utf8")).mirror.detached).toBe(true);
+        expect(existsSync(join(slot, "stage"))).toBe(true);
+        const unlock = holdDatabase(join(slot, "lock"));
+        try {
+          expect((await f.recover(stopped)).report.recovered).toBe(false);
+          expect(existsSync(stopped.source)).toBe(true);
+        } finally {
+          unlock();
+        }
+        const { report } = await f.recover(stopped);
+        expect(report.recovered, report.reason).toBe(true);
+      }));
+
+    it("recovers a copy that gave up its slot while a new copy holds that slot", async () =>
+      withFixture("committed", async (f) => {
+        const stopped = await f.prepare("", { reuseMirror: true });
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const trimmed = await f.program(
+          `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+        );
+        expect(trimmed.status, trimmed.stderr).toBe(0);
+        expect(existsSync(slot)).toBe(false);
+        const current = await f.prepare("", { reuseMirror: true });
+        expect(current.root).not.toBe(stopped.root);
+        const { report } = await f.recover(stopped);
+        expect(report.recovered, report.reason).toBe(true);
+        expect(existsSync(stopped.root)).toBe(false);
+        expect(existsSync(current.source)).toBe(true);
+        expect(readFileSync(join(slot, "stage"), "utf8").trim()).toBe(current.receipt.id);
+      }));
+
+    it(
+      "recovers unchanged staging during shared Git writes in a large store and preserves changed staging",
+      async () =>
+        withFixture("committed", async (f) => {
           const before = f.git("rev-parse", "HEAD");
+          f.git("repack", "-ad");
           const stage = await f.prepare();
           expect(stage.receipt).toMatchObject({
             version: 2,
@@ -1408,8 +1718,58 @@ describe.skipIf(process.platform === "win32")(
           f.git("-C", stage.source, "write-tree");
           f.git("-C", stage.source, "update-index", "--index-version=4");
           expect(readFileSync(index)).not.toEqual(beforeIndex);
-          const recovered = await f.recover(stage);
+          const stagedFile = join(stage.source, "source.txt");
+          writeFileSync(stagedFile, "changed staged source\n");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          expect(readFileSync(stagedFile, "utf8")).toBe("changed staged source\n");
+          writeFileSync(stagedFile, "retained source\n");
+          const marker = join(f.root, "shared-git-writes");
+          const preload = join(f.root, "shared-git-writes.mjs");
+          writeFileSync(
+            preload,
+            `import fs from "node:fs";
+import cp from "node:child_process";
+import {join,basename} from "node:path";
+import {syncBuiltinESMExports} from "node:module";
+const repo=${JSON.stringify(f.source)};
+const fanout=join(repo,".git/objects/ab");
+fs.mkdirSync(fanout,{recursive:true});
+const loose=fs.lstatSync(join(repo,"source.txt"),{bigint:true});
+const {readdirSync,opendirSync,lstatSync}=fs;
+const name=i=>i.toString(16).padStart(38,"0");
+let extra=250_001;
+fs.readdirSync=(path,...args)=>path===fanout?Array.from({length:extra},(_,i)=>name(i)):readdirSync(path,...args);
+fs.opendirSync=(path,...args)=>{
+  const dir=opendirSync(path,...args);
+  if(path===fanout){
+    let i=0;
+    dir.readSync=()=>i<extra?{name:name(i++)}:null;
+  }
+  return dir;
+};
+fs.lstatSync=(path,...args)=>typeof path==="string"&&path.startsWith(fanout+"/")?loose:lstatSync(path,...args);
+const spawn=cp.spawn;
+cp.spawn=(binary,args,options)=>{
+  const child=spawn(binary,args,options);
+  if(basename(binary)==="git"&&args.includes("fsck")){
+    extra=0;
+    const packs=join(repo,".git/objects/pack");
+    const now=new Date(Date.now()+60000);
+    for(const name of fs.readdirSync(packs)){if(name.endsWith(".pack"))fs.utimesSync(join(packs,name),now,now);}
+    cp.execFileSync("git",["-C",repo,"update-ref","refs/heads/other-session",${JSON.stringify(before)}]);
+    cp.execFileSync("git",["-C",repo,"config","branch.other-session.remote","."]);
+    cp.execFileSync("git",["-C",repo,"config","branch.other-session.merge","refs/heads/main"]);
+    cp.execFileSync("git",["-C",repo,"hash-object","-w","source.txt"]);
+    fs.writeFileSync(${JSON.stringify(marker)},"shared Git writes completed");
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`,
+          );
+          const recovered = await f.recover(stage, [], preloadEnv(preload));
           expect(recovered.status, recovered.stderr + recovered.stdout).toBe(0);
+          expect(existsSync(marker)).toBe(true);
           expect(recovered.report).toMatchObject({ id: stage.receipt.id, recovered: true });
           const policies = f.nodePolicies();
           expect(new Set(policies.map(({ entry }) => entry))).toEqual(
@@ -1426,10 +1786,59 @@ describe.skipIf(process.platform === "win32")(
       60_000,
     );
 
+    it("preserves staging when retained object content changes during payload validation", async () =>
+      withFixture("committed", async (f) => {
+        f.git("-c", "pack.compression=0", "repack", "-ad", "--window=0");
+        const stage = await f.prepare();
+        const packs = join(f.source, ".git/objects/pack");
+        const pack = join(
+          packs,
+          readdirSync(packs).find((name) => name.endsWith(".pack"))!,
+        );
+        const bytes = readFileSync(pack);
+        const encoded = deflateSync(Buffer.from("retained source\n"), { level: 0 });
+        const replacement = deflateSync(Buffer.from("modified source\n"), { level: 0 });
+        const offset = bytes.indexOf(encoded);
+        expect(offset).toBeGreaterThanOrEqual(0);
+        expect(replacement.length).toBe(encoded.length);
+        replacement.copy(bytes, offset);
+        const corrupted = join(f.root, "changed-pack");
+        writeFileSync(corrupted, bytes);
+        const marker = join(f.root, "object-changed");
+        const preload = join(f.root, "change-retained-object.mjs");
+        writeFileSync(
+          preload,
+          `import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
+const open=fs.openSync;
+fs.openSync=(path,...args)=>{
+  const fd=open(path,...args);
+  if(path===${JSON.stringify(join(stage.source, "source.txt"))}){
+    const pack=${JSON.stringify(pack)};
+    fs.chmodSync(pack,0o644);
+    fs.copyFileSync(${JSON.stringify(corrupted)},pack);
+    fs.chmodSync(pack,0o444);
+    fs.writeFileSync(${JSON.stringify(marker)},"required object changed");
+  }
+  return fd;
+};
+syncBuiltinESMExports();
+`,
+        );
+        const result = await f.recover(stage, [], preloadEnv(preload));
+        expect(existsSync(marker)).toBe(true);
+        expect(result.report).toMatchObject({
+          recovered: false,
+          reason: expect.stringContaining("raw object identity mismatch"),
+        });
+        expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe("retained source\n");
+        expect(existsSync(join(stage.root, "recovery.lock"))).toBe(false);
+      }));
+
     it(
       "recovers legacy capsules after native sync writes their final transport tree",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           mkdirSync(join(f.source, "nested"));
           writeFileSync(join(f.source, "nested", "é.txt"), "nested source\n");
           writeFileSync(join(f.source, "nested.txt"), "sibling source\n");
@@ -1484,7 +1893,7 @@ process.kill(process.pid,'SIGKILL');`);
     it(
       "keeps preparation callbacks and additional Git workspaces held without disabling them",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const config = join(f.root, "home", ".gitconfig");
           const callback = join(f.root, "callback.sh");
           const localRecoveryGuard = join(f.root, "local-recovery-guard.mjs");
@@ -1500,14 +1909,7 @@ registerHooks({ load(url, context, nextLoad) {
 } });
 `,
           );
-          const localRecoveryEnv = {
-            NODE_OPTIONS: [
-              process.env.NODE_OPTIONS,
-              `--import=${pathToFileURL(localRecoveryGuard).href}`,
-            ]
-              .filter(Boolean)
-              .join(" "),
-          };
+          const localRecoveryEnv = preloadEnv(localRecoveryGuard);
           writeFileSync(callback, "#!/bin/sh\nprintf 'fixture-token\\000'\n", { mode: 0o700 });
           let first: Stage | undefined;
           for (const [section, key] of [
@@ -1600,8 +2002,8 @@ registerHooks({ load(url, context, nextLoad) {
 
     it(
       "holds admitted writers and requires explicit retry for settled diagnostics",
-      async () =>
-        withFixture(async (f) => {
+      async ({ signal }) =>
+        withFixture("committed", async (f) => {
           const admitted = await f.prepare(admit + diagnostics);
           const held = await f.recover(admitted);
           expect(held.report).toMatchObject({
@@ -1612,10 +2014,8 @@ registerHooks({ load(url, context, nextLoad) {
             artifactBytes,
           );
           const settled = await f.prepare(admit + diagnostics + "cap.staging.settled();");
-          const inspected = await f.wrapper(["inspect"]);
-          expect(inspected.status, inspected.stderr).toBe(0);
-          const inspection = JSON.parse(inspected.stdout) as Inspection;
-          expect(inspection.entries.find((entry) => entry.id === settled.receipt.id)?.status).toBe(
+          const entries = await inspectEntries(f.wrapper, signal);
+          expect(entries.find((entry) => entry.id === settled.receipt.id)?.status).toBe(
             "protected",
           );
           expect(existsSync(join(f.source, ".crabbox/wrapper-artifacts"))).toBe(false);
@@ -1633,9 +2033,56 @@ registerHooks({ load(url, context, nextLoad) {
     );
 
     it(
+      "recovers settled diagnostics after the linked worktree and its branch are gone",
+      async () =>
+        withFixture("committed", async (f) => {
+          const checkout = join(f.root, "task");
+          f.git("worktree", "add", "-b", "task", checkout);
+          const stage = await f.prepare(admit + diagnostics + "cap.staging.settled();" + preserve, {
+            before: `ctx.repository=${JSON.stringify(checkout)};`,
+          });
+          f.git("worktree", "remove", "--force", checkout);
+          f.git("branch", "-D", "task");
+          const result = await f.recover(stage, [
+            "--witness-repo",
+            f.source,
+            "--witness-ref",
+            "refs/heads/main",
+          ]);
+          expect(result.report.recovered, result.stdout + result.stderr).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+          expect(existsSync(checkout)).toBe(false);
+          const retained = join(f.source, ".git/.crabbox/wrapper-artifacts");
+          const [saved] = readdirSync(retained);
+          expect(readFileSync(join(retained, saved!, "runs/lease/output.bin"))).toEqual(
+            artifactBytes,
+          );
+        }),
+      90_000,
+    );
+
+    it(
+      "refuses to replace recorded diagnostics with missing or changed staging files",
+      async () =>
+        withFixture("committed", async (f) => {
+          const stage = await f.prepare(admit + diagnostics + "cap.staging.settled();" + preserve);
+          const output = join(stage.source, ".crabbox/runs/lease/output.bin");
+          rmSync(stage.destination!, { recursive: true });
+          rmSync(output);
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, "wrong");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, artifactBytes);
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+      90_000,
+    );
+
+    it(
       "reconciles only independently retained added outputs and resumes interrupted removal",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const output = ".openclaw/tmp/failure.bin";
           const stage = await f.prepare(
             admit +
@@ -1644,9 +2091,7 @@ registerHooks({ load(url, context, nextLoad) {
               `fs.mkdirSync(join(cap.directory,'.openclaw','tmp'),{recursive:true});fs.writeFileSync(join(cap.directory,${JSON.stringify(output)}),Buffer.from([0,255,128,10,65]));`,
           );
           const manifest = readFileSync(join(stage.root, "manifest.json"));
-          const witness = join(f.root, "retained-output");
-          mkdirSync(witness);
-          f.initialize(witness);
+          const witness = f.createRepository("retained-output");
           writeFileSync(join(witness, "source.txt"), "retained source\n");
           f.commit(witness);
           const selected = ["--witness-repo", witness, "--witness-ref", "refs/heads/main"];
@@ -1693,7 +2138,7 @@ registerHooks({ load(url, context, nextLoad) {
     it(
       "holds corrupted preserved artifacts during interrupted removal recovery",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const stage = await f.prepare(
             admit + diagnostics + "cap.staging.settled();" + preserve + interruptedRemoval("none"),
           );
@@ -1717,7 +2162,7 @@ registerHooks({ load(url, context, nextLoad) {
     it(
       "retries preservation after artifact evidence was written but its receipt update failed",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const stage = await f.prepare(
             admit +
               diagnostics +
@@ -1733,6 +2178,10 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
           expect(
             readdirSync(stage.root).filter((name) => /^artifacts-[a-f0-9]{64}\.json$/u.test(name)),
           ).toHaveLength(1);
+          const output = join(stage.source, ".crabbox/runs/lease/output.bin");
+          writeFileSync(output, "wrong");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, artifactBytes);
           expect((await f.recover(stage)).report.recovered).toBe(true);
           expect(existsSync(stage.root)).toBe(false);
           expect(readFileSync(join(stage.destination!, "runs/lease/output.bin"))).toEqual(
@@ -1744,8 +2193,8 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
 
     it(
       "holds claim-bound stages and changed namespaces without rewriting claims",
-      async () =>
-        withFixture(async (f) => {
+      async ({ signal }) =>
+        withFixture("committed", async (f) => {
           const bound = await f.prepare();
           f.inventory([{ leaseId: "cbx_bound_fixture", repoRoot: bound.source }]);
           const held = await f.recover(bound);
@@ -1756,12 +2205,9 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
           expect(f.receipt(bound).hold).toBe("claims");
           expect(existsSync(bound.root)).toBe(true);
           f.inventory();
-          const inspected = await f.wrapper(["inspect"]);
-          expect(inspected.status, inspected.stderr).toBe(0);
           expect(
-            (JSON.parse(inspected.stdout) as Inspection).entries.find(
-              (entry) => entry.id === bound.receipt.id,
-            )?.status,
+            (await inspectEntries(f.wrapper, signal)).find((entry) => entry.id === bound.receipt.id)
+              ?.status,
           ).toBe("protected");
           expect((await f.recover(bound)).report.recovered).toBe(true);
           const changed = await f.prepare();
@@ -1785,7 +2231,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
     it(
       "allows only expected omissions after interrupted removal",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const premature = await f.prepare();
           rmSync(join(premature.source, "source.txt"));
           expect((await f.recover(premature)).report).toMatchObject({
@@ -1814,7 +2260,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
     it(
       "requires an independent retained ref with exact dirty bytes, modes, symlinks, and deletions",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           writeFileSync(join(f.source, "exec.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
           symlinkSync("source.txt", join(f.source, "link"));
           writeFileSync(join(f.source, "removed.txt"), "old source\n");
@@ -1830,9 +2276,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
             recovered: false,
             reason: expect.stringContaining("source.txt"),
           });
-          const witness = join(f.root, "retained-source");
-          mkdirSync(witness);
-          f.initialize(witness);
+          const witness = f.createRepository("retained-source");
           writeFileSync(join(witness, "source.txt"), "unique dirty source\n");
           writeFileSync(join(witness, "exec.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
           symlinkSync("wrong-target", join(witness, "link"));
@@ -1871,7 +2315,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
     it(
       "protects live or uncertain owner PIDs, substituted paths, and retained recovery locks",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const stage = await f.prepare();
           const receiptFile = join(stage.root, "staging.json"),
             original = readFileSync(receiptFile, "utf8");
@@ -1914,7 +2358,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
     it(
       "drains interrupted witness verification and allows a fresh recovery",
       async ({ signal }) =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const stage = await f.prepare();
           const ready = join(f.root, "witness-ready");
           const draining = join(f.root, "witness-draining");
@@ -1927,9 +2371,9 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
             `#!/usr/bin/env node
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
-${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args=process.argv.slice(2);
-const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
+const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit',env:{...process.env,PATH:${JSON.stringify(process.env.PATH)}}});child.on('exit',(code)=>process.exit(code??1));};
 if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
   let interrupted=false;
   process.on('SIGTERM',()=>{interrupted=true;fs.writeFileSync(${JSON.stringify(draining)},'draining');sendReceipt(${JSON.stringify(draining)},'ready');});
@@ -1978,7 +2422,7 @@ if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
     it.each(["staging", "idle mirror"])(
       "retains %s recovery protection after unjoined user inspection",
       async (kind) =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const idle = kind === "idle mirror";
           const stage = idle ? (await idleMirrors(f, [f.source], true))[0]! : await f.prepare();
           const marker = join(f.root, "unjoined-user-inspection");
@@ -1996,11 +2440,7 @@ registerHooks({load(url,context,nextLoad){
 }});
 `,
           );
-          const recovered = await f.recover(stage, [], {
-            NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-              .filter(Boolean)
-              .join(" "),
-          });
+          const recovered = await f.recover(stage, [], preloadEnv(preload));
           expect(existsSync(marker)).toBe(true);
           expect(recovered.report.recovered).toBe(false);
           const lock = join(stage.root, "recovery.lock", "owner.json");
@@ -2030,7 +2470,7 @@ if(evicted)throw new Error('unjoined mirror was evicted');
     it(
       "allows only one concurrent recovery owner and detects changed receipts during verification",
       async ({ signal }) =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const stage = await f.prepare(),
             gate = { ready: join(f.root, "claims-ready"), release: join(f.root, "claims-release") };
           f.inventory([], gate);
@@ -2065,7 +2505,7 @@ if(evicted)throw new Error('unjoined mirror was evicted');
     it(
       "protects FIFO receipts without reading or replacing them",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           f.stage("prepare-fifo");
           const fifo = await f.prepare(),
             receipt = join(fifo.root, "staging.json");
@@ -2086,7 +2526,7 @@ if(evicted)throw new Error('unjoined mirror was evicted');
     it(
       "keeps real full-worktree registrations and hook outputs protected",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const hook = join(f.source, ".git/hooks/post-checkout");
           mkdirSync(join(f.source, ".git/hooks"), { recursive: true });
           writeFileSync(hook, "#!/bin/sh\nprintf 'hook-owned bytes' > hook-output.txt\n", {
@@ -2113,15 +2553,13 @@ if(evicted)throw new Error('unjoined mirror was evicted');
 
     it(
       "shows a legacy discovery cursor as protected and recovers only the selected ID",
-      async () =>
-        withFixture(async (f) => {
+      async ({ signal }) =>
+        withFixture("committed", async (f) => {
           const stage = await f.prepare(),
             cursor = join(f.staging, "openclaw-crabbox-sync-discovery");
           mkdirSync(cursor);
           writeFileSync(join(cursor, "operator-note"), "unknown cursor bytes\n");
-          const inspected = await f.wrapper(["inspect"]);
-          expect(inspected.status, inspected.stderr).toBe(0);
-          expect((JSON.parse(inspected.stdout) as Inspection).entries).toContainEqual(
+          expect(await inspectEntries(f.wrapper, signal)).toContainEqual(
             expect.objectContaining({
               id: "openclaw-crabbox-sync-discovery",
               status: "protected",
@@ -2140,12 +2578,11 @@ if(evicted)throw new Error('unjoined mirror was evicted');
     it(
       "pages through protected staging without recovering unrelated candidates",
       async () =>
-        withFixture(async (f) => {
+        withFixture("committed", async (f) => {
           const stage = await f.prepare("", {
             before: "for(let i=0;i<64;i++)createStaging(ctx.staging,ctx.repository,'worktree');",
           });
-          const result = await f.program(
-            `const pages=[];let after;const output=console.log;
+          const collect = `const pages=[];let after;const output=console.log;
 for(let page=0;page<128;page++){
   let printed;console.log=value=>{printed=value;};
   try{await runStagingCommand(['inspect',...(after?['--after',after]:[])],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});}finally{console.log=output;}
@@ -2154,19 +2591,25 @@ for(let page=0;page<128;page++){
   if(!inspection.nextCursor||inspection.nextCursor===after)throw new Error('inspection did not advance');
   after=inspection.nextCursor;
 }
-console.log(JSON.stringify(pages));`,
-            orderedDirectories([basename(stage.root)], "last"),
-          );
-          expect(result.status, result.stderr).toBe(0);
-          const pages = JSON.parse(result.stdout) as Inspection[];
-          expect(pages.length).toBeGreaterThan(1);
-          expect(pages.at(-1)?.incomplete).toBe(false);
-          for (const page of pages) {
-            expect(page.entries.length).toBeLessThanOrEqual(64);
+console.log(JSON.stringify(pages));`;
+          const slowClock =
+            "const {performance:clock}=await import('node:perf_hooks');let now=0;clock.now=()=>(now+=1_000);";
+          for (const prelude of ["", slowClock]) {
+            const result = await f.program(
+              collect,
+              prelude + orderedDirectories([basename(stage.root)], "last"),
+            );
+            expect(result.status, result.stderr).toBe(0);
+            const pages = JSON.parse(result.stdout) as Inspection[];
+            expect(pages.length).toBeGreaterThan(1);
+            expect(pages.at(-1)?.incomplete).toBe(false);
+            for (const page of pages) {
+              expect(page.entries.length).toBeLessThanOrEqual(64);
+            }
+            expect(pages.flatMap((page) => page.entries)).toContainEqual(
+              expect.objectContaining({ id: stage.receipt.id, status: "candidate" }),
+            );
           }
-          expect(pages.flatMap((page) => page.entries)).toContainEqual(
-            expect.objectContaining({ id: stage.receipt.id, status: "candidate" }),
-          );
           expect(existsSync(stage.root)).toBe(true);
           expect(readFileSync(f.calls, "utf8")).toBe("");
           expect((await f.recover(stage)).report.recovered).toBe(true);

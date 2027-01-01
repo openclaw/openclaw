@@ -459,7 +459,7 @@ export async function renderSessionEntry(
       generatedByDreamingNarrative ||
       generatedByCronRun ||
       ("display" in message && message.display === false) ||
-      (opts.forIngestion && asOptionalRecord(message.openclawAutomation) !== undefined)
+      (opts.forIngestion && asOptionalRecord(message.openclawAutomation)?.kind === "cron")
     ) {
       await flushPage(false);
       continue;

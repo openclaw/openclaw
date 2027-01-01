@@ -103,7 +103,7 @@ function runReleaseCheck(
   command: CommandFixture,
   root: string,
   toolingRoot: string,
-  args: string[] = [],
+  args: string[],
 ) {
   return command.run(process.execPath, [...nodeArgs(toolingRoot), ...args], {
     cwd: root,
@@ -276,8 +276,17 @@ console.log(JSON.stringify({
       const run = () =>
         runReleaseCheck(command, root, process.cwd(), [resolve("scripts/release-check.ts")]);
       const unprepared = await run();
-      expectExit(unprepared, 1, ["missing prepared Control UI .gz asset"], [packing]);
+      expectExit(
+        unprepared,
+        1,
+        [
+          "missing prepared Control UI .gz asset",
+          "missing required prepared artifact: dist/control-ui/assets/gzip.list",
+        ],
+        [packing],
+      );
 
+      writeFileSync(join(root, "dist/control-ui/assets/gzip.list"), "assets/app.js");
       writeFileSync(join(root, "dist/control-ui/assets/app.js.gz"), "prepared gzip fixture");
       const result = await run();
       expectExit(result, 1, [packing, workerMissing], [badLinker]);

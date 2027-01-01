@@ -46,6 +46,7 @@ export function LabsPage() {
   const [receipt, setReceipt] = createSignal({ completion: Promise.resolve() });
   const page = useGatewayPage({
     getGateway: () => latest(() => context.gateway),
+    ensureInitialData: () => void context.runtimeConfig.ensureLoaded(),
     invalidateRequests: () => {
       admittedFeatureId = null;
       lifetime.resolve();
@@ -68,7 +69,6 @@ export function LabsPage() {
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
   onSettled(() => {
-    void context.runtimeConfig.ensureLoaded();
     const stopRoute = context.router.subscribe(() => {
       const route = context.router.getState();
       if ((route.pendingMatches[0] ?? route.matches[0])?.routeId !== "labs") {
@@ -136,8 +136,14 @@ export function LabsPage() {
     const retired = lifetime.promise;
     const work = (async () => {
       try {
-        const patched = await runtimeConfig.patch({ raw, note: `labs: update ${featureId}` });
-        if (isCurrent() && !patched) {
+        let reported = false;
+        const patched = await runtimeConfig.patch(
+          { raw, note: `labs: update ${featureId}` },
+          () => {
+            reported = true;
+          },
+        );
+        if (isCurrent() && !patched && !reported) {
           throw new Error(runtimeConfig.state.lastError ?? t("labsPage.saveFailed"));
         }
       } finally {
@@ -238,11 +244,13 @@ export function LabsPage() {
                     ? "gateway.controlUi.experimental.composerPredictions.enabled"
                     : props.feature.id === "chatBubbles"
                       ? "gateway.controlUi.experimental.chatBubbles"
-                      : props.feature.id === "hostDesktop"
-                        ? "desktop.host.enabled"
-                        : props.feature.id === "openclawId"
-                          ? "gateway.openclawId.enabled"
-                          : "cloudWorkers.desktop"
+                      : props.feature.id === "audioRecordings"
+                        ? "gateway.controlUi.experimental.audioRecordings"
+                        : props.feature.id === "hostDesktop"
+                          ? "desktop.host.enabled"
+                          : props.feature.id === "openclawId"
+                            ? "gateway.openclawId.enabled"
+                            : "cloudWorkers.desktop"
             }
             title={props.feature.title()}
             checked={checked()}
@@ -301,7 +309,7 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
+          <SettingsSection>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
             <Loading on={receipt()}>
               <Errored

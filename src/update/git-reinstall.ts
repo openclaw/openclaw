@@ -29,7 +29,7 @@ async function nextCommit(prefix: string) {
       }
     }
   }
-  if (!root?.startsWith(path.join(prefix, "releases") + path.sep)) {
+  if (!root?.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep)) {
     return null;
   }
   if (buildId && (await readBuiltGatewayBuildId(root)) !== buildId) {

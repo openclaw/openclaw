@@ -76,9 +76,12 @@ export type PreparedToolCallExecution =
   | { kind: "immediate"; outcome: ExecutedToolCallOutcome }
   | ReadyToolCallExecution;
 
-function interruptedResult(result?: AgentToolResult<unknown>): AgentToolResult<unknown> {
+export function interruptedResult(
+  result?: AgentToolResult<unknown>,
+  text = USER_TOOL_INTERRUPTION_MESSAGE,
+): AgentToolResult<unknown> {
   return {
-    content: [...(result?.content ?? []), { type: "text", text: USER_TOOL_INTERRUPTION_MESSAGE }],
+    content: [...(result?.content ?? []), { type: "text", text }],
     details: { status: "interrupted", reason: "user_steer", partialResult: result?.details },
   };
 }
@@ -102,8 +105,8 @@ export async function prepareToolCallExecution(
     ...executionContext,
     pendingInput: pendingInput
       ? {
-          hasPending: () =>
-            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending() === true,
+          hasPending: (kind) =>
+            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending(kind) === true,
           subscribe: (listener) => {
             if (!acceptingUpdates || signal?.aborted || !pendingInput) {
               return () => {};
@@ -127,6 +130,7 @@ export async function prepareToolCallExecution(
     interruption?.dispose();
     acceptingUpdates = false;
     scopedExecutionContext.pendingInput = undefined;
+    scopedExecutionContext.settleEarlierCalls = undefined;
     pendingInput = undefined;
     for (const release of inputSubscriptions) {
       release();
@@ -209,6 +213,8 @@ export async function prepareToolCallExecution(
           try {
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),
+              args,
+              pendingInput,
             );
             const result = await run(() => {
               try {
@@ -259,6 +265,10 @@ export async function prepareToolCallExecution(
       },
     };
   };
+  const runInExecutionContext = <T>(run: () => T): T =>
+    runWithAgentToolExecutionContext(scopedExecutionContext, () =>
+      interruption ? interruption.run(run) : run(),
+    );
   const preparer = getInternalToolExecutionPreparer(prepared.tool);
 
   if (!preparer) {
@@ -266,7 +276,7 @@ export async function prepareToolCallExecution(
       if (signal?.aborted) {
         throw signal.reason ?? new Error("Operation aborted");
       }
-      return await runWithAgentToolExecutionContext(scopedExecutionContext, () => {
+      return await runInExecutionContext(() => {
         onImplementationStart();
         return prepared.tool.execute(
           prepared.toolCall.id,
@@ -281,7 +291,7 @@ export async function prepareToolCallExecution(
 
   let internalPreparation: InternalToolExecutionPreparation;
   try {
-    internalPreparation = await runWithAgentToolExecutionContext(scopedExecutionContext, () =>
+    internalPreparation = await runInExecutionContext(() =>
       preparer({
         toolCallId: prepared.toolCall.id,
         args: prepared.args,
@@ -349,16 +359,26 @@ export async function prepareToolCallExecution(
   return readyExecution(
     readyPreparation.args,
     (onImplementationStart) =>
-      runWithAgentToolExecutionContext(scopedExecutionContext, () =>
-        readyPreparation.execute(onImplementationStart),
-      ),
+      runInExecutionContext(() => readyPreparation.execute(onImplementationStart)),
     readyPreparation.dispose,
   );
 }
 
 export type ToolPlanState = {
   executionStarted: boolean;
+  recoveringRepeat?: true;
+  launches: Array<{ toolCall: AgentToolCall; settled: Promise<void> }>;
 };
+
+export async function settleEarlierToolCalls(
+  toolPlan: ToolPlanState,
+  toolCall: AgentToolCall,
+): Promise<boolean> {
+  const index = toolPlan.launches.findIndex((launch) => launch.toolCall === toolCall);
+  const earlier = toolPlan.launches.slice(0, index === -1 ? undefined : index);
+  await Promise.all(earlier.map((launch) => launch.settled));
+  return earlier.length > 0;
+}
 
 export type ReadyPreparedToolCall = PreparedToolCall & { execution: ReadyToolCallExecution };
 
@@ -419,6 +439,13 @@ export async function launchParallelToolCalls(
     };
     const outcome = current.entry.execution.execute(onStart);
     launchState.outcome = outcome;
+    toolPlan.launches.push({
+      toolCall: current.entry.toolCall,
+      settled: outcome.then(
+        () => {},
+        () => {},
+      ),
+    });
     if (started) {
       result.started.push({ ...current, outcome });
     }

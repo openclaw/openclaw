@@ -32,6 +32,7 @@ struct ChatContextWeight: Decodable, Equatable, Sendable {
         struct Entry: Decodable, Equatable, Sendable {
             let name: String
             let schemaChars: Int?
+            let summaryChars: Int?
         }
 
         let listChars: Int
@@ -76,7 +77,8 @@ extension ChatContextWeight {
     func categories(used: Int) -> [ChatContextCategory] {
         let fileChars: Int? = self.injectedWorkspaceFiles.contains { $0.injectedChars == nil } ? nil :
             self.injectedWorkspaceFiles.reduce(0) { $0 + ($1.injectedChars ?? 0) }
-        let fixed = Self.estimate(self.systemPrompt.chars + self.tools.schemaChars)
+        let summaryChars = self.tools.entries.reduce(0) { $0 + ($1.summaryChars ?? 0) }
+        let fixed = Self.estimate(self.systemPrompt.chars + self.tools.schemaChars + summaryChars)
         let files = self.injectedWorkspaceFiles.map { file in
             ChatContextCategory.Entry(
                 id: file.path,
@@ -84,12 +86,12 @@ extension ChatContextWeight {
                 detail: file.origin?.rootPath ?? (file.path as NSString).deletingLastPathComponent,
                 tokens: file.injectedChars.map(Self.estimate))
         }
-        let tools = self.tools.entries.map {
+        let tools = self.tools.entries.map { tool in
             ChatContextCategory.Entry(
-                id: $0.name,
-                name: $0.name,
+                id: tool.name,
+                name: tool.name,
                 detail: nil,
-                tokens: $0.schemaChars.map(Self.estimate))
+                tokens: tool.schemaChars.map { Self.estimate($0 + (tool.summaryChars ?? 0)) })
         }
         let skills = self.skills.entries.map {
             ChatContextCategory.Entry(id: $0.name, name: $0.name, detail: nil, tokens: Self.estimate($0.blockChars))
@@ -105,7 +107,7 @@ extension ChatContextWeight {
             ChatContextCategory(kind: .files, tokens: fileChars.map(Self.estimate), entries: files),
             ChatContextCategory(
                 kind: .tools,
-                tokens: Self.estimate(self.tools.schemaChars + self.tools.listChars),
+                tokens: Self.estimate(self.tools.schemaChars + self.tools.listChars + summaryChars),
                 entries: tools),
             ChatContextCategory(kind: .skills, tokens: Self.estimate(self.skills.promptChars), entries: skills),
             ChatContextCategory(kind: .system, tokens: system, entries: []),
@@ -226,24 +228,30 @@ struct ChatContextSheet: View {
     let compact: () -> Void
     @Environment(NodeAppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var loaded: (read: ChatContextWeightRead, used: Int, outcome: ChatContextWeightRead.Outcome)?
+    @State private var loaded: (read: ChatContextWeightRead, outcome: ChatContextWeightRead.Outcome)?
     @State private var attempt = 0
     @State private var expanded: Set<ChatContextCategory.Kind> = []
 
     private var outcome: ChatContextWeightRead.Outcome? {
-        guard let loaded, loaded.read == self.read, loaded.used == self.usage.usedTokens else { return nil }
+        guard let loaded, loaded.read == self.read else { return nil }
         return loaded.outcome
     }
 
     private var categories: [ChatContextCategory]? {
         guard case let .loaded(weight) = self.outcome else { return nil }
-        return weight.categories(used: self.usage.usedTokens)
+        return weight.categories(used: self.usage.usedTokens ?? 0)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section { self.meter }
+                Section {
+                    if let used = self.usage.usedTokens {
+                        self.meter(used)
+                    } else {
+                        Text("Unavailable").font(OpenClawType.body)
+                    }
+                }
                 switch self.outcome {
                 case .none:
                     Section { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
@@ -300,23 +308,21 @@ struct ChatContextSheet: View {
 
     private struct ReloadKey: Hashable {
         let read: ChatContextWeightRead
-        let used: Int
+        let used: Int?
         let attempt: Int
     }
 
     private func reload() async {
-        let read = self.read
-        let used = self.usage.usedTokens
-        let outcome = await read.load(in: self.app)
-        guard !Task.isCancelled, read == self.read, used == self.usage.usedTokens else { return }
-        self.loaded = (read, used, outcome)
+        let outcome = await self.read.load(in: self.app)
+        guard !Task.isCancelled else { return }
+        self.loaded = (self.read, outcome)
     }
 
-    private var meter: some View {
+    private func meter(_ usedTokens: Int) -> some View {
         let window = self.usage.contextWindowTokens.flatMap { $0 > 0 ? $0 : nil }
-        let scale = Double(window ?? max(1, self.usage.usedTokens))
-        let used = Double(self.usage.usedTokens)
-        let segments = ChatContextCategory.meter(self.categories, used: self.usage.usedTokens).map {
+        let scale = Double(window ?? max(1, usedTokens))
+        let used = Double(usedTokens)
+        let segments = ChatContextCategory.meter(self.categories, used: usedTokens).map {
             ($0.kind?.color ?? ChatContextCategory.Kind.total, Double($0.tokens))
         }
         let usedLabel = ChatCompactTokenCountFormatter.string(used)
@@ -342,7 +348,7 @@ struct ChatContextSheet: View {
                     Spacer(minLength: 8)
                     Text(verbatim: String(
                         format: String(localized: "%@ free"),
-                        ChatCompactTokenCountFormatter.string(Double(max(0, window - self.usage.usedTokens)))))
+                        ChatCompactTokenCountFormatter.string(Double(max(0, window - usedTokens)))))
                 } else {
                     Text(verbatim: String(format: String(localized: "%@ tokens used"), usedLabel))
                 }

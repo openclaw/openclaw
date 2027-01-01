@@ -1,15 +1,12 @@
 import fs from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it as baseIt, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -45,16 +42,16 @@ import {
 import { readSessionTranscriptHydrationRequest } from "./session-transcript-hydration-read.worker.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
 const events = [
   { type: "session", id: "anchors", version: 3 },
-  {
-    type: "message",
-    id: "question",
-    parentId: null,
-    message: { role: "user", content: "question", idempotencyKey: "question-key" },
-  },
+  messageEvent("question", null, {
+    role: "user",
+    content: "question",
+    idempotencyKey: "question-key",
+  }),
   message("answer", "question", "answer", "answer-run"),
   message("alternate", "question", "other branch"),
   { type: "leaf", id: "selected-leaf", parentId: "alternate", targetId: "answer" },
@@ -123,7 +120,7 @@ function expectRebuilding(read: Promise<unknown>, scope: Scope) {
 }
 
 function replacementGate() {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   return {
     async hold<T>(value: T) {
@@ -133,7 +130,7 @@ function replacementGate() {
     },
     async rejects(pending: Promise<unknown>, replace: () => Promise<void>, error: string) {
       try {
-        await awaitGateBeforeSettlement(entered.promise, pending, "Read bypassed replacement gate");
+        await entered.waitBefore(pending, "Read bypassed replacement gate");
         await replace();
         release.resolve();
         await expect(pending).rejects.toThrow(error);
@@ -171,12 +168,11 @@ const it = baseIt.extend<{ state: OpenClawTestState; scope: Scope }>({
 });
 
 function message(id: string, parentId: string | null, content: string, runId?: string) {
-  return {
-    type: "message",
-    id,
-    parentId,
-    message: { role: "assistant", content, ...(runId ? { __openclaw: { runId } } : {}) },
-  };
+  return messageEvent(id, parentId, {
+    role: "assistant",
+    content,
+    ...(runId ? { __openclaw: { runId } } : {}),
+  });
 }
 
 function expectTailMessage(entries: unknown, entryId: string, content: string) {
@@ -424,7 +420,7 @@ it.for([false, true])(
   "lets writers finish while hydration waits (changed=%s)",
   async (changed, { scope }) => {
     const { append } = await seedDatabase(scope);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
     let held = false;
@@ -458,11 +454,7 @@ it.for([false, true])(
     );
     let writer: Promise<void> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        reading,
-        "Hydration never entered the worker",
-      );
+      await entered.waitBefore(reading, "Hydration never entered the worker");
       writer = runOpenClawAgentWriteAdmission(
         { agentId: scope.agentId, path: scope.storePath, env: scope.env },
         () => {
@@ -738,12 +730,7 @@ it("reuses bounded message payloads for presence without treating an omitted mes
   await replaceTranscriptEvents(scope, [
     events[0],
     metadata,
-    {
-      type: "message",
-      id: "question",
-      parentId: "metadata",
-      message: { role: "user", content: "message ".repeat(128) },
-    },
+    messageEvent("question", "metadata", { role: "user", content: "message ".repeat(128) }),
   ]);
   const included = await read();
   expect(included.result.transcript?.messagePresence).toBe(true);

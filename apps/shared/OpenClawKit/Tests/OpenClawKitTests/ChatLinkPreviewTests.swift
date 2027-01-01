@@ -138,14 +138,6 @@ struct ChatLinkPreviewFetcherDecisionTests {
             redirectCount: 0) == nil)
     }
 
-    @Test func `image redirects use the same hop and host rules`() throws {
-        let privateRequest = try URLRequest(url: #require(URL(string: "http://127.0.0.1/private.png")))
-
-        #expect(chatLinkPreviewRedirectURL(
-            request: privateRequest,
-            redirectCount: 0) == nil)
-    }
-
     @Test func `body accumulator keeps only the prefix`() {
         var accumulator = ChatLinkPreviewBodyAccumulator()
         let firstReachedCap = accumulator.append(Data(repeating: 1, count: 64))

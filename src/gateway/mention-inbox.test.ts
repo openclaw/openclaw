@@ -36,6 +36,7 @@ import {
 } from "./mention-inbox.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { identifiedClient, soloClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
@@ -73,10 +74,7 @@ it("recovers the same authenticated reader after the profile catalog becomes rea
     async (f) => {
       expectMentionError(await f.call("mentions.list", {}), "UNAVAILABLE");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      expect(await f.call("mentions.list", {})).toMatchObject({
-        ok: true,
-        payload: { items: [] },
-      });
+      expectRpcSuccess(await f.call("mentions.list", {}), { items: [] });
       await f.post();
       expect(await f.items()).toHaveLength(1);
     },
@@ -119,9 +117,8 @@ it("dismisses an absent mention while an unrelated session is published", () =>
       return commit(...args);
     });
 
-    expect(await f.call("mentions.dismiss", { ids: ["synthetic-absent-mention"] })).toMatchObject({
-      ok: true,
-      payload: { items: before },
+    expectRpcSuccess(await f.call("mentions.dismiss", { ids: ["synthetic-absent-mention"] }), {
+      items: before,
     });
     expect((await read(f.openInbox("after-no-op"), f.bobClient)).items).toEqual(before);
   }));

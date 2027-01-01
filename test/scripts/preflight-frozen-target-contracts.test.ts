@@ -130,7 +130,7 @@ function fixture(
   return { root, selected, tooling, run, bin };
 }
 
-function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
+function survivorFiles(version = "2026.8.35") {
   const dir = "scripts/e2e/lib/upgrade-survivor";
   const inertModule = [
     'import { writeFileSync } from "node:fs";',
@@ -142,7 +142,7 @@ function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
     [`${dir}/run.sh`]: "printf executed > selected-code-executed\nexit 97\n",
     [`${dir}/assertions.mjs`]: inertModule,
     [`${dir}/probe-gateway.mjs`]: inertModule,
-    [`${dir}/${recipe}`]: inertModule,
+    [`${dir}/config-recipe.mts`]: inertModule,
   };
   for (const section of [
     "agents",

@@ -69,9 +69,9 @@ function workflowRun(runId = 77, overrides: Record<string, unknown> = {}): Recor
 
 function workflowJobs(
   manifest: CandidateManifestFixture = fullReleaseCandidateManifestFixture(),
-  overrides: { runAttempt?: number; runId?: number } = {},
+  overrides: { runId?: number } = {},
 ) {
-  const runAttempt = overrides.runAttempt ?? Number(manifest.producer.runAttempt);
+  const runAttempt = Number(manifest.producer.runAttempt);
   const runId = overrides.runId ?? Number(manifest.producer.runId);
   return {
     jobs: [manifest.producer, manifest.publisher].map((job) => ({

@@ -15,6 +15,55 @@ function mutate(config: Parameters<typeof apply>[0]["config"], mutation: unknown
 const synthesis = { title: "Alpha *Synthesis* #", body: "Summary.", sourceIds: ["source.alpha"] };
 
 describe("applyMemoryWikiMutation", () => {
+  it.each(["id: source.release", "pageType: source", "\rid: TICKET-417"])(
+    "keeps %s in the CR-only body during a status edit",
+    async (field) => {
+      const { config, write, read } = await createVault();
+      const target = "sources/report.md";
+      const body = "---\r" + field + "\rstatus: Copperleaf is ready.\r\r---\rNext paragraph.";
+      await write(target, body);
+      await mutate(config, { op: "metadata", lookup: target, status: "review" });
+      const updated = parseWikiMarkdown(await read(target));
+      expect(updated.frontmatter.status).toBe("review");
+      expect(updated.body).toContain(body);
+    },
+  );
+
+  it.each([
+    ["---\r# Release handoff\r", "TICKET-417"],
+    ["---\r# Release handoff\r\r", "TICKET-417"],
+    ["---\r# Release handoff\r## Checklist\r\r", "TICKET-417"],
+    ["---\r\r# Release handoff\r\r", "TICKET-417"],
+    ["---\r# Release handoff\r\n\r\n", "TICKET-417"],
+    ["---\r# Release handoff\r", "source.ticket-417"],
+    ["---\r# Release handoff\rpageType: source\r", "source.ticket-417"],
+  ])("keeps status-like Markdown after %j with %s when updating metadata", async (opening, id) => {
+    const { config, write, read } = await createVault();
+    const target = "sources/report.md";
+    const body =
+      opening + "id: " + id + "\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r\r---\r";
+    await write(target, body);
+    await mutate(config, { op: "metadata", lookup: target, status: "review" });
+    const updated = parseWikiMarkdown(await read(target));
+    expect(updated.frontmatter.status).toBe("review");
+    expect(updated.body).toContain(body.trimEnd());
+  });
+
+  it("preserves a quoted title with a literal CR when updating metadata", async () => {
+    const { config, write, read } = await createVault();
+    const target = "entities/mixed.md";
+    const title = "Alpha\r  Beta";
+    await write(
+      target,
+      '---\npageType: entity\nid: entity.mixed\ntitle: "' + title + '"\n---\n\n# Mixed\n',
+    );
+    await mutate(config, { op: "metadata", lookup: "entity.mixed", status: "review" });
+    expect(parseWikiMarkdown(await read(target)).frontmatter).toMatchObject({
+      title,
+      status: "review",
+    });
+  });
+
   it.each([false, true])("persists page state (update: %s)", async (update) => {
     const { config, write, read } = await createVault();
     const kind = update ? "entity" : "synthesis";
@@ -43,7 +92,7 @@ describe("applyMemoryWikiMutation", () => {
     };
     if (update) {
       const original =
-        "---\n# provenance: imported from the OKF export\npageType: entity\nid: entity.alpha\ntitle: Alpha\nsourceIds: [source.old]\nconfidence: 0.3\nbuild: 00123\nbig: 12345678901234567890\ntags:\n  - alpha # team tag\n---\n\n# Alpha\n\n## Notes\n<!-- openclaw:human:start -->\nkeep this note\n<!-- openclaw:human:end -->\n";
+        "---\n# provenance: imported from the OKF export\npageType: entity\nid: entity.alpha\ntitle: Alpha\nsourceIds: [source.old]\nconfidence: 0.3\nbuild: 00123\nbig: 12345678901234567890\ntags:\n  - alpha # team tag\n---\n\n# Alpha\n\n## Notes\n<!-- openclaw:human:start -->\nkeep this note\rsecond line\n<!-- openclaw:human:end -->\n";
       await write(target, original);
     }
     const result = await mutate(config, {
@@ -81,7 +130,7 @@ describe("applyMemoryWikiMutation", () => {
         "build: 00123\nbig: 12345678901234567890\ntags:\n  - alpha # team tag\n",
       );
       expect(parsed.frontmatter).not.toHaveProperty("confidence");
-      expect(parsed.body).toContain("keep this note");
+      expect(raw).toContain("keep this note\rsecond line");
     } else {
       expect(parsed.body).toContain("## Summary");
       expect(parsed.body).toContain("<!-- openclaw:wiki:generated:start -->");

@@ -73,6 +73,27 @@ describe("embedded profile prompt contract", () => {
     );
   });
 
+  it.each([
+    ["instructions", 8192],
+    ["interaction_style", 4096],
+    ["execution_bias", 704],
+  ] as const)("bounds authored %s by encoded bytes", (field, bytes) => {
+    const prompt = (text: string): Prompt =>
+      field === "instructions"
+        ? { instructions: { text } }
+        : { sectionReplacements: { [field]: { text } } };
+    const text = "é".repeat(bytes / 2);
+    const contribution = prepare(prompt(text)).contribution;
+    expect(
+      field === "instructions"
+        ? contribution?.stablePrefix
+        : contribution?.sectionOverrides?.[field],
+    ).toBe(text);
+    expect(() => prepare(prompt(text + "a"))).toThrow(
+      new RegExp(`byte budget.*${bytes} UTF-8 bytes`),
+    );
+  });
+
   it("rejects runtime instruction files without a pack loader", () => {
     const runtimeInstructions = { file: { path: "prompts/turn.md" } };
     expect(() => prepare({ runtimeInstructions })).toThrow(/files.*Use inline text/);
@@ -126,7 +147,10 @@ describe("embedded profile prompt contract", () => {
             auth: [],
             resolvePromptOverlay: ({ baseOverlay }) => {
               expect(baseOverlay?.dynamicSuffix).toBe(text);
-              return { sectionOverrides: { tool_call_style: "Provider tool guidance." } };
+              return {
+                dynamicSuffix: `Provider trigger ${trigger}`,
+                sectionOverrides: { tool_call_style: "Provider tool guidance." },
+              };
             },
             resolveSystemPromptContribution: (context) => {
               expect(context.profilePromptOrigins?.runtimeInstructions).toBe("fixture/turn");
@@ -135,6 +159,7 @@ describe("embedded profile prompt contract", () => {
           },
         },
       });
+      expect(promptContribution?.dynamicSuffix).toBe(`${text}\n\nProvider trigger ${trigger}`);
       expect(promptContribution?.sectionOverrides?.interaction_style).toBeUndefined();
       const [stable, dynamic] = buildAgentSystemPrompt({
         workspaceDir,

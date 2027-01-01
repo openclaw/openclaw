@@ -130,7 +130,7 @@ describe("runPostCorePluginConvergence", () => {
     mocks.smokeCheck.mockResolvedValue({ checked: [], failures: [] });
   });
 
-  function writeBundledPlugin(pluginDir: string, version = "2026.5.20-beta.1") {
+  function writeBundledPlugin(pluginDir: string, version: string) {
     const pluginId = path.basename(pluginDir);
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n", "utf8");
@@ -561,7 +561,7 @@ describe("runPostCorePluginConvergence", () => {
     expect(first.installRecords).not.toHaveProperty("bundleddemo");
     expect(second.installRecords).not.toHaveProperty("bundleddemo");
     expect(first.changes).toContain(
-      'Removed stale managed install record for bundled plugin "bundleddemo".',
+      'Removed stale managed npm plugin package shadowing bundled plugin "bundleddemo".',
     );
     expect(second.changes).toEqual([]);
   });

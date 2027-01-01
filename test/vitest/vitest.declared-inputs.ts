@@ -50,6 +50,7 @@ const historicalFixtureInputs = [
       "src/infra/update-candidate-rehearsal.resources.test.ts",
       "src/snapshot/local-repository.test.ts",
       "src/state/openclaw-agent-active-event-facts-migration.test.ts",
+      "src/state/openclaw-agent-cache-projection.test.ts",
       "src/state/openclaw-agent-cold-archive-chunks-migration.test.ts",
       "src/state/openclaw-agent-cold-navigation-migration.test.ts",
       "src/state/openclaw-agent-creation-operations-migration.test.ts",
@@ -82,8 +83,22 @@ const historicalFixtureInputs = [
 ] as const;
 
 export const vitestDeclaredInputs = [
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl"],
+  [
+    "src/agents/cli-output-reasoning.test.ts",
+    "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+  ],
+  ...[
+    ".github/actions/prepare-posix-git-owner/action.yml",
+    ".github/actions/prepare-posix-git-owner/owner.mts",
+    ".github/actions/prepare-posix-git-owner/stage.sh",
+    "test/scripts/fixtures/posix-git-owner.sh",
+  ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
@@ -120,6 +135,10 @@ export const vitestDeclaredInputs = [
     "scripts/validate-release-publish-approval.mjs",
   ],
   ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
+  ...[
+    "scripts/perf/sandbox-container-burst-measure.mjs",
+    "test/scripts/sandbox-container-burst-pty.mjs",
+  ].map((input) => ["test/scripts/sandbox-container-burst-measure.test.ts", input] as const),
   [
     "test/scripts/upgrade-survivor-candidate-identity.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",

@@ -6,11 +6,12 @@ export type SessionTranscriptSearchResult = {
   hits: SessionsSearchHit[];
   indexing: boolean;
   truncated: boolean;
+  metadataSessionKeys?: string[];
   archivedTranscriptsExcluded?: number;
 };
 
 export type SessionTranscriptSearchReadResult = Omit<SessionTranscriptSearchResult, "indexing"> & {
-  found: boolean;
+  staleSessionIds?: string[];
 };
 
 export type SessionTranscriptSearchParams = {
@@ -24,7 +25,9 @@ export type SessionTranscriptSearchParams = {
   sessionId?: string;
   sessionKeys?: string[];
   order?: "relevance" | "recent";
+  recentWindow?: boolean;
   storePath?: string;
   sessionKey?: string;
   filterCandidates?: boolean;
+  stopFlag?: Int32Array<SharedArrayBuffer>;
 };

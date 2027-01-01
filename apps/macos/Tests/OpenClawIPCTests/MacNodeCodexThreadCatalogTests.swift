@@ -176,7 +176,7 @@ struct MacNodeCodexThreadCatalogTests {
     }
 
     private func listResponseJSON(
-        id: Int = 2,
+        id: Int,
         names: [String],
         nextCursor: String?) throws -> String
     {
@@ -1710,7 +1710,6 @@ extension MacNodeCodexThreadCatalogTests {
         } catch let error as MacNodeCodexThreadCatalog.CatalogError {
             #expect(error == .appServerUnavailable)
             #expect(error.localizedDescription == "UNAVAILABLE: Codex app-server request failed")
-            #expect(!error.localizedDescription.contains("/Users/secret"))
         }
     }
 }

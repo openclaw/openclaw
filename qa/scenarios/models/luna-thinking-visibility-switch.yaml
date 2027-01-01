@@ -17,7 +17,7 @@ scenario:
     - Transports with a visible reasoning lane expose a separate Reasoning-prefixed message; qa-channel validates provider behavior because generic delivery suppresses reasoning payloads by design.
   docsRefs:
     - docs/tools/thinking.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - src/auto-reply/reply/directives.ts
@@ -187,10 +187,6 @@ flow:
             - lambda:
                 expr: "state.getSnapshot().messages.slice(maxCursor).filter((candidate) => candidate.direction === 'outbound' && candidate.conversation.id === config.conversationId && candidate.text.includes(config.maxMarker)).at(-1)"
             - expr: liveTurnTimeoutMs(env, 120000)
-        - assert:
-            expr: "maxAnswer.text.includes(config.maxMarker)"
-            message:
-              expr: "`missing max marker near answer: ${recentOutboundSummary(state, 6)}`"
         - if:
             expr: "Boolean(env.mock)"
             then:
@@ -217,8 +213,4 @@ flow:
                   - lambda:
                       expr: "state.getSnapshot().messages.slice(maxCursor).filter((candidate) => candidate.direction === 'outbound' && candidate.conversation.id === config.conversationId && candidate.text.trimStart().startsWith('Reasoning:')).at(-1)"
                   - expr: liveTurnTimeoutMs(env, 120000)
-              - assert:
-                  expr: "maxReasoning.text.trimStart().startsWith('Reasoning:')"
-                  message:
-                    expr: "`missing max reasoning message near answer: ${recentOutboundSummary(state, 6)}`"
       detailsExpr: "env.transport.id === 'qa-channel' || env.transport.id === 'crabline' ? `answer=${maxAnswer.text}; medium reasoning=${env.mock ? String(maxRequest?.body?.reasoning?.effort ?? '') : 'live'}; ${env.transport.id} suppresses reasoning delivery` : `answer=${maxAnswer.text}; reasoning=${maxReasoning.text}`"

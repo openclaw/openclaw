@@ -4,6 +4,7 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
 import * as setupDetection from "../system-agent/setup-inference-detect.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { VERSION } from "../version.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
@@ -62,7 +63,8 @@ describe("runGuidedOnboarding quick start", () => {
   );
 
   it("quick start restores stdin before foreground launch", async () => {
-    const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
+    const plain = vi.fn(async () => {});
+    const prompter = createWizardPrompter({ plain }, { selectValues: ["quick", "one"] });
     const deps = setupDeps({
       prompter,
       applySetup: vi.fn(async () => ({
@@ -78,7 +80,34 @@ describe("runGuidedOnboarding quick start", () => {
       return "candidate:claude-cli";
     });
     const runtime = makeRuntime();
-    await runGuidedOnboardingImpl({}, runtime, deps);
+    await withEnvAsync(
+      {
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_LOCALE: "en",
+      },
+      async () => {
+        await setEntrypoint(testTempDirs.make("openclaw-guided-quick-"), "durable");
+        await runGuidedOnboardingImpl({}, runtime, deps);
+      },
+    );
+    const backgroundServiceNoteIndex = vi
+      .mocked(prompter.note)
+      .mock.calls.findIndex(([, title]) => title === "Background service");
+    expect(backgroundServiceNoteIndex).toBeGreaterThanOrEqual(0);
+    const backgroundServiceNote =
+      vi.mocked(prompter.note).mock.calls[backgroundServiceNoteIndex]?.[0] ?? "";
+    expect(backgroundServiceNote).toContain(
+      "Yes: Installs and starts the Gateway as a background service",
+    );
+    expect(backgroundServiceNote).toContain(
+      "No: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
+    );
+    expect(backgroundServiceNote).not.toContain("gateway install");
+    expect(plain).not.toHaveBeenCalled();
+    expect(
+      vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
+    ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[0]!);
     expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith({
       message: "Keep OpenClaw running in the background?",
       initialValue: true,
@@ -158,7 +187,8 @@ describe("runGuidedOnboarding quick start", () => {
 
   it("stays in the foreground without asking on hosts that cannot run the service", async () => {
     canOfferGatewayService.mockResolvedValue(false);
-    const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
+    const plain = vi.fn(async () => {});
+    const prompter = createWizardPrompter({ plain }, { selectValues: ["quick", "one"] });
     const deps = setupDeps({
       prompter,
       applySetup: vi.fn(async () => ({
@@ -169,6 +199,8 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Background service");
+    expect(plain).not.toHaveBeenCalled();
     expect(prompter.confirm).not.toHaveBeenCalled();
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ installDaemon: false }),
@@ -217,12 +249,10 @@ describe("runGuidedOnboarding quick start", () => {
       expect(prompter.select).not.toHaveBeenCalledWith(
         expect.objectContaining({ message: "How would you like to start?" }),
       );
-      expect(prompter.select).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "How should I set things up?",
-          initialValue: "guarded",
-        }),
-      );
+      expectPartialCall(prompter.select, {
+        message: "How should I set things up?",
+        initialValue: "guarded",
+      });
       expect(prompter.select).toHaveBeenCalledWith(
         expect.objectContaining({ message: "May I look around to find your AI access?" }),
       );
@@ -428,12 +458,10 @@ describe("runGuidedOnboarding quick start", () => {
     });
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "What would you like to create?",
-        initialValue: "one",
-      }),
-    );
+    expectPartialCall(prompter.select, {
+      message: "What would you like to create?",
+      initialValue: "one",
+    });
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ firstAgent: { name: "coordinator", team: true } }),
       { beforePersistentApply: expect.any(Function) },

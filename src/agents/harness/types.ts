@@ -65,6 +65,7 @@ export type AgentHarnessRouteSupport = {
   routeOptionalProviderIds?: readonly string[];
   unobservedModelProvider?: string;
   acceptsNativeCommand?: boolean;
+  resolveRecordingAccount?: (config?: OpenClawConfig) => "chatgpt" | undefined;
   availability: AgentHarnessSupport;
 };
 
@@ -114,6 +115,7 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "inputAttachmentMedia"
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
+  | "typedInChatWindow"
 > & {
   onSettledTurn?: (
     attempt: AgentHarnessCanonicalAttemptResult,
@@ -220,6 +222,8 @@ export type AgentHarnessIsolatedCompletionParamsV2 = Omit<
 > & {
   authorization: AgentHarnessIsolatedCompletionAuthorization;
   outputSchema?: import("../../shared/json-schema.types.js").JsonSchemaObject;
+  purpose?: import("../isolated-completion-purpose.js").IsolatedCompletionPurpose;
+  allowProcessReuse?: boolean;
 };
 export type AgentHarnessIsolatedCompletionResult = {
   assistant: import("../../llm/types.js").AssistantMessage;
@@ -520,7 +524,7 @@ type AgentHarnessContract<
   signIn?(ctx: AgentHarnessSignInContext): Promise<void>;
   /**
    * Synchronous private ownership read; no discovery, auth loading, or native connection setup.
-   * @deprecated Implement resolveSessionRuntimeOwnershipAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Implement resolveSessionRuntimeOwnershipAsync. Removal is pending until published plugins have migrated.
    */
   resolveSessionRuntimeOwnership?(params: {
     config?: OpenClawConfig;
@@ -550,6 +554,9 @@ type AgentHarnessContract<
     assertCurrent: () => void;
   }): Promise<AgentHarnessNativeSubagents | undefined>;
   authBootstrap?: "harness";
+  resolveScheduledAuthProfileId?(
+    authority: import("../../cron/runtime-authority.js").CronRuntimeAuthority,
+  ): Promise<string | undefined>;
   supportsTurnScopedToolRestrictions?: boolean;
   runAttempt(params: TAttemptParams): Promise<AgentHarnessAttemptResult>;
   finalizeSettledTurn?(

@@ -4,9 +4,7 @@ import { isCloudflareOrHtmlErrorPage } from "./assistant-error-format.js";
 describe("isCloudflareOrHtmlErrorPage", () => {
   it("detects Cloudflare 521 HTML pages", () => {
     const htmlError = `521 <!DOCTYPE html>
-<html lang="en-US">
-  <head><title>Web server is down | example.com | Cloudflare</title></head>
-  <body><h1>Web server is down</h1></body>
+<html>
 </html>`;
 
     expect(isCloudflareOrHtmlErrorPage(htmlError)).toBe(true);
